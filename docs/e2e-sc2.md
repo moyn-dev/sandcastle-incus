@@ -2844,6 +2844,14 @@ of a build, `kb-`/`kv-` Boxes of other keys created more than 30 minutes ago are
 by a build that did not finish`); one whose key's lock is held stays (`kept, a build of their key runs`), and so does
 one younger than the deadline. `sc ls --json` carries each Machine's `createdAt`.
 
+**PASS rebuild (MVP-C):** `sc kitchen image rebuild acme/widgets --json` as alice (a Kitchen admin) prints a job;
+the job ends `done`, its log has `Dockerfile image: rebuilt, <alias> is <new fingerprint>`, the cache alias names the
+new fingerprint and `kitchen-dockerfile-previous-<32 hex>` the one before. Unit (`cargo test --test dockerfile_image
+--test dockerfile_rebuild`, `go test ./internal/cli -run KitchenImage`): the alias moves only after the verifier
+answered; a rebuild that fails verification ends `failed` with `still names the image it named before` and leaves the
+alias; a third generation removes the image two builds back; a rebuild of a repository without `[image]` builds
+nothing; only a Kitchen admin starts one (`403`), a second is `409`.
+
 **PASS drift (MVP-C):** after the default branch's Dockerfile changes, a relaunch of the existing Box (no delete)
 logs `!! Dockerfile image drift: the Box was created from <old alias> (<old fingerprint>), the default branch now builds
 <new alias> (not built yet)`, builds nothing, and the Box's `volatile.base_image` stays the old fingerprint. A relaunch

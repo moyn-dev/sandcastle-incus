@@ -4,6 +4,7 @@ mod bake;
 mod box_files;
 mod build_output;
 mod dockerfile_image;
+mod dockerfile_rebuild;
 mod first_thread;
 mod image_snapshot;
 mod kitchen_setup;
@@ -17,6 +18,7 @@ mod toml_1_0;
 pub use self::bake::bake;
 pub use self::box_files::archive as box_files_archive;
 pub use self::dockerfile_image::{BuildKey, KeyInputs, build_key};
+pub use self::dockerfile_rebuild::{rebuild as rebuild_dockerfile_image, rebuild_machine, start_rebuild};
 pub use self::first_thread::FirstThread;
 pub use self::image_snapshot::{
     ContextEntry, ContextFile, IgnoreRules, ImageAt, Legacy, MAX_CONTEXT_BYTES, MAX_CONTEXT_FILES, MAX_IGNORE_BYTES,

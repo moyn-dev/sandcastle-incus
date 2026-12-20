@@ -70,6 +70,19 @@ impl<E: Into<laravel::Error>> From<E> for Failure {
     }
 }
 
+impl Failure {
+    /// The same failure, with `tail` after a stop's sentence.
+    pub(super) fn then(self, tail: &str) -> Self {
+        match self {
+            Self::Stopped(Stopped { exit, failure }) => Self::Stopped(Stopped {
+                exit,
+                failure: failure + tail,
+            }),
+            error => error,
+        }
+    }
+}
+
 pub(super) fn stop<T>(failure: impl Into<String>) -> Result<T, Failure> {
     Err(Failure::Stopped(Stopped {
         exit: None,

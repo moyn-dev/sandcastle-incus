@@ -39,6 +39,7 @@ pub const CONTRACT_VERSION: u32 = 1;
 pub const BASE_TAG: &str = "sandcastle/kitchen-base:1";
 pub const ALIAS_PREFIX: &str = "kitchen-dockerfile-";
 const CANDIDATE_PREFIX: &str = "kitchen-dockerfile-candidate-";
+const PREVIOUS_PREFIX: &str = "kitchen-dockerfile-previous-";
 
 /// The lock store the server and the queue worker share.
 const LOCK_STORE: &str = "database";
@@ -76,6 +77,11 @@ impl BuildKey {
 
     fn candidate(&self) -> String {
         format!("{CANDIDATE_PREFIX}{}", &self.0[..32])
+    }
+
+    /// The image the cache alias named before a rebuild moved it, kept for a rollback.
+    pub fn previous(&self) -> String {
+        format!("{PREVIOUS_PREFIX}{}", &self.0[..32])
     }
 
     /// The 12 hex digits the builder, the verifier and the build's lock are named by.
@@ -179,8 +185,51 @@ pub(super) async fn choose(
     if !asks {
         return Ok(Chosen::Legacy);
     }
+    let Some(planned) = plan(token, repository, log).await? else {
+        return Ok(Chosen::Legacy);
+    };
+    let Planned {
+        snapshot,
+        kept,
+        key,
+        recipe_sha256,
+    } = &planned;
+    if let Some(record) = existing {
+        drift(record, key, log).await?;
+        return Ok(Chosen::Existing);
+    }
+
+    let fingerprint = match cached(key).await? {
+        Some(fingerprint) => {
+            log.say(format!("Dockerfile image: hit, {} is {fingerprint}", key.alias()))
+                .await?;
+            fingerprint
+        }
+        None => locked_build(token, snapshot, kept, key, recipe_sha256, log)
+            .await
+            .map_err(|failure| failure.then(" The Launch does not fall back to another image; no Box was created."))?,
+    };
+
+    Ok(Chosen::Image(FromImage::dockerfile(key.alias(), fingerprint)))
+}
+
+/// What a build of the default branch's `[image]` reads, and its key.
+pub(super) struct Planned {
+    pub snapshot: Box<Snapshot>,
+    pub kept: Vec<ContextPath>,
+    pub key: BuildKey,
+    pub recipe_sha256: String,
+}
+
+/// Pins the default branch, applies the ignore rules and computes the build key, with a log line
+/// for each. `None` when the default branch has no `[image]`.
+pub(super) async fn plan(
+    token: &Token,
+    repository: &ResolvedRepository,
+    log: &mut JobLog,
+) -> Result<Option<Planned>, Failure> {
     let snapshot = match image_at(token, repository).await {
-        Ok(ImageAt::Legacy(_)) => return Ok(Chosen::Legacy),
+        Ok(ImageAt::Legacy(_)) => return Ok(None),
         Ok(ImageAt::Snapshot(snapshot)) => snapshot,
         Err(error) => {
             if let Some(refused) = error.downcast_ref::<SnapshotRefused>() {
@@ -222,21 +271,13 @@ pub(super) async fn choose(
         arch()
     ))
     .await?;
-    if let Some(record) = existing {
-        drift(record, &key, log).await?;
-        return Ok(Chosen::Existing);
-    }
 
-    let fingerprint = match cached(&key).await? {
-        Some(fingerprint) => {
-            log.say(format!("Dockerfile image: hit, {} is {fingerprint}", key.alias()))
-                .await?;
-            fingerprint
-        }
-        None => locked_build(token, &snapshot, &kept, &key, &recipe_sha256, log).await?,
-    };
-
-    Ok(Chosen::Image(FromImage::dockerfile(key.alias(), fingerprint)))
+    Ok(Some(Planned {
+        snapshot,
+        kept,
+        key,
+        recipe_sha256,
+    }))
 }
 
 /// A Box that exists keeps its disk. When its Machine was created from another key's image than
@@ -390,6 +431,44 @@ async fn locked_build(
     }
 }
 
+/// A rebuild of the key's image, under its lock, which it does not wait for: another build of the
+/// key runs, and its image is as fresh. A failure leaves the cache alias where it was.
+pub(super) async fn rebuild(token: &Token, planned: &Planned, log: &mut JobLog) -> Result<String, Failure> {
+    let key = &planned.key;
+    match cached(key).await? {
+        Some(fingerprint) => {
+            log.say(format!(
+                "Dockerfile image: {} is {fingerprint}; building it again",
+                key.alias()
+            ))
+            .await?
+        }
+        None => {
+            log.say(format!("Dockerfile image: {} is not there; building it", key.alias()))
+                .await?
+        }
+    }
+    let lock = cache::store(LOCK_STORE)?.lock(&lock_name(key.short()), LOCK_MINUTES.minutes());
+    let built = lock
+        .get(|| async {
+            Ok(build(
+                token,
+                &planned.snapshot,
+                &planned.kept,
+                key,
+                &planned.recipe_sha256,
+                &mut *log,
+            )
+            .await)
+        })
+        .await?;
+    let Some(built) = built else {
+        return stop("Another build of this key runs now. Rebuild again when it has ended. Nothing was built.");
+    };
+
+    built.map_err(|failure| failure.then(" The cache alias still names the image it named before."))
+}
+
 /// Under the key's lock: another Launch may have built it while this one waited.
 async fn build_unless_cached(
     token: &Token,
@@ -439,11 +518,10 @@ impl Phase {
     }
 }
 
-/// A build that stops says where and why, and that the Launch does not fall back.
+/// A build that stops says where and why. Its caller adds what that means for it.
 fn failed<T>(phase: Phase, why: impl AsRef<str>) -> Result<T, Failure> {
     stop(format!(
-        "The Dockerfile image could not be built in its {} phase: {} The Launch does not fall back to another image; \
-         no Box was created.",
+        "The Dockerfile image could not be built in its {} phase: {}",
         phase.word(),
         why.as_ref()
     ))
@@ -583,6 +661,8 @@ async fn phases(
         snapshot.repository_id,
         snapshot.commit.as_str()
     );
+    // What the cache alias names now: nothing on a Launch's miss, the last good image on a rebuild.
+    let before = cached(key).await?;
     let imported = sc::image_import(&out, &key.candidate(), &description)?.run().await?;
     #[derive(Deserialize)]
     struct Imported {
@@ -609,6 +689,18 @@ async fn phases(
     .await?;
     timed.mark(Phase::Import, log).await?;
 
+    if before.as_deref() == Some(fingerprint.as_str()) {
+        log.say(format!(
+            "Dockerfile image: the build made the image {} names already; nothing moves",
+            key.alias()
+        ))
+        .await?;
+        if run_logged(sc::remove_alias(&key.candidate())?, log).await? != Some(0) {
+            log.say(format!("!! the candidate alias {} stays", key.candidate()))
+                .await?;
+        }
+        return Ok(fingerprint);
+    }
     if let Err(failure) = verify(verifier, &fingerprint, log).await {
         if run_logged(sc::remove_image(&key.candidate())?, log).await? != Some(0) {
             log.say(format!("!! the unverified image {} stays", key.candidate()))
@@ -631,6 +723,9 @@ async fn phases(
         ))
         .await?;
     }
+    if let Some(old) = before {
+        keep_previous(key, &old, &fingerprint, log).await?;
+    }
     timed.mark(Phase::Alias, log).await?;
     log.say(format!(
         "Dockerfile image: built and verified in {}s, {} is {fingerprint}",
@@ -640,6 +735,36 @@ async fn phases(
     .await?;
 
     Ok(fingerprint)
+}
+
+/// After a rebuild moved the cache alias: the image it named before keeps the alias
+/// `kitchen-dockerfile-previous-<32 hex>`, and the one that alias named before that goes, so a
+/// key holds at most two images. A failure here is a log line; the new image is in place.
+async fn keep_previous(key: &BuildKey, old: &str, new: &str, log: &mut JobLog) -> Result<(), Failure> {
+    let previous = key.previous();
+    let older = match sc::image_aliases().await {
+        Ok(aliases) => aliases
+            .into_iter()
+            .find(|found| found.name == previous)
+            .map(|found| found.fingerprint.to_ascii_lowercase()),
+        Err(error) => {
+            log.say(format!("!! {previous} was not moved: {error}")).await?;
+            return Ok(());
+        }
+    };
+    if let Some(older) = older.filter(|older| older != old && older != new)
+        && run_logged(sc::remove_image(&previous)?, log).await? != Some(0)
+    {
+        log.say(format!("!! the image {older} two builds back stays")).await?;
+    }
+    if run_logged(sc::move_alias(&previous, old, "kitchen-dockerfile previous")?, log).await? == Some(0) {
+        log.say(format!("Dockerfile image: the image before, {old}, is {previous}"))
+            .await?;
+    } else {
+        log.say(format!("!! the image before, {old}, keeps no alias")).await?;
+    }
+
+    Ok(())
 }
 
 /// Boots a throwaway Box from the candidate and checks what every Box needs before any Launch

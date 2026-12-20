@@ -202,7 +202,7 @@ mod tests {
     use laravel::queue::Job as Queued;
 
     use super::LOST_AFTER_MINUTES;
-    use crate::jobs::{BakeRepositoryImage, DeleteBox, DeleteIdleBox, LaunchBox, StopBox};
+    use crate::jobs::{BakeRepositoryImage, DeleteBox, DeleteIdleBox, LaunchBox, RebuildDockerfileImage, StopBox};
 
     /// The queue worker drops an attempt at its job's timeout, and that is what ends the work of
     /// a job before it is given up as lost. A job without a timeout, or with one near the limit,
@@ -217,6 +217,7 @@ mod tests {
             ("DeleteIdleBox", DeleteIdleBox::options().timeout),
             ("StopBox", StopBox::options().timeout),
             ("BakeRepositoryImage", BakeRepositoryImage::options().timeout),
+            ("RebuildDockerfileImage", RebuildDockerfileImage::options().timeout),
         ];
 
         for (job, timeout) in timeouts {

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use app::actions::launch::{LaunchTarget, box_name};
-use app::jobs::LaunchBox;
+use app::jobs::{LaunchBox, RebuildDockerfileImage};
 use app::models::{BoxRecord, Job, JobKind, JobLine, JobState};
 use laravel::auth::social::Token;
 use laravel::cache;
@@ -202,6 +202,10 @@ struct Project {
     build_lines: usize,
     /// Machines `sc ls` says were created long ago; every other one was created now.
     old: Vec<String>,
+    /// The fingerprint `sc image import` answers, `FINGERPRINT` when `None`.
+    import_fingerprint: Option<String>,
+    /// What the verifier's checks exit with.
+    verify_exit: i32,
 }
 
 type Shared = Arc<Mutex<Project>>;
@@ -222,10 +226,11 @@ fn sc(project: &Shared) -> ProcessFake {
     let moved = project.clone();
     let built = project.clone();
     let imports = project.clone();
+    let verified = project.clone();
+    let removed = project.clone();
     let unaliased = project.clone();
     let packaged = json!({"metadata": "m", "rootfs": "r", "sha256": "abc", "fingerprint": "pkg",
         "architecture": "x86_64", "contract_version": 1});
-    let imported = json!({"fingerprint": FINGERPRINT, "alias": "x", "reused": false});
     let filtered = json!({"kept": ["Dockerfile", "packages.txt"], "ignored": ["notes.md"],
         "recipe_visible_to_copy": true});
 
@@ -272,16 +277,27 @@ fn sc(project: &Shared) -> ProcessFake {
         .with("sc image import *", move |invocation: &Invocation| {
             let mut project = imports.lock().unwrap();
             let alias = argument(invocation, 4);
+            let fingerprint = project.import_fingerprint.clone().unwrap_or(FINGERPRINT.to_owned());
             project.aliases.retain(|(name, _)| *name != alias);
-            project.aliases.push((alias, FINGERPRINT.to_owned()));
-            process::result().output(imported.to_string())
+            project.aliases.push((alias.clone(), fingerprint.clone()));
+            process::result().output(json!({"fingerprint": fingerprint, "alias": alias, "reused": false}).to_string())
         })
         .with("sc image alias rm *", move |invocation: &Invocation| {
             let alias = argument(invocation, 3);
             unaliased.lock().unwrap().aliases.retain(|(name, _)| *name != alias);
             process::result()
         })
-        .with("sc image rm *", process::result())
+        .with("sc image rm *", move |invocation: &Invocation| {
+            let mut project = removed.lock().unwrap();
+            let alias = argument(invocation, 2);
+            let gone = project
+                .aliases
+                .iter()
+                .find(|(name, _)| *name == alias)
+                .map(|(_, fp)| fp.clone());
+            project.aliases.retain(|(_, fp)| Some(fp) != gone.as_ref());
+            process::result()
+        })
         .with("bash -o pipefail *", process::result().output(packaged.to_string()))
         .with("sc create *", move |invocation: &Invocation| {
             created
@@ -307,10 +323,12 @@ fn sc(project: &Shared) -> ProcessFake {
                 .output(format!("-- base: docker build\n{docker}-- built\n"))
                 .exit_code(project.build_exit)
         })
-        .with(
-            "sc connect -q */kv-* -- *set -u*",
-            "verified: systemd, cloud-init done, ubuntu with sudo\n",
-        )
+        .with("sc connect -q */kv-* -- *set -u*", move |_: &Invocation| {
+            let exit = verified.lock().unwrap().verify_exit;
+            process::result()
+                .output("verified: systemd, cloud-init done, ubuntu with sudo\n")
+                .exit_code(exit)
+        })
         .with("sc connect -q * tar -x -C *", "")
         .with("sc connect -q *box.sh secrets*", box_output())
         .prevent_stray_processes()
@@ -367,15 +385,19 @@ async fn recorded_launch() -> laravel::Result<Job> {
     .await
 }
 
+fn encrypted_token() -> laravel::Result<String> {
+    crypt::encrypt(Token {
+        access: "ghu_LauncherToken1234567890".to_owned(),
+        refresh: None,
+        expires_at: Some(laravel::time::Timestamp::from_second(4_000_000_000)?),
+        scopes: Vec::new(),
+    })
+}
+
 fn launch_box(job: &Job) -> laravel::Result<LaunchBox> {
     Ok(LaunchBox {
         job: job.clone(),
-        token: crypt::encrypt(Token {
-            access: "ghu_LauncherToken1234567890".to_owned(),
-            refresh: None,
-            expires_at: Some(laravel::time::Timestamp::from_second(4_000_000_000)?),
-            scopes: Vec::new(),
-        })?,
+        token: encrypted_token()?,
         thread: None,
         link_to_hub: None,
     })
@@ -857,6 +879,168 @@ async fn an_existing_box_whose_key_moved_logs_the_drift_and_keeps_its_disk(app: 
     assert!(project.lock().unwrap().machines.contains(&BOX.to_owned()));
     let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX)).await?.unwrap();
     assert_eq!(record.dockerfile_fingerprint.as_deref(), Some(FINGERPRINT));
+
+    Ok(())
+}
+
+const NEW: &str = "beefcafebeefcafebeefcafebeefcafebeefcafebeefcafebeefcafebeefcafe";
+
+/// A Kitchen admin's rebuild job of moyn-dev/kitchen.
+async fn rebuild_job() -> laravel::Result<RebuildDockerfileImage> {
+    Job::query().delete().await?;
+    JobLine::query().delete().await?;
+    let user = app::models::User::factory().create().await?;
+    let job = create!(Job {
+        kind: JobKind::Rebuild,
+        machine: app::actions::launch::rebuild_machine(&"moyn-dev/kitchen".parse()?).as_str(),
+        user_id: user.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        state: JobState::Queued,
+    })
+    .await?;
+
+    Ok(RebuildDockerfileImage {
+        job,
+        token: encrypted_token()?,
+    })
+}
+
+/// The key's alias after a first Launch built it.
+async fn built_once(app: &Application) -> laravel::Result<(String, Shared, ProcessFake)> {
+    let project = Shared::default();
+    let processes = sc(&project);
+    let job = recorded_launch().await?;
+    app.job(launch_box(&job)?).await.assert_succeeded();
+    let (alias, _) = alias_and_key(&stored_log().await?);
+
+    Ok((alias, project, processes))
+}
+
+#[laravel::test(app = live_app)]
+async fn a_rebuild_moves_the_alias_only_after_verification_and_keeps_the_image_before(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let _http = github(&opted_in());
+    let (alias, project, processes) = built_once(&app).await?;
+    project.lock().unwrap().import_fingerprint = Some(NEW.to_owned());
+    let before = processes.ran().len();
+
+    let rebuild = rebuild_job().await?;
+    let id = rebuild.job.id;
+    app.job(rebuild).await.assert_succeeded();
+
+    let log = stored_log().await?;
+    assert_eq!(Job::find_or_fail(id).await?.state, JobState::Done, "{log}");
+    let previous = alias.replace("kitchen-dockerfile-", "kitchen-dockerfile-previous-");
+    let mut aliases = project.lock().unwrap().aliases.clone();
+    aliases.sort();
+    assert_eq!(
+        aliases,
+        [
+            (alias.clone(), NEW.to_owned()),
+            (previous.clone(), FINGERPRINT.to_owned())
+        ]
+    );
+    let commands: Vec<String> = processes.ran()[before..]
+        .iter()
+        .map(|p| p.command().to_owned())
+        .collect();
+    let verified = commands
+        .iter()
+        .position(|c| c.contains("/kv-") && c.contains("set -u"))
+        .unwrap();
+    let moved = commands
+        .iter()
+        .position(|c| c.starts_with(&format!("sc image alias set {alias} {NEW}")))
+        .expect("the alias moved");
+    assert!(verified < moved, "{commands:#?}");
+    assert!(
+        log.contains(&format!("{alias} is {FINGERPRINT}; building it again")),
+        "{log}"
+    );
+    assert!(
+        log.contains(&format!("the image before, {FINGERPRINT}, is {previous}")),
+        "{log}"
+    );
+    assert!(log.contains(&format!("rebuilt, {alias} is {NEW}")), "{log}");
+    assert!(
+        ran(&processes, &format!("sc create {PROJECT}/{BOX}")).len() == 1,
+        "a rebuild creates no Box"
+    );
+
+    // A third generation: the image two builds back goes, the key keeps two.
+    let third = "0123012301230123012301230123012301230123012301230123012301230123";
+    project.lock().unwrap().import_fingerprint = Some(third.to_owned());
+    let rebuild = rebuild_job().await?;
+    app.job(rebuild).await.assert_succeeded();
+    let mut aliases = project.lock().unwrap().aliases.clone();
+    aliases.sort();
+    assert_eq!(aliases, [(alias, third.to_owned()), (previous.clone(), NEW.to_owned())]);
+    assert_eq!(ran(&processes, &format!("sc image rm {previous}")).len(), 1);
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn a_rebuild_that_fails_verification_leaves_the_image_before(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let _http = github(&opted_in());
+    let (alias, project, processes) = built_once(&app).await?;
+    {
+        let mut project = project.lock().unwrap();
+        project.import_fingerprint = Some(NEW.to_owned());
+        project.verify_exit = 1;
+    }
+
+    let rebuild = rebuild_job().await?;
+    let id = rebuild.job.id;
+    app.job(rebuild).await.assert_succeeded();
+
+    let job = Job::find_or_fail(id).await?;
+    assert_eq!(job.state, JobState::Failed);
+    let failure = job.failure.unwrap_or_default();
+    assert!(failure.contains("in its verify phase"), "{failure}");
+    assert!(failure.contains("still names the image it named before"), "{failure}");
+    assert_eq!(
+        project.lock().unwrap().aliases,
+        [(alias.clone(), FINGERPRINT.to_owned())]
+    );
+    assert!(
+        ran(&processes, "sc image alias set kitchen-dockerfile-").len() == 1,
+        "the alias moved"
+    );
+    assert!(
+        project
+            .lock()
+            .unwrap()
+            .machines
+            .iter()
+            .all(|m| !m.starts_with("kb-") && !m.starts_with("kv-"))
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn a_rebuild_of_a_repository_without_image_builds_nothing(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let _http = github(&[("kitchen-setup.toml", "100644", b"[setup]\napt = [\"jq\"]\n")]);
+    let processes = sc(&Shared::default());
+
+    let rebuild = rebuild_job().await?;
+    let id = rebuild.job.id;
+    app.job(rebuild).await.assert_succeeded();
+
+    let job = Job::find_or_fail(id).await?;
+    assert_eq!(job.state, JobState::Failed);
+    assert!(
+        job.failure
+            .unwrap_or_default()
+            .contains("has no [image] on its default branch")
+    );
+    assert!(ran(&processes, "sc create").is_empty());
 
     Ok(())
 }
