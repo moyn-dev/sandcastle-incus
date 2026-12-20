@@ -2858,6 +2858,40 @@ logs `!! Dockerfile image drift: the Box was created from <old alias> (<old fing
 whose key did not move logs `the Box exists and runs this key's image, <fingerprint>`. A Box created before MVP-C logs
 that its image is not recorded.
 
+**PASS wait (H1, step `472-wait`, `scripts/kitchen-e2e/steps/75-dockerfile-wait.sh`):** with a new Dockerfile on
+main, Launches of issues 3 and 4 started one after the other both name one build job in `props.job.waits_for`;
+that job's kind is `build`, and it is the only build job of the run. While the build runs, a relaunch of the
+existing Box `alice-widgets-1` ends `done` and the build job is still `running`: the waiting Launches hold no Launch
+worker. The queue's polls (`AwaitDockerfileImage`) carry no plaintext token (`jobs.payload` has no `"access"`,
+`gho_` or `ghu_`). After `systemctl restart kitchen-web kitchen-queue kitchen-bake` during the build's docker build,
+the build job's log has `interrupted during this build`, it ends `done`, and both Launches end `done`; each Launch's
+log has `waiting for build job <id>` (issue 4: `builds this repository's image already; this Launch waits for
+it`), the build's own lines (`verified: systemd, cloud-init done`), `is done; the Launch goes on` and a `hit`. Both
+Boxes boot one fingerprint, the image's own file is on the Box, and no `kb-`/`kv-` Box is left. Unit
+(`cargo test --test dockerfile_image`): a Launch that misses ends its worker's turn with the job `running` and builds
+nothing itself; a second Launch joins; a poll before the build ends queues the next; a failed build fails every
+waiting Launch with its sentence; a wait past 90 minutes, and one without a poll for 10 minutes, fail with a
+sentence that says to launch again; a build whose earlier attempt was killed holding the key's lock releases that
+lock (`released kitchen-dockerfile:<12 hex>`) and builds without waiting.
+
+**PASS page (H1):** the deferred prop `image` of the Launch's job page (an Inertia partial reload of `image`) names
+the Box's alias and fingerprint, the main commit the Launch logged, `drift: none`, and for alice (a Kitchen admin)
+`rebuild_path: /acme/widgets/image/rebuilds`. Posting there redirects to a rebuild job that ends `done`; the page then
+shows `drift: rebuilt` with a newer current fingerprint, and the running Box keeps its image. Unit
+(`cargo test --test dockerfile_images`): bob, no admin, gets no `rebuild_path` and a `403` from the route; a second
+post redirects to the rebuild that runs and queues nothing.
+
+**PASS collection (H1):** `kitchen images:collect --dry-run --grace-hours 0` lists at least the images of
+472-dockerfile's first key, and none of: the repository's current image, its `-previous-`, any fingerprint in
+`boxes.dockerfile_fingerprint`, any image with an alias outside `kitchen-dockerfile-` (`kitchen-box-latest`, a
+Repository image); each listed image's description starts `kitchen-dockerfile key=`. The same command without
+`--dry-run` deletes exactly the listed images and leaves every protected one. Unit (`dockerfile_images.rs`,
+`tests/dockerfile_images.rs`): a repository's current and previous images stay and older keys go; an unaliased leftover
+goes; an image younger than the grace, one with another alias and a stock image stay; a Box's image stays; a leased
+image stays; a Box re-created from the stock image clears its record's image. Go (`go test ./internal/cli -run
+TestImage`): `sc image list --all` lists an image without an alias, and `sc image rm` takes a full fingerprint and
+refuses a prefix.
+
 **PASS no `[image]`:** after a mock reset the Launch is the stock one (`mock-launch`), on another image, with no
 `Dockerfile image` line.
 

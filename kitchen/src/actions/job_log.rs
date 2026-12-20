@@ -55,6 +55,25 @@ impl JobLog {
         }
     }
 
+    /// The job's log, with its last phase open again when an attempt before left it open: a
+    /// Launch that waits for a build (#472) writes on in the phase it began.
+    pub async fn reopen(job: &Job) -> laravel::Result<Self> {
+        let mut log = Self::open(job);
+        let last = JobPhase::query()
+            .filter(JobPhase::job_id.eq(job.id))
+            .order_by(JobPhase::id.desc())
+            .first()
+            .await?;
+        log.phase = last.filter(|phase| phase.ended_at.is_none()).map(|record| OpenPhase {
+            record,
+            steps: false,
+            did: false,
+            outcome: None,
+        });
+
+        Ok(log)
+    }
+
     /// Process output is not stored from the phase of this name on.
     pub fn withhold_from(mut self, phase: &'static str) -> Self {
         self.withheld_phase = Some(phase);

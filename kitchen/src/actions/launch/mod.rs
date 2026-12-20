@@ -7,6 +7,7 @@ mod dockerfile_image;
 mod dockerfile_rebuild;
 mod first_thread;
 mod image_snapshot;
+mod image_wait;
 mod kitchen_setup;
 mod pasted;
 mod run;
@@ -24,6 +25,7 @@ pub use self::image_snapshot::{
     ContextEntry, ContextFile, IgnoreRules, ImageAt, Legacy, MAX_CONTEXT_BYTES, MAX_CONTEXT_FILES, MAX_IGNORE_BYTES,
     MAX_RECIPE_BYTES, MAX_SETUP_BYTES, Snapshot, SnapshotRefused, image_at,
 };
+pub use self::image_wait::{Waiting, give_up_stalled as give_up_stalled_image_waits, poll as await_image};
 pub use self::kitchen_setup::{
     ContextPath, Features, Grant, GrantTarget, HostAccess, ImageConfig, InvalidKitchenSetup, InvalidSiblings,
     KitchenSetup, LeftOut, MAX_GRANTS, MAX_SIBLINGS, Need, Packages, ReadImage, ReadSetup, RepoPath, SecretAsk,

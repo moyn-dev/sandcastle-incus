@@ -371,6 +371,12 @@ keeps its own. `sc image alias rm <alias> [--project P]` removes the alias alone
 and keeps its image (`sc image rm` removes both); a missing alias is an error.
 None needs an `incus` binary, unlike `sc incus image alias`.
 
+**Images without an alias.** `sc image list --all [--json]` lists every image of
+the project, one without an alias too (an empty NAME), with its full fingerprint
+and description. `sc image rm <64-hex fingerprint>` removes the image of that full
+fingerprint, with any alias it has; a prefix is refused. The Kitchen uses both to
+delete the Dockerfile images nothing needs (#472).
+
 ```bash
 sc image save dev mybase-20261215     # a new name per build
 sc image alias set mybase mybase-20261215 --description "build 20261215"

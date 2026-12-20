@@ -23,11 +23,13 @@ use super::build_output;
 use super::run::{self, Failure, FromImage, run_logged, stop};
 use super::{BoxName, ContextPath, HostAccess, ImageAt, Snapshot, SnapshotRefused, image_at};
 use crate::actions::archives::Scratch;
+use crate::actions::dockerfile_images;
 use crate::actions::github::ResolvedRepository;
 use crate::actions::github::image_tree::GitMode;
 use crate::actions::job_log::JobLog;
+use crate::actions::jobs::Start;
 use crate::actions::sc::{self, ScFailed};
-use crate::models::BoxRecord;
+use crate::models::{BoxRecord, Job, User};
 
 include!(concat!(env!("OUT_DIR"), "/kitchen_base_files.rs"));
 
@@ -45,7 +47,7 @@ const PREVIOUS_PREFIX: &str = "kitchen-dockerfile-previous-";
 const LOCK_STORE: &str = "database";
 /// How long one build may hold its key's lock. Longer than [`BUILD_DEADLINE`] and the cleanup.
 const LOCK_MINUTES: i64 = 40;
-/// How long a Launch waits for another Launch's build of the same key.
+/// How long a build job for Launches waits for another build of the same key.
 const WAIT_MINUTES: i64 = 35;
 /// One build, from the builder's create to the alias. Inside the Launch's own deadline, so the
 /// builder and the verifier are deleted on every way out of a build.
@@ -59,6 +61,9 @@ pub(super) enum Chosen {
     Existing,
     /// The verified image a new Box is created from. There is no fallback to another image.
     Image(FromImage),
+    /// The key's image is not built yet. The build job builds it on the queue `bakes`, and the
+    /// Launch waits for it without holding a queue worker (`image_wait`). The build job's ID.
+    Wait(u64),
 }
 
 /// The SHA-256 of a versioned, length-delimited encoding of everything a build reads.
@@ -170,6 +175,7 @@ fn hex(bytes: &[u8]) -> String {
 /// The image of a Launch. `default_setup` is the default branch's `kitchen-setup.toml`: without
 /// `[image]` in it nothing more is asked, so a repository without `[image]` launches as before.
 pub(super) async fn choose(
+    job: &Job,
     token: &Token,
     repository: &ResolvedRepository,
     default_setup: Option<&str>,
@@ -188,29 +194,37 @@ pub(super) async fn choose(
     let Some(planned) = plan(token, repository, log).await? else {
         return Ok(Chosen::Legacy);
     };
-    let Planned {
-        snapshot,
-        kept,
-        key,
-        recipe_sha256,
-    } = &planned;
+    let key = &planned.key;
     if let Some(record) = existing {
         drift(record, key, log).await?;
         return Ok(Chosen::Existing);
     }
 
-    let fingerprint = match cached(key).await? {
-        Some(fingerprint) => {
-            log.say(format!("Dockerfile image: hit, {} is {fingerprint}", key.alias()))
+    if let Some(fingerprint) = leased(key, job).await? {
+        log.say(format!("Dockerfile image: hit, {} is {fingerprint}", key.alias()))
+            .await?;
+        return Ok(Chosen::Image(FromImage::dockerfile(key.alias(), fingerprint)));
+    }
+    log.say(format!("Dockerfile image: miss, {} is not there", key.alias()))
+        .await?;
+    let launcher = User::find_or_fail(job.user_id).await?;
+    let build = match super::dockerfile_rebuild::start_build(&launcher, token, repository).await? {
+        Start::Started(build) => {
+            log.say(format!("Dockerfile image: build job {} builds it", build.id))
                 .await?;
-            fingerprint
+            build
         }
-        None => locked_build(token, snapshot, kept, key, recipe_sha256, log)
-            .await
-            .map_err(|failure| failure.then(" The Launch does not fall back to another image; no Box was created."))?,
+        Start::Busy(build) => {
+            log.say(format!(
+                "Dockerfile image: build job {} builds this repository's image already; this Launch waits for it",
+                build.id
+            ))
+            .await?;
+            build
+        }
     };
 
-    Ok(Chosen::Image(FromImage::dockerfile(key.alias(), fingerprint)))
+    Ok(Chosen::Wait(build.id))
 }
 
 /// What a build of the default branch's `[image]` reads, and its key.
@@ -313,11 +327,12 @@ async fn drift(record: &BoxRecord, key: &BuildKey, log: &mut JobLog) -> Result<(
     Ok(())
 }
 
-/// Notes on the Box's record the Dockerfile image its new Machine was created from.
-pub(super) async fn note_created(record: &BoxRecord, alias: &str, fingerprint: &str) -> laravel::Result<()> {
+/// Notes on the Box's record the Dockerfile image its new Machine was created from, as its alias
+/// and fingerprint, or that it was created from another image.
+pub(super) async fn note_created(record: &BoxRecord, created_from: Option<&(String, String)>) -> laravel::Result<()> {
     update!(BoxRecord::query().filter(BoxRecord::id.eq(record.id)) {
-        dockerfile_alias: Some(alias),
-        dockerfile_fingerprint: Some(fingerprint),
+        dockerfile_alias: created_from.map(|(alias, _)| alias.as_str()),
+        dockerfile_fingerprint: created_from.map(|(_, fingerprint)| fingerprint.as_str()),
     })
     .await?;
 
@@ -391,105 +406,189 @@ async fn cached(key: &BuildKey) -> Result<Option<String>, Failure> {
         .map(|found| found.fingerprint.to_ascii_lowercase()))
 }
 
+/// The fingerprint the key's alias names, leased for the Launch so no collection deletes it
+/// before the Box's record names it.
+async fn leased(key: &BuildKey, job: &Job) -> Result<Option<String>, Failure> {
+    match dockerfile_images::lease(&key.alias(), job.id).await {
+        Ok(fingerprint) => Ok(fingerprint),
+        Err(error) => match error.downcast_ref::<ScFailed>() {
+            Some(failed) => stop(format!(
+                "{}, so the Kitchen cannot tell whether the Dockerfile image is built. Nothing was created.",
+                failed.what
+            )),
+            None => Err(error.into()),
+        },
+    }
+}
+
 /// The lock of the builds whose builder and verifier are named by `short`. Two keys that share
 /// their first 12 hex digits would share those Boxes too, so they share the lock.
 fn lock_name(short: &str) -> String {
     format!("kitchen-dockerfile:{short}")
 }
 
-/// One build per key at a time: a Launch that finds the key's lock held waits, then finds the
-/// alias the other Launch set.
-async fn locked_build(
-    token: &Token,
-    snapshot: &Snapshot,
-    kept: &[ContextPath],
-    key: &BuildKey,
-    recipe_sha256: &str,
-    log: &mut JobLog,
-) -> Result<String, Failure> {
-    let lock = cache::store(LOCK_STORE)?.lock(&lock_name(key.short()), LOCK_MINUTES.minutes());
-    // `get` releases the lock on every way out, a Launch that runs out of time included.
-    if let Some(built) = lock
-        .get(|| async { Ok(build_unless_cached(token, snapshot, kept, key, recipe_sha256, &mut *log).await) })
-        .await?
-    {
-        return built;
-    }
-    log.say("Dockerfile image: another Launch builds this key; waiting for it")
-        .await?;
-    match lock
-        .block(WAIT_MINUTES.minutes())
-        .get(|| async { Ok(build_unless_cached(token, snapshot, kept, key, recipe_sha256, &mut *log).await) })
-        .await
-    {
-        Ok(built) => built,
-        Err(error) if error.is::<LockTimeout>() => stop(format!(
-            "Another Launch's build of this Dockerfile image held it for more than {WAIT_MINUTES} minutes. Launch \
-             again later. Nothing was created."
-        )),
-        Err(error) => Err(error.into()),
-    }
+/// What a build job does with the key's image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Build {
+    /// A Launch missed it: build it unless another build set the alias meanwhile.
+    Missing,
+    /// A Kitchen admin asked for it again (`sc kitchen image rebuild`): build it even when the
+    /// alias names an image.
+    Again,
 }
 
-/// A rebuild of the key's image, under its lock, which it does not wait for: another build of the
-/// key runs, and its image is as fresh. A failure leaves the cache alias where it was.
-pub(super) async fn rebuild(token: &Token, planned: &Planned, log: &mut JobLog) -> Result<String, Failure> {
+/// A build job's build of the key's image, under the key's lock. A rebuild does not wait for the
+/// lock: another build of the key runs, and its image is as fresh. A build for Launches waits for
+/// it, then finds the alias the other build set. A failure leaves the cache alias where it was.
+pub(super) async fn build_for_job(
+    job: &Job,
+    token: &Token,
+    planned: &Planned,
+    what: Build,
+    log: &mut JobLog,
+) -> Result<String, Failure> {
     let key = &planned.key;
-    match cached(key).await? {
-        Some(fingerprint) => {
+    match (what, cached(key).await?) {
+        (Build::Missing, Some(fingerprint)) => {
+            log.say(format!("Dockerfile image: hit, built by another build, {fingerprint}"))
+                .await?;
+            return Ok(fingerprint);
+        }
+        (Build::Missing, None) => {
+            log.say(format!(
+                "Dockerfile image: miss, {} is not there; building it",
+                key.alias()
+            ))
+            .await?
+        }
+        (Build::Again, Some(fingerprint)) => {
             log.say(format!(
                 "Dockerfile image: {} is {fingerprint}; building it again",
                 key.alias()
             ))
             .await?
         }
-        None => {
+        (Build::Again, None) => {
             log.say(format!("Dockerfile image: {} is not there; building it", key.alias()))
                 .await?
         }
     }
-    let lock = cache::store(LOCK_STORE)?.lock(&lock_name(key.short()), LOCK_MINUTES.minutes());
-    let built = lock
-        .get(|| async {
-            Ok(build(
-                token,
-                &planned.snapshot,
-                &planned.kept,
-                key,
-                &planned.recipe_sha256,
-                &mut *log,
-            )
-            .await)
-        })
-        .await?;
+    let lock = held_by(job, key).await?;
+    let built = match what {
+        Build::Again => {
+            lock.get(|| async {
+                Ok(build(
+                    token,
+                    &planned.snapshot,
+                    &planned.kept,
+                    key,
+                    &planned.recipe_sha256,
+                    &mut *log,
+                )
+                .await)
+            })
+            .await?
+        }
+        Build::Missing => {
+            let waited = lock
+                .block(WAIT_MINUTES.minutes())
+                .get(|| async { Ok(build_unless_cached(token, planned, &mut *log).await) })
+                .await;
+            match waited {
+                Ok(built) => Some(built),
+                Err(error) if error.is::<LockTimeout>() => None,
+                Err(error) => return Err(error.into()),
+            }
+        }
+    };
     let Some(built) = built else {
-        return stop("Another build of this key runs now. Rebuild again when it has ended. Nothing was built.");
+        return stop(match what {
+            Build::Again => {
+                "Another build of this key runs now. Rebuild again when it has ended. Nothing was built.".to_owned()
+            }
+            Build::Missing => {
+                format!("Another build of this key held it for more than {WAIT_MINUTES} minutes. Nothing was built.")
+            }
+        });
     };
 
-    built.map_err(|failure| failure.then(" The cache alias still names the image it named before."))
+    match what {
+        Build::Again => {
+            built.map_err(|failure| failure.then(" The cache alias still names the image it named before."))
+        }
+        Build::Missing => built,
+    }
 }
 
-/// Under the key's lock: another Launch may have built it while this one waited.
-async fn build_unless_cached(
-    token: &Token,
-    snapshot: &Snapshot,
-    kept: &[ContextPath],
-    key: &BuildKey,
-    recipe_sha256: &str,
-    log: &mut JobLog,
-) -> Result<String, Failure> {
+/// Under the key's lock: another build may have set the alias while this one waited.
+async fn build_unless_cached(token: &Token, planned: &Planned, log: &mut JobLog) -> Result<String, Failure> {
+    let key = &planned.key;
     if let Some(fingerprint) = cached(key).await? {
-        log.say(format!("Dockerfile image: hit, built by another Launch, {fingerprint}"))
+        log.say(format!("Dockerfile image: hit, built by another build, {fingerprint}"))
             .await?;
         return Ok(fingerprint);
     }
-    log.say(format!(
-        "Dockerfile image: miss, {} is not there; building it",
-        key.alias()
-    ))
-    .await?;
 
-    build(token, snapshot, kept, key, recipe_sha256, log).await
+    build(
+        token,
+        &planned.snapshot,
+        &planned.kept,
+        key,
+        &planned.recipe_sha256,
+        log,
+    )
+    .await
+}
+
+/// The cache entry that names the lock a build job's attempt holds and its owner, so the next
+/// attempt can release what a killed one left held.
+fn holder_entry(job: &Job) -> String {
+    format!("kitchen-dockerfile-holder:{}", job.id)
+}
+
+#[derive(serde::Serialize, Deserialize)]
+struct Holder {
+    lock: String,
+    owner: String,
+}
+
+/// The key's lock for this build job's attempt. Its owner is noted first, so when the worker is
+/// killed holding it (a Kitchen restart), the job's next attempt releases it (see
+/// [`release_left_by`]) and does not wait the lock's 40 minutes out.
+async fn held_by(job: &Job, key: &BuildKey) -> laravel::Result<cache::Lock> {
+    let store = cache::store(LOCK_STORE)?;
+    let lock = store.lock(&lock_name(key.short()), LOCK_MINUTES.minutes());
+    store
+        .put(
+            &holder_entry(job),
+            Holder {
+                lock: lock.name().to_owned(),
+                owner: lock.owner().to_owned(),
+            },
+            (LOCK_MINUTES + 5).minutes(),
+        )
+        .await?;
+
+    Ok(lock)
+}
+
+/// Releases the key's lock an earlier attempt of this build job took and could not release:
+/// its worker was killed. Only that owner's lock is released; another build's stays held.
+pub(super) async fn release_left_by(job: &Job, log: &mut JobLog) -> laravel::Result<()> {
+    let store = cache::store(LOCK_STORE)?;
+    let Some(holder) = store.get::<Holder>(&holder_entry(job)).await? else {
+        return Ok(());
+    };
+    if store.restore_lock(&holder.lock, &holder.owner).release().await? {
+        log.say(format!(
+            "Dockerfile image: released {}, which the interrupted attempt held",
+            holder.lock
+        ))
+        .await?;
+    }
+    store.forget(&holder_entry(job)).await?;
+
+    Ok(())
 }
 
 /// The phases of a build, by name, for the log and the failure.

@@ -4,11 +4,12 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde_json::{Value, json};
 
+use crate::actions::dockerfile_images::{self, Catalog};
 use crate::actions::github::GitHubSource;
 use crate::actions::jobs;
 use crate::actions::launch::LaunchTarget;
 use crate::http::handlers::launch::target_props;
-use crate::models::{BoxId, BoxRecord, JobLine, JobPhase, User};
+use crate::models::{BoxId, BoxRecord, JobKind, JobLine, JobPhase, KitchenPolicy, User};
 
 /// The newest lines of a job's log that the page shows.
 const LINES: u64 = 3000;
@@ -23,9 +24,21 @@ pub async fn show(
     let job = jobs::visible(GitHubSource::Session(&session), &user, id).await?;
 
     let starter = User::find(job.user_id).await?.map(|user| user.login);
-    let target = match BoxRecord::first_where(BoxRecord::machine.eq(&job.machine)).await? {
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(&job.machine)).await?;
+    let target = match &record {
         Some(record) => record.target()?,
         None => LaunchTarget::from_words(job.repository()?, "repo", None)?,
+    };
+    let image = {
+        let record = record.filter(|record| job.kind == JobKind::Launch && record.dockerfile_alias.is_some());
+        let admin = user.can(KitchenPolicy::administer, ()).await?;
+        inertia::lazy(async move || -> laravel::Result<Option<Value>> {
+            Ok(match record {
+                Some(record) => Some(image_state(&record, admin).await?),
+                None => None,
+            })
+        })
+        .deferred()
     };
     let links = jobs::starters_links(&user, &job).await?;
 
@@ -79,11 +92,51 @@ pub async fn show(
                 "seconds": job.started_at.map(|started| seconds(started, job.ended_at)),
                 "exit": job.exit,
                 "failure": job.failure,
+                "waits_for": job.waits_for,
             }),
             target => target_props(&target),
             phases => phases,
             notes => lines_of(None),
             links => links.map(|links| links.shown()),
+            image => image,
         },
     ))
+}
+
+/// The Dockerfile image a Box was created from (#472), what it was built from, and how it stands
+/// beside its repository's newest build. Only for a Box whose record names one.
+async fn image_state(record: &BoxRecord, admin: bool) -> laravel::Result<Value> {
+    let alias = record.dockerfile_alias.clone().unwrap_or_default();
+    let fingerprint = record.dockerfile_fingerprint.clone().unwrap_or_default();
+    let rebuild = admin.then(|| format!("/{}/{}/image/rebuilds", record.owner, record.repo));
+    let catalog = match Catalog::read().await {
+        Ok(catalog) => catalog,
+        Err(error) => {
+            return Ok(json!({
+                "alias": alias,
+                "fingerprint": fingerprint,
+                "commit": null,
+                "current": null,
+                "drift": dockerfile_images::Drift::Unknown,
+                "error": format!("The Kitchen could not read the Launch Project's images: {error}"),
+                "rebuild_path": rebuild,
+            }));
+        }
+    };
+    let built = catalog.built(&fingerprint);
+    let current = built.as_ref().and_then(|built| catalog.current(&built.repository));
+
+    Ok(json!({
+        "alias": alias,
+        "fingerprint": fingerprint,
+        "commit": built.map(|built| built.commit),
+        "current": current.as_ref().map(|current| json!({
+            "alias": current.alias,
+            "fingerprint": current.fingerprint,
+            "commit": current.commit,
+        })),
+        "drift": dockerfile_images::drift(&alias, &fingerprint, current.as_ref()),
+        "error": null,
+        "rebuild_path": rebuild,
+    }))
 }

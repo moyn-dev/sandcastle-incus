@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use app::actions::launch::{LaunchTarget, box_name};
-use app::jobs::{LaunchBox, RebuildDockerfileImage};
+use app::jobs::{AwaitDockerfileImage, LaunchBox, RebuildDockerfileImage};
 use app::models::{BoxRecord, Job, JobKind, JobLine, JobState};
 use laravel::auth::social::Token;
 use laravel::cache;
@@ -403,6 +403,59 @@ fn launch_box(job: &Job) -> laravel::Result<LaunchBox> {
     })
 }
 
+/// Runs a Launch the way the Kitchen's workers would: the Launch, the build job it starts on the
+/// queue `bakes`, and its polls, until it queues nothing more. A job that ended does nothing when
+/// it runs again, so each round runs every job queued so far.
+async fn launched(app: &Application, queue: &queue::QueueFake, job: &Job) -> laravel::Result<()> {
+    app.job(launch_box(job)?).await.assert_succeeded();
+    drain(app, queue).await
+}
+
+/// Runs every build job and poll queued so far, and those they queue, until none is queued.
+async fn drain(app: &Application, queue: &queue::QueueFake) -> laravel::Result<()> {
+    let mut polls = 0;
+    loop {
+        for pushed in queue.pushed::<RebuildDockerfileImage>() {
+            let build = pushed.job();
+            if !unfinished(&build.job).await? {
+                continue;
+            }
+            app.job(RebuildDockerfileImage {
+                job: build.job.clone(),
+                token: build.token.clone(),
+            })
+            .await
+            .assert_succeeded();
+        }
+        let pushed = queue.pushed::<AwaitDockerfileImage>();
+        if pushed.len() == polls {
+            return Ok(());
+        }
+        for poll in &pushed[polls..] {
+            let poll = poll.job();
+            if !unfinished(&poll.job).await? {
+                continue;
+            }
+            app.job(AwaitDockerfileImage {
+                job: poll.job.clone(),
+                token: poll.token.clone(),
+                thread: poll.thread.clone(),
+                link_to_hub: poll.link_to_hub,
+                waiting: poll.waiting.clone(),
+            })
+            .await
+            .assert_succeeded();
+        }
+        polls = pushed.len();
+    }
+}
+
+/// Whether the job is still there and has not ended: a queued job of one that ended or was
+/// forgotten would do nothing.
+async fn unfinished(job: &Job) -> laravel::Result<bool> {
+    Ok(Job::find(job.id).await?.is_some_and(|job| job.state.is_unfinished()))
+}
+
 /// The cache alias and the build key a first Launch logged.
 fn alias_and_key(log: &str) -> (String, String) {
     let at = log.find(": miss, kitchen-dockerfile-").expect("a miss in the log") + ": miss, ".len();
@@ -426,13 +479,13 @@ async fn forget_the_launch() -> laravel::Result<()> {
 
 #[laravel::test(app = live_app)]
 async fn a_miss_builds_verifies_and_aliases_the_image_and_the_box_boots_it(app: Application) -> laravel::Result<()> {
-    let _queue = queue::fake();
+    let queue = queue::fake();
     let http = github(&opted_in());
     let project = Shared::default();
     let processes = sc(&project);
     let job = recorded_launch().await?;
 
-    app.job(launch_box(&job)?).await.assert_succeeded();
+    launched(&app, &queue, &job).await?;
 
     let log = stored_log().await?;
     assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done, "{log}");
@@ -496,7 +549,7 @@ async fn a_miss_builds_verifies_and_aliases_the_image_and_the_box_boots_it(app: 
 
 #[laravel::test(app = live_app)]
 async fn the_builder_gets_the_base_and_the_kept_files_and_no_secret(app: Application) -> laravel::Result<()> {
-    let _queue = queue::fake();
+    let queue = queue::fake();
     let mut files = opted_in();
     files.push((".kitchen/.dockerignore", "100644", b"*.md\n"));
     let http = github(&files);
@@ -504,7 +557,7 @@ async fn the_builder_gets_the_base_and_the_kept_files_and_no_secret(app: Applica
     let processes = sc(&project);
     let job = recorded_launch().await?;
 
-    app.job(launch_box(&job)?).await.assert_succeeded();
+    launched(&app, &queue, &job).await?;
 
     let log = stored_log().await?;
     assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done, "{log}");
@@ -581,11 +634,11 @@ async fn the_builder_gets_the_base_and_the_kept_files_and_no_secret(app: Applica
 
 #[laravel::test(app = live_app)]
 async fn a_hit_creates_no_builder(app: Application) -> laravel::Result<()> {
-    let _queue = queue::fake();
+    let queue = queue::fake();
     let _http = github(&opted_in());
     let first = sc(&Shared::default());
     let job = recorded_launch().await?;
-    app.job(launch_box(&job)?).await.assert_succeeded();
+    launched(&app, &queue, &job).await?;
     let (alias, _) = alias_and_key(&stored_log().await?);
     drop(first);
     forget_the_launch().await?;
@@ -596,7 +649,7 @@ async fn a_hit_creates_no_builder(app: Application) -> laravel::Result<()> {
     }));
     let processes = sc(&project);
     let job = recorded_launch().await?;
-    app.job(launch_box(&job)?).await.assert_succeeded();
+    launched(&app, &queue, &job).await?;
 
     let log = stored_log().await?;
     assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done, "{log}");
@@ -619,7 +672,7 @@ async fn a_hit_creates_no_builder(app: Application) -> laravel::Result<()> {
 
 #[laravel::test(app = live_app)]
 async fn a_failed_build_stops_the_launch_names_the_phase_and_cleans_up(app: Application) -> laravel::Result<()> {
-    let _queue = queue::fake();
+    let queue = queue::fake();
     let _http = github(&opted_in());
     let project = Shared::new(Mutex::new(Project {
         build_exit: 14,
@@ -628,7 +681,7 @@ async fn a_failed_build_stops_the_launch_names_the_phase_and_cleans_up(app: Appl
     let processes = sc(&project);
     let job = recorded_launch().await?;
 
-    app.job(launch_box(&job)?).await.assert_succeeded();
+    launched(&app, &queue, &job).await?;
 
     let job = Job::find_or_fail(job.id).await?;
     assert_eq!(job.state, JobState::Failed);
@@ -648,23 +701,155 @@ async fn a_failed_build_stops_the_launch_names_the_phase_and_cleans_up(app: Appl
     Ok(())
 }
 
+/// A second Launch of moyn-dev/kitchen, of issue 8, by another person.
+async fn second_launch() -> laravel::Result<Job> {
+    let user = app::models::User::factory().create().await?;
+    let target = LaunchTarget::issue("moyn-dev/kitchen".parse()?, 8);
+    let name = box_name("bob", &target)?;
+    create!(BoxRecord {
+        machine: name.as_str(),
+        user_id: user.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "issues",
+        number: 8_u64,
+        branch: "issues/8",
+        launched_at: laravel::now(),
+    })
+    .await?;
+
+    create!(Job {
+        kind: JobKind::Launch,
+        machine: name.as_str(),
+        user_id: user.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        state: JobState::Queued,
+    })
+    .await
+}
+
+async fn log_of(job: &Job) -> laravel::Result<String> {
+    let lines = JobLine::query()
+        .filter(JobLine::job_id.eq(job.id))
+        .order_by(JobLine::id.asc())
+        .get()
+        .await?;
+
+    Ok(lines.into_iter().map(|line| line.text + "\n").collect())
+}
+
 #[laravel::test(app = live_app)]
-async fn a_launch_that_waits_for_another_launchs_build_takes_its_image(app: Application) -> laravel::Result<()> {
-    let _queue = queue::fake();
+async fn two_launches_that_miss_wait_for_one_build_without_holding_a_worker(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let _http = github(&opted_in());
+    let project = Shared::default();
+    let processes = sc(&project);
+    let first = recorded_launch().await?;
+    let second = second_launch().await?;
+
+    // The first Launch misses, starts the build job and returns its worker: nothing is built yet.
+    app.job(launch_box(&first)?).await.assert_succeeded();
+    let waiting = Job::find_or_fail(first.id).await?;
+    assert_eq!(waiting.state, JobState::Running);
+    let build = Job::first_where(Job::kind.eq(JobKind::Build))
+        .await?
+        .expect("the build's job");
+    assert_eq!(waiting.waits_for, Some(build.id));
+    assert_eq!(build.state, JobState::Queued);
+    assert!(ran(&processes, "/kb-").is_empty(), "the Launch built in its worker");
+    queue.assert_pushed_times::<RebuildDockerfileImage>(1);
+    queue.assert_pushed_where::<RebuildDockerfileImage>(|pushed| pushed.queue() == "bakes");
+    queue.assert_pushed_where::<AwaitDockerfileImage>(|pushed| {
+        pushed.job().waiting.build == build.id && pushed.delay().as_secs() > 0
+    });
+
+    // The second Launch of the same key joins that build.
+    app.job(launch_box(&second)?).await.assert_succeeded();
+    assert_eq!(Job::find_or_fail(second.id).await?.waits_for, Some(build.id));
+    queue.assert_pushed_times::<RebuildDockerfileImage>(1);
+    assert!(log_of(&second).await?.contains(&format!(
+        "build job {} builds this repository's image already; this Launch waits for it",
+        build.id
+    )));
+
+    // A poll before the build ran keeps waiting and queues the next one.
+    let polls = queue.pushed::<AwaitDockerfileImage>().len();
+    let poll = queue.pushed::<AwaitDockerfileImage>()[0].job().waiting.clone();
+    app.job(AwaitDockerfileImage {
+        job: first.clone(),
+        token: encrypted_token()?,
+        thread: None,
+        link_to_hub: None,
+        waiting: poll,
+    })
+    .await
+    .assert_succeeded();
+    assert_eq!(queue.pushed::<AwaitDockerfileImage>().len(), polls + 1);
+    assert_eq!(Job::find_or_fail(first.id).await?.state, JobState::Running);
+
+    drain(&app, &queue).await?;
+
+    assert_eq!(ran(&processes, "sc create /sc/acme/boxes/kb-").len(), 1, "one build");
+    for job in [&first, &second] {
+        let job = Job::find_or_fail(job.id).await?;
+        let log = log_of(&job).await?;
+        assert_eq!(job.state, JobState::Done, "{log}");
+        assert_eq!(job.waits_for, None);
+        // The build's phases reach each Launch's log.
+        for line in [
+            "Dockerfile image: build done, ",
+            "verified: systemd",
+            "is done; the Launch goes on",
+        ] {
+            assert!(log.contains(line), "{line} in {log}");
+        }
+        assert!(log.contains("Dockerfile image: hit, "), "{log}");
+        assert!(!log.contains("interrupted"), "{log}");
+        let record = BoxRecord::first_where(BoxRecord::machine.eq(&job.machine))
+            .await?
+            .unwrap();
+        assert_eq!(record.dockerfile_fingerprint.as_deref(), Some(FINGERPRINT));
+    }
+    assert_eq!(
+        ran(
+            &processes,
+            &format!("--image {FINGERPRINT} --port 3773 --nesting --kvm")
+        )
+        .len(),
+        2
+    );
+    assert_eq!(Job::find_or_fail(build.id).await?.state, JobState::Done);
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn a_build_that_finds_its_keys_lock_held_waits_and_takes_the_other_builds_image(
+    app: Application,
+) -> laravel::Result<()> {
+    let queue = queue::fake();
     let _http = github(&opted_in());
     let first = sc(&Shared::default());
     let job = recorded_launch().await?;
-    app.job(launch_box(&job)?).await.assert_succeeded();
+    launched(&app, &queue, &job).await?;
     let (alias, key) = alias_and_key(&stored_log().await?);
     drop(first);
     forget_the_launch().await?;
 
-    // Another Launch holds the key's lock and sets the alias while this one waits.
+    // Another build holds the key's lock and sets the alias while this one waits.
     let project = Shared::default();
     let processes = sc(&project);
     let lock = cache::store("database")?.lock(&format!("kitchen-dockerfile:{}", &key[..12]), 60.seconds());
     assert!(lock.acquire().await?);
     let job = recorded_launch().await?;
+    app.job(launch_box(&job)?).await.assert_succeeded();
+    let pushed = queue.pushed::<RebuildDockerfileImage>();
+    let build = pushed.last().unwrap().job();
+    let build = RebuildDockerfileImage {
+        job: build.job.clone(),
+        token: build.token.clone(),
+    };
     let other = async {
         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
         project
@@ -674,30 +859,172 @@ async fn a_launch_that_waits_for_another_launchs_build_takes_its_image(app: Appl
             .push((alias.clone(), FINGERPRINT.to_owned()));
         lock.release().await
     };
-    let launch = launch_box(&job)?;
-    let (launched, released) = tokio::join!(app.job(launch), other);
-    launched.assert_succeeded();
+    let (built, released) = tokio::join!(app.job(build), other);
+    built.assert_succeeded();
     assert!(released?);
+    drain(&app, &queue).await?;
 
-    let log = stored_log().await?;
+    let log = log_of(&job).await?;
     assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done, "{log}");
-    assert!(log.contains("another Launch builds this key; waiting for it"), "{log}");
-    assert!(log.contains("hit, built by another Launch"), "{log}");
+    assert!(log.contains("hit, built by another build"), "{log}");
     assert!(ran(&processes, "/kb-").is_empty(), "{log}");
 
     Ok(())
 }
 
 #[laravel::test(app = live_app)]
+async fn a_build_interrupted_by_a_restart_releases_the_lock_it_held_and_builds_again(
+    app: Application,
+) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let _http = github(&opted_in());
+    let project = Shared::default();
+    let processes = sc(&project);
+    let job = recorded_launch().await?;
+    app.job(launch_box(&job)?).await.assert_succeeded();
+    let pushed = queue.pushed::<RebuildDockerfileImage>();
+    let queued = pushed[0].job();
+    let build = queued.job.clone();
+
+    // The killed attempt: it began, took the key's lock, noted its owner, and left a builder.
+    app::actions::jobs::begin(&build).await?;
+    let key = log_of(&job)
+        .await?
+        .split("build key ")
+        .nth(1)
+        .and_then(|rest| rest.get(..64))
+        .expect("the key")
+        .to_owned();
+    let store = cache::store("database")?;
+    let lock = store.lock(&format!("kitchen-dockerfile:{}", &key[..12]), 40.minutes());
+    assert!(lock.acquire().await?);
+    store
+        .put(
+            &format!("kitchen-dockerfile-holder:{}", build.id),
+            json!({"lock": lock.name(), "owner": lock.owner()}),
+            45.minutes(),
+        )
+        .await?;
+    project.lock().unwrap().machines.push(format!("kb-{}", &key[..12]));
+
+    app.job(RebuildDockerfileImage {
+        job: build.clone(),
+        token: queued.token.clone(),
+    })
+    .await
+    .assert_succeeded();
+    drain(&app, &queue).await?;
+
+    let build_log = log_of(&build).await?;
+    assert_eq!(Job::find_or_fail(build.id).await?.state, JobState::Done, "{build_log}");
+    assert!(build_log.contains("interrupted during this build"), "{build_log}");
+    assert!(
+        build_log.contains(&format!("released kitchen-dockerfile:{}", &key[..12])),
+        "{build_log}"
+    );
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done);
+    // The leftover builder went before the new one was created.
+    assert_eq!(ran(&processes, &format!("sc delete {PROJECT}/kb-")).len(), 2);
+    assert_eq!(project.lock().unwrap().machines, [BOX.to_owned()]);
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn a_launch_whose_build_fails_fails_with_the_builds_sentence(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let _http = github(&opted_in());
+    let project = Shared::new(Mutex::new(Project {
+        build_exit: 13,
+        ..Project::default()
+    }));
+    let _processes = sc(&project);
+    let job = recorded_launch().await?;
+    launched(&app, &queue, &job).await?;
+
+    let job = Job::find_or_fail(job.id).await?;
+    assert_eq!(job.state, JobState::Failed);
+    assert_eq!(job.waits_for, None);
+    let failure = job.failure.unwrap_or_default();
+    assert!(
+        failure.starts_with("The Dockerfile image could not be built (build job "),
+        "{failure}"
+    );
+    assert!(failure.contains("repository's Dockerfile failed"), "{failure}");
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX)).await?.unwrap();
+    assert_eq!(record.last_launch, Some(app::models::LaunchResult::Failed));
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn a_wait_past_its_limit_or_without_polls_ends_the_launch(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let _http = github(&opted_in());
+    let _processes = sc(&Shared::default());
+    let job = recorded_launch().await?;
+    app.job(launch_box(&job)?).await.assert_succeeded();
+    let mut waiting = queue.pushed::<AwaitDockerfileImage>()[0].job().waiting.clone();
+    waiting.since = laravel::time::Timestamp::from(laravel::now()) - 2.hours();
+    app.job(AwaitDockerfileImage {
+        job: job.clone(),
+        token: encrypted_token()?,
+        thread: None,
+        link_to_hub: None,
+        waiting,
+    })
+    .await
+    .assert_succeeded();
+    let ended = Job::find_or_fail(job.id).await?;
+    assert_eq!(ended.state, JobState::Failed);
+    assert!(
+        ended
+            .failure
+            .unwrap_or_default()
+            .contains("was not built within 90 minutes"),
+    );
+
+    // A Launch whose polls stopped is ended by the scheduler's sweep.
+    let second = second_launch().await?;
+    app.job(launch_box(&second)?).await.assert_succeeded();
+    assert_eq!(app::actions::launch::give_up_stalled_image_waits().await?, 0);
+    let old = laravel::time::Timestamp::from(laravel::now()) - 11.minutes();
+    laravel::model::update!(Job::query().filter(Job::id.eq(second.id)) { attempt_started_at: old }).await?;
+    assert_eq!(app::actions::launch::give_up_stalled_image_waits().await?, 1);
+    let ended = Job::find_or_fail(second.id).await?;
+    assert_eq!(ended.state, JobState::Failed);
+    assert!(
+        ended
+            .failure
+            .unwrap_or_default()
+            .contains("lost this Launch's wait for its Dockerfile image")
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
 async fn a_repository_without_image_reads_no_git_object_and_builds_nothing(app: Application) -> laravel::Result<()> {
-    let _queue = queue::fake();
+    let queue = queue::fake();
     let http = github(&[("kitchen-setup.toml", "100644", b"[setup]\napt = [\"jq\"]\n")]);
     let processes = sc(&Shared::default());
     let job = recorded_launch().await?;
+    // The Box's last Machine was created from a Dockerfile image; this one is not.
+    laravel::model::update!(BoxRecord::query().filter(BoxRecord::machine.eq(BOX)) {
+        dockerfile_alias: Some("kitchen-dockerfile-0123"),
+        dockerfile_fingerprint: Some(FINGERPRINT),
+    })
+    .await?;
 
-    app.job(launch_box(&job)?).await.assert_succeeded();
+    launched(&app, &queue, &job).await?;
 
     assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done);
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX)).await?.unwrap();
+    assert_eq!(
+        (record.dockerfile_alias, record.dockerfile_fingerprint),
+        (None, None),
+        "a stock Machine keeps no Dockerfile image on its record"
+    );
     http.assert_not_sent(|request| {
         request.url().contains("/git/") && !request.url().ends_with("/git/ref/heads/issues/7")
     });
@@ -715,14 +1042,14 @@ async fn a_repository_without_image_reads_no_git_object_and_builds_nothing(app: 
 
 #[laravel::test(app = live_app)]
 async fn the_log_keeps_the_end_of_a_long_build_and_all_of_a_failed_one(app: Application) -> laravel::Result<()> {
-    let _queue = queue::fake();
+    let queue = queue::fake();
     let _http = github(&opted_in());
     let first = sc(&Shared::new(Mutex::new(Project {
         build_lines: 3_400,
         ..Project::default()
     })));
     let job = recorded_launch().await?;
-    app.job(launch_box(&job)?).await.assert_succeeded();
+    launched(&app, &queue, &job).await?;
 
     let log = stored_log().await?;
     assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done, "{log}");
@@ -741,20 +1068,24 @@ async fn the_log_keeps_the_end_of_a_long_build_and_all_of_a_failed_one(app: Appl
         ..Project::default()
     })));
     let job = recorded_launch().await?;
-    app.job(launch_box(&job)?).await.assert_succeeded();
+    launched(&app, &queue, &job).await?;
 
     let log = stored_log().await?;
     assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Failed, "{log}");
     assert!(log.contains("docker build printed 3400 lines:"), "{log}");
     assert!(log.contains("#1 RUN step 1\n"));
     assert!(log.contains("#3400 RUN step 3400\n"));
+    // The Launch's own log has all of the failed build's lines, copied in more than one batch.
+    let own = log_of(&job).await?;
+    assert!(own.contains("#1 RUN step 1\n"), "{own}");
+    assert!(own.contains("#3400 RUN step 3400\n"));
 
     Ok(())
 }
 
 #[laravel::test(app = live_app)]
 async fn a_build_deletes_old_builders_of_any_key_but_not_one_whose_build_runs(app: Application) -> laravel::Result<()> {
-    let _queue = queue::fake();
+    let queue = queue::fake();
     let _http = github(&opted_in());
     let [left, running, fresh] = ["kb-aaaaaaaaaaaa", "kb-bbbbbbbbbbbb", "kb-cccccccccccc"].map(str::to_owned);
     let verifier_left = "kv-aaaaaaaaaaaa".to_owned();
@@ -768,7 +1099,7 @@ async fn a_build_deletes_old_builders_of_any_key_but_not_one_whose_build_runs(ap
     assert!(lock.acquire().await?);
     let job = recorded_launch().await?;
 
-    app.job(launch_box(&job)?).await.assert_succeeded();
+    launched(&app, &queue, &job).await?;
     lock.release().await?;
 
     let log = stored_log().await?;
@@ -827,12 +1158,12 @@ async fn launch_again() -> laravel::Result<Job> {
 
 #[laravel::test(app = live_app)]
 async fn an_existing_box_whose_key_moved_logs_the_drift_and_keeps_its_disk(app: Application) -> laravel::Result<()> {
-    let _queue = queue::fake();
+    let queue = queue::fake();
     let first_http = github(&opted_in());
     let project = Shared::default();
     let processes = sc(&project);
     let job = recorded_launch().await?;
-    app.job(launch_box(&job)?).await.assert_succeeded();
+    launched(&app, &queue, &job).await?;
     let (alias, _) = alias_and_key(&stored_log().await?);
     let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX)).await?.unwrap();
     assert_eq!(record.dockerfile_alias.as_deref(), Some(alias.as_str()));
@@ -840,7 +1171,7 @@ async fn an_existing_box_whose_key_moved_logs_the_drift_and_keeps_its_disk(app: 
 
     // The same key: the Box runs its image.
     let job = launch_again().await?;
-    app.job(launch_box(&job)?).await.assert_succeeded();
+    launched(&app, &queue, &job).await?;
     let log = stored_log().await?;
     assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done, "{log}");
     assert!(
@@ -860,7 +1191,7 @@ async fn an_existing_box_whose_key_moved_logs_the_drift_and_keeps_its_disk(app: 
     let created = ran(&processes, "sc create ").len();
     let deleted = ran(&processes, "sc delete ").len();
     let job = launch_again().await?;
-    app.job(launch_box(&job)?).await.assert_succeeded();
+    launched(&app, &queue, &job).await?;
 
     let log = stored_log().await?;
     assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done, "{log}");
@@ -907,11 +1238,11 @@ async fn rebuild_job() -> laravel::Result<RebuildDockerfileImage> {
 }
 
 /// The key's alias after a first Launch built it.
-async fn built_once(app: &Application) -> laravel::Result<(String, Shared, ProcessFake)> {
+async fn built_once(app: &Application, queue: &queue::QueueFake) -> laravel::Result<(String, Shared, ProcessFake)> {
     let project = Shared::default();
     let processes = sc(&project);
     let job = recorded_launch().await?;
-    app.job(launch_box(&job)?).await.assert_succeeded();
+    launched(app, queue, &job).await?;
     let (alias, _) = alias_and_key(&stored_log().await?);
 
     Ok((alias, project, processes))
@@ -921,9 +1252,9 @@ async fn built_once(app: &Application) -> laravel::Result<(String, Shared, Proce
 async fn a_rebuild_moves_the_alias_only_after_verification_and_keeps_the_image_before(
     app: Application,
 ) -> laravel::Result<()> {
-    let _queue = queue::fake();
+    let queue = queue::fake();
     let _http = github(&opted_in());
-    let (alias, project, processes) = built_once(&app).await?;
+    let (alias, project, processes) = built_once(&app, &queue).await?;
     project.lock().unwrap().import_fingerprint = Some(NEW.to_owned());
     let before = processes.ran().len();
 
@@ -985,9 +1316,9 @@ async fn a_rebuild_moves_the_alias_only_after_verification_and_keeps_the_image_b
 
 #[laravel::test(app = live_app)]
 async fn a_rebuild_that_fails_verification_leaves_the_image_before(app: Application) -> laravel::Result<()> {
-    let _queue = queue::fake();
+    let queue = queue::fake();
     let _http = github(&opted_in());
-    let (alias, project, processes) = built_once(&app).await?;
+    let (alias, project, processes) = built_once(&app, &queue).await?;
     {
         let mut project = project.lock().unwrap();
         project.import_fingerprint = Some(NEW.to_owned());

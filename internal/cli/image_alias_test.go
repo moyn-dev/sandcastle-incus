@@ -244,3 +244,63 @@ func TestImageAliasRmRefusesAnAliasThatDoesNotExist(t *testing.T) {
 		t.Fatal("a missing alias was deleted")
 	}
 }
+
+// GetImages lists the store's images with the aliases that name them.
+func (s *imageAliasStore) GetImages() ([]api.Image, error) {
+	images := []api.Image{}
+	for fingerprint := range s.images {
+		image := api.Image{Fingerprint: fingerprint, ImagePut: api.ImagePut{Properties: map[string]string{"description": "d-" + fingerprint[:4]}}}
+		for _, entry := range s.aliases {
+			if entry.Target == fingerprint {
+				image.Aliases = append(image.Aliases, api.ImageAlias{Name: entry.Name})
+			}
+		}
+		images = append(images, image)
+	}
+	return images, nil
+}
+
+func TestImageListAllListsAnImageWithoutAnAliasToo(t *testing.T) {
+	const unaliased = "3333333333333333333333333333333333333333333333333333333333333333"
+	store := newImageAliasStore()
+	store.images[unaliased] = true
+
+	out, err := runImageAlias(t, store, "image", "list", "--project", "kitchen", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, unaliased) {
+		t.Fatalf("plain list shows the unaliased image:\n%s", out)
+	}
+
+	out, err = runImageAlias(t, store, "image", "list", "--all", "--project", "kitchen", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var images []incusx.SavedImage
+	if err := json.Unmarshal([]byte(out), &images); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, out)
+	}
+	if len(images) != 3 {
+		t.Fatalf("images = %+v, want all three", images)
+	}
+	if images[0].Name != "" || images[0].Fingerprint != unaliased || images[0].Description != "d-3333" {
+		t.Fatalf("first image = %+v, want the unaliased one with its description", images[0])
+	}
+}
+
+func TestImageRemoveTakesAFullFingerprintButNoPrefix(t *testing.T) {
+	store := newImageAliasStore()
+	if _, err := runImageAlias(t, store, "image", "rm", fingerprintNew[:12], "--project", "kitchen"); err == nil || store.deletedImage {
+		t.Fatalf("a fingerprint prefix removed an image (err %v)", err)
+	}
+	if _, err := runImageAlias(t, store, "image", "rm", strings.Repeat("4", 64), "--project", "kitchen"); err == nil || store.deletedImage {
+		t.Fatalf("an unknown fingerprint removed an image (err %v)", err)
+	}
+	if _, err := runImageAlias(t, store, "image", "rm", fingerprintNew, "--project", "kitchen"); err != nil {
+		t.Fatal(err)
+	}
+	if !store.deletedImage {
+		t.Fatal("the image of the full fingerprint was not removed")
+	}
+}
