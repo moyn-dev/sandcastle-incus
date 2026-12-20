@@ -279,19 +279,31 @@ async fn launch(
         token,
         &for_box.repository,
         default_file.text().await?,
-        state.is_some(),
+        state.is_some().then_some(&record),
         log,
     )
     .await?;
     // A repository whose default branch has `[image]` boots the Dockerfile image and never the
     // Repository image of #395, so no bake runs for it either.
     let dockerfile = !matches!(chosen, Chosen::Legacy);
+    let created_from = match &chosen {
+        Chosen::Image(image) => image
+            .checked
+            .as_ref()
+            .map(|checked| (image.alias.clone(), checked.fingerprint.clone())),
+        _ => None,
+    };
     let (from, aliases) = match chosen {
         Chosen::Image(image) => (vec![image], None),
         Chosen::Existing => (vec![FromImage::box_image()], None),
         Chosen::Legacy => images(&for_box, &target.repository, state, log).await?,
     };
     machine(&name, state, &kitchen_setup.1, &from, log).await?;
+    if let Some((alias, fingerprint)) = created_from {
+        dockerfile_image::note_created(&record, &alias, &fingerprint).await?;
+        record.dockerfile_alias = Some(alias);
+        record.dockerfile_fingerprint = Some(fingerprint);
+    }
 
     log.begin(2, "files").await?;
     send_files(&name, kitchen_setup.0.as_deref(), thread.as_ref(), log).await?;

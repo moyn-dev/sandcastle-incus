@@ -23,8 +23,8 @@ di_commit() {
     git add -A && git -c user.name=e2e -c user.email=e2e@example.com commit -qm 'e2e: $branch' && git push -q -f origin HEAD:refs/heads/$branch; rm -rf /tmp/di"
 }
 
-di_launch() { # <log name>
-  client "sc delete boxes:$MOCK_BOX --yes >/dev/null 2>&1 || true"
+di_launch() { # <log name> [keep]: with keep, the Box is launched again as it is
+  [ "${2:-}" = keep ] || client "sc delete boxes:$MOCK_BOX --yes >/dev/null 2>&1 || true"
   github_signin alice alice >/dev/null
   rc_of browser "post alice /$MOCK_REPO/issues/1"
   local job
@@ -96,6 +96,14 @@ di_run() {
   hasnt "$out" "pr-only-in-image" "the branch's Dockerfile in the image"
   has "$out" "1" "the branch's Dockerfile in the checkout"
   second="$fp"
+
+  # MVP-C: the default branch's Dockerfile moves; a relaunch of the Box as it is logs the drift and keeps its disk.
+  di_commit main main $'.kitchen/Dockerfile=FROM sandcastle/kitchen-base:1\nCOPY packages.txt /tmp/packages.txt\nRUN echo drift >/etc/kitchen-drift\n'
+  di_launch job-472-drift keep
+  has "$DI_LOG" "Dockerfile image drift: the Box was created from ${first% *} ($fp)" "the drift line"
+  hasnt "$DI_LOG" "builder kb-" "a builder on a relaunch"
+  rc_of vmsh "incus config get $MOCK_BOX volatile.base_image --project $KT_BOXES"
+  same "$out" "$fp" "the relaunched Box's image"
 
   # No [image] on the default branch: the stock Launch.
   rc_of browser "mockctl reset -X POST -o /dev/null -w '%{http_code}'"

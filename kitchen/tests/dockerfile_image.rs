@@ -783,3 +783,80 @@ async fn a_build_deletes_old_builders_of_any_key_but_not_one_whose_build_runs(ap
 
     Ok(())
 }
+
+/// A second Launch of the recorded Box, its record kept.
+async fn launch_again() -> laravel::Result<Job> {
+    Job::query().delete().await?;
+    JobLine::query().delete().await?;
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+        .await?
+        .expect("the Box's record");
+
+    create!(Job {
+        kind: JobKind::Launch,
+        machine: BOX,
+        user_id: record.user_id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        state: JobState::Queued,
+    })
+    .await
+}
+
+#[laravel::test(app = live_app)]
+async fn an_existing_box_whose_key_moved_logs_the_drift_and_keeps_its_disk(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let first_http = github(&opted_in());
+    let project = Shared::default();
+    let processes = sc(&project);
+    let job = recorded_launch().await?;
+    app.job(launch_box(&job)?).await.assert_succeeded();
+    let (alias, _) = alias_and_key(&stored_log().await?);
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX)).await?.unwrap();
+    assert_eq!(record.dockerfile_alias.as_deref(), Some(alias.as_str()));
+    assert_eq!(record.dockerfile_fingerprint.as_deref(), Some(FINGERPRINT));
+
+    // The same key: the Box runs its image.
+    let job = launch_again().await?;
+    app.job(launch_box(&job)?).await.assert_succeeded();
+    let log = stored_log().await?;
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done, "{log}");
+    assert!(
+        log.contains(&format!("the Box exists and runs this key's image, {FINGERPRINT}")),
+        "{log}"
+    );
+    drop(first_http);
+
+    // The default branch's Dockerfile changes: a new key, and the Box keeps its disk.
+    let mut files = opted_in();
+    files[1] = (
+        ".kitchen/Dockerfile",
+        "100644",
+        b"FROM sandcastle/kitchen-base:1\nRUN apt-get install -y cowsay\n",
+    );
+    let _http = github(&files);
+    let created = ran(&processes, "sc create ").len();
+    let deleted = ran(&processes, "sc delete ").len();
+    let job = launch_again().await?;
+    app.job(launch_box(&job)?).await.assert_succeeded();
+
+    let log = stored_log().await?;
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done, "{log}");
+    let drift = log
+        .lines()
+        .find(|line| line.starts_with("!! Dockerfile image drift: "))
+        .unwrap_or_else(|| panic!("no drift line in {log}"));
+    assert!(
+        drift.contains(&format!("created from {alias} ({FINGERPRINT})")),
+        "{drift}"
+    );
+    assert!(drift.contains("(not built yet)"), "{drift}");
+    assert!(!drift.contains(&format!("now builds {alias}")), "{drift}");
+    assert_eq!(ran(&processes, "sc create ").len(), created, "a Machine was created");
+    assert_eq!(ran(&processes, "sc delete ").len(), deleted, "a Machine was deleted");
+    assert!(project.lock().unwrap().machines.contains(&BOX.to_owned()));
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX)).await?.unwrap();
+    assert_eq!(record.dockerfile_fingerprint.as_deref(), Some(FINGERPRINT));
+
+    Ok(())
+}

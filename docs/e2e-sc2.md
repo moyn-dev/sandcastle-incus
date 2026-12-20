@@ -2844,6 +2844,12 @@ of a build, `kb-`/`kv-` Boxes of other keys created more than 30 minutes ago are
 by a build that did not finish`); one whose key's lock is held stays (`kept, a build of their key runs`), and so does
 one younger than the deadline. `sc ls --json` carries each Machine's `createdAt`.
 
+**PASS drift (MVP-C):** after the default branch's Dockerfile changes, a relaunch of the existing Box (no delete)
+logs `!! Dockerfile image drift: the Box was created from <old alias> (<old fingerprint>), the default branch now builds
+<new alias> (not built yet)`, builds nothing, and the Box's `volatile.base_image` stays the old fingerprint. A relaunch
+whose key did not move logs `the Box exists and runs this key's image, <fingerprint>`. A Box created before MVP-C logs
+that its image is not recorded.
+
 **PASS no `[image]`:** after a mock reset the Launch is the stock one (`mock-launch`), on another image, with no
 `Dockerfile image` line.
 

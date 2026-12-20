@@ -14,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use laravel::auth::social::Token;
 use laravel::cache::{self, LockTimeout};
+use laravel::model::update;
 use laravel::prelude::*;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -26,6 +27,7 @@ use crate::actions::github::ResolvedRepository;
 use crate::actions::github::image_tree::GitMode;
 use crate::actions::job_log::JobLog;
 use crate::actions::sc::{self, ScFailed};
+use crate::models::BoxRecord;
 
 include!(concat!(env!("OUT_DIR"), "/kitchen_base_files.rs"));
 
@@ -165,7 +167,7 @@ pub(super) async fn choose(
     token: &Token,
     repository: &ResolvedRepository,
     default_setup: Option<&str>,
-    exists: bool,
+    existing: Option<&BoxRecord>,
     log: &mut JobLog,
 ) -> Result<Chosen, Failure> {
     // A default branch's file that does not parse is no opt-in unless it names `[image]`: then
@@ -198,11 +200,6 @@ pub(super) async fn choose(
         snapshot.commit.as_str()
     ))
     .await?;
-    if exists {
-        log.say("Dockerfile image: the Box exists and keeps its disk; only a new Box boots the image")
-            .await?;
-        return Ok(Chosen::Existing);
-    }
 
     let kept = surviving(&snapshot, log).await?;
     let recipe_sha256 = hex(&Sha256::digest(&snapshot.recipe_bytes));
@@ -225,6 +222,10 @@ pub(super) async fn choose(
         arch()
     ))
     .await?;
+    if let Some(record) = existing {
+        drift(record, &key, log).await?;
+        return Ok(Chosen::Existing);
+    }
 
     let fingerprint = match cached(&key).await? {
         Some(fingerprint) => {
@@ -236,6 +237,50 @@ pub(super) async fn choose(
     };
 
     Ok(Chosen::Image(FromImage::dockerfile(key.alias(), fingerprint)))
+}
+
+/// A Box that exists keeps its disk. When its Machine was created from another key's image than
+/// the default branch builds now, the log says so, with both fingerprints, and nothing is built
+/// or replaced: a new image reaches the Box only when it is deleted and launched again.
+async fn drift(record: &BoxRecord, key: &BuildKey, log: &mut JobLog) -> Result<(), Failure> {
+    let current = key.alias();
+    let line = match (&record.dockerfile_alias, &record.dockerfile_fingerprint) {
+        (Some(alias), Some(fingerprint)) if *alias == current => {
+            format!("Dockerfile image: the Box exists and runs this key's image, {fingerprint}; it keeps its disk")
+        }
+        (Some(alias), fingerprint) => {
+            let now = match sc::image_aliases().await {
+                Ok(aliases) => aliases.into_iter().find(|found| found.name == current).map_or_else(
+                    || "not built yet".to_owned(),
+                    |found| found.fingerprint.to_ascii_lowercase(),
+                ),
+                Err(error) => format!("unknown ({error})"),
+            };
+            format!(
+                "!! Dockerfile image drift: the Box was created from {alias} ({}), the default branch now builds \
+                 {current} ({now}). The Box keeps its disk; delete it and launch it again to boot the new image",
+                fingerprint.as_deref().unwrap_or("fingerprint not recorded")
+            )
+        }
+        (None, _) => format!(
+            "Dockerfile image: the Box exists and keeps its disk; the image it was created from is not recorded, \
+             the default branch now builds {current}"
+        ),
+    };
+    log.say(line).await?;
+
+    Ok(())
+}
+
+/// Notes on the Box's record the Dockerfile image its new Machine was created from.
+pub(super) async fn note_created(record: &BoxRecord, alias: &str, fingerprint: &str) -> laravel::Result<()> {
+    update!(BoxRecord::query().filter(BoxRecord::id.eq(record.id)) {
+        dockerfile_alias: Some(alias),
+        dockerfile_fingerprint: Some(fingerprint),
+    })
+    .await?;
+
+    Ok(())
 }
 
 /// The context names Docker's ignore rules leave, by `sc image build filter`. Rules only narrow
