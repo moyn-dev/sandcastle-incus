@@ -86,7 +86,7 @@ func LoadConfig() Config {
 	tag := getenv("SANDCASTLE_E2E_TAILSCALE_TAG", tailscale.DefaultAdvertiseTag)
 	return Config{
 		Enabled:       os.Getenv(enabledEnv) == "1",
-		Remote:        getenv("SANDCASTLE_E2E_REMOTE", "local"),
+		Remote:        strings.TrimSpace(os.Getenv("SANDCASTLE_E2E_REMOTE")),
 		StoragePool:   getenv("SANDCASTLE_E2E_STORAGE_POOL", "default"),
 		CIDRPool:      getenv("SANDCASTLE_E2E_CIDR_POOL", "10.248.0.0/16"),
 		RunID:         os.Getenv("SANDCASTLE_E2E_RUN_ID"),
@@ -135,7 +135,7 @@ func (c Config) Validate() error {
 		return fmt.Errorf("set %s=1 to enable destructive e2e tests", enabledEnv)
 	}
 	if c.Remote == "" {
-		return fmt.Errorf("SANDCASTLE_E2E_REMOTE is required")
+		return fmt.Errorf("set SANDCASTLE_E2E_REMOTE to the test install's remote: a live e2e never falls back to a default remote, which can be production (#497)")
 	}
 	if c.StoragePool == "" {
 		return fmt.Errorf("SANDCASTLE_E2E_STORAGE_POOL is required")

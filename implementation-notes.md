@@ -5,6 +5,31 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-20 — Live e2e refuses the default sc remote (#497, #496)
+
+**The test install is recognised by its remote name.** A live e2e that drives `sc` runs only when
+`SANDCASTLE_E2E_REMOTE` names the remote and the name carries `e2e` at its start or after `-`, `.` or `_`.
+Alternatives: a marker the install carries (the Auth App or a tenant tag) would need a server round trip and a
+new field on every install, and a run that reaches production before it can read the marker has already lost.
+Any explicit name would stop the accident but not an operator who copies `SANDCASTLE_E2E_REMOTE=thies` from a
+shell history. The name check is offline, runs before `go test` builds anything, and the e2e installs already
+use such names (`kitchen-e2e`, `e2eserver`). Enrolling a test install under a marked name is the one cost.
+
+**The guard pins `SANDCASTLE_REMOTE`, not `--remote`.** `sc` has no global `--remote`; the environment
+variable wins over `config.yml` and a `.sandcastle` file for every verb, including `sc admin`, so exporting it
+covers every call the scripts make without touching each one. `e2e_check_target` then reads
+`sc remote list --long` offline and refuses unless the pinned remote is the current one with an Auth Hostname
+of its own, so no command can fall back to another install's credentials.
+
+**The Go harness lost its `local` default.** `SANDCASTLE_E2E_REMOTE` there names an Incus remote, not an `sc`
+remote, so the e2e mark does not apply; an explicit name is the bar. `e2e-shared-tenant.sh` likewise refuses
+local admin mode without `SANDCASTLE_E2E_ADMIN_REMOTE` instead of letting `sc admin` guess.
+
+**#496: the kitchenmock gh tests drop `~/.kitchen-setup/` directories from `PATH`.** Removing them from the
+process `PATH` (not only the child env) makes both `exec.LookPath("gh")` and git's `!gh auth git-credential`
+reach the real gh. A hermetic gh stub would stop proving the mock against the real client, which is the test's
+point.
+
 ## 2026-12-19 — The install's OCI registry: zot on a services Machine (#472, plan PR 04a, ADR-0041)
 
 **Software.** zot, not distribution/registry. zot's access control separates
