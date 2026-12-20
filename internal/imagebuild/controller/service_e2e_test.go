@@ -401,3 +401,53 @@ func resultError(r client.Result) error {
 	}
 	return &api.Error{Code: api.Code(r.Code), Message: r.Message}
 }
+
+func TestARevokedOrExpiredEnrollmentIsRefusedWithoutARestart(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	if _, err := h.kitchen.Info(ctx); err != nil {
+		t.Fatal(err)
+	}
+	path := h.exec.cfg.EnrollmentsPath()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file EnrollmentFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatal(err)
+	}
+	expired := file
+	expired.Enrollments = nil
+	for _, e := range file.Enrollments {
+		if e.LaunchProject == "kitchen" {
+			e.NotAfter = time.Now().Add(-time.Minute)
+		}
+		expired.Enrollments = append(expired.Enrollments, e)
+	}
+	writeEnrollments(t, path, expired)
+	if _, err := h.kitchen.Info(ctx); err == nil {
+		t.Fatal("an expired enrollment was served")
+	}
+	revoked, _ := file.Remove("kitchen", "")
+	writeEnrollments(t, path, revoked)
+	if _, err := h.kitchen.Info(ctx); err == nil {
+		t.Fatal("a revoked enrollment was served")
+	}
+	writeEnrollments(t, path, file)
+	if _, err := h.kitchen.Info(ctx); err != nil {
+		t.Fatalf("a renewed enrollment: %v", err)
+	}
+}
+
+func writeEnrollments(t *testing.T, path string, f EnrollmentFile) {
+	t.Helper()
+	data, _ := json.Marshal(f)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+}
