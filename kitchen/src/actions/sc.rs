@@ -193,6 +193,49 @@ pub async fn image_aliases() -> laravel::Result<Vec<ImageAlias>> {
     })
 }
 
+/// An image of the Launch Project, as `sc image list --all --json` names it: `name` is its first
+/// alias, empty for an image without one.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Image {
+    #[serde(default)]
+    pub name: String,
+    pub fingerprint: String,
+    pub created_at: laravel::time::Timestamp,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// Every image of the Launch Project, those without an alias too: `sc image list --all` there.
+pub async fn images() -> laravel::Result<Vec<Image>> {
+    let result = sc([
+        "image".to_owned(),
+        "list".to_owned(),
+        "--all".to_owned(),
+        "--project".to_owned(),
+        project_name()?,
+        "--json".to_owned(),
+    ])
+    .timeout(30.seconds())
+    .run()
+    .await?;
+    if result.failed() {
+        return Err(ScFailed {
+            what: "Sandcastle did not list the Launch Project's images".to_owned(),
+            output: format!("{}{}", result.output(), result.error_output()),
+        }
+        .into());
+    }
+
+    serde_json::from_str(&result.output()).map_err(|error| {
+        ScFailed {
+            what: format!("`sc image list --all --json` printed no list of images: {error}"),
+            output: String::new(),
+        }
+        .into()
+    })
+}
+
 /// An instance of the Launch Project and what it uses now, as `sc stats --json` reports it. The
 /// numbers are absent for an instance that does not run.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -249,7 +292,7 @@ pub fn save_image(name: &BoxName, image: &str) -> laravel::Result<Process> {
     Ok(sc(["image".to_owned(), "save".to_owned(), path(name)?, image.to_owned()]).timeout(20.minutes()))
 }
 
-/// `sc image rm`: deletes the Launch Project's image of this alias.
+/// `sc image rm`: deletes the Launch Project's image of this alias, or of this full fingerprint.
 pub fn remove_image(image: &str) -> laravel::Result<Process> {
     Ok(sc([
         "image".to_owned(),

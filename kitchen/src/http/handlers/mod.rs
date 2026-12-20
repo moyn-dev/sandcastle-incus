@@ -52,6 +52,7 @@ pub mod go;
 pub mod healthz;
 pub mod herdr_add;
 pub mod home;
+pub mod image_rebuilds;
 pub mod job_list;
 pub mod job_states;
 pub mod jobs;

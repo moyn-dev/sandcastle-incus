@@ -197,11 +197,14 @@ func newImageSaveCommand(config commandConfig, opts *rootOptions) *cobra.Command
 
 func newImageListCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	var project string
+	var all bool
 	command := &cobra.Command{
 		Use:     "list",
 		Aliases: []string{"ls"},
 		Short:   "List saved base images",
-		Args:    cobra.NoArgs,
+		Long: "List the project's aliased images. --all lists every image, one without an\n" +
+			"alias too (an empty NAME), with its full fingerprint and description.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			summary, err := requireV2Tenant(cmd.Context(), config)
 			if err != nil {
@@ -211,7 +214,11 @@ func newImageListCommand(config commandConfig, opts *rootOptions) *cobra.Command
 			if err != nil {
 				return err
 			}
-			images, err := config.tenantCreator.ListImagesV2(incusProject)
+			list := config.tenantCreator.ListImagesV2
+			if all {
+				list = config.tenantCreator.ListAllImagesV2
+			}
+			images, err := list(incusProject)
 			if err != nil {
 				return err
 			}
@@ -219,6 +226,7 @@ func newImageListCommand(config commandConfig, opts *rootOptions) *cobra.Command
 		},
 	}
 	command.Flags().StringVar(&project, "project", "", "project to list images from (default "+naming.DefaultProjectName+")")
+	command.Flags().BoolVar(&all, "all", false, "also list images without an alias")
 	return command
 }
 
@@ -228,7 +236,9 @@ func newImageRemoveCommand(config commandConfig, opts *rootOptions) *cobra.Comma
 		Use:     "rm name",
 		Aliases: []string{"remove", "delete"},
 		Short:   "Remove a saved base image",
-		Args:    cobra.ExactArgs(1),
+		Long: "Remove the image an alias names, with the alias. A name that is no alias but\n" +
+			"an image's full 64-digit fingerprint removes that image, with any alias it has.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			summary, err := requireV2Tenant(cmd.Context(), config)
 			if err != nil {

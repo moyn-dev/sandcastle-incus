@@ -10,6 +10,7 @@ use laravel::process::{OutputKind, Process, ProcessTimedOut};
 use laravel::stream::StreamExt;
 
 use super::dockerfile_image::{self, Chosen};
+use super::image_wait::{self, Carried, Waiting};
 use super::{
     BoxName, BoxSecrets, FirstThread, KitchenSetup, LaunchTarget, Packages, SiblingName, Siblings, TargetKind,
     box_files_archive,
@@ -48,8 +49,9 @@ const ANSWER_TRIES: u32 = 30;
 
 /// One attempt's time. It is under the queued job's own limit (`jobs::LaunchBox`), so the
 /// attempt ends here, with a line in the log, and not in the queue's timeout.
-/// A cold build of a Dockerfile image (#472) takes up to half an hour of it.
-const DEADLINE: Duration = Duration::from_secs(47 * 60);
+/// A cold build of a Dockerfile image (#472) is not part of it: the Launch waits for its build
+/// without a worker (`image_wait`).
+const DEADLINE: Duration = Duration::from_secs(27 * 60);
 
 /// A Launch that cannot go on, for a reason the launcher can read. It is the launch that failed,
 /// not the Kitchen, so the queue does not try again.
@@ -98,6 +100,32 @@ pub async fn run(
     thread: Option<FirstThread>,
     link_to_hub: Option<bool>,
 ) -> laravel::Result<()> {
+    attempt(
+        job,
+        Carried {
+            token: &token,
+            thread,
+            link_to_hub,
+        },
+        None,
+    )
+    .await
+}
+
+/// The Launch again, after the build it waited for is done (`image_wait`). It begins from the
+/// start, as every attempt does, and finds the image.
+pub(super) async fn run_after_wait(job: Job, carried: Carried<'_>, waited: Waiting) -> laravel::Result<()> {
+    attempt(job, carried, Some(waited)).await
+}
+
+/// What `launch` ended with when it did not fail.
+pub(super) enum Launched {
+    Done,
+    /// The Box's image is being built by the build job of this ID; the Launch waits for it.
+    Waits(u64),
+}
+
+async fn attempt(job: Job, carried: Carried<'_>, waited: Option<Waiting>) -> laravel::Result<()> {
     // The queue's copy of the job is as old as the dispatch. The row says what happened since:
     // an attempt that was interrupted, or a job that has ended and is delivered again.
     let Some(begun) = jobs::begin(&job).await? else {
@@ -105,12 +133,19 @@ pub async fn run(
     };
 
     let mut log = JobLog::open(&job).withhold_from(PAIRING);
-    if begun == Begun::Again {
+    if begun == Begun::Again && waited.is_none() {
         log.say("The Kitchen was interrupted during this launch. It runs again from the start; what is there is kept.")
             .await?;
     }
 
-    let launched = match tokio::time::timeout(DEADLINE, launch(&job, &token, thread, link_to_hub, &mut log)).await {
+    let Carried {
+        token,
+        thread,
+        link_to_hub,
+    } = carried;
+    let launched = match tokio::time::timeout(DEADLINE, launch(&job, token, thread.clone(), link_to_hub, &mut log))
+        .await
+    {
         Ok(launched) => launched,
         Err(_) => {
             let phase = log.phase().unwrap_or_else(|| "1. machine".to_owned());
@@ -122,9 +157,17 @@ pub async fn run(
         }
     };
     match launched {
-        Ok(()) => {
+        Ok(Launched::Done) => {
             log.end(PhaseOutcome::Done).await?;
             conclude(&job, End::done()).await
+        }
+        Ok(Launched::Waits(build)) => {
+            let carried = Carried {
+                token,
+                thread,
+                link_to_hub,
+            };
+            image_wait::enter(&job, build, waited.map(|waited| waited.since), carried, &mut log).await
         }
         Err(Failure::Stopped(stopped)) => {
             log.end(PhaseOutcome::Failed).await?;
@@ -196,7 +239,7 @@ async fn launch(
     thread: Option<FirstThread>,
     link_to_hub: Option<bool>,
     log: &mut JobLog,
-) -> Result<(), Failure> {
+) -> Result<Launched, Failure> {
     let Some(mut record) = BoxRecord::first_where(BoxRecord::machine.eq(&job.machine)).await? else {
         return stop("The Box's record is gone, so there is nothing to launch.");
     };
@@ -289,6 +332,7 @@ async fn launch(
     .await?;
     personal_jot(job, &record, state, &mut secrets, log).await?;
     let chosen = dockerfile_image::choose(
+        job,
         token,
         &for_box.repository,
         default_file.text().await?,
@@ -307,15 +351,17 @@ async fn launch(
         _ => None,
     };
     let (from, aliases) = match chosen {
+        Chosen::Wait(build) => return Ok(Launched::Waits(build)),
         Chosen::Image(image) => (vec![image], None),
         Chosen::Existing => (vec![FromImage::box_image()], None),
         Chosen::Legacy => images(&for_box, &target.repository, state, log).await?,
     };
     machine(&name, state, &kitchen_setup.1, &from, log).await?;
-    if let Some((alias, fingerprint)) = created_from {
-        dockerfile_image::note_created(&record, &alias, &fingerprint).await?;
-        record.dockerfile_alias = Some(alias);
-        record.dockerfile_fingerprint = Some(fingerprint);
+    // A new Machine notes its Dockerfile image, and one from another image notes none: the image
+    // of an earlier Machine of the Box is no longer what the Box runs.
+    if state.is_none() {
+        dockerfile_image::note_created(&record, created_from.as_ref()).await?;
+        (record.dockerfile_alias, record.dockerfile_fingerprint) = created_from.unzip();
     }
 
     log.begin(2, "files").await?;
@@ -410,7 +456,7 @@ async fn launch(
                 }
             }
 
-            Ok(())
+            Ok(Launched::Done)
         }
         (exit, _) => {
             // The pairing's output holds a token. Of a pairing that failed, only T3's own

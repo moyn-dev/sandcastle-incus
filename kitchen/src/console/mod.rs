@@ -1,10 +1,11 @@
+mod dockerfile_images;
 mod github_app;
 mod secrets;
 mod sessions;
 
 use laravel::schedule::{self, Schedule};
 
-use crate::jobs::{CaptureSessions, IndexSessions};
+use crate::jobs::{CaptureSessions, CollectDockerfileImages, IndexSessions};
 
 #[schedule::tasks]
 fn schedule(schedule: &mut Schedule) {
@@ -13,10 +14,25 @@ fn schedule(schedule: &mut Schedule) {
     schedule.call(bake_when_due).every_minute();
     schedule.call(sample_box_usage).every_minute();
     schedule.call(sweep_t3_hubs).every_five_minutes();
+    schedule.call(give_up_stalled_image_waits).every_minute();
+    // On the queue `bakes`, behind any build of a Dockerfile image (#472).
+    schedule.job(CollectDockerfileImages).hourly();
     // Both run on the queue `sessions`, which the bake worker takes, so neither holds up the
     // scheduler's minute nor a Launch.
     schedule.job(CaptureSessions).every_fifteen_minutes();
     schedule.job(IndexSessions).every_five_minutes();
+}
+
+async fn give_up_stalled_image_waits() -> laravel::Result<()> {
+    let ended = crate::actions::launch::give_up_stalled_image_waits().await?;
+    if ended > 0 {
+        tracing::warn!(
+            ended,
+            "Launches whose wait for a Dockerfile image lost its poll were ended"
+        );
+    }
+
+    Ok(())
 }
 
 async fn sample_box_usage() -> laravel::Result<()> {

@@ -15,6 +15,7 @@ pub mod cli;
 pub mod cli_tokens;
 pub mod dashboard;
 pub mod delete;
+pub mod dockerfile_images;
 pub mod github;
 pub mod github_app;
 pub mod github_grant;

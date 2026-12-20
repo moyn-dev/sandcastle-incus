@@ -18,6 +18,7 @@ const KIND_WORDS: Record<string, string> = {
     stop: 'Stop',
     bake: 'Bake',
     rebuild: 'Image rebuild',
+    build: 'Image build',
 };
 
 function JobTable({ jobs }: { jobs: ListedJob[] }) {
