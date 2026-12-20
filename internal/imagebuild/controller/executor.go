@@ -466,6 +466,10 @@ type jobLog struct {
 	mu      sync.Mutex
 	partial []byte
 	pending []string
+
+	// flushing serializes flushes: lines a heartbeat flush took are written before the attempt's last flush
+	// returns, and so before the job finishes and the claim that may write them ends.
+	flushing sync.Mutex
 }
 
 func (l *jobLog) Write(p []byte) (int, error) {
@@ -494,6 +498,8 @@ func (l *jobLog) say(line string) {
 }
 
 func (l *jobLog) flush(ctx context.Context) {
+	l.flushing.Lock()
+	defer l.flushing.Unlock()
 	l.mu.Lock()
 	lines := l.pending
 	l.pending = nil

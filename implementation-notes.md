@@ -13641,3 +13641,13 @@ the worker image installs `docker-cli` as well. `security.protected` is not an I
 `ipv4.address=auto` finds no free range on a host with a `10.0.0.0/8` route, so the deploy takes `--subnet`. Incus
 allows DNS from an ACL'd bridge to every host address on port 53. That is recorded in ADR-0042, and the test accepts
 port 53 on a host address and nothing else.
+
+**A job log flush waits for any flush already in flight (2026-12-20).** The heartbeat flushes the job's log while the
+attempt runs. `jobLog.flush` used to take the pending lines and then write them in a separate transaction. If the
+attempt's last flush, right before `Promote` or `Fail`, ran inside that gap, it found nothing pending and returned at
+once. The job then finished, its owner was cleared, and the heartbeat's write failed as a stale owner (or with "Rows
+are closed" once the attempt's context ended). The lost lines included `phase-done package`, so the client reported
+three phases. `-count=40 -race` reproduced this. Production can hit it too, when a 20 s heartbeat lands within
+milliseconds of the end of the package phase or of a failure's cleanup. Flushes are now serialized by a mutex held
+across the write. The alternative was to put lines back into the buffer when a write failed. It does not help:
+after `Promote` no owner can write them.
