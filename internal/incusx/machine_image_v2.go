@@ -180,6 +180,26 @@ func (c TenantCreator) ListImageAliasesV2(incusProject string) ([]ImageAlias, er
 	return aliases, nil
 }
 
+// DeleteImageAliasV2 removes one alias from the given app project and leaves
+// its image and the image's other aliases as they are.
+func (c TenantCreator) DeleteImageAliasV2(incusProject, alias string) error {
+	server, err := c.resolveV2Server()
+	if err != nil {
+		return err
+	}
+	project := server.UseProject(incusProject)
+	if _, _, err := project.GetImageAlias(alias); err != nil {
+		if api.StatusErrorCheck(err, http.StatusNotFound) {
+			return fmt.Errorf("image alias %q not found in project %s", alias, incusProject)
+		}
+		return fmt.Errorf("look up image alias %s: %w", alias, err)
+	}
+	if err := project.DeleteImageAlias(alias); err != nil {
+		return fmt.Errorf("delete image alias %s: %w", alias, err)
+	}
+	return nil
+}
+
 // SetImageAliasV2 points alias at image in the given app project, creating the
 // alias or moving it in one update, so a reader sees the old or the new target
 // and never no alias. image is an existing alias name or a fingerprint. A nil

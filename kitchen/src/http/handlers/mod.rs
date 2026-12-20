@@ -30,6 +30,7 @@ pub mod cli_cleanup;
 pub mod cli_cleanup_box_runs;
 pub mod cli_cleanup_mode;
 pub mod cli_cleanup_runs;
+pub mod cli_dockerfile_rebuilds;
 pub mod cli_github_app;
 pub mod cli_job_list;
 pub mod cli_jobs;

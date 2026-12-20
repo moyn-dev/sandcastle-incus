@@ -61,6 +61,9 @@ pub enum JobKind {
     /// A bake of a Repository image (#395). Its `machine` is the bake Machine
     /// (`repository_image::bake_machine`), a name no Box can have.
     Bake,
+    /// An explicit rebuild of a repository's Dockerfile image (#472). Its `machine` is
+    /// `launch::rebuild_machine`'s, a name no Box can have.
+    Rebuild,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
