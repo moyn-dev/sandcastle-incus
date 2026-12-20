@@ -211,7 +211,8 @@ export default function Show({ job, target, phases, notes, links, image }: Props
                 </p>
             )}
 
-            <Deferred data="image" fallback={null}>
+            {/* Inertia v3 throws on a null fallback, which blanked every job page (v0.69.0). */}
+            <Deferred data="image" fallback={<></>}>
                 {image ? <DockerfileImage image={image} /> : null}
             </Deferred>
 
