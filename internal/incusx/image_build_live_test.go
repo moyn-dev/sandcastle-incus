@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -76,7 +77,10 @@ func TestImageBuildWorkersLive(t *testing.T) {
 			code, _ := workers.Exec(ctx, spec.Name, []string{"timeout", "6", "bash", "-c", "exec 3<>/dev/tcp/" + host + "/" + port},
 				strings.NewReader(""), &out, &out)
 			t.Logf("probe %s: exit %d", target, code)
-			if code == 0 {
+			if code == 0 && port == "53" && hostLocal(host) {
+				// Incus's bridge ACLs always let DNS to the host through (ADR-0042, consequences).
+				t.Logf("a worker reaches the host's DNS listener %s, as Incus's bridge ACLs allow", target)
+			} else if code == 0 {
 				t.Errorf("a worker reaches %s", target)
 			}
 		}
@@ -84,11 +88,12 @@ func TestImageBuildWorkersLive(t *testing.T) {
 		if code != 0 {
 			t.Errorf("a worker does not reach deb.debian.org: %s", out.String())
 		}
-		out.Reset()
-		workers.Exec(ctx, spec.Name, []string{"sh", "-c", "nproc; cat /sys/fs/cgroup/memory.max; ls /run/secrets 2>&1; env"}, strings.NewReader(""), &out, &out)
-		t.Logf("inside a worker:\n%s", out.String())
-		if !strings.Contains(out.String(), "1073741824") {
-			t.Errorf("the worker's memory limit is not 1 GiB")
+		var limits, limitsErr bytes.Buffer
+		code, err := workers.Exec(ctx, spec.Name, []string{"sh", "-c", "nproc; cat /sys/fs/cgroup/memory.max; cat /sys/fs/cgroup/pids.max; test -e /run/secrets || echo no-secrets"},
+			strings.NewReader(""), &limits, &limitsErr)
+		t.Logf("inside a worker (exit %d, %v): %q %q", code, err, limits.String(), limitsErr.String())
+		if got := strings.Fields(limits.String()); len(got) != 4 || got[0] != "1" || got[1] != "1073741824" || got[2] != "1000" || got[3] != "no-secrets" {
+			t.Errorf("the worker's CPUs, memory, processes and secrets are %v, want [1 1073741824 1000 no-secrets]", got)
 		}
 	})
 
@@ -178,6 +183,17 @@ func TestImageBuildWorkersLive(t *testing.T) {
 			t.Fatalf("job %+v", job)
 		}
 	})
+}
+
+// hostLocal says whether ip is an address of this host.
+func hostLocal(ip string) bool {
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.String() == ip {
+			return true
+		}
+	}
+	return false
 }
 
 // liveTar is the Kitchen's build tar: base/ from images/kitchen-base, the recipe, an empty context.

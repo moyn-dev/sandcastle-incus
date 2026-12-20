@@ -306,7 +306,7 @@ const imageBuildWorkerPrepareScript = `set -eu
 i=0; while [ $i -lt 120 ]; do case "$(systemctl is-system-running 2>/dev/null)" in running|degraded) break;; esac; i=$((i+1)); sleep 1; done
 export DEBIAN_FRONTEND=noninteractive
 i=0; until apt-get update -q >/dev/null; do i=$((i+1)); [ $i -lt 30 ] || exit 1; sleep 2; done
-apt-get install -y -q --no-install-recommends docker.io ca-certificates tar >/dev/null
+apt-get install -y -q --no-install-recommends docker.io docker-cli ca-certificates tar >/dev/null
 systemctl enable docker.service >/dev/null 2>&1
 apt-get clean
 rm -rf /var/lib/apt/lists/*

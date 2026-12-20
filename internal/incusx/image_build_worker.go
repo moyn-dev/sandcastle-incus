@@ -36,10 +36,9 @@ func ConnectImageBuildWorkers(dir, remote, project string) (*ImageBuildWorkers, 
 // elsewhere, the bounds, nesting for Docker in a container, and no privilege.
 func ImageBuildWorkerPost(spec worker.Spec) api.InstancesPost {
 	config := map[string]string{
-		"limits.cpu":         strconv.Itoa(spec.CPUs),
-		"limits.memory":      strconv.Itoa(spec.MemoryMiB) + "MiB",
-		"boot.autostart":     "false",
-		"security.protected": "false",
+		"limits.cpu":     strconv.Itoa(spec.CPUs),
+		"limits.memory":  strconv.Itoa(spec.MemoryMiB) + "MiB",
+		"boot.autostart": "false",
 	}
 	kind := api.InstanceTypeContainer
 	if spec.Type == string(api.InstanceTypeVM) {

@@ -93,6 +93,10 @@ must not change unless an operator asks.
   drop-in, because the drop-in is not one of the files it writes.
 - The worker still reaches every public address, including the install host's own public address unless the
   operator names it with `--deny`. The reach to public registries and package mirrors is the point of the build.
+- Incus's bridge ACLs always let a worker's DNS (port 53) reach the host itself. Measured on Incus with
+  nftables: a worker connected to another bridge's dnsmasq on the host at `172.30.0.1:53`, and was refused on
+  every other host port and address it tried. A worker can therefore ask any DNS server listening on the host,
+  which answers names but opens no other port.
 - The build key is the Kitchen's own. A client can only confuse its own scope's builds with a wrong key.
 - The disk limit applies where the storage driver enforces root sizes (ZFS, Btrfs, LVM). It does not apply on
   `dir`.

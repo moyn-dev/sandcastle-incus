@@ -13634,3 +13634,10 @@ remembers the key.
 
 **`docker.io` on Debian 13 is the worker image.** It is built once at deploy, on the build network, from
 `images:debian/13`. `--refresh-worker-image` rebuilds it. A pinned worker image release is future work.
+
+**Found by the live run on local Incus (`SANDCASTLE_IMAGEBUILD_LIVE=1 go test ./internal/incusx -run
+TestImageBuildWorkersLive`).** On Debian 13, `docker.io` with `--no-install-recommends` has no `docker` command, so
+the worker image installs `docker-cli` as well. `security.protected` is not an Incus key and was removed.
+`ipv4.address=auto` finds no free range on a host with a `10.0.0.0/8` route, so the deploy takes `--subnet`. Incus
+allows DNS from an ACL'd bridge to every host address on port 53. That is recorded in ADR-0042, and the test accepts
+port 53 on a host address and nothing else.
