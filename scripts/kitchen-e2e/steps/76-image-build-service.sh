@@ -64,7 +64,9 @@ ibs_run() {
   kitchen_ip="$(vmsh "incus list --project $KT_SERVICES kitchen -f csv -c 4 | cut -d' ' -f1")"
   gateway="$(vmsh "ip -4 route get $kitchen_ip | sed -n 's/.* src \([0-9.]*\).*/\1/p'")"
   vmsh "incus delete -f ibw-probe --project $IBS_PROJECT >/dev/null 2>&1 || true"
-  vmsh "incus launch image-build-worker ibw-probe --project $IBS_PROJECT -c security.nesting=true >/dev/null"
+  # An incus client in the nested VM was seen to hang on a launch with no operation; one bounded retry.
+  vmsh "timeout 180 incus launch image-build-worker ibw-probe --project $IBS_PROJECT -c security.nesting=true >/dev/null ||
+    { incus delete -f ibw-probe --project $IBS_PROJECT >/dev/null 2>&1; timeout 180 incus launch image-build-worker ibw-probe --project $IBS_PROJECT -c security.nesting=true >/dev/null; }"
   sleep 10
   local target verdict reached=""
   for target in "$kitchen_ip:443" "$controller_ip:9471" "$gateway:8443" "$E2E_VM_GATEWAY:22" "100.100.100.100:53" "169.254.169.254:80"; do
