@@ -55,7 +55,7 @@ tb_run() {
   # The store and the signers on the Kitchen's Machine, readable by the service user.
   tar -C "$TOOLS_472_DIR" -c store allowed_signers |
     incus exec "local:$E2E_VM" --project "$E2E_PROJECT" -- incus exec --project "$KT_SERVICES" kitchen -- \
-      bash -c "rm -rf $TB_DIR && mkdir -p $TB_DIR && tar -x -C $TB_DIR && chmod -R a+rX $TB_DIR && rm -rf /var/lib/kitchen/storage/app/tool-bundles"
+      bash -c "rm -rf $TB_DIR && mkdir -p $TB_DIR && tar -x -C $TB_DIR && chmod -R a+rX $TB_DIR && rm -rf /var/lib/kitchen/app/storage/app/tool-bundles"
   tb_deploy "$TB_RELEASE_A" "$TOOLS_472_KITCHEN_A"
   (mock_app) >/dev/null 2>&1 || echo "   mock-app's own checks did not all pass; the step mock-app reports them"
 
@@ -138,7 +138,7 @@ tb_run() {
   # Back to a Kitchen without the mode for the steps that follow.
   rc_of browser "mockctl reset -X POST -o /dev/null -w '%{http_code}'"
   deploy_mock
-  kitchen "rm -rf $TB_DIR /var/lib/kitchen/storage/app/tool-bundles"
+  kitchen "rm -rf $TB_DIR /var/lib/kitchen/app/storage/app/tool-bundles"
   (mock_app) >/dev/null 2>&1 || true
 }
 
