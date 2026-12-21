@@ -86,7 +86,6 @@ di_run() {
   rc_of box "$MOCK_BOX" 'cd /opt/launch-context && find . -mindepth 1 -print && cat packages.txt'
   same "$out" $'./packages.txt\nhello' "COPY . includes only the selected file, without the sentinel or Git metadata"
 
-  # Change every input on the issue branch. Only the checkout should change.
   di_commit issues/1 main \
     $'kitchen-setup.toml=[features]\n\n[image]\ndockerfile = ".kitchen/Dockerfile"\nfiles = ["packages.txt", "sentinel.txt"]\n' \
     $'.kitchen/Dockerfile=FROM sandcastle/kitchen-base:1\nRUN touch /pr-only\n' \
@@ -142,7 +141,12 @@ di_run() {
   same "$out" 200 "the mock's reset"
   # The reset forgets the Kitchen's App too; a Box's token comes from it.
   (mock_app) >/dev/null 2>&1 || echo "   mock-app's own checks did not all pass; the step mock-app reports them"
+  di_commit issues/1 main \
+    $'kitchen-setup.toml=[features]\n\n[image]\ndockerfile = ".kitchen/Dockerfile"\n' \
+    $'.kitchen/Dockerfile=FROM sandcastle/kitchen-base:1\nRUN touch /branch-only-image\n'
   mock_launch
+  rc_of box "$MOCK_BOX" 'test ! -e /branch-only-image && grep -Fx "RUN touch /branch-only-image" ~/widgets/.kitchen/Dockerfile'
+  same "$out" "RUN touch /branch-only-image" "the branch-only opt-in is checked out on a stock Box"
   rc_of vmsh "incus config get $MOCK_BOX volatile.base_image --project $KT_BOXES"
   differs "$out" "$second" "the stock Box's image"
   rc_of browser "jq -r '.props.phases[].lines[]' job-mock.json | grep -c 'Dockerfile image' || true"

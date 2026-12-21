@@ -13711,3 +13711,9 @@ The scheduler only knows about past writer Launches. The bake worker can check t
 branch before it reads legacy setup or creates a Machine. Reuse the Launch opt-in check there for
 both scheduled and manual jobs. A skipped job records the reason and counts for the daily interval,
 so the scheduler does not repeat the same lookup every minute.
+
+## 2026-12-21 — #472, detect the image declaration before validating it
+
+A valid TOML document can use an inline table or a spaced header for an invalid image configuration.
+Look for the top-level key before validating paths so that neither spelling can select a legacy bake.
+Launch still validates the pinned file. Keep the existing literal-header check for unparseable TOML.

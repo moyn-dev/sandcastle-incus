@@ -216,6 +216,19 @@ async fn stored_log() -> laravel::Result<String> {
 }
 
 #[laravel::test(app = live_app)]
+async fn an_invalid_inline_image_still_skips_a_legacy_bake(_app: Application) -> laravel::Result<()> {
+    let _http = github_with_setup("image = { dockerfile = '../Dockerfile' }\n");
+    let processes = sc(&Project::with_an_image(), baked(), &[]);
+
+    let job = bake().await?;
+
+    assert_eq!(job.state, JobState::Done, "{:?}", job.failure);
+    assert!(stored_log().await?.contains("skipped"));
+    assert!(commands(&processes).iter().all(|command| command.starts_with("sc ls ")));
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
 async fn a_manual_bake_skips_a_dockerfile_image_before_reading_legacy_setup(_app: Application) -> laravel::Result<()> {
     let http = github_with_setup("[image]\ndockerfile = 'Dockerfile'\n[setup]\napt = 42\n");
     let processes = sc(&Project::with_an_image(), baked(), &[]);

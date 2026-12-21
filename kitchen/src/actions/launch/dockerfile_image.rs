@@ -175,15 +175,6 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
-/// A malformed default-branch file that names `[image]` still opts out of Repository images.
-/// The Launch reports the error when it reads the pinned commit.
-pub(super) fn requested(default_setup: Option<&str>) -> bool {
-    default_setup.is_some_and(|text| match super::ImageConfig::parse_default(text) {
-        Ok(read) => read.image.is_some(),
-        Err(_) => text.lines().any(|line| line.trim_start().starts_with("[image]")),
-    })
-}
-
 /// The image of a Launch. `default_setup` is the default branch's `kitchen-setup.toml`: without
 /// `[image]` in it nothing more is asked, so a repository without `[image]` launches as before.
 pub(super) async fn choose(
@@ -194,7 +185,7 @@ pub(super) async fn choose(
     existing: Option<&BoxRecord>,
     log: &mut JobLog,
 ) -> Result<Chosen, Failure> {
-    if !requested(default_setup) {
+    if !default_setup.is_some_and(super::ImageConfig::declared) {
         return Ok(Chosen::Legacy);
     }
     let Some(planned) = plan(token, repository, log).await? else {

@@ -2841,6 +2841,8 @@ checkout includes the edited selection, Dockerfile, sentinel, and `branch-only` 
 still has `hello` in its package list and no `/pr-only`. Leave an untracked file in the checkout.
 The drift relaunch below must preserve its contents. Before switching to a stock Box, write markers to
 `/workspace`, the login home, and `/opt`. Only the workspace marker should appear on the stock Box.
+With no `[image]` on the default branch, opt in on `issues/1` alone. The stock Box must contain the
+branch Dockerfile in the checkout and no marker from its `RUN` instruction.
 
 **Measured** (kitchen-e2e VM, nested Incus, one run): cold Launch 431 s, of which the image took 313 s (builder
 55 s, `docker build` of the base and the recipe 201 s, package 20 s, import 3 s, verify 32 s); warm Launch 92 s.

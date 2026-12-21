@@ -12,7 +12,7 @@ use std::time::Duration;
 use laravel::prelude::*;
 
 use super::run::{self, Failure, FromImage, Stopped, UNREADABLE_VALUE, stop};
-use super::{BoxName, BoxSecrets, KitchenSetup, dockerfile_image};
+use super::{BoxName, BoxSecrets, ImageConfig, KitchenSetup};
 use crate::actions::box_github::{BoxGitHubToken, ForBox};
 use crate::actions::boxes::T3_PORT;
 use crate::actions::github::{self, Repository, ResolvedRepository};
@@ -241,7 +241,7 @@ async fn default_branch(repository: &Repository, log: &mut JobLog) -> Result<Opt
         Err(unavailable) => return stop(unavailable.to_string()),
     };
     let kitchen_setup = github::file_for_app(reading.secret(), repository, "kitchen-setup.toml").await?;
-    if dockerfile_image::requested(kitchen_setup.as_deref()) {
+    if kitchen_setup.as_deref().is_some_and(ImageConfig::declared) {
         log.say(format!(
             "Repository image bake skipped: {repository} has [image] on its default branch. \
              A Kitchen admin can run sc kitchen image rebuild {repository}."
