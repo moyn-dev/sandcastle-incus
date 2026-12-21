@@ -420,5 +420,13 @@ sc kitchen github-app --json  # Kitchen admins: the GitHub App page's props plus
   `the GitHub App status is for Kitchen admins, and you are not one`. Read
   `missing` for what an admin has to fix, and `reviews` for what a Box's
   token means for required reviews. Setting up a new App needs a browser:
-  hand the person `setup_url`.
+  hand the person `setup_url`. `app.install_url` is where anyone installs
+  the App on an account; each installation has `account_type`
+  (`organization`, `user`, or null until the next sync). A network Kitchen
+  adds `make_public` (`sentence`, `url`): GitHub cannot say whether the App
+  is public, so hand the App's owner that URL once.
+- A launch refused with `The Kitchen's GitHub App is not installed on
+  <owner>` (`422`) names the install link. Give it to the person: an owner
+  of the organization installs the App or approves their request, or they
+  install it on their own account, then launch again. Do not retry before.
 

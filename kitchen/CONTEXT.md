@@ -299,6 +299,8 @@ App's installation covers it), a fork the person makes first (the App is on the
 launcher's account, the fork is not), or a patch the person applies. The Box's
 agent instructions and its first thread say which. The Kitchen creates no fork
 and opens no pull request: the agent gives the person GitHub's compare link.
+Where installing the Kitchen's GitHub App would let the next Launch's Box push,
+the instructions also give the App's install link.
 _Avoid_: read-only mode (nobody chooses it), forked Box.
 
 ## Outlet
@@ -327,4 +329,12 @@ The GitHub App of one Kitchen. People sign in through it, and through it the
 Kitchen learns when an issue or pull request is closed or merged. The Kitchen
 creates it itself the first time an operator opens its setup link. An operator
 may give the Kitchen the client of an App registered by hand for sign-in; a
-Kitchen with that client and no App of its own launches no Box.
+Kitchen with that client and no App of its own launches no Box. Under network
+Admission it is public, so any organization or person installs it at its
+**install link** (`/apps/<slug>/installations/new`). Each **installation** is
+on one account, whose **account type** (organization or personal account,
+GitHub's `account.type`) says who accepts a permission there: an owner of the
+organization, or the person. On a network Kitchen in app mode a Launch for an owner with no
+installation is refused with the install link.
+_Avoid_: "the integration", "install URL" for the setup link (the setup link
+creates the App; the install link installs it on an account).

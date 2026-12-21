@@ -6611,10 +6611,9 @@ organization, and `$OTHER` an owner that is not `$ORG` (such as `thieso2`).
 | **48g** the admission changes through the Auth App (not scripted, not yet run) | on a Kitchen deployed without `--admission`, signed in with `mise run deploy:login` as a Sandcastle Admin and with no Incus certificate on the client: `sc-adm kitchen admission network --via-auth --yes` prints `admission network (was organization); restarted, /healthz answered`, and `sc-adm kitchen status` then prints `Admission: network`. The environment file differs from before only in `KITCHEN_ADMISSION`. The same command again prints `unchanged`. With a Machine Tunnel recorded on the Kitchen's Machine, it fails and names `sc tunnel unpublish`; `organization --via-auth` still goes back. A person who is no Sandcastle Admin gets `403` |
 
 In `app` mode a Launch for an owner on which the Kitchen's GitHub App is not
-installed stops as before (a real App only; simulated GitHub hands every Box
-a simulated token). The link that installs the App there is #407's third
-slice. In `launcher` mode (`--box-token launcher`) such a Launch needs no
-installation: the Box gets its launcher's own token.
+installed is refused before any job on a network Kitchen, with the link that installs the App
+there (Phase 52). In `launcher` mode (`--box-token launcher`) such a Launch
+needs no installation: the Box gets its launcher's own token.
 
 Feature coverage (`mise run kitchen:test`): `tests/admission.rs` (an unknown
 mode stops the Kitchen, a member of nothing signs in with no membership noted,
@@ -6719,6 +6718,53 @@ ends the shell that sent it. `$B` is a Box launched with this `box.sh`.
 | **51c** no stop from inside T3 | in a T3 terminal on `$B` (its shell's `/proc/self/cgroup` names `app-t3code`), `bash ~/.kitchen-setup/box/box.sh generalize; echo rc=$?` prints the one line `!! box.sh generalize stops T3, and this shell runs inside T3, so it would end with it: run it from a shell outside T3, such as sc connect` and `rc=1`. T3 keeps its `MainPID`, both units stay `enabled`, and `~/.t3/userdata` is still there |
 | **51d** the log keeps a stop | after 51a, `grep -c '^-- T3 starts ' ~/.kitchen-setup/t3.log` is one more than before the stop, and the lines T3 printed before the stop are still above the last one. `truncate -s 11M ~/.kitchen-setup/t3.log`, then stop the unit as in 51a: when it is back, `t3.log.1` is 11 MiB and `t3.log` starts with a new `-- T3 starts` line followed by T3's output |
 | **51e** the agents are told | `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` on `$B` hold, inside the Launch's section, `## T3` with `Never stop, restart or kill` and the line on running a Box script's test without `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` |
+
+## Phase 52 — Kitchen: the GitHub App on any owner, and where to install it (#407, slice 3) ⚠️ 52a–52c PASS locally against kitchen-mock (`scripts/kitchen-github-app-check.sh`); 52d–52h written, not yet run: no runner step and no install has these steps
+
+The Kitchen's GitHub App can be installed on any organization or personal
+account. A Kitchen deployed with `--admission network` asks GitHub for a
+public App; an App made before stays private until its owner makes it public
+in its settings, which the status page says. Each installation records
+GitHub's account type (`organization` or `user`), which decides where an
+owner accepts a permission. On a network Kitchen in `app` mode a Launch for an owner with no
+installation is refused before any job with the App's install link
+`https://<GitHub>/apps/<slug>/installations/new`; in `launcher` mode it is not
+refused, and a read-only Box is told where installing the App lets it push.
+Without `--admission network`, and with the App installed on the
+organization, every phase above is unchanged. `$K`, `$ORG` and `$OTHER` are
+those of Phase 48; `$INSTALL` is the install link (`sc kitchen github-app`
+prints it as `Install it:`; simulated GitHub without a stored App uses the
+slug `kitchen-simulated`). **PASS:** every row.
+
+| Step | Do, and what must be observed |
+|---|---|
+| **52a** two owners on the status page (PASS locally, kitchen-mock) | `scripts/kitchen-github-app-check.sh bin/kitchen /tmp/kitchen-mock` passes: after `POST /_mock/installations` installs the App on `acme` (without `members`) and on the person `alice` (without `packages`), `/admin/github-app` has `installations[].account_type` `organization` and `user`, `app.install_url` is `$INSTALL`, and `missing` has `An owner of acme accepts it at <mock>/organizations/acme/settings/installations/<id>.` and `alice accepts it on their own account at <mock>/settings/installations/<id>.` |
+| **52b** the make-public hint (PASS locally, kitchen-mock) | the same Kitchen restarted with `KITCHEN_ADMISSION=network`: the page's `make_public.url` is `<mock>/organizations/acme/settings/apps/<slug>/advanced`, its sentence has `App settings → Advanced → Make public`, and `missing` names no `members: read`. The organization Kitchen of 52a has no `make_public` |
+| **52c** `sc kitchen github-app` (PASS in `go test ./internal/cli`) | on a network Kitchen, `sc kitchen github-app` prints `Make public:    <advanced settings URL>`, each installation as `<account> (organization)` or `<account> (personal account)`, and a `Make public:` paragraph with the sentence |
+| **52d** a new App is public (not yet run) | on a Kitchen deployed with `--admission network` and no App, the setup page's manifest (`/setup/github-app`, the `manifest` prop) has `"public": true`; on an organization Kitchen `"public": false` |
+| **52e** app mode refuses with the link (not yet run) | on a network Kitchen in `app` mode, sign `e2e-stranger` in with `member=false`, `write=e2e-stranger/notes` and `uninstalled=e2e-stranger`. `sc connect e2e-stranger/notes` answers `422` with `The Kitchen's GitHub App is not installed on e2e-stranger, so a Box for e2e-stranger/notes cannot get a GitHub token. Install it on your account at $INSTALL, then launch again.`, and no job exists. With `read=$OTHER/archiv` and `uninstalled=$OTHER`, `sc connect $OTHER/archiv` answers `422` with `An owner of the organization $OTHER installs it at $INSTALL, or approves the request you send from there; then launch again.` (simulated GitHub calls every owner but the person an organization). The launch page `$K/$OTHER/archiv` shows the same sentence with status `422` |
+| **52f** installed on a second owner, it launches (not yet run) | sign `e2e-stranger` in again without `uninstalled`, and `sc connect e2e-stranger/notes` launches the Box `e2e-stranger-e2e-stranger-notes`, whose job ends done. With a real App: install it on a second owner at `$INSTALL`, then `sc kitchen github-app` lists that installation with its type, and a Launch there starts |
+| **52g** launcher mode is not refused (not yet run) | on a Kitchen deployed with `--box-token launcher`, sign `e2e-launcher` in with `write=$ORG/kitchen`, `issues=$ORG/kitchen#7` and `uninstalled=$ORG`. The Launch starts and ends done as in 49c, `~/.kitchen-setup/env` has `GH_APP_INSTALL_URL=$INSTALL`, and the read-only section holds `Tell the person that they can install the Kitchen's GitHub App at $INSTALL and launch this Box again: on $ORG if they can push to $ORG/kitchen` before `Hand the change to the person as a patch` |
+| **52h** only where installing helps (not yet run) | on the launcher-mode Kitchen: `read=$ORG/kitchen` with `uninstalled=e2e-launcher` (no fork, the App not on the launcher's account) gets `GH_APP_INSTALL_URL` and the sentence; 49d (a fork the App covers), 49e (a fork first), a repository of the same name that is no fork, a Box that can push, and an app-mode reader get no `GH_APP_INSTALL_URL` and no such sentence |
+
+Feature coverage (`mise run kitchen:test`): `tests/github_app/any_owner.rs`
+(the manifest's `public` by admission, `accept_url` by account type and the
+fallback for a row without one, a sync that records the type and keeps it,
+each installation's type and missing sentence, the make-public hint and its
+URL for an App an organization or a person owns, none under `organization`),
+`tests/github_app/webhooks.rs` (`an_installation_event_records_a_personal_account`),
+`tests/app_installation.rs` (an app-mode Launch refused before any job on a
+personal account, on another owner and on the organization, on the launch
+page and for `sc`; a Launch where the App is installed starts; a
+launcher-mode Launch is not refused; GitHub's own answers through
+`client::fake()`), `tests/read_only_box.rs` (`GH_APP_INSTALL_URL` in the two
+cases and in no other), `tests/kitchen_setup.rs` (the reserved name
+`GH_APP_INSTALL_URL`), `tests/owners_scan.rs`. Go:
+`TestKitchenGitHubAppOnANetworkKitchenSaysHowToMakeTheAppPublic`
+(`internal/cli`), kitchen-mock's
+`TestTheAppInstallsOnAPersonsAccountBesideTheOrganization`, and
+`images/boxtest/tools.sh` (the install sentence before the patch, in both
+instruction files, and none without the line).
 
 ## Phase 39 — Personal jot access on Boxes (#388)
 

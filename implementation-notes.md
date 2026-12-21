@@ -13697,3 +13697,53 @@ repository checkouts and separate from the Launch-managed environment. Keep the 
 then request a PAT when it cannot supply the access or the operator asks for one. Generalization removes
 the PAT file so it cannot enter a Repository image. Machine deletion removes a local copy but does not
 revoke a provider credential, and shared homes or snapshots can preserve copies.
+## 2026-12-21 — #407 slice 3: the Kitchen's GitHub App on any owner
+
+**The make-public hint shows for every App on a network Kitchen.** GitHub's `GET /app` (JWT) answers `id`, `slug`,
+`owner`, `name`, `permissions`, `events`, `installations_count` and the like, and no field says whether the App is
+public (checked against the REST reference for "Get the authenticated app", API version 2022-11-28). So the Kitchen
+cannot show the hint only for a private App. It shows `make_public` under network for every stored App and says so
+in its sentence. Under organization admission there is no hint.
+
+**Which advanced settings page.** The App's owner is an organization when the App's installation on its own owner
+says `Organization`, else when the owner is `KITCHEN_GITHUB_ORG` (the Kitchen creates its App there when one is set).
+The alternative, a column for the owner's type on `github_apps`, needs the type from the manifest conversion, which
+older rows lack; the installation's type is already recorded and is right whenever the owner installed its own App.
+
+**The account type of a refused Launch's owner comes from `GET /users/{owner}`**, asked with the person's token, only
+when the Launch is refused. GitHub answers organizations there too. A refused Launch has no installation to read the
+type from. Taking `owner.type` from the repository answer of `can_read` would mean widening `repository_access`, which
+every door calls; the extra request is on the refusal path alone. An unknown type gets the organization's wording
+without the word "organization".
+
+**Simulated GitHub calls the person's own login a personal account and every other owner an organization.** It has
+no account types. A form field for them was the alternative; the e2e steps need only the two cases, and the live
+type is proved through `client::fake()` (`tests/app_installation.rs`). Simulated GitHub's App has the slug
+`kitchen-simulated` when the Kitchen stored none, so its install link has a shape and reaches nothing, like its
+tokens.
+
+**`members: read` is asked only of the admitted organization's installation.** Under network admission the Kitchen
+asks no membership, so the status page no longer names that permission as missing on any installation. Under
+organization admission nothing changed.
+
+**The Box's install sentence names both targets.** The brief allows one more reserved line, `GH_APP_INSTALL_URL`.
+The two cases need different owners (the repository's owner when the App is not installed for the repository, the
+launcher's own account when only a patch is left for want of it), and `box.sh` cannot tell them apart from the line
+alone. The sentence therefore says both, with the condition: on the repository's owner if the person can push to the
+repository, else on their own account for their fork. Both halves are true in both cases.
+
+**`AppUnavailable::NotInstalled` became a struct variant** (`repository`, `install_url`), so that a job that still
+hits it (a sibling, a renewal, an installation on selected repositories that leaves the Box's out) says where to
+install. Three assertions in `tests/github_app/tokens.rs` moved to the new shape; what they assert is unchanged.
+
+**The refusal is for a network Kitchen only.** The brief asked for it in `app` box-token mode and also for
+organization-mode Launches and their tests to stay unchanged. `tests/github_app/tokens.rs`
+(`what_a_person_does_uses_their_own_token_and_never_the_apps`) failed with the check in organization mode: an
+organization Kitchen whose App is not installed on its organization opened the launch page with a request made with
+the App's JWT (the sync). The check is therefore gated on `Admission::Network`; an organization Kitchen stops such a
+Launch in its job as before, and that job's refusal now carries the install link (`AppUnavailable::NotInstalled`).
+Changing the existing test was the alternative and was ruled out by the brief.
+
+**The refusal is a `422`, like every other launch refusal but `NotFound`.** The renderers (launch page, list flash,
+`/api/cli/launches`, MCP through it) already answer every non-`NotFound` refusal with its sentence and `422`, so the
+new variant needed no arm of its own.
