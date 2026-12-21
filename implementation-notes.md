@@ -13430,6 +13430,19 @@ the live run showed no doubled names.
 
 **Tests reuse the real sampler.** `tests/support/activity_home.rs` builds a Box's home per agent from `tests/fixtures/activity/` plus a new `t3-providers.sql` (one thread per provider), and the dashboard tests feed what the real `activity.py` printed for it to the fake `sc`. `tests/activity_script.rs` and `t3.sql` stay as they were, because the sessions work of #468 changes the same fixtures. `tests/t3_script.rs` runs `t3.sh` with stand-in `t3` and `curl` that answer only when all three calls have started, so the test proves the calls overlap without timing anything.
 
+## 2026-12-21 — the deliver-issue skill on every Box
+
+**Decision.** A new Box skill, `images/box/skills/deliver-issue/`, runs an issue end to end: it implements with pstack's
+poteto-mode and subagents, makes the tests green, opens a PR, reviews it, merges it and deploys through the path the
+repository documents. The step `skill` installs it beside `github-access`, for Claude Code and Codex, the same way.
+
+**Alternatives.** A repository skill in `.agents/skills/` would reach only Boxes of this repository. A launch-time
+instruction in the Kitchen would need a code change for each wording change. tstack's copied skill sets come from
+another repository with a pin.
+
+**Why.** The skill is meant to be the one instruction a launch through the Kitchen's MCP needs ("deliver #N"), on a Box
+for any repository. Every step that needs a person (a protected merge, a deploy login) becomes a handoff comment on
+the issue, so the run continues with everything else while nobody watches the Box.
 ## 2026-12-19 — #472 plan PR 06: planning a Dockerfile build to pinned inputs
 
 **BuildKit v0.30.0, not the newest.** The plan asks for a pinned frontend and static `sc` builds. BuildKit v0.32 and later require Go 1.26 and raise `golang.org/x/{crypto,net,sys}` across the module; v0.30.0 builds with the module's `go 1.25.6`, changes no direct dependency, and adds 1.04 MB to the stripped static binary (31.27 → 32.31 MB, linux/amd64, CGO_ENABLED=0; darwin/arm64 and linux/arm64 cross-compile). Only the parser, `instructions`, `shell` and `dfgitutil` packages are imported, plus `moby/patternmatcher` and `distribution/reference`. `recipe.Frontend` names the version; bumping it changes every key, which is what a frontend change must do.
