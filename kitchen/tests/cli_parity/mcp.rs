@@ -52,10 +52,17 @@ async fn mcp_and_cli_allow_and_refuse_the_same_people(app: Application) -> larav
         )
         .prevent_stray_processes();
     let _held = laravel::queue::fake();
+    let disk = laravel::storage::fake("local")?;
     let mut allowed = std::collections::BTreeSet::new();
     for (index, who) in Who::ALL.into_iter().enumerate() {
         let person = who.person().issues("moyn-dev/kitchen#9001,moyn-dev/kitchen#9002");
         let cli = cli_token(&app, &person).await;
+        // A deleted Box of the launcher's, its one session indexed (#519).
+        let mut archive = deleted_archive("lena", REPO, 500 + index as u64).await?;
+        let tar = zstd::decode_all(&packed_archive(SESSION)[..])?;
+        super::support::sessions::keep(&disk, &mut archive, &tar).await?;
+        app::actions::agent_sessions::index::run(10).await?;
+        let (handle, archived) = (format!("A-{}", archive.id), format!("/api/cli/archives/{}", archive.id));
         let viewer = user(person.login).await?;
         if who == Who::Grantless {
             drop_grant(&cli).await?;
@@ -106,6 +113,17 @@ async fn mcp_and_cli_allow_and_refuse_the_same_people(app: Application) -> larav
                 json!({"box":machine,"session":SESSION,"from":0}),
                 Call::get(format!("{path}/sessions/{SESSION}?from=0")),
             ),
+            ("list_sessions", json!({"box":handle}), Call::get(&archived)),
+            (
+                "read_session",
+                json!({"box":handle,"session":SESSION,"from":0}),
+                Call::get(format!("{archived}/sessions/{SESSION}")),
+            ),
+            (
+                "session_prompts",
+                json!({"box":handle,"session":SESSION}),
+                Call::get(format!("{archived}/sessions/{SESSION}")),
+            ),
             (
                 "launch_box",
                 json!({"target":"kitchen#9001"}),
@@ -146,7 +164,7 @@ async fn mcp_and_cli_allow_and_refuse_the_same_people(app: Application) -> larav
             }
         }
     }
-    assert_eq!(allowed.len(), 10, "tools with at least one success: {allowed:?}");
+    assert_eq!(allowed.len(), 11, "tools with at least one success: {allowed:?}");
     Ok(())
 }
 

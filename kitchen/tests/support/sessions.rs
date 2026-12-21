@@ -79,6 +79,23 @@ pub async fn every_agent() -> Vec<u8> {
     ])
 }
 
+pub const AGY_ID: &str = "6b83cb4a-0605-4735-9a6c-0a813c4ea44f";
+pub const AGY_PATH: &str = ".gemini/antigravity-cli/conversations/6b83cb4a-0605-4735-9a6c-0a813c4ea44f.db";
+
+/// [`every_agent`] with agy's conversation (#468) too.
+pub async fn every_native_agent() -> Vec<u8> {
+    tar_of(&[
+        (CLAUDE_PATH, CLAUDE.as_bytes().to_vec()),
+        (SUBAGENT_PATH, SUBAGENT.as_bytes().to_vec()),
+        (CODEX_PATH, CODEX.as_bytes().to_vec()),
+        (T3_PATH, t3_database().await),
+        (
+            AGY_PATH,
+            t3_database_from(include_str!("../fixtures/sessions/agy.sql")).await,
+        ),
+    ])
+}
+
 pub fn sha256_of(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }

@@ -16,8 +16,15 @@ pub async fn jsonl(
     session: Session,
     Query(filters): Query<SessionFilters>,
 ) -> laravel::Result<Download> {
+    let lines = jsonl_lines(GitHubSource::Session(&session), &user, &filters).await?;
+
+    Ok(Download::new("sessions.jsonl", lines))
+}
+
+/// The lines of [`jsonl`], for the page and for MCP's `session_export`.
+pub async fn jsonl_lines(source: GitHubSource<'_>, user: &User, filters: &SessionFilters) -> laravel::Result<String> {
     let mut lines = String::new();
-    for (row, prompts, notes) in exported(&user, &session, &filters).await? {
+    for (row, prompts, notes) in exported(source, user, filters).await? {
         let mut object = serde_json::to_value(&row)?;
         object["notes"] = json!(notes);
         object["prompts"] = serde_json::to_value(&prompts)?;
@@ -29,7 +36,7 @@ pub async fn jsonl(
         lines.push('\n');
     }
 
-    Ok(Download::new("sessions.jsonl", lines))
+    Ok(lines)
 }
 
 /// The same as [`jsonl`], one row a session, its prompts in one cell.
@@ -71,7 +78,7 @@ pub async fn csv(
         "notes",
     ];
     let mut csv = COLUMNS.join(",") + ",prompt_texts\n";
-    for (row, prompts, notes) in exported(&user, &session, &filters).await? {
+    for (row, prompts, notes) in exported(GitHubSource::Session(&session), &user, &filters).await? {
         let object = serde_json::to_value(&row)?;
         let mut cells: Vec<String> = COLUMNS
             .iter()
@@ -114,11 +121,11 @@ fn cell(text: &str) -> String {
 }
 
 async fn exported(
+    source: GitHubSource<'_>,
     user: &User,
-    session: &Session,
     filters: &SessionFilters,
 ) -> laravel::Result<Vec<(Row, Vec<explorer::Prompt>, Option<String>)>> {
-    let mut viewer = Viewer::new(GitHubSource::Session(session), user);
+    let mut viewer = Viewer::new(source, user);
     let mut visible = Visible::of(&mut viewer).await?;
     let sessions: Vec<AgentSession> = explorer::all_matching(&mut visible, filters).await?;
     let rows = explorer::rows(&mut visible, sessions.clone(), &SessionFilters::default()).await?;

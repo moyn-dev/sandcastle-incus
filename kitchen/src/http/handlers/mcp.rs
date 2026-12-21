@@ -1,4 +1,5 @@
 mod boxes;
+mod sessions;
 
 use laravel::auth::RequestGuard;
 use laravel::prelude::*;
@@ -8,6 +9,59 @@ use crate::actions::github::{GitHubSource, GitHubTokenNeeded};
 use crate::actions::{attention, reach, redact, threads};
 use crate::http::guards::JotTokens;
 use crate::models::{BoxId, BoxRecord, User};
+
+/// The sessions explorer's filters (`explorer::SessionFilters`), by their query-string names.
+const EXPORT_FIELDS: &[&str] = &[
+    "repo",
+    "box",
+    "target",
+    "launcher",
+    "agent",
+    "model",
+    "from",
+    "to",
+    "min_duration",
+    "max_duration",
+    "min_tokens",
+    "max_tokens",
+    "min_cost",
+    "max_cost",
+    "outcome",
+    "errors",
+    "rating",
+    "verdict",
+    "q",
+    "sort",
+    "dir",
+];
+
+const SEARCH_FIELDS: &[&str] = &[
+    "repo",
+    "box",
+    "target",
+    "launcher",
+    "agent",
+    "model",
+    "from",
+    "to",
+    "min_duration",
+    "max_duration",
+    "min_tokens",
+    "max_tokens",
+    "min_cost",
+    "max_cost",
+    "outcome",
+    "errors",
+    "rating",
+    "verdict",
+    "q",
+    "sort",
+    "dir",
+    "page",
+];
+
+/// The tools whose arguments are the explorer's filters: their `box` filters, it names no Box.
+const FILTERING: [&str; 2] = ["search_sessions", "session_export"];
 
 struct Tool {
     name: &'static str,
@@ -80,12 +134,35 @@ const TOOLS: &[Tool] = &[
         &["box", "confirm"],
         &[],
     ),
-    tool("list_sessions", "List the Box's agent sessions.", &["box"], &[]),
+    tool(
+        "list_sessions",
+        "List a Box's agent sessions: a running Box's read live from the Box, and a deleted Box's archived sessions (its ID such as B-55, or an archive's ID such as A-7 from list_boxes view=deleted) from the session index, with their metrics, a read handle each, and whether the index has read the archive yet (indexed, pending or failed).",
+        &["box"],
+        &[],
+    ),
     tool(
         "read_session",
-        "Read a redacted session from an offset (a byte, or a row for agy), or its tail. agent is the session's agent from list_sessions, claude by default.",
+        "Read a redacted session a part at a time, of a running Box or archived from a deleted Box (B-55, or A-7). from is an offset (a byte for claude and codex, a row for agy, a turn item for t3); without it, the tail. Go on from the answer's chunk.to until it reaches chunk.size. agent is the session's agent, claude by default; t3 only for archived sessions (a running Box's T3 threads: show_thread). Pass a read handle from list_sessions or search_sessions as it is.",
         &["box", "session"],
         &["from", "agent"],
+    ),
+    tool(
+        "search_sessions",
+        "Search every agent session you may see, of running Boxes and archived sessions of deleted Boxes, with the Statistics page's filters and full-text search over prompts (q); 50 a page. Each row has the session's metrics and read, the box, session and agent that read_session and session_prompts take.",
+        &[],
+        SEARCH_FIELDS,
+    ),
+    tool(
+        "session_prompts",
+        "A session's user prompts in order, redacted: the cheapest way to skim what was asked. Works for archived sessions of deleted Boxes and for running Boxes' captured sessions; pass a read handle from search_sessions or list_sessions.",
+        &["box", "session"],
+        &["agent"],
+    ),
+    tool(
+        "session_export",
+        "Export the sessions search_sessions' filters match, archived sessions of deleted Boxes included, as JSONL: one redacted session a line with its metrics and prompts, at most 5000.",
+        &[],
+        EXPORT_FIELDS,
     ),
     tool("list_threads", "List T3 threads on a running Box.", &["box"], &[]),
     tool("show_thread", "Read one T3 thread by ID.", &["box", "thread"], &[]),
@@ -115,23 +192,58 @@ impl Tool {
             .required
             .iter()
             .chain(self.optional)
-            .map(|&field| {
-                let rule = match field {
-                    "wait" => json!({"type":"boolean"}),
-                    "job" | "after" | "from" => json!({"type":"integer","minimum":0}),
-                    "schema" => json!({"type":"object"}),
-                    "view" => json!({"type":"string","enum":["mine","others","deleted"]}),
-                    "range" => json!({"type":"string","enum":["1h","6h","24h","7d","30d"]}),
-                    "agent" => json!({"type":"string","enum":["claude","codex","agy"]}),
-                    "box" => json!({"type":"string","minLength":1,"description":"The Box's machine name or its ID, such as B-42."}),
-                    _ => json!({"type":"string","minLength":1}),
-                };
-                (field.to_owned(), rule)
-            })
+            .map(|&field| (field.to_owned(), self.rule(field)))
             .collect();
         json!({"name":self.name,"description":self.description,"inputSchema":{
             "type":"object","properties":properties,"required":self.required,"additionalProperties":false
         }})
+    }
+
+    fn rule(&self, field: &str) -> Value {
+        let filtering = FILTERING.contains(&self.name);
+        match field {
+            "from" | "to" if filtering => {
+                json!({"type":"string","format":"date","description":"YYYY-MM-DD: sessions started on or after (from), on or before (to) that day."})
+            }
+            "box" if filtering => {
+                json!({"type":"string","minLength":1,"description":"A Box's ID such as B-42, or a machine name."})
+            }
+            "wait" => json!({"type":"boolean"}),
+            "job" | "after" | "from" => json!({"type":"integer","minimum":0}),
+            "page" => json!({"type":"integer","minimum":1}),
+            "min_duration" | "max_duration" => json!({"type":"integer","minimum":0,"description":"Minutes."}),
+            "min_tokens" | "max_tokens" => {
+                json!({"type":"integer","minimum":0,"description":"Input and output tokens."})
+            }
+            "min_cost" | "max_cost" => json!({"type":"number","minimum":0,"description":"US dollars."}),
+            "schema" => json!({"type":"object"}),
+            "view" => json!({"type":"string","enum":["mine","others","deleted"]}),
+            "range" => json!({"type":"string","enum":["1h","6h","24h","7d","30d"]}),
+            "agent" => json!({"type":"string","enum":["claude","codex","agy","t3"]}),
+            "outcome" => json!({"type":"string","enum":["commit","pushed","pull","merged","none"]}),
+            "errors" => {
+                json!({"type":"string","enum":["yes","no"],"description":"Sessions with failed tool calls or agent errors (yes), or without (no)."})
+            }
+            "rating" => json!({"type":"string","enum":["1","2","3","4","5","rated","unrated"]}),
+            "verdict" => json!({"type":"string","enum":["yes","partly","no","evaluated","unevaluated"]}),
+            "sort" => {
+                json!({"type":"string","enum":["started","duration","tokens","cost","prompts","tool_calls","errors","rating","box"]})
+            }
+            "dir" => json!({"type":"string","enum":["asc","desc"]}),
+            "repo" => json!({"type":"string","minLength":1,"description":"owner/name"}),
+            "target" => {
+                json!({"type":"string","minLength":1,"description":"An issue or pull request: 7, #7, issue 7 or pull 7."})
+            }
+            "launcher" => json!({"type":"string","minLength":1,"description":"The launcher's GitHub login."}),
+            "q" => json!({"type":"string","minLength":1,"description":"Words to find in the prompts, all of them."}),
+            "session" => {
+                json!({"type":"string","minLength":1,"description":"The session from list_sessions or search_sessions (read.session)."})
+            }
+            "box" => {
+                json!({"type":"string","minLength":1,"description":"The Box's machine name or its ID, such as B-42; for sessions also a deleted Box's ID or an archive's, such as A-7."})
+            }
+            _ => json!({"type":"string","minLength":1}),
+        }
     }
 
     fn accepts(&self, args: &Value) -> bool {
@@ -142,11 +254,18 @@ impl Tool {
                 let rule = &schema["inputSchema"]["properties"][key];
                 match rule["type"].as_str() {
                     Some("boolean") => value.is_boolean(),
-                    Some("integer") => value.is_u64(),
+                    Some("integer") => value
+                        .as_u64()
+                        .is_some_and(|n| rule["minimum"].as_u64().is_none_or(|min| n >= min)),
+                    Some("number") => value.as_f64().is_some_and(|n| n >= 0.0),
                     Some("object") => value.is_object(),
                     Some("string") => {
                         value.as_str().is_some_and(|s| !s.trim().is_empty())
                             && rule["enum"].as_array().is_none_or(|values| values.contains(value))
+                            && (rule["format"] != "date"
+                                || value
+                                    .as_str()
+                                    .is_some_and(|s| s.parse::<laravel::time::civil::Date>().is_ok()))
                     }
                     _ => false,
                 }
@@ -155,7 +274,9 @@ impl Tool {
 
     async fn call(&self, user: &User, args: &Value) -> laravel::Result<Value> {
         let mut args = args.clone();
-        if let Some(typed) = args["box"].as_str() {
+        if !FILTERING.contains(&self.name)
+            && let Some(typed) = args["box"].as_str()
+        {
             args["box"] = json!(machine_named(typed).await?);
         }
         let args = &args;
@@ -164,6 +285,11 @@ impl Tool {
             "list_threads" | "show_thread" | "start_thread" | "send" => {
                 let record = reach::find_box(GitHubSource::Mcp, user, args["box"].as_str().unwrap()).await?;
                 threads::call(&record, self.name, args).await
+            }
+            "list_sessions" | "read_session" | "search_sessions" | "session_prompts" | "session_export" => {
+                let mut answer = sessions::call(user, self.name, args).await?;
+                redact_fields(&mut answer);
+                Ok(answer)
             }
             name => {
                 let mut answer = boxes::call(user, name, args).await?;

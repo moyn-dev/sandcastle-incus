@@ -3,12 +3,12 @@ use std::time::Duration;
 use laravel::prelude::*;
 use serde_json::{Value, json};
 
+use super::sessions::newest_deleted;
 use crate::actions::box_list::{self, View};
 use crate::actions::box_stats::Range;
 use crate::actions::boxes::launchers_box;
 use crate::actions::delete::{self, Started};
 use crate::actions::github::{GitHubSource, GitHubTokenNeeded};
-use crate::actions::sessions::{self, BoxState, SessionId};
 use crate::actions::stats_view;
 use crate::actions::visibility::Viewer;
 use crate::actions::{jobs, launch, pairing, reach, stop};
@@ -38,9 +38,7 @@ pub(super) async fn call(user: &User, name: &str, args: &Value) -> laravel::Resu
             let range = Range::named(args["range"].as_str());
             // A deleted Box has no record, so its ID names its archive.
             let archive = match machine.parse::<BoxId>() {
-                Ok(BoxId(id)) => {
-                    Archive::first_where(Archive::box_id.eq(id) & Archive::deleted_at.is_not_null()).await?
-                }
+                Ok(BoxId(id)) => newest_deleted(Archive::query().filter(Archive::box_id.eq(id))).await?,
                 Err(()) => None,
             };
             let subject = match &archive {
@@ -94,26 +92,6 @@ pub(super) async fn call(user: &User, name: &str, args: &Value) -> laravel::Resu
             };
             let job = started.map_err(|job| laravel::abort_with(409, format!("Job {} is still running.", job.id)))?;
             Ok(json!({"job":job.id, "kind":job.kind, "machine":job.machine}))
-        }
-        "list_sessions" | "read_session" => {
-            let record = sessions::viewable(SOURCE, user, machine).await?;
-            let (state, answer) = if name == "list_sessions" {
-                let list = sessions::of_box(&record).await?;
-                (list.state, json!(list))
-            } else {
-                let id: SessionId = args["session"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .parse()
-                    .map_err(|_| laravel::abort(404))?;
-                let native = sessions::native_named(args["agent"].as_str())?;
-                let read = sessions::on_box_from(&record, native, id, args["from"].as_u64()).await?;
-                (read.state, json!(read))
-            };
-            if state == BoxState::Stopped {
-                return Err(laravel::abort_with(409, "The Box is stopped."));
-            }
-            Ok(answer)
         }
         _ => Err(laravel::abort(404)),
     }
