@@ -2820,8 +2820,8 @@ files = ["packages.txt"]
 ```dockerfile
 # .kitchen/Dockerfile on main; .kitchen/packages.txt holds "hello"
 FROM sandcastle/kitchen-base:1
-COPY packages.txt /tmp/packages.txt
-RUN apt-get update && xargs -a /tmp/packages.txt apt-get install -y && rm /tmp/packages.txt
+COPY . /opt/launch-context/
+RUN apt-get update && xargs -a /opt/launch-context/packages.txt apt-get install -y
 ```
 
 **PASS miss:** the first Launch of issue 1 logs `Dockerfile image: .kitchen/Dockerfile from refs/heads/main at
@@ -2832,12 +2832,24 @@ left, `hello` prints `Hello, world!`, the checkout is on `issues/1`, T3 is activ
 removes it once the cache alias names the image). The log holds `docker build printed <n> lines; the last 60:` and at most 60 of Docker's lines
 (MVP-C: #494's log carried 3,400 of them); a failed build logs all of them, up to its last 5,000.
 
-**PASS hit:** after the Dockerfile changes on the branch `issues/1` alone, a second Launch of the same Box logs
+Check that `/opt/launch-context` contains only `Dockerfile` and `packages.txt`. The latter contains `hello`. The unselected
+`sentinel.txt` and Git metadata must be absent even though the Dockerfile copies the entire context.
+
+**PASS hit:** change the file selection, Dockerfile, and package list on `issues/1` alone. A second Launch logs
 `Dockerfile image: hit, <alias> is <fingerprint>`, creates no builder, and boots the same fingerprint. The branch's
-Dockerfile is in the checkout and its `RUN touch /pr-only` is not in the image.
+checkout includes the edited selection, Dockerfile, sentinel, and `branch-only` package list. The image
+still has `hello` in its package list and no `/pr-only`. Leave an untracked file in the checkout.
+The drift relaunch below must preserve its contents. Before switching to a stock Box, write markers to
+`/workspace`, the login home, and `/opt`. Only the workspace marker should appear on the stock Box.
+With no `[image]` on the default branch, opt in on `issues/1` alone. The stock Box must contain the
+branch Dockerfile in the checkout and no marker from its `RUN` instruction.
 
 **Measured** (kitchen-e2e VM, nested Incus, one run): cold Launch 431 s, of which the image took 313 s (builder
 55 s, `docker build` of the base and the recipe 201 s, package 20 s, import 3 s, verify 32 s); warm Launch 92 s.
+
+**Repository scope.** Launch two repositories in the same project with identical recipes and files.
+Their logged build keys and aliases must differ. A second fresh Box from the first repository must
+hit its original alias. Existing Boxes keep their disks when a cache format change causes drift.
 
 **PASS sweep (MVP-C, unit `a_build_deletes_old_builders_of_any_key_but_not_one_whose_build_runs`):** at the start
 of a build, `kb-`/`kv-` Boxes of other keys created more than 30 minutes ago are deleted (`deleting kb-<12 hex>, left
@@ -2902,10 +2914,12 @@ token or a Kitchen secret; a second Launch of the same key waits for the first o
 
 ## Phase 8l — Dockerfile images on the isolated image build service (#472 PR 08/09, ADR-0042)
 
-Runner 2026-12-20, linux/amd64, nested install: `472-service` **ok** with `IBS_SKIP_LAUNCH=1` (27 checks). An earlier
-full run passed every miss check (the service path, seven phases, test boot, the Box on the service's fingerprint,
-`hello`, no worker left), and its second Launch hit. That Box then failed in Launch phase 4, after its image, while
-another run shared the VM. The worker's isolation also ran on a host Incus (`SANDCASTLE_IMAGEBUILD_LIVE=1 go test
+The complete `472-service` step passed on 2026-12-21 on the nested linux/amd64 runner at `4428848a`.
+The first Launch built in an isolated worker and the second reused the verified image. Both finished.
+The runner also checked failure, cancellation, timeout, cleanup, and a Launch after unenrollment.
+This supersedes the December 20 run that skipped the two Launches.
+
+The worker's isolation also ran on a host Incus (`SANDCASTLE_IMAGEBUILD_LIVE=1 go test
 ./internal/incusx -run TestImageBuildWorkersLive`): ready in 3m16s, `build_failed`, `build_deadline` and `cancelled`
 attempts each left no worker.
 
@@ -2954,6 +2968,11 @@ with the setting, a miss runs `sc image build remote` and no builder; a failed r
 cancels the request; and an import whose fingerprint differs from the service's is refused.
 
 ## Phase 8m — The Kitchen's tool bundle mode (#472 plan PR 12) ✅ runner PASS 2026-12-20, linux/amd64
+
+For a Release workflow run, check that both native tool bundle jobs pass the offline smoke test.
+Download and extract each `tool-bundle-linux-<arch>` artifact. Run `sha256sum -c SHA256SUMS`
+in the extracted directory. Both the manifest and the payload must pass. These artifacts are for
+testing. The installation test below uses separately published bundles.
 
 A Kitchen with `KITCHEN_TOOL_BUNDLE_STORE`, `_RELEASE` and `_ALLOWED_SIGNERS` installs the release's signed tool
 bundle on a Box in place of `box.sh`'s live mise install (`images/box/README.md`, "The tool bundle on a Box"). The
@@ -6374,6 +6393,7 @@ repository_image_bake --test repository_image_triggers`.
 | **42j** daily, and Cleanup | a repository with a writer's Launch that ended `done` in the past 14 days and no bake job in the past 24 hours gets a bake job within a minute, started for its newest writer's Launch's starter; a repository with only readers' or failed Launches gets none. With the Kitchen's clock or the job rows moved past 30 days without a Launch, a Cleanup run in act mode ends its summary with `<n> old Repository image(s) removed.`, and `sc image alias list` has no `$A` and no build of it. In report mode it says `would be removed.` and removes nothing. A repository with an unfinished bake keeps its images |
 | **42k** the units | Phase 18c: `systemctl is-active kitchen-web kitchen-queue kitchen-bake kitchen-scheduler.timer` prints `active` four times. A bake job runs under `kitchen-bake` (`journalctl -u kitchen-bake` names it), and a Launch queued while it runs starts at once under `kitchen-queue` |
 | **42l** off | the deploy with `--env-file` holding `KITCHEN_REPOSITORY_IMAGES=false`: a writer's Launch creates from `kitchen-box-latest` and its log has no `Repository image` line, no bake is queued after it or daily, and Cleanup does not look at images |
+| **42m** Dockerfile opt-in | With Repository images enabled, add `[image]` to the default branch. Run a manual bake and let a daily bake come due. Both jobs finish `done`, log the skip and `sc kitchen image rebuild <owner/repo>`, create no Machine, and leave the old alias alone. A second scheduler tick does not queue another daily bake. |
 
 **Measured on the local Kitchen E2E (2026-12-15, the `dir` storage driver).** As the Kitchen's restricted
 certificate on its Machine, which has no `incus` binary:

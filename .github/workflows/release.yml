@@ -83,6 +83,69 @@ jobs:
           path: kitchen/dist/kitchen-linux-${{ matrix.arch }}.tar.gz
           retention-days: 7
 
+  tool-bundle:
+    name: Tool bundle (linux-${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            mise: mise-v2026.12.8-linux-x64
+            mise_sha256: c2857f0ac537563ddd883127d8f7f8278d9cce7bf3705559eb4bf19ff7116b1d
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            mise: mise-v2026.12.8-linux-arm64
+            mise_sha256: 75b611916d658173af128abce62c8b9ed1614e1e902d65b036098db0366f6b8b
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # The bundle carries the mise that built it, so it is a pinned release,
+      # checked against its published digest.
+      - name: Install mise
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL -o "$RUNNER_TEMP/bin/mise" "https://github.com/jdx/mise/releases/download/v2026.12.8/${{ matrix.mise }}"
+          echo "${{ matrix.mise_sha256 }}  $RUNNER_TEMP/bin/mise" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/bin/mise"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Every pin is locked for every platform
+        run: scripts/box-tools.sh lock-check
+
+      - name: Build the bundle
+        run: |
+          release=${GITHUB_REF_NAME}
+          [[ $GITHUB_REF == refs/tags/* ]] || release=v0.0.0-snapshot.${GITHUB_SHA::12}
+          scripts/box-tools.sh build --release "$release" --out dist/tool-bundle
+        env:
+          # Raises GitHub's rate limit for the downloads; build refuses a
+          # payload that holds it.
+          GITHUB_TOKEN: ${{ github.token }}
+
+      # Without a network: every pinned command must answer from the payload.
+      - name: The bundle runs offline
+        run: sudo unshare --net -- sudo -u "$USER" env PATH="$PATH" HOME="$HOME" scripts/box-tools.sh smoke dist/tool-bundle
+
+      - name: Record checksums for the tested files
+        working-directory: dist/tool-bundle
+        run: sha256sum -- *.json *.tar.zst > SHA256SUMS
+
+      - name: Upload the bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: tool-bundle-linux-${{ matrix.arch }}
+          path: dist/tool-bundle/
+          if-no-files-found: error
+          retention-days: 7
+
   # The CLI release never waits on the Kitchen build succeeding. GoReleaser
   # runs after the Kitchen jobs finish, whatever their result, and publishes
   # the CLI and the cask; an archive whose build failed is simply absent from

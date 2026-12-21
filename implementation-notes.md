@@ -13688,3 +13688,39 @@ three phases. `-count=40 -race` reproduced this. Production can hit it too, when
 milliseconds of the end of the package phase or of a failure's cleanup. Flushes are now serialized by a mutex held
 across the write. The alternative was to put lines back into the buffer when a write failed. It does not help:
 after `Promote` no owner can write them.
+
+## 2026-12-21 — #472, what the Dockerfile Launch test can observe
+
+The previous fixture copied only the selected package list. It could pass even if the builder received
+the entire repository. The test now copies the complete build context to a dedicated directory and
+checks its exact contents in the running Box. A branch edit changes all three inputs together so the
+same Launch checks both the checkout and the image. A local file checks disk preservation on relaunch.
+The stock Launch checks which markers survive replacement under the default mount settings.
+
+## 2026-12-21 — #472, scope the Kitchen cache by repository
+
+Include the stable ID from the trusted snapshot in the Kitchen build key. The Launch Project already
+scopes the Incus alias, but identical inputs from two repositories previously shared a cache entry
+before the isolated service could apply its own repository scope. Increment the key format. A lookup
+of an old alias cannot establish its repository, so the first new Box builds again. Existing Boxes
+keep their disks and report drift.
+
+## 2026-12-21 — #472, skip Repository image bakes at execution time
+
+The scheduler only knows about past writer Launches. The bake worker can check the current default
+branch before it reads legacy setup or creates a Machine. Reuse the Launch opt-in check there for
+both scheduled and manual jobs. A skipped job records the reason and counts for the daily interval,
+so the scheduler does not repeat the same lookup every minute.
+
+## 2026-12-21 — #472, detect the image declaration before validating it
+
+A valid TOML document can use an inline table or a spaced header for an invalid image configuration.
+Look for the top-level key before validating paths so that neither spelling can select a legacy bake.
+Launch still validates the pinned file. Keep the existing literal-header check for unparseable TOML.
+
+## 2026-12-21 — #472, release checks without production signing
+
+Run the native builds and offline smoke tests from the unpublished workflow in read-only jobs.
+Keep SHA256SUMS with each CI artifact so a downloaded copy can be checked against the tested files.
+The operator deferred signing. The jobs have no publication step and leave the Kitchen's live install
+and the existing bundle verifier unchanged.

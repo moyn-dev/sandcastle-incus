@@ -64,6 +64,13 @@ impl ContextPath {
 }
 
 impl ImageConfig {
+    pub(super) fn declared(text: &str) -> bool {
+        match toml_file(text) {
+            Ok(file) => file.contains_key("image"),
+            Err(_) => text.lines().any(|line| line.trim_start().starts_with("[image]")),
+        }
+    }
+
     /// The Dockerfile's directory from the repository's root, `""` at the root.
     pub fn context(&self) -> &str {
         self.dockerfile

@@ -160,12 +160,16 @@ fn sc(project: &Project, on_box: impl Into<process::FakeHandler>, failing: &[&st
 /// GitHub as the Kitchen's own App sees `moyn-dev/kitchen`, whose `kitchen-setup.toml` asks for
 /// one secret.
 fn github() -> client::HttpFake {
+    github_with_setup(KITCHEN_SETUP)
+}
+
+fn github_with_setup(setup: &'static str) -> client::HttpFake {
     client::fake()
         .with(MINT_PATH, mints_among(&[(REPOSITORY_ID, "moyn-dev/kitchen")]))
         .with("api.github.com/repos/moyn-dev/kitchen", a_writer())
         .with(
             "api.github.com/repos/moyn-dev/kitchen/contents/kitchen-setup.toml",
-            client::response().body(KITCHEN_SETUP),
+            client::response().body(setup),
         )
         .with(
             "api.github.com/repos/moyn-dev/kitchen/contents/mise.toml",
@@ -209,6 +213,66 @@ async fn stored_log() -> laravel::Result<String> {
     let lines = JobLine::query().order_by(JobLine::id.asc()).get().await?;
 
     Ok(lines.into_iter().map(|line| line.text + "\n").collect())
+}
+
+#[laravel::test(app = live_app)]
+async fn an_invalid_inline_image_still_skips_a_legacy_bake(_app: Application) -> laravel::Result<()> {
+    let _http = github_with_setup("image = { dockerfile = '../Dockerfile' }\n");
+    let processes = sc(&Project::with_an_image(), baked(), &[]);
+
+    let job = bake().await?;
+
+    assert_eq!(job.state, JobState::Done, "{:?}", job.failure);
+    assert!(stored_log().await?.contains("skipped"));
+    assert!(commands(&processes).iter().all(|command| command.starts_with("sc ls ")));
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn a_manual_bake_skips_a_dockerfile_image_before_reading_legacy_setup(_app: Application) -> laravel::Result<()> {
+    let http = github_with_setup("[image]\ndockerfile = 'Dockerfile'\n[setup]\napt = 42\n");
+    let processes = sc(&Project::with_an_image(), baked(), &[]);
+
+    let job = bake().await?;
+
+    assert_eq!(job.state, JobState::Done, "{:?}", job.failure);
+    http.assert_not_sent(|request| request.url().contains("/contents/mise.toml"));
+    http.assert_not_sent(|request| is_box_mint(request, REPOSITORY_ID, &box_write()));
+    assert!(
+        stored_log()
+            .await?
+            .contains("sc kitchen image rebuild moyn-dev/kitchen")
+    );
+    assert!(commands(&processes).iter().all(|command| command.starts_with("sc ls ")));
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn the_daily_bake_skips_a_dockerfile_image_once_a_day(_app: Application) -> laravel::Result<()> {
+    let _http = github_with_setup("[image]\ndockerfile = 'Dockerfile'\n");
+    let processes = sc(&Project::with_an_image(), baked(), &[]);
+    installed(granted()).await?;
+    let user = User::factory().create().await?;
+    create!(Job {
+        kind: JobKind::Launch,
+        machine: "writer-kitchen",
+        user_id: user.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        state: JobState::Done,
+        by_writer: true,
+    })
+    .await?;
+
+    repository_image::bake_when_due().await?;
+    repository_image::bake_when_due().await?;
+
+    let jobs = Job::query().filter(Job::kind.eq(JobKind::Bake)).get().await?;
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].state, JobState::Done, "{:?}", jobs[0].failure);
+    assert!(stored_log().await?.contains("skipped"));
+    assert!(commands(&processes).iter().all(|command| command.starts_with("sc ls ")));
+    Ok(())
 }
 
 #[laravel::test(app = live_app)]
