@@ -6505,6 +6505,8 @@ unit tests).
 
 ## Phase 46 — Kitchen: a Box asks for a grant on GitHub (#435) ⚠️ written, not yet run: no runner step and no install has these steps
 
+> **Parked on 2026-12-21.** The code is deployed (gutemine, v0.51.0 and later) but no repository uses it: studio-next and 7os-home carry the `[[github.grants]]` entry (studio-next#326, 7os-home#94) and no ruleset, so every ask is refused there by design. Agents ask the user for a fine-grained token instead (`images/box/skills/github-access`). Not verified against a real Kitchen: 46g and 46h. Resuming is tracked in #514.
+
 A Box asks the Kitchen for a separate token for one repository with more
 permissions than its own token: `github-token.sh ask <repository> <name:level>...`.
 The Kitchen answers only when the Box's repository's **default branch**

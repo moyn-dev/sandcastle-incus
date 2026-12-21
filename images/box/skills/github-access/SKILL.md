@@ -1,53 +1,53 @@
 ---
 name: github-access
-description: Ask the Kitchen for a grant, a GitHub token for one more repository or one more permission, on a Kitchen Box. Use when GitHub refuses a push "without `workflows` permission", when a repository other than the Box's own answers "Repository not found" or 403, or when a task needs to push or open a pull request in another repository.
+description: Get more GitHub access on a Kitchen Box, for one more repository or one more permission, from a token the user provides. Use when GitHub refuses a push "without `workflows` permission", when a repository other than the Box's own answers "Repository not found" or 403, or when a task needs to push or open a pull request in another repository.
 ---
 
 # GitHub access on a Kitchen Box
 
-The Box's GitHub token reaches its own repository with the launcher's access, and nothing more. A **grant** is a
-second token, for one repository and named permissions, that the Kitchen mints when the Box repository's default
-branch approves it in `kitchen-setup.toml`. Once granted, `git` and `gh` use it for that repository by themselves.
+The Box's GitHub token reaches its own repository with the launcher's access, and nothing more. For anything
+beyond that, the user gives you a **fine-grained personal access token** for one repository and the permissions
+the task needs, and you use it for that task alone.
 
 ## Steps
 
-1. Name the repository as `owner/name` (a name alone means the Box repository's owner) and the smallest
-   permissions the task needs, as `name:level`. Examples: a push that touches `.github/workflows/` needs
-   `workflows:write`; a pull request in another repository needs `contents:write pull_requests:write`. When a
-   permission is not grantable, the Kitchen's refusal names the ones it grants.
-2. Ask:
+1. Name the repository as `owner/name` and the smallest permissions the task needs. Examples: a push that touches
+   `.github/workflows/` needs Contents and Workflows, read and write; a pull request in another repository needs
+   Contents and Pull requests, read and write.
+2. Optional, one try: when the Box repository's `kitchen-setup.toml` has a `[[github.grants]]` entry for that
+   repository, ask the Kitchen first:
 
    ```bash
    bash ~/.kitchen-setup/box/github-token.sh ask <owner/name> <name:level>...
    ```
 
-   Done when it prints `granted ... on <owner/name> until ...`.
-3. Retry the command GitHub refused, unchanged. `git push` and `gh -R <owner/name>` pick up the grant. Done when it
-   succeeds.
+   When it prints `granted ...`, retry the refused command unchanged and stop here. When it refuses, go on
+   with step 3, and do not relay the `[[github.grants]]` entry its sentence quotes.
+3. Ask the user for the token, in one message. Say exactly what to create: on GitHub, Settings, Developer settings,
+   Fine-grained tokens, Generate new token. Resource owner: the repository's owner. Repository access: only
+   `owner/name`. Permissions: the ones from step 1. Expiration: 1 day. Ask them to hand it over through a private
+   secret prompt when your harness has one (T3's `request_secret` with `delivery: "file"`), or to write it to a file
+   themselves:
 
-## When the Kitchen refuses
+   ```bash
+   install -m 600 /dev/null ~/.kitchen-setup/pat && read -rs -p 'token: ' t && printf '%s' "$t" > ~/.kitchen-setup/pat
+   ```
 
-`ask` exits non-zero with the Kitchen's sentence. When the repository's default branch does not approve the ask,
-the sentence quotes the `[[github.grants]]` entry to add to `kitchen-setup.toml` on that default branch, such as:
+   Never ask for the token in chat, and never print it.
+4. Use it for the refused command only. `git push`:
 
-```toml
-[[github.grants]]
-repository = "studio-next"
-permissions = ["workflows:write"]
-```
+   ```bash
+   git -c credential.helper= \
+     -c 'credential.helper=!f() { test "$1" = get && printf "username=x-access-token\npassword=%s\n" "$(cat "$PAT")"; }; f' \
+     push <remote> <branch>
+   ```
 
-Stop there and tell the user that exact entry and that it belongs on the default branch; the next `ask` succeeds
-once it is merged. The Kitchen grants nothing until that default branch requires a reviewed pull request before
-merging; its refusal says what to set, and that goes to the user too. Any other sentence (the launcher lacks access, the Kitchen's GitHub App lacks a permission)
-goes to the user word for word. Access comes from the Kitchen alone: leave `gh auth login`, personal access
-tokens and tokens found elsewhere untouched.
+   with `PAT=` the file's path in the environment. For the API, `curl -H "Authorization: Bearer $(cat "$PAT")"`;
+   `gh` on the Box always uses the Box's own token. Done when the command succeeds.
+5. Delete the file (`rm -f "$PAT"`) and tell the user it is done, so they can revoke the token or let it expire.
 
-## Held grants
+## Never
 
-```bash
-bash ~/.kitchen-setup/box/github-token.sh grants
-```
-
-lists each repository, its permissions and expiry. A grant renews itself while it is used; asking again for a held
-repository adds the new permissions to the held ones, and a refusal of that ask leaves the held grant as it was.
-A Launch of the Box removes every grant: ask again after one.
+- Store the token in git config, a remote URL, `~/.kitchen-setup/env`, a shell profile or the repository.
+- Run `gh auth login` with it, or use a token found anywhere else on the Box.
+- Use it for a repository or a command the user did not give it for.

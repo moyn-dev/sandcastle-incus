@@ -13688,3 +13688,18 @@ three phases. `-count=40 -race` reproduced this. Production can hit it too, when
 milliseconds of the end of the package phase or of a failure's cleanup. Flushes are now serialized by a mutex held
 across the write. The alternative was to put lines back into the buffer when a write failed. It does not help:
 after `Promote` no owner can write them.
+
+## 2026-12-21: grants parked, a user's token for now (#435)
+
+- **Decision (the user's):** an agent that GitHub refuses asks the user for a fine-grained personal access token for
+  that one repository and uses it for the refused command alone. The grants of #440 and #442 stay merged and
+  deployed, unused: they need a ruleset requiring a reviewed pull request on the approving repository's default
+  branch, and with one maintainer every merge there would then need a second person.
+- **Considered:** reverting #440 and #442 to a branch. Rejected: the code does nothing without a ruleset, and a
+  revert means a deploy and a later re-revert.
+- **How the token is used:** `git -c credential.helper= -c 'credential.helper=!f() {...}; f' push`. The empty
+  value empties the whole list of helpers, the `credential.https://github.com.helper` that box.sh writes included,
+  so git gets the user's token for that one command; tested with `git credential fill`, with and without a path.
+  `gh` keeps the Box's token (`bin/gh` sets `GH_TOKEN` itself), so the skill names `curl` for the API.
+- **The token never lands** in git config, a remote URL, `~/.kitchen-setup/env` or a profile; the agent deletes
+  its file when done. The skill used to forbid personal tokens; the user now hands one over on purpose.

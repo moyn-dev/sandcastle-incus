@@ -17,7 +17,7 @@ This file is the contract a Launch is built against; `images/boxtest/tools.sh` c
 | `kitchen.py` | Reads a repository's `kitchen-setup.toml` (Python 3.11 or later, no packages). The file must be TOML 1.0: `tomllib` reads TOML 1.1 only from Python 3.15, and the Kitchen refuses TOML 1.1 before a Launch reaches the Box. A table or key it does not know is left out with one line on stderr, `kitchen.py: [network] is unknown to this version and left out`, so a file written for a newer Kitchen still works; its output on stdout is unchanged. `kitchen.py plugins <plugins.toml> <kitchen-setup.toml>` prints the plugins a Box has, one TAB-separated line each |
 | `plugins.toml` | The agent plugins every Box has, pinned: pstack and mattpocock-skills. See "The agent plugins" |
 | `bin/agy` | Antigravity (`agy`) with the model proxy's default model when the caller names none. First on `PATH`, like `bin/gh`. `agy acp`, which T3 runs, is left as it is: ACP ignores `--model` |
-| `skills/github-access/` | The `github-access` agent skill: what an agent does when GitHub refuses it, see "Grants". The step `skill` installs it for Claude Code and Codex |
+| `skills/github-access/` | The `github-access` agent skill: what an agent does when GitHub refuses it (a user's fine-grained token for that one command, a grant where a repository names one), see "Grants". The step `skill` installs it for Claude Code and Codex |
 | `skills/sandcastle/` | The `sandcastle` agent skill, a copy of `docs/agents/skills/sandcastle/` that `make skill-sync` writes. The step `skill` installs it for Claude Code and Codex. Do not edit it here |
 | `session.md` | The Box's instructions for every Claude Code and Codex session: Docker, each app's HTTPS address, and T3, which no agent may stop. The step `instructions` writes it into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` |
 | `read-only.md` | What a read-only Box's agent reads after `session.md`: that the Box cannot push. The outlet's part follows it. See "A read-only Box" |
@@ -1009,8 +1009,10 @@ permissions = ["workflows:write"]     # name:level; workflows:write brings conte
 
 The Kitchen owns the list of permissions a grant may name; its refusal of any other names the ones it grants. It
 grants nothing until the default branch of the Box's repository requires a reviewed pull request, since a grant is
-approved by what lands there; the refusal quotes what to set. The skill `github-access` tells an agent when and how
-to ask.
+approved by what lands there; the refusal quotes what to set. Since 2026-12-21 the skill `github-access` tells an
+agent to try `ask` once only when the Box repository names a grant, and otherwise to ask the user for a fine-grained
+personal access token for that one repository and use it for the refused command alone. Grants stay in place, unused
+until a repository adds the ruleset (#435, resumed in #514).
 
 `github-token.sh ask <repository> <name:level>...` POSTs `secret`, `repository` and `permissions` (the
 permissions space-separated) to `<GH_RENEWAL_URL>/grants`, form-encoded, the secret off the command line. It
