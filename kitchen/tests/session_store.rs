@@ -72,9 +72,9 @@ async fn every_read(archive: &Archive) -> laravel::Result<Vec<String>> {
         .get()
         .await?
     {
-        let size = detail::chunk(&session, archive, 0, &known).await?.size;
+        let size = detail::chunk(&session, archive, Some(0), &known).await?.size;
         for from in [0, 1, size / 3, size / 2, size.saturating_sub(1), size, size + 10] {
-            let chunk = detail::chunk(&session, archive, from, &known).await?;
+            let chunk = detail::chunk(&session, archive, Some(from), &known).await?;
             reads.push(format!("{} {from}: {chunk:?}", session.member));
         }
     }
@@ -142,7 +142,7 @@ async fn without_its_store_an_archive_is_read_from_the_tar_and_the_index_writes_
         .expect("the Codex session");
     let known = Redactor::of_archive(&archive).await?;
 
-    let chunk = detail::chunk(&codex, &archive, 0, &known).await?;
+    let chunk = detail::chunk(&codex, &archive, Some(0), &known).await?;
     assert!(chunk.done && !chunk.entries.is_empty(), "read from the tar: {chunk:?}");
 
     // A store a read finds half written (no manifest) is no store either.
@@ -151,14 +151,14 @@ async fn without_its_store_an_archive_is_read_from_the_tar_and_the_index_writes_
         b"half".to_vec(),
     )
     .await?;
-    assert_eq!(detail::chunk(&codex, &archive, 0, &known).await?, chunk);
+    assert_eq!(detail::chunk(&codex, &archive, Some(0), &known).await?, chunk);
 
     laravel::db::query!("UPDATE archives SET index_version = 2")
         .update()
         .await?;
     index::run(10).await?;
     disk.assert_exists(&manifest(&archive)).await;
-    assert_eq!(detail::chunk(&codex, &archive, 0, &known).await?, chunk);
+    assert_eq!(detail::chunk(&codex, &archive, Some(0), &known).await?, chunk);
 
     Ok(())
 }

@@ -102,7 +102,7 @@ async fn the_last_page_of_the_largest_archived_session_against_the_first(app: Ap
         .await?
         .expect("t3");
 
-    let size = detail::chunk(&largest, &archive, 0, &known).await?.size;
+    let size = detail::chunk(&largest, &archive, Some(0), &known).await?.size;
     let last = size.saturating_sub(READ_BYTES);
     let tail = archives::sessions(&archive)
         .await?
@@ -113,11 +113,11 @@ async fn the_last_page_of_the_largest_archived_session_against_the_first(app: Ap
 
     println!("read (runs: {RUNS})                                   median     fastest    slowest");
     time("largest Claude session, first page (offset 0)", || {
-        detail::chunk(&largest, &archive, 0, &known)
+        detail::chunk(&largest, &archive, Some(0), &known)
     })
     .await?;
     time("largest Claude session, last page", || {
-        detail::chunk(&largest, &archive, last, &known)
+        detail::chunk(&largest, &archive, Some(last), &known)
     })
     .await?;
     time("largest Claude session, first 512 KiB raw (member_range)", || {
@@ -133,25 +133,37 @@ async fn the_last_page_of_the_largest_archived_session_against_the_first(app: Ap
     })
     .await?;
     time("first small Claude session in the tar, first page", || {
-        detail::chunk(&first_claude, &archive, 0, &known)
+        detail::chunk(&first_claude, &archive, Some(0), &known)
     })
     .await?;
     time("Codex session, first page", || {
-        detail::chunk(&codex, &archive, 0, &known)
+        detail::chunk(&codex, &archive, Some(0), &known)
     })
     .await?;
     time("agy conversation, first page", || {
-        detail::chunk(&agy, &archive, 0, &known)
+        detail::chunk(&agy, &archive, Some(0), &known)
     })
     .await?;
-    let agy_last = detail::chunk(&agy, &archive, 0, &known).await?.size.saturating_sub(1);
+    let agy_last = detail::chunk(&agy, &archive, Some(0), &known)
+        .await?
+        .size
+        .saturating_sub(1);
     time("agy conversation, last page", || {
-        detail::chunk(&agy, &archive, agy_last, &known)
+        detail::chunk(&agy, &archive, Some(agy_last), &known)
     })
     .await?;
-    time("T3 thread, first page", || detail::chunk(&t3, &archive, 0, &known)).await?;
-    let t3_last = detail::chunk(&t3, &archive, 0, &known).await?.size.saturating_sub(1);
-    time("T3 thread, last page", || detail::chunk(&t3, &archive, t3_last, &known)).await?;
+    time("T3 thread, first page", || {
+        detail::chunk(&t3, &archive, Some(0), &known)
+    })
+    .await?;
+    let t3_last = detail::chunk(&t3, &archive, Some(0), &known)
+        .await?
+        .size
+        .saturating_sub(1);
+    time("T3 thread, last page", || {
+        detail::chunk(&t3, &archive, Some(t3_last), &known)
+    })
+    .await?;
 
     Ok(())
 }
