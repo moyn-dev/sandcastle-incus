@@ -1,6 +1,6 @@
 //! A Launch for an owner the Kitchen's App is not installed on (#407, slice 3). In `app` mode a
-//! Box gets its token from the App's installation on the repository's owner, so without one the
-//! Launch is refused before any job, with the link where the App is installed and who installs
+//! Box gets its token from the App's installation on the repository's owner, so on a network Kitchen
+//! without one the Launch is refused before any job, with the install link and who installs
 //! it. In `launcher` mode the Box still reads with its launcher's token, so nothing is refused.
 
 mod support;
@@ -79,9 +79,9 @@ async fn a_launch_on_someone_elses_personal_account_names_who_installs_it(app: A
     .await
 }
 
-/// An `organization` Kitchen refuses the same way on its own organization.
-#[laravel::test(app = simulated_app)]
-async fn a_launch_on_the_organization_without_the_app_tells_an_owner_to_install_it(
+/// The launch page says the same, on the organization of a network Kitchen too.
+#[laravel::test(app = network_app)]
+async fn the_launch_page_on_an_organization_without_the_app_tells_an_owner_to_install_it(
     app: Application,
 ) -> laravel::Result<()> {
     let wanda = Person::new("wanda")
@@ -105,6 +105,23 @@ async fn a_launch_on_the_organization_without_the_app_tells_an_owner_to_install_
         .etc();
 
     refused(&app, &wanda, "kitchen#7", &sentence).await
+}
+
+/// An `organization` Kitchen launches as before: a missing installation on its organization is
+/// the admin's setup, and stops the Launch in its job as it did.
+#[laravel::test(app = simulated_app)]
+async fn an_organization_kitchen_is_not_refused_at_the_check(app: Application) -> laravel::Result<()> {
+    let machines: Machines = Arc::new(Mutex::new(Vec::new()));
+    let _processes = launch_project(&machines);
+    let wanda = Person::new("wanda")
+        .writes("moyn-dev/kitchen")
+        .issues("moyn-dev/kitchen#7")
+        .with("uninstalled", "moyn-dev");
+    let token = cli_token(&app, &wanda).await;
+
+    launch(&app, &token, "kitchen#7").await.assert_status(202);
+
+    Ok(())
 }
 
 #[laravel::test(app = network_app)]

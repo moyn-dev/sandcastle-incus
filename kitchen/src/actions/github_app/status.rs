@@ -64,8 +64,8 @@ pub async fn status(source: GitHubSource<'_>, user: &User) -> laravel::Result<St
     user.authorize(KitchenPolicy::administer, ()).await?;
 
     let config = laravel::config();
-    let org = config.section::<GitHub>().org.as_deref();
-    let simulated = config.section::<GitHub>().simulate_token.is_some();
+    let github = config.section::<GitHub>();
+    let org = github.org.as_deref();
     let admission = Admission::now();
     // The organization an `organization` Kitchen admits: the App must be installed there and read
     // its members. A `network` Kitchen asks no membership and needs the App on no one account.
@@ -74,7 +74,7 @@ pub async fn status(source: GitHubSource<'_>, user: &User) -> laravel::Result<St
         Admission::Network => None,
     };
     let app = super::stored().await?;
-    let sign_in = if simulated {
+    let sign_in = if github.simulate_token.is_some() {
         "simulated"
     } else if super::has_configured_client() {
         "configured"

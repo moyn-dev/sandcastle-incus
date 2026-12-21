@@ -7,6 +7,7 @@ use super::{BoxName, FirstThread, InvalidBoxName, LaunchTarget, TargetKind};
 use crate::actions::github::Repository;
 use crate::actions::jobs::{self, End, Start};
 use crate::actions::{github, github_app, owners, redact};
+use crate::config::admission::Admission;
 use crate::config::box_token::BoxTokenMode;
 use crate::jobs::LaunchBox;
 use crate::models::{AccountType, BoxRecord, Job, JobKind, User};
@@ -53,8 +54,9 @@ pub enum Refusal {
         "The Box name {0} is taken by another Box. A Box name keeps only letters, digits and dashes, so two targets can come to the same one."
     )]
     Taken(BoxName),
-    /// `app` mode: the Kitchen's App is on no account of the repository's owner, so no Box there
-    /// gets a token (#407). The person can read the repository, so saying so leaks nothing.
+    /// `app` mode under `network` admission: the Kitchen's App is on no account of the
+    /// repository's owner, so no Box there gets a token (#407). The person can read the
+    /// repository, so saying so leaks nothing.
     #[error("{0}")]
     NotInstalled(AppMissing),
 }
@@ -112,8 +114,10 @@ pub async fn check(token: &Token, user: &User, target: LaunchTarget) -> laravel:
     if !github::can_read(token, &target.repository).await? {
         return Ok(Err(Refusal::NotFound));
     }
-    // A launcher-mode Box reads with its launcher's own token where the App is not installed.
+    // A launcher-mode Box reads with its launcher's own token where the App is not installed. An
+    // `organization` Kitchen keeps its Launch as it was: its one owner's App is its admin's setup.
     if BoxTokenMode::now().is_app()
+        && Admission::now() == Admission::Network
         && let Some(missing) = app_missing(token, user, &target.repository).await?
     {
         return Ok(Err(Refusal::NotInstalled(missing)));
