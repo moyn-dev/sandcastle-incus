@@ -83,8 +83,8 @@ di_run() {
   has "$out" "issues/1" "the checkout of issue 1"
   same "$(last_line "$out")" active "T3 on the Box"
 
-  rc_of box "$MOCK_BOX" 'cd /opt/launch-context && find . -mindepth 1 -print && cat packages.txt'
-  same "$out" $'./packages.txt\nhello' "COPY . includes only the selected file, without the sentinel or Git metadata"
+  rc_of box "$MOCK_BOX" 'cd /opt/launch-context && find . -mindepth 1 -print | LC_ALL=C sort && cat packages.txt'
+  same "$out" $'./Dockerfile\n./packages.txt\nhello' "COPY . includes only the Dockerfile and selected package list"
 
   di_commit issues/1 main \
     $'kitchen-setup.toml=[features]\n\n[image]\ndockerfile = ".kitchen/Dockerfile"\nfiles = ["packages.txt", "sentinel.txt"]\n' \

@@ -2832,7 +2832,7 @@ left, `hello` prints `Hello, world!`, the checkout is on `issues/1`, T3 is activ
 removes it once the cache alias names the image). The log holds `docker build printed <n> lines; the last 60:` and at most 60 of Docker's lines
 (MVP-C: #494's log carried 3,400 of them); a failed build logs all of them, up to its last 5,000.
 
-Check that `/opt/launch-context` contains exactly `packages.txt` with the value `hello`. The unselected
+Check that `/opt/launch-context` contains only `Dockerfile` and `packages.txt`. The latter contains `hello`. The unselected
 `sentinel.txt` and Git metadata must be absent even though the Dockerfile copies the entire context.
 
 **PASS hit:** change the file selection, Dockerfile, and package list on `issues/1` alone. A second Launch logs
@@ -2914,10 +2914,12 @@ token or a Kitchen secret; a second Launch of the same key waits for the first o
 
 ## Phase 8l — Dockerfile images on the isolated image build service (#472 PR 08/09, ADR-0042)
 
-Runner 2026-12-20, linux/amd64, nested install: `472-service` **ok** with `IBS_SKIP_LAUNCH=1` (27 checks). An earlier
-full run passed every miss check (the service path, seven phases, test boot, the Box on the service's fingerprint,
-`hello`, no worker left), and its second Launch hit. That Box then failed in Launch phase 4, after its image, while
-another run shared the VM. The worker's isolation also ran on a host Incus (`SANDCASTLE_IMAGEBUILD_LIVE=1 go test
+The complete `472-service` step passed on 2026-12-21 on the nested linux/amd64 runner at `4428848a`.
+The first Launch built in an isolated worker and the second reused the verified image. Both finished.
+The runner also checked failure, cancellation, timeout, cleanup, and a Launch after unenrollment.
+This supersedes the December 20 run that skipped the two Launches.
+
+The worker's isolation also ran on a host Incus (`SANDCASTLE_IMAGEBUILD_LIVE=1 go test
 ./internal/incusx -run TestImageBuildWorkersLive`): ready in 3m16s, `build_failed`, `build_deadline` and `cancelled`
 attempts each left no worker.
 
