@@ -13133,3 +13133,17 @@ the live run showed no doubled names.
 **agy is `agy` everywhere.** T3 0.1.13 names the agy provider `antigravity` (`default_provider`, and in its binary beside `claudeAgent`, `codex`, `cursor`, `opencode`). `box_stats::agent_key` maps it to `agy`, the sampler's native name, so a thread's agent and the Box's native totals agree on the card, in "Waiting for you" and on the statistics pages.
 
 **Tests reuse the real sampler.** `tests/support/activity_home.rs` builds a Box's home per agent from `tests/fixtures/activity/` plus a new `t3-providers.sql` (one thread per provider), and the dashboard tests feed what the real `activity.py` printed for it to the fake `sc`. `tests/activity_script.rs` and `t3.sql` stay as they were, because the sessions work of #468 changes the same fixtures. `tests/t3_script.rs` runs `t3.sh` with stand-in `t3` and `curl` that answer only when all three calls have started, so the test proves the calls overlap without timing anything.
+
+## 2026-12-21 — the deliver-issue skill on every Box
+
+**Decision.** A new Box skill, `images/box/skills/deliver-issue/`, runs an issue end to end: it implements with pstack's
+poteto-mode and subagents, makes the tests green, opens a PR, reviews it, merges it and deploys through the path the
+repository documents. The step `skill` installs it beside `github-access`, for Claude Code and Codex, the same way.
+
+**Alternatives.** A repository skill in `.agents/skills/` would reach only Boxes of this repository. A launch-time
+instruction in the Kitchen would need a code change for each wording change. tstack's copied skill sets come from
+another repository with a pin.
+
+**Why.** The skill is meant to be the one instruction a launch through the Kitchen's MCP needs ("deliver #N"), on a Box
+for any repository. Every step that needs a person (a protected merge, a deploy login) becomes a handoff comment on
+the issue, so the run continues with everything else while nobody watches the Box.
