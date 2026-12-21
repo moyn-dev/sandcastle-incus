@@ -138,14 +138,14 @@ async fn read(user: &User, args: &Value) -> laravel::Result<Value> {
     let from = args["from"].as_u64();
     let archive = match subject(box_arg(args)).await? {
         Subject::Archived(archive) => archive,
-        Subject::Live(_) if agent == Agent::T3 => {
-            return Err(laravel::abort_with(
-                422,
-                "Read a running Box's T3 threads with show_thread; search_sessions gives a captured thread's read.",
-            ));
-        }
         Subject::Live(record) => {
             let record = sessions::viewable(SOURCE, user, &record.machine).await?;
+            if agent == Agent::T3 {
+                return Err(laravel::abort_with(
+                    422,
+                    "Read a running Box's T3 threads with show_thread; search_sessions gives a captured thread's read.",
+                ));
+            }
             let id: SessionId = args["session"]
                 .as_str()
                 .unwrap_or_default()

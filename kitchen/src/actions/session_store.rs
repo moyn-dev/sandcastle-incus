@@ -88,7 +88,9 @@ impl Store {
         let mut read = Vec::with_capacity((end - start) as usize);
         let mut part = start / PART_BYTES;
         while part * PART_BYTES < end {
-            let bytes = self.part(found, part).await?;
+            let Some(bytes) = self.part(found, part).await else {
+                return Ok(None);
+            };
             let at = part * PART_BYTES;
             let from = (start.max(at) - at) as usize;
             let to = ((end - at) as usize).min(bytes.len());
@@ -106,16 +108,25 @@ impl Store {
         };
         let mut file = std::fs::File::create(to)?;
         for part in 0..found.size.div_ceil(PART_BYTES) {
-            file.write_all(&self.part(found, part).await?)?;
+            let Some(bytes) = self.part(found, part).await else {
+                return Ok(false);
+            };
+            file.write_all(&bytes)?;
         }
 
         Ok(true)
     }
 
-    async fn part(&self, member: Member, part: u64) -> laravel::Result<Vec<u8>> {
-        let compressed = storage::get_with_limit(&part_of(&self.root, member.dir, part), 2 * PART_BYTES).await?;
-
-        Ok(zstd::bulk::decompress(&compressed, PART_BYTES as usize)?)
+    /// One part, or `None` when it cannot be read: the caller then reads the tar, so a store a
+    /// sweep cut into (`sweep`) is slow, never wrong or a failure.
+    async fn part(&self, member: Member, part: u64) -> Option<Vec<u8>> {
+        let path = part_of(&self.root, member.dir, part);
+        let read = match storage::get_with_limit(&path, 2 * PART_BYTES).await {
+            Ok(compressed) => zstd::bulk::decompress(&compressed, PART_BYTES as usize).map_err(laravel::Error::from),
+            Err(error) => Err(error),
+        };
+        read.inspect_err(|error| tracing::warn!(part = %path, %error, "session store part unreadable, reading the tar"))
+            .ok()
     }
 }
 
@@ -193,7 +204,8 @@ pub async fn sweep() -> laravel::Result<u64> {
     while let Some(directory) = directories.next().await {
         let directory = directory?;
         let name = directory.rsplit('/').next().unwrap_or_default();
-        if kept.contains(name) {
+        // A store whose tar came after `kept` was read may be being written now.
+        if kept.contains(name) || Archive::query().filter(Archive::tar_sha256.eq(name)).exists().await? {
             continue;
         }
         storage::delete_directory(&directory).await?;

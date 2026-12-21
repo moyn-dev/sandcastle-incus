@@ -185,3 +185,23 @@ async fn an_expired_archive_takes_its_store_along_and_a_store_no_tar_has_goes(ap
 
     Ok(())
 }
+
+#[laravel::test(app = simulated_app)]
+async fn a_store_that_lost_a_part_is_read_from_the_tar(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &lena()).await;
+    let disk = storage::fake("local")?;
+    let archive = every_agents_archive(&disk).await?;
+    let through_the_store = every_read(&archive).await?;
+
+    // A sweep that read its list before this tar's row came cuts into the store as it is written.
+    for dir in 0..6 {
+        let _ = disk
+            .delete(&format!("session-store/{}/{dir}/0.zst", archive.tar_sha256))
+            .await;
+    }
+    disk.assert_exists(&manifest(&archive)).await;
+
+    assert_eq!(every_read(&archive).await?, through_the_store);
+
+    Ok(())
+}

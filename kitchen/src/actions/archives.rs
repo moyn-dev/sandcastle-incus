@@ -364,10 +364,9 @@ pub async fn member_range(
     {
         let from = from.min(size);
         let start = from.saturating_sub(1);
-        return store
-            .range(member, start, limit + (from - start))
-            .await
-            .map(|read| read.map(|read| (size, read)));
+        if let Some(read) = store.range(member, start, limit + (from - start)).await? {
+            return Ok(Some((size, read)));
+        }
     }
     let wanted = member.to_owned();
     read_tar(&archive.path(), move |tar| {

@@ -454,3 +454,26 @@ async fn the_tool_list_tells_an_agent_it_reaches_archived_sessions(app: Applicat
 
     Ok(())
 }
+
+#[laravel::test(app = simulated_app)]
+async fn asking_for_a_t3_read_of_a_box_one_cannot_see_says_no_more_than_any_other_read(
+    app: Application,
+) -> laravel::Result<()> {
+    signed_in(&app, &lena()).await?;
+    signed_in(&app, &carol()).await?;
+    launched_box("lena", "kitchen", 5).await?;
+
+    for typed in ["lena-kitchen-5", "lena-kitchen-6"] {
+        let refused = tool(
+            &app,
+            "carol",
+            "read_session",
+            json!({"box": typed, "session": "s-1", "agent": "t3"}),
+        )
+        .await
+        .expect_err(typed);
+        assert!(refused.contains("No such item"), "{typed}: {refused}");
+    }
+
+    Ok(())
+}
