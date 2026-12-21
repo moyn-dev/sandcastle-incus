@@ -35,7 +35,7 @@ use crate::models::{BoxRecord, Job, User};
 include!(concat!(env!("OUT_DIR"), "/kitchen_base_files.rs"));
 
 /// The encoding of [`BuildKey`]. Raise it when what the key covers or how it is written changes.
-pub const KEY_FORMAT: &str = "kitchen-dockerfile-key/1";
+pub const KEY_FORMAT: &str = "kitchen-dockerfile-key/2";
 /// The machine-image packaging contract `sc image build package` writes.
 pub const CONTRACT_VERSION: u32 = 1;
 /// The tag the builder gives the embedded Kitchen base. A recipe starts `FROM` it.
@@ -111,6 +111,7 @@ impl BuildKey {
 /// What the build key covers. The commit, the branch, the launcher and the tools are not in it.
 #[derive(Debug, Clone)]
 pub struct KeyInputs<'a> {
+    pub repository_id: u64,
     pub base_sha256: &'a str,
     pub recipe_path: &'a str,
     pub recipe_sha256: &'a str,
@@ -130,6 +131,7 @@ pub fn build_key(inputs: &KeyInputs) -> BuildKey {
         hasher.update(bytes);
     };
     field(KEY_FORMAT.as_bytes());
+    field(&inputs.repository_id.to_be_bytes());
     field(CONTRACT_VERSION.to_string().as_bytes());
     field(inputs.base_sha256.as_bytes());
     field(inputs.recipe_path.as_bytes());
@@ -269,6 +271,7 @@ pub(super) async fn plan(
     let recipe_sha256 = hex(&Sha256::digest(&snapshot.recipe_bytes));
     let base = base_sha256();
     let key = build_key(&KeyInputs {
+        repository_id: snapshot.repository_id,
         base_sha256: &base,
         recipe_path: snapshot.dockerfile_path.as_str(),
         recipe_sha256: &recipe_sha256,
@@ -1303,6 +1306,7 @@ mod tests {
 
     fn inputs<'a>(entries: Vec<(&'a str, &'a str, &'a str)>) -> KeyInputs<'a> {
         KeyInputs {
+            repository_id: 17,
             base_sha256: "b",
             recipe_path: ".kitchen/Dockerfile",
             recipe_sha256: "r",
@@ -1320,6 +1324,10 @@ mod tests {
         assert_eq!(key.hex().len(), 64);
 
         let mut changed = vec![
+            build_key(&KeyInputs {
+                repository_id: 18,
+                ..inputs(vec![a, b])
+            }),
             build_key(&inputs(vec![a])),
             build_key(&inputs(vec![a, ("b.txt", "100644", "2222")])),
             build_key(&inputs(vec![a, ("b.txt", "100755", "3333")])),

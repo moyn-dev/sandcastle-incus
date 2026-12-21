@@ -2845,6 +2845,10 @@ The drift relaunch below must preserve its contents. Before switching to a stock
 **Measured** (kitchen-e2e VM, nested Incus, one run): cold Launch 431 s, of which the image took 313 s (builder
 55 s, `docker build` of the base and the recipe 201 s, package 20 s, import 3 s, verify 32 s); warm Launch 92 s.
 
+**Repository scope.** Launch two repositories in the same project with identical recipes and files.
+Their logged build keys and aliases must differ. A second fresh Box from the first repository must
+hit its original alias. Existing Boxes keep their disks when a cache format change causes drift.
+
 **PASS sweep (MVP-C, unit `a_build_deletes_old_builders_of_any_key_but_not_one_whose_build_runs`):** at the start
 of a build, `kb-`/`kv-` Boxes of other keys created more than 30 minutes ago are deleted (`deleting kb-<12 hex>, left
 by a build that did not finish`); one whose key's lock is held stays (`kept, a build of their key runs`), and so does

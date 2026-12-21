@@ -13696,3 +13696,11 @@ the entire repository. The test now copies the complete build context to a dedic
 checks its exact contents in the running Box. A branch edit changes all three inputs together so the
 same Launch checks both the checkout and the image. A local file checks disk preservation on relaunch.
 The stock Launch checks which markers survive replacement under the default mount settings.
+
+## 2026-12-21 — #472, scope the Kitchen cache by repository
+
+Include the stable ID from the trusted snapshot in the Kitchen build key. The Launch Project already
+scopes the Incus alias, but identical inputs from two repositories previously shared a cache entry
+before the isolated service could apply its own repository scope. Increment the key format. A lookup
+of an old alias cannot establish its repository, so the first new Box builds again. Existing Boxes
+keep their disks and report drift.
