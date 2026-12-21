@@ -307,7 +307,9 @@ async fn granted(
 
 fn app_refused(refused: BoxTokenRefused, repository: &Repository) -> AskRefused {
     match refused {
-        BoxTokenRefused::Unavailable(AppUnavailable::NotInstalled(_)) => AskRefused::NotInstalled(repository.clone()),
+        BoxTokenRefused::Unavailable(AppUnavailable::NotInstalled { .. }) => {
+            AskRefused::NotInstalled(repository.clone())
+        }
         refused => AskRefused::Token(refused),
     }
 }

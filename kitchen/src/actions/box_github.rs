@@ -776,7 +776,7 @@ async fn renew_for(record: &BoxRecord) -> laravel::Result<Result<BoxGitHubToken,
             login: launcher.login,
             repository,
         },
-        Ok(Err(RenewedRefused::Token(BoxTokenRefused::Unavailable(AppUnavailable::NotInstalled(_))))) => {
+        Ok(Err(RenewedRefused::Token(BoxTokenRefused::Unavailable(AppUnavailable::NotInstalled { .. })))) => {
             RenewalRefused::RepositoryGone { repository, id }
         }
         Ok(Err(RenewedRefused::Token(refused))) => RenewalRefused::Token(refused),

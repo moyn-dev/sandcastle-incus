@@ -9,7 +9,7 @@ use laravel::time::Timestamp;
 use ring::hmac;
 use serde::Deserialize;
 
-use super::installations::{self, target_state};
+use super::installations::{self, Account, target_state};
 use crate::models::{BoxRecord, GitHubInstallation, RepositoryNames, RepositorySelection, TargetState};
 
 /// Whether GitHub signed `body` with the App's webhook secret. `signature` is the
@@ -99,11 +99,6 @@ struct Installation {
     #[serde(default)]
     permissions: BTreeMap<String, String>,
     suspended_at: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Account {
-    login: String,
 }
 
 /// Applies one verified event. The inner error is a payload that is not what GitHub sends for
@@ -211,7 +206,7 @@ async fn installation(event: InstallationEvent) -> laravel::Result<()> {
 
     installations::record(
         id,
-        &event.installation.account.login,
+        &event.installation.account,
         RepositorySelection::from_github(event.installation.repository_selection.as_deref()),
         event.installation.permissions,
         event.installation.suspended_at.is_some(),

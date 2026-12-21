@@ -43,13 +43,13 @@ const READS: &[(&str, usize, &str)] = &[
     ),
     (
         "src/actions/github_app/status.rs",
-        3,
-        "the status page's \"missing\" sentences and props; installations on any owner are slice 3 of #407",
+        1,
+        "display: the `org` prop, the organization an `organization` Kitchen needs the App on, and whether the App's owner is it when no installation says its type",
     ),
     (
         "src/actions/github_app/installations.rs",
         1,
-        "`accept_url` picks the organization's settings page; by the account's type in slice 3 of #407",
+        "`accept_url` of a row recorded before its account type, until the next sync records it",
     ),
 ];
 

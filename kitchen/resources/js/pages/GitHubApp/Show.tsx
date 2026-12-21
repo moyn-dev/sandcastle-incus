@@ -1,5 +1,5 @@
 import AppLayout from '@/layouts/AppLayout';
-import type { Installation, StoredApp } from '@/types/github-app';
+import type { Installation, MakePublic, StoredApp } from '@/types/github-app';
 
 interface Props {
     /** Where sign-in gets its client: the stored App, a client given at deploy, simulated GitHub, or nowhere. */
@@ -17,7 +17,14 @@ interface Props {
     box_token?: 'launcher';
     /** Set only when the network is the admission (`KITCHEN_ADMISSION=network`). */
     admission?: 'network';
+    /** Set only under network admission: how to make the App public, so any account installs it. */
+    make_public?: MakePublic;
 }
+
+const ACCOUNT_WORDS: Record<NonNullable<Installation['account_type']>, string> = {
+    organization: 'organization',
+    user: 'personal account',
+};
 
 const SIGN_IN_WORDS: Record<Props['sign_in'], string> = {
     stored: 'People sign in through this App.',
@@ -68,6 +75,7 @@ export default function Show({
     reviews,
     box_token,
     admission,
+    make_public,
 }: Props) {
     return (
         <AppLayout>
@@ -120,6 +128,7 @@ export default function Show({
                             <thead>
                                 <tr>
                                     <th>Account</th>
+                                    <th>Type</th>
                                     <th>Repositories</th>
                                     <th>State</th>
                                 </tr>
@@ -128,6 +137,11 @@ export default function Show({
                                 {installations.map((installation) => (
                                     <tr key={installation.account}>
                                         <td>{installation.account}</td>
+                                        <td>
+                                            {installation.account_type
+                                                ? ACCOUNT_WORDS[installation.account_type]
+                                                : 'not known yet'}
+                                        </td>
                                         <td>{repositories(installation)}</td>
                                         <td>{installation.suspended ? 'suspended' : 'active'}</td>
                                     </tr>
@@ -135,10 +149,22 @@ export default function Show({
                             </tbody>
                         </table>
                     )}
-                    <p>
-                        <a href={app.install_url}>Install the App{org ? ` on ${org}` : ''}</a> or change its
-                        repositories.
-                    </p>
+                    {admission === 'network' ? (
+                        <p>
+                            <a href={app.install_url}>Install the App</a> on an organization or a personal account, or
+                            change its repositories: <code>{app.install_url}</code>
+                        </p>
+                    ) : (
+                        <p>
+                            <a href={app.install_url}>Install the App{org ? ` on ${org}` : ''}</a> or change its
+                            repositories.
+                        </p>
+                    )}
+                    {make_public && (
+                        <p>
+                            <a href={make_public.url}>Make it public</a>: {make_public.sentence}
+                        </p>
+                    )}
                 </>
             ) : (
                 <p className="text-muted">This Kitchen has no GitHub App of its own.</p>

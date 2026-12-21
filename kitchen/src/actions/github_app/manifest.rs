@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use super::{jwt, setup_link};
 use crate::actions::github::{self, RepositoryAccess};
 use crate::actions::launch::Packages;
+use crate::config::admission::Admission;
 use crate::config::github::GitHub;
 use crate::models::{Events, GitHubApp, GitHubInstallation, Permissions};
 
@@ -129,7 +130,9 @@ pub fn webhook_url() -> String {
 }
 
 /// The App the Kitchen asks GitHub to create. GitHub shows it to the operator, who may change
-/// the name, and creates it on their word.
+/// the name, and creates it on their word. Under `network` admission it is public, so any
+/// account can install it (#407); an installation grants nothing without a person who reaches
+/// the Kitchen.
 pub fn manifest() -> Value {
     let config = laravel::config();
     let org = config.section::<GitHub>().org.clone();
@@ -145,7 +148,7 @@ pub fn manifest() -> Value {
         "name": name,
         "url": url::to("/"),
         "description": "Launches a Box on Sandcastle for a repository, an issue or a pull request.",
-        "public": false,
+        "public": Admission::now() == Admission::Network,
         "hook_attributes": { "url": webhook_url(), "active": true },
         "redirect_url": url::to("/setup/github-app/callback"),
         "callback_urls": [url::to("/auth/github/callback")],

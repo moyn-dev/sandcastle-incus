@@ -19,7 +19,9 @@ use serde_json::json;
 use super::jwt;
 use crate::actions::github::{self, Repository, ResolvedRepository};
 use crate::config::github::GitHub;
-use crate::models::{GitHubApp, GitHubInstallation, Permissions, RepositoryNames, RepositorySelection, TargetState};
+use crate::models::{
+    AccountType, GitHubApp, GitHubInstallation, Permissions, RepositoryNames, RepositorySelection, TargetState,
+};
 
 /// What a token for a read without a person may do.
 const READ_ONLY: &[(&str, &str)] = &[
@@ -96,8 +98,33 @@ impl fmt::Debug for InstallationToken {
 pub enum AppUnavailable {
     #[error("This Kitchen has no GitHub App of its own.")]
     NoApp,
-    #[error("The Kitchen's GitHub App is not installed on {0}.")]
-    NotInstalled(Repository),
+    #[error("The Kitchen's GitHub App is not installed on {repository}. Install it there at {install_url}.")]
+    NotInstalled {
+        repository: Repository,
+        install_url: String,
+    },
+}
+
+/// The slug simulated GitHub's App has when the Kitchen stored none. Its link reaches nothing,
+/// like simulated GitHub's tokens.
+const SIMULATED_SLUG: &str = "kitchen-simulated";
+
+/// Where a person installs the App on an account of theirs, or asks an organization to: GitHub's
+/// install page of the App's `slug`. Every link to install the App is this one.
+pub fn install_url(slug: &str) -> String {
+    let config = laravel::config();
+    let web = config.social.github_url.trim_end_matches('/');
+
+    format!("{web}/apps/{slug}/installations/new")
+}
+
+/// [`install_url`] of the stored App, or of simulated GitHub's. `None` without either.
+pub async fn install_link() -> laravel::Result<Option<String>> {
+    Ok(match super::stored().await? {
+        Some(app) => Some(install_url(&app.slug)),
+        None if github::is_simulated() => Some(install_url(SIMULATED_SLUG)),
+        None => None,
+    })
 }
 
 fn api(app: &GitHubApp, path: &str) -> laravel::Result<PendingRequest> {
@@ -120,16 +147,19 @@ struct Installation {
     suspended_at: Option<String>,
 }
 
+/// GitHub's `account` of an installation.
 #[derive(Deserialize)]
-struct Account {
-    login: String,
+pub(super) struct Account {
+    pub login: String,
+    #[serde(rename = "type", default)]
+    pub kind: Option<String>,
 }
 
 /// Records one installation as GitHub describes it. `repositories` is `None` to keep what is
-/// recorded.
+/// recorded, and so is an account type GitHub did not name.
 pub(super) async fn record(
     installation_id: u64,
-    account: &str,
+    account: &Account,
     selection: RepositorySelection,
     permissions: BTreeMap<String, String>,
     suspended: bool,
@@ -144,11 +174,15 @@ pub(super) async fn record(
             .or_else(|| existing.as_ref().and_then(|existing| existing.repositories.clone()))
     };
     let permissions = Permissions(permissions);
+    let account_type = AccountType::from_github(account.kind.as_deref())
+        .or_else(|| existing.as_ref().and_then(|existing| existing.account_type));
+    let account = account.login.as_str();
 
     match existing {
         Some(mut installation) => {
             update!(installation {
                 account: account,
+                account_type: account_type,
                 repository_selection: selection,
                 repositories: repositories,
                 permissions: permissions,
@@ -161,6 +195,7 @@ pub(super) async fn record(
             create!(GitHubInstallation {
                 installation_id: installation_id,
                 account: account,
+                account_type: account_type,
                 repository_selection: selection,
                 repositories: repositories,
                 permissions: permissions,
@@ -204,7 +239,7 @@ pub async fn sync(app: &GitHubApp) -> laravel::Result<Vec<GitHubInstallation>> {
         records.push(
             record(
                 installation.id,
-                &installation.account.login,
+                &installation.account,
                 selection,
                 installation.permissions,
                 suspended,
@@ -374,15 +409,21 @@ pub(super) async fn mint(
     }))
 }
 
-/// Where an owner of the installation's account reviews and accepts the App's permissions.
+/// Where an owner of the installation's account reviews and accepts the App's permissions: the
+/// organization's settings, or the person's own, by the account's type. A row recorded before
+/// its type was known counts as an organization's when it is on `KITCHEN_GITHUB_ORG`, until the
+/// next sync records the type.
 pub fn accept_url(installation: &GitHubInstallation) -> String {
     let config = laravel::config();
     let web = config.social.github_url.trim_end_matches('/');
-    let is_org = config
-        .section::<GitHub>()
-        .org
-        .as_deref()
-        .is_some_and(|org| org.eq_ignore_ascii_case(&installation.account));
+    let is_org = match installation.account_type {
+        Some(kind) => kind == AccountType::Organization,
+        None => config
+            .section::<GitHub>()
+            .org
+            .as_deref()
+            .is_some_and(|org| org.eq_ignore_ascii_case(&installation.account)),
+    };
 
     if is_org {
         format!(
@@ -409,7 +450,10 @@ pub async fn installation_token(repository: &Repository) -> laravel::Result<Resu
     let (key, minted) = loop {
         let Some(found) = installation.take() else {
             if synced {
-                return Ok(Err(AppUnavailable::NotInstalled(repository.clone())));
+                return Ok(Err(AppUnavailable::NotInstalled {
+                    repository: repository.clone(),
+                    install_url: install_url(&app.slug),
+                }));
             }
             synced = true;
             installation = covering(sync(&app).await?);

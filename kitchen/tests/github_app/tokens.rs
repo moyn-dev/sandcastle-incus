@@ -11,6 +11,9 @@ use serde_json::Value;
 
 use crate::support::*;
 
+/// Where the stored App is installed, as a refusal names it (#407).
+const INSTALL_URL: &str = "https://github.com/apps/kitchen-moyn-dev/installations/new";
+
 fn repository() -> Repository {
     "moyn-dev/kitchen".parse().unwrap()
 }
@@ -172,7 +175,10 @@ async fn without_an_app_or_an_installation_there_is_no_token(_app: Application) 
     stored_app().await?;
     assert_eq!(
         github_app::target_status(&repository(), 5).await?,
-        Err(AppUnavailable::NotInstalled(repository()))
+        Err(AppUnavailable::NotInstalled {
+            repository: repository(),
+            install_url: INSTALL_URL.to_owned(),
+        })
     );
 
     Ok(())
@@ -197,7 +203,10 @@ async fn a_repository_the_installation_was_not_given_gets_no_token(_app: Applica
 
     assert_eq!(
         github_app::target_status(&repository(), 5).await?,
-        Err(AppUnavailable::NotInstalled(repository()))
+        Err(AppUnavailable::NotInstalled {
+            repository: repository(),
+            install_url: INSTALL_URL.to_owned(),
+        })
     );
     assert!(
         !http.sent().iter().any(|request| request.url().contains("/repos/")),
@@ -305,7 +314,10 @@ async fn a_kept_token_is_not_handed_out_once_the_installation_is_suspended(_app:
 
     assert_eq!(
         github_app::target_status(&repository(), 5).await?,
-        Err(AppUnavailable::NotInstalled(repository()))
+        Err(AppUnavailable::NotInstalled {
+            repository: repository(),
+            install_url: INSTALL_URL.to_owned(),
+        })
     );
     assert!(!http.sent().iter().any(|request| request.url().contains("/repos/")));
 

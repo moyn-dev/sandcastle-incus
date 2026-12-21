@@ -5,6 +5,8 @@ export interface Permission {
 
 export interface Installation {
     account: string;
+    /** GitHub's account type; null for a row recorded before the Kitchen kept it, until the next sync. */
+    account_type: 'organization' | 'user' | null;
     repository_selection: 'all' | 'selected';
     /** The selected repositories the person may see named; absent when the App may reach all of the account's. */
     repositories: string[] | null;
@@ -24,4 +26,10 @@ export interface StoredApp {
     client_id: string;
     created_at: string;
     install_url: string;
+}
+
+/** How an admin makes an existing App public, under network admission. */
+export interface MakePublic {
+    sentence: string;
+    url: string;
 }
