@@ -13,6 +13,15 @@ existing behaviour. Preserve established commands, topology, DNS records, and
 defaults, and add an opt-in interface instead. Do not treat a new feature as
 permission to migrate, replace, or repurpose existing resources.
 
+### Agent compatibility
+
+Every feature must work across all supported modes, harnesses and CLIs.
+Verify the same user-visible outcome with Claude Code, Codex and Antigravity
+(`agy`), both directly and through T3. Include mixed-agent Boxes when a
+feature combines activity from multiple sessions. For skills, verify that
+each agent can discover and run them. Report any untested combination and
+keep parity gaps open until verified.
+
 ## Tailnet by default; public is an explicit action
 
 Everything Sandcastle serves is reachable on the tenant's tailnet only,
