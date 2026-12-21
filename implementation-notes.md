@@ -13688,3 +13688,12 @@ three phases. `-count=40 -race` reproduced this. Production can hit it too, when
 milliseconds of the end of the package phase or of a failure's cleanup. Flushes are now serialized by a mutex held
 across the write. The alternative was to put lines back into the buffer when a write failed. It does not help:
 after `Promote` no owner can write them.
+
+## 2026-12-21 — Short-lived PATs in the injected Box instructions
+
+The operator requested narrow PATs, local .env storage, short expiry and names beginning with sc-eph-.
+Use one day as the default and ~/.kitchen-setup/.env as the storage location. This keeps tokens outside
+repository checkouts and separate from the Launch-managed environment. Keep the existing grant route,
+then request a PAT when it cannot supply the access or the operator asks for one. Generalization removes
+the PAT file so it cannot enter a Repository image. Machine deletion removes a local copy but does not
+revoke a provider credential, and shared homes or snapshots can preserve copies.

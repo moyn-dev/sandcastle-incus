@@ -19,7 +19,7 @@ This file is the contract a Launch is built against; `images/boxtest/tools.sh` c
 | `bin/agy` | Antigravity (`agy`) with the model proxy's default model when the caller names none. First on `PATH`, like `bin/gh`. `agy acp`, which T3 runs, is left as it is: ACP ignores `--model` |
 | `skills/github-access/` | The `github-access` agent skill: what an agent does when GitHub refuses it, see "Grants". The step `skill` installs it for Claude Code and Codex |
 | `skills/sandcastle/` | The `sandcastle` agent skill, a copy of `docs/agents/skills/sandcastle/` that `make skill-sync` writes. The step `skill` installs it for Claude Code and Codex. Do not edit it here |
-| `session.md` | The Box's instructions for every Claude Code and Codex session: Docker, each app's HTTPS address, and T3, which no agent may stop. The step `instructions` writes it into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` |
+| `session.md` | The Box's instructions for every Claude Code and Codex session: temporary PAT requests, Docker, each app's HTTPS address, and T3, which no agent may stop. The step `instructions` writes it into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` |
 | `read-only.md` | What a read-only Box's agent reads after `session.md`: that the Box cannot push. The outlet's part follows it. See "A read-only Box" |
 | `read-only-fork.md` | The part for a Box with `GH_FORK`: push to the remote `fork`, give the person the compare link |
 | `read-only-fork-first.md` | The part for a Box with `GH_FORK_FIRST`: give the person the fork link, a patch until the next Launch |
@@ -994,6 +994,18 @@ longer the one the Box was launched for. It answers `503` for what may pass by i
 GitHub App lacks a permission a Box needs (the body names the permission and where an organisation owner accepts
 it). The script tries three times, five seconds apart, on `503` and on no answer at all, and gives up at once on
 every other status. A Box launched before #296 POSTs `refresh_token=` and gets `410`: launch it again.
+
+### Temporary personal access tokens
+
+The injected instructions direct agents to the `github-access` skill when a task needs extra GitHub access.
+When a Kitchen grant is unavailable, the agent requests a narrowly scoped PAT with an `sc-eph-` name and a
+one-day expiration by default. The creation link prefills the supported settings. The user selects the
+repository on GitHub and supplies the token through the harness's secure input.
+
+The agent saves PATs in `~/.kitchen-setup/.env`, mode `0600`, for reuse on that Machine. This file is separate
+from the Launch-managed `env` and is not loaded automatically. Machine deletion loses the local copy unless
+it was saved elsewhere. It does not revoke the token on GitHub. `box.sh generalize` removes the file before
+saving a Repository image. Snapshots and shared homes can retain additional copies.
 
 ### Grants
 

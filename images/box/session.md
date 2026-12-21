@@ -2,6 +2,15 @@
 
 You run on a Kitchen Box, a Sandcastle Machine. The Box's Launch wrote this section; the next Launch replaces it.
 
+## Temporary access tokens
+
+When extra access requires a PAT, read `~/.kitchen-setup/box/skills/github-access/SKILL.md` for the request,
+creation link, and storage procedure. Always request only the repositories and permissions the task needs.
+Name tokens `sc-eph-<repo>-<purpose>-<YYYYMMDD>` and default to one-day expiry. Receive them through the
+harness's secret input and save them in `~/.kitchen-setup/.env` with mode `0600`, outside the checkout.
+Tell the user that this local copy disappears with the Machine unless they save it elsewhere. Deleting the
+Machine does not revoke a token at its provider; it remains valid until expiry or revocation.
+
 ## Docker
 
 Docker Engine and Compose v2 are installed, and the daemon runs on the Box. Your user is in the group `docker`.
