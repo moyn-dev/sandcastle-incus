@@ -280,6 +280,46 @@ func TestKitchenGitHubAppShowsThePageAndTheSetupLink(t *testing.T) {
 	}
 }
 
+// A network Kitchen names each installation's account type and says how to
+// make the App public (#407).
+func TestKitchenGitHubAppOnANetworkKitchenSaysHowToMakeTheAppPublic(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	kitchen.handleNeedingGitHub("GET", "/cli/admin/github-app", func(fakeKitchenCall) (int, any) {
+		answer := map[string]any{}
+		for key, value := range gitHubAppAnswer {
+			answer[key] = value
+		}
+		answer["admission"] = "network"
+		answer["installations"] = []any{
+			map[string]any{"account": "moyn-dev", "account_type": "organization", "repository_selection": "all", "repositories": nil, "repositories_not_named": 0, "suspended": false, "missing_permissions": []any{}},
+			map[string]any{"account": "lena", "account_type": "user", "repository_selection": "all", "repositories": nil, "repositories_not_named": 0, "suspended": false, "missing_permissions": []any{}},
+		}
+		answer["make_public"] = map[string]any{
+			"url":      "https://github.com/organizations/moyn-dev/settings/apps/kitchen-moyn-dev/advanced",
+			"sentence": "Any GitHub account installs the App only when it is public.",
+		}
+		return 200, answer
+	})
+	run := newKitchenRun(t, kitchen)
+	run.signedIn()
+
+	stdout, stderr, err := run.sc("kitchen", "github-app")
+	if err != nil {
+		t.Fatalf("github-app: %v\n%s", err, stderr)
+	}
+	for _, want := range []string{
+		"Install it:     https://github.com/apps/kitchen-moyn-dev/installations/new",
+		"Make public:    https://github.com/organizations/moyn-dev/settings/apps/kitchen-moyn-dev/advanced",
+		"  moyn-dev (organization): all repositories",
+		"  lena (personal account): all repositories",
+		"Make public:\n  Any GitHub account installs the App only when it is public.",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout lacks %q:\n%s", want, stdout)
+		}
+	}
+}
+
 func TestKitchenGitHubAppWithoutAnApp(t *testing.T) {
 	kitchen := newFakeKitchen(t)
 	kitchen.handle("GET", "/cli/admin/github-app", func(fakeKitchenCall) (int, any) {

@@ -222,6 +222,89 @@ async fn an_app_token_reader_hands_over_a_patch_even_with_a_fork(app: Applicatio
     Ok(())
 }
 
+/// The `GH_APP_INSTALL_URL` line, when the Launch sent one (#407).
+fn install_line(sent: &str) -> Option<&str> {
+    sent.lines().find(|line| line.starts_with("GH_APP_INSTALL_URL="))
+}
+
+const INSTALL_LINE: &str = "GH_APP_INSTALL_URL=https://github.com/apps/kitchen-simulated/installations/new";
+
+/// Installing the App would let the Box push: on the repository's owner where the launcher may
+/// write, or on the launcher's own account where the outlet is a patch for want of it.
+#[laravel::test(app = launcher_app)]
+async fn a_launcher_token_box_that_installing_the_app_would_let_push_gets_the_install_link(
+    app: Application,
+) -> laravel::Result<()> {
+    for lena in [
+        // The App is not installed for the repository.
+        Person::new("lena")
+            .writes("moyn-dev/kitchen")
+            .issues("moyn-dev/kitchen#7")
+            .with("uninstalled", "moyn-dev"),
+        // A fork the App is not installed for.
+        Person::new("lena")
+            .reads("moyn-dev/kitchen")
+            .issues("moyn-dev/kitchen#7")
+            .with("forked", "lena/kitchen=moyn-dev/kitchen")
+            .with("uninstalled", "lena"),
+        // No fork, and the App is not on the launcher's account.
+        Person::new("lena")
+            .reads("moyn-dev/kitchen")
+            .issues("moyn-dev/kitchen#7")
+            .with("uninstalled", "lena"),
+    ] {
+        let (sent, _) = launched(&app, &lena).await?;
+
+        assert_eq!(install_line(&sent), Some(INSTALL_LINE), "{sent}");
+    }
+
+    Ok(())
+}
+
+/// Every other Box gets what it got before #407 slice 3.
+#[laravel::test(app = launcher_app)]
+async fn a_box_that_installing_the_app_would_not_help_gets_no_install_link(app: Application) -> laravel::Result<()> {
+    for lena in [
+        // A fork the App covers.
+        Person::new("lena")
+            .reads("moyn-dev/kitchen")
+            .issues("moyn-dev/kitchen#7")
+            .with("forked", "lena/kitchen=moyn-dev/kitchen"),
+        // A fork to make first.
+        Person::new("lena")
+            .reads("moyn-dev/kitchen")
+            .issues("moyn-dev/kitchen#7"),
+        // A repository of the same name that is no fork.
+        Person::new("lena")
+            .reads("moyn-dev/kitchen,lena/kitchen")
+            .issues("moyn-dev/kitchen#7")
+            .with("uninstalled", "lena"),
+        // A Box that can push.
+        Person::new("lena")
+            .writes("moyn-dev/kitchen")
+            .issues("moyn-dev/kitchen#7"),
+    ] {
+        let (sent, _) = launched(&app, &lena).await?;
+
+        assert_eq!(install_line(&sent), None, "{sent}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn an_app_token_reader_gets_no_install_link(app: Application) -> laravel::Result<()> {
+    let rita = Person::new("rita")
+        .reads("moyn-dev/kitchen")
+        .issues("moyn-dev/kitchen#7");
+
+    let (sent, _) = launched(&app, &rita).await?;
+
+    assert_eq!(install_line(&sent), None, "{sent}");
+
+    Ok(())
+}
+
 #[laravel::test(app = launcher_app)]
 async fn a_launcher_token_box_that_can_push_gets_no_outlet(app: Application) -> laravel::Result<()> {
     let lena = Person::new("lena")

@@ -135,7 +135,10 @@ type kitchenGitHubApp struct {
 		InstallURL string  `json:"install_url"`
 	} `json:"app"`
 	Installations []struct {
-		Account              string   `json:"account"`
+		Account string `json:"account"`
+		// AccountType is "organization" or "user"; empty for a row the
+		// Kitchen recorded before it kept the type, and from a Kitchen before #407.
+		AccountType          string   `json:"account_type"`
 		RepositorySelection  string   `json:"repository_selection"`
 		Repositories         []string `json:"repositories"`
 		RepositoriesNotNamed int      `json:"repositories_not_named"`
@@ -155,6 +158,17 @@ type kitchenGitHubApp struct {
 	// Admission is "network" when the network is the admission; an
 	// organization Kitchen, and one from before #407, sends none.
 	Admission string `json:"admission"`
+	// MakePublic says how an admin makes the App public, so any account can
+	// install it. Only a network Kitchen sends it.
+	MakePublic *struct {
+		Sentence string `json:"sentence"`
+		URL      string `json:"url"`
+	} `json:"make_public"`
+}
+
+var kitchenAccountTypes = map[string]string{
+	"organization": "organization",
+	"user":         "personal account",
 }
 
 var kitchenAdmissions = map[string]string{
@@ -188,6 +202,9 @@ func (s kitchenGitHubApp) text() string {
 		}
 		line("Client ID:      %s", s.App.ClientID)
 		line("Install it:     %s", s.App.InstallURL)
+		if s.MakePublic != nil {
+			line("Make public:    %s", s.MakePublic.URL)
+		}
 	}
 	line("Sign-in:        %s", firstNonEmptyString(kitchenSignInClients[s.SignIn], s.SignIn))
 	if s.Org != nil {
@@ -220,7 +237,11 @@ func (s kitchenGitHubApp) text() string {
 					where += fmt.Sprintf(" (%d you cannot read are not named)", installation.RepositoriesNotNamed)
 				}
 			}
-			line("  %s: %s", installation.Account, where)
+			account := installation.Account
+			if kind := kitchenAccountTypes[installation.AccountType]; kind != "" {
+				account += " (" + kind + ")"
+			}
+			line("  %s: %s", account, where)
 			if installation.Suspended {
 				line("    suspended")
 			}
@@ -238,6 +259,11 @@ func (s kitchenGitHubApp) text() string {
 		line("  - %s", sentence)
 	}
 	line("")
+	if s.MakePublic != nil {
+		line("Make public:")
+		line("  %s", s.MakePublic.Sentence)
+		line("")
+	}
 	if s.Reviews != "" {
 		line("Reviews:")
 		line("  %s", s.Reviews)

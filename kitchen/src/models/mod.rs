@@ -23,7 +23,9 @@ pub use box_record::{BoxId, BoxPolicy, BoxRecord, LaunchResult, PendingSecret, S
 pub use box_usage_sample::{BoxUsageSample, BoxUsageSampleRow};
 pub use cleanup::{Activity, BoxWatch, CleanupMode, CleanupNote, CleanupRun, NoteKind, RunState, Setting};
 pub use cli_token::{CliSignIn, CliToken, SignInState};
-pub use github_app::{Events, GitHubApp, GitHubInstallation, Permissions, RepositoryNames, RepositorySelection};
+pub use github_app::{
+    AccountType, Events, GitHubApp, GitHubInstallation, Permissions, RepositoryNames, RepositorySelection,
+};
 pub use github_grant::GitHubGrant;
 pub use given_secret::{GivenFrom, GivenSecret};
 pub use job::{Job, JobKind, JobLine, JobPhase, JobState, PhaseOutcome};

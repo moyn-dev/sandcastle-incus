@@ -1516,6 +1516,15 @@ check "its instructions give the fork link" "\`https://github.com/moyn-dev/foo/f
 check "and say the next Launch gives the fork" "the next Launch gives this Box the fork as the git remote \`fork\`" cat "$lb/.claude/CLAUDE.md"
 check "and use a patch until then" "Hand the change to the person as a patch" cat "$lb/.claude/CLAUDE.md"
 check "its first thread asks for the fork" "This Box can read moyn-dev/foo but cannot push to it: ask the person to fork it on GitHub, and hand over a change as a patch until then, as" cat "$lb/calls"
+exact "and says nothing of installing the App" "0" grep -c "install the Kitchen's GitHub App" "$lb/.claude/CLAUDE.md"
+# GH_APP_INSTALL_URL (#407): installing the Kitchen's App would let the next Launch's Box push.
+ro=$(read_only_launch 16 'GH_APP_INSTALL_URL=https://github.com/apps/kitchen-acme/installations/new
+')
+check "a read-only Launch with the App's install link ends well" "rc=0" tail -1 <<<"$ro"
+for f in .claude/CLAUDE.md .codex/AGENTS.md; do
+  check "its $f says where to install the App, before the patch" "$(printf "Tell the person that they can install the Kitchen's GitHub App at https://github.com/apps/kitchen-acme/installations/new and launch this Box again: on\nmoyn-dev if they can push to moyn-dev/foo, which lets this Box push there, else on their own account, which lets it\npush to their fork of moyn-dev/foo.\n\nHand the change to the person as a patch")" cat "$lb/$f"
+  exact "and keeps no placeholder" "0" grep -c "OWNER\|INSTALL_URL" "$lb/$f"
+done
 git -C "$lb/foo" remote remove fork
 writable=$(launch -)
 check "a Box that can push again ends well" "rc=0" tail -1 <<<"$writable"

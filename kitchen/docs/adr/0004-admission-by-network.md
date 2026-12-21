@@ -58,7 +58,36 @@ over SSH, so the tenant network is the boundary for Boxes today.
    owner needs no installation of the App there. `github_app::serves_boxes()`
    still asks only whether the Kitchen has an App at all. In `app` mode a
    Launch for an owner without an installation stops as before; the install
-   link and a public App are #407's third slice.
+   link and a public App are #407's third slice (amended below).
+
+## Amendment (2026-12-21, #407 slice 3): the App on any owner
+
+- **The App is public under `network`.** The manifest asks for `"public":
+  true` under network admission, and `false` under organization, as before.
+  GitHub makes an existing App public only in its settings, and `GET /app`
+  does not report whether an App is public, so the status page and `sc
+  kitchen github-app` show a network Kitchen the hint "App settings → Advanced
+  → Make public" with the App's advanced settings page, for every App.
+  Installations stay when an App is made public, so no App is replaced.
+- **Installations carry their account type.** `github_installations` keeps
+  GitHub's `account.type` (organization or user). `accept_url` and the status
+  page's sentences decide by it; a row recorded before the column falls back
+  to the comparison with `KITCHEN_GITHUB_ORG` until the next sync. Under
+  network no installation needs `members: read`, and no organization is
+  named as the one the App must be on.
+- **App mode refuses with the install link, under `network`.** `launch::check`
+  refuses after the read check, before any job, when no installation that is
+  not suspended
+  is on the repository's owner (`Refusal::NotInstalled`, `422`, the records
+  first and GitHub once). It names the install link and who installs it: an
+  owner of an organization, who may also approve a member's request, or the
+  person for their own account. The person can read the repository, so the
+  refusal leaks nothing. `launcher` mode is not refused: the Box reads with
+  the launcher's token, and a read-only Box whose push the App would allow
+  gets the install link (`GH_APP_INSTALL_URL`) in its instructions. An
+  `organization` Kitchen keeps its Launch as it was: there the App on the one
+  organization is the admin's setup, and a check would add a request with the
+  App's own token to a launch page that asks GitHub only with the person's.
 
 ## Considered options
 

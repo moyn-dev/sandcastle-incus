@@ -2,6 +2,7 @@
 //! the framework's HTTP client, or, in simulated-GitHub mode, answers from the simulated person
 //! the token carries.
 
+mod accounts;
 mod forks;
 pub mod image_tree;
 pub mod pulls;
@@ -20,6 +21,7 @@ use laravel::http::client::{self, PendingRequest, Response};
 use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
+pub use self::accounts::account_type;
 pub use self::forks::{SameName, same_name};
 pub use self::rulesets::DefaultBranch;
 pub(crate) use self::rulesets::default_branch_for_app;

@@ -95,7 +95,14 @@ func (m *Mock) api(w http.ResponseWriter, r *http.Request, info *requestInfo, pa
 	case is(http.MethodGet, "users", "*"):
 		m.mu.Lock()
 		u := m.users[strings.ToLower(seg[1])]
+		org := strings.EqualFold(seg[1], m.seed.Organization)
 		m.mu.Unlock()
+		// GitHub answers /users/{login} for an organization too, with type Organization.
+		if org {
+			writeJSON(w, http.StatusOK, map[string]any{"login": m.seed.Organization, "type": "Organization",
+				"html_url": base + "/" + m.seed.Organization})
+			return
+		}
 		if u == nil {
 			apiError(w, http.StatusNotFound, "Not Found")
 			return
