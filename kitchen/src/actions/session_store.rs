@@ -30,7 +30,9 @@ use crate::models::Archive;
 pub const PART_BYTES: u64 = 1 << 20;
 
 const ROOT: &str = "session-store";
-const LEVEL: i32 = 3;
+/// Parts take 15% less than at the tar's level 3 and decompress as fast; only the index's
+/// write takes longer (ADR-0005).
+const LEVEL: i32 = 9;
 
 /// An archive's store: which of its files it holds, by their paths in the tar.
 pub struct Store {
