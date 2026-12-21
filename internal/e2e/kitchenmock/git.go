@@ -2,6 +2,7 @@ package kitchenmock
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/http/cgi"
@@ -57,7 +58,7 @@ func (m *Mock) buildRepo(r *Repo, sr SeedRepo) error {
 				return fmt.Errorf("branch %s starts from %s, which comes later or not at all", b.Name, from)
 			}
 		}
-		tree, err := m.writeTree(r.dir, parent, b.Files)
+		tree, err := m.writeTree(r.dir, parent, b.Files, b.TreeChange, nil)
 		if err != nil {
 			return err
 		}
@@ -80,8 +81,9 @@ func (m *Mock) buildRepo(r *Repo, sr SeedRepo) error {
 	return nil
 }
 
-// writeTree is parent's tree with files written over it, through a private index.
-func (m *Mock) writeTree(dir, parent string, files map[string]string) (string, error) {
+// writeTree is parent's tree with files written over it and remove taken out, through a private index. A
+// change's binary files are base64, and its modes say which paths are executables, symbolic links or gitlinks.
+func (m *Mock) writeTree(dir, parent string, files map[string]string, change TreeChange, remove []string) (string, error) {
 	index, err := os.CreateTemp("", "kitchenmock-index-")
 	if err != nil {
 		return "", err
@@ -109,17 +111,48 @@ func (m *Mock) writeTree(dir, parent string, files map[string]string) (string, e
 			return "", err
 		}
 	}
-	paths := make([]string, 0, len(files))
-	for p := range files {
+	if len(remove) > 0 {
+		var removal strings.Builder
+		for _, p := range remove {
+			fmt.Fprintf(&removal, "0 %s\t%s\n", strings.Repeat("0", 40), p)
+		}
+		if _, err := git([]byte(removal.String()), "update-index", "--index-info"); err != nil {
+			return "", err
+		}
+	}
+	contents := map[string][]byte{}
+	for p, text := range files {
+		contents[p] = []byte(text)
+	}
+	for p, encoded := range change.Binary {
+		data, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			return "", fmt.Errorf("binary %s: %w", p, err)
+		}
+		contents[p] = data
+	}
+	paths := make([]string, 0, len(contents))
+	for p := range contents {
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
 	for _, p := range paths {
-		blob, err := git([]byte(files[p]), "hash-object", "-w", "--stdin")
-		if err != nil {
-			return "", err
+		mode := change.Modes[p]
+		if mode == "" {
+			mode = "100644"
 		}
-		if _, err := git(nil, "update-index", "--add", "--cacheinfo", "100644,"+blob+","+p); err != nil {
+		var object string
+		switch mode {
+		case "100644", "100755", "120000":
+			if object, err = git(contents[p], "hash-object", "-w", "--stdin"); err != nil {
+				return "", err
+			}
+		case "160000":
+			object = strings.TrimSpace(string(contents[p]))
+		default:
+			return "", fmt.Errorf("%s: mode %s is not one a seed writes", p, mode)
+		}
+		if _, err := git(nil, "update-index", "--add", "--cacheinfo", mode+","+object+","+p); err != nil {
 			return "", err
 		}
 	}

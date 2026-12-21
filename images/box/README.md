@@ -20,12 +20,15 @@ This file is the contract a Launch is built against; `images/boxtest/tools.sh` c
 | `skills/github-access/` | The `github-access` agent skill: what an agent does when GitHub refuses it, see "Grants". The step `skill` installs it for Claude Code and Codex |
 | `skills/deliver-issue/` | The `deliver-issue` agent skill: deliver an issue end to end with poteto-mode, from the tests through the pull request and its merge to the deploy, posting a handoff on the issue for each step that needs a person. The step `skill` installs it for Claude Code and Codex |
 | `skills/sandcastle/` | The `sandcastle` agent skill, a copy of `docs/agents/skills/sandcastle/` that `make skill-sync` writes. The step `skill` installs it for Claude Code and Codex. Do not edit it here |
-| `session.md` | The Box's instructions for every Claude Code and Codex session: Docker, and each app's HTTPS address. The step `instructions` writes it into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` |
+| `session.md` | The Box's instructions for every Claude Code and Codex session: temporary PAT requests, Docker, each app's HTTPS address, and T3, which no agent may stop. The step `instructions` writes it into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` |
 | `read-only.md` | What a read-only Box's agent reads after `session.md`: that the Box cannot push. The outlet's part follows it. See "A read-only Box" |
 | `read-only-fork.md` | The part for a Box with `GH_FORK`: push to the remote `fork`, give the person the compare link |
 | `read-only-fork-first.md` | The part for a Box with `GH_FORK_FIRST`: give the person the fork link, a patch until the next Launch |
+| `read-only-install.md` | The part for a Box with `GH_APP_INSTALL_URL`: where the person installs the Kitchen's GitHub App so that the next Launch's Box pushes |
 | `read-only-patch.md` | The patch or bundle, which ends every read-only section |
 | `mise.toml`, `mise.lock`, `.mise/` | The pinned tools: Claude Code, Codex, Antigravity (`agy`), `gh`, jot, msb, Node and T3, locked for linux-x64 and macos-arm64 |
+| `tool-commands.tsv` | The command that proves each pin and prints its exact version, one TAB-separated line per pin. `scripts/box-tools.sh` and `install-bundle.sh` both read it |
+| `install-bundle.sh` | Receives a tool bundle the Kitchen streams, checks it and installs it for the login user, offline. See "The tool bundle on a Box" |
 
 ## The image
 
@@ -49,6 +52,64 @@ writer's Launch may start from the repository's own image instead, see "Reposito
 - The image has `incus` (apt `incus-client`), `sc` and `sc-adm` (the `sandcastle` binary of this repository's
   release, pinned in `mise.toml`), and `op` (the 1Password CLI). They hold no credential; see "An infra Box".
 
+## The tool bundle
+
+`scripts/box-tools.sh` packs what `mise.toml` pins, for one Kitchen release and one Linux architecture, into a
+signed, relocatable bundle (issue 472). A Launch uses it only in the Kitchen's tool bundle mode, which is off unless
+an operator turns it on (`KITCHEN_TOOL_BUNDLE_STORE`, a `file:///<dir>` or `gh:<owner>/<repo>@<tag>` store, `docs/usage.html`); otherwise a Box gets its tools from the image and
+`box.sh tools` as below. `docs/usage.html`, "The Box's tool bundle", lists the verbs.
+
+- The locks here are the source. `mise.lock` holds `linux-x64`, `linux-arm64` and `macos-arm64` for every pin, and
+  `scripts/box-tools.sh lock-check` fails when one is missing. `mise run image:box:update` locks all three and runs
+  the check.
+- The payload is `sandcastle-tools/`: `bin/mise` (the mise that built it), `config/mise/` (this `mise.toml` as
+  `config.toml`, `mise.lock`, `.mise/locks`), `data/installs/` and `t3/runtime/versions/<version>`. With
+  `MISE_CONFIG_DIR=<root>/config/mise` and `MISE_DATA_DIR=<root>/data`, `bin/mise reshim` makes the shims, wherever
+  the payload lies.
+- The npm package `t3` is only a launcher that downloads T3's runtime into `$T3CODE_HOME/runtime/versions/` on its
+  first run. The bundle carries that runtime, so with it linked into the user's T3 home `t3` downloads nothing.
+- It holds no download cache, shim, state, home, repository or token. `verify` refuses a payload that does.
+- The manifest is `{schema, release, linux_arch, pins_digest, tools, format, artifact_uri, size, sha256}`, signed
+  with `ssh-keygen -Y sign` in the namespace `sandcastle-tool-bundle` as `tool-bundle@sandcastle`.
+
+### The tool bundle on a Box
+
+In the tool bundle mode a Launch sends the manifest, and the payload when the Box lacks it, and the step `tools`
+runs `install-bundle.sh install` in place of mise's installers. `box.sh tools`, the image build, never does. The
+order of the steps stays as it is: `tools` and `check` before `github`, the clone, the repository's mise tools and
+its `setup` task.
+
+- `install-bundle.sh probe`, run by the Launch after it sends the files, prints `tool-bundle: arch <amd64|arm64>`
+  and `tool-bundle: holds <sha256>` for each bundle the Box has installed and unchanged. A Box that holds the
+  bundle gets the manifest alone; the payload is not sent again.
+- `install-bundle.sh receive <manifest-base64> [--payload]` writes `~/.kitchen-setup/tool-bundle/manifest.json`.
+  With `--payload` stdin is the payload, kept in `incoming/` only when its size and sha256 are the manifest's. A
+  payload that broke off or changed in transit is refused with the release's name and nothing of it stays.
+- `install-bundle.sh install <manifest>` works under `~/.local/share/sandcastle-tools/` and holds its lock,
+  `~/.local/share/sandcastle-tools.lock`. A bundle for another architecture is refused before it is unpacked.
+  The payload is checked again, unpacked into `releases/<sha256>.<id>/` and made read-only. Every pinned command
+  must then answer with its exact version from that directory, offline, in a scratch mise and T3 home. Only then
+  does `releases/<sha256>.<id>.verified` record a fingerprint of its files. `current` is replaced in one rename
+  and the release before becomes `previous`; any other release is removed. A directory without its stamp, or a
+  `current.new` left by an interrupted run, is removed at the next run.
+- The login user's tools come from `current`: `~/.local/bin/mise` is a link to the bundle's mise, which reads every
+  pinned install from `current/data/installs` through mise's `shared_install_dirs`
+  (`~/.config/mise/conf.d/sandcastle-tools.toml`). It writes its shims, which run `~/.local/bin/mise`, into the
+  user's own `~/.local/share/mise/shims`. `~/.config/mise/config.toml`, `mise.lock` and `.mise/` are the bundle's,
+  the same pins as `mise.toml` here. T3's runtime is linked into `~/.t3/runtime/versions/<version>` through
+  `current`, so `t3` downloads nothing; a runtime directory T3 downloaded itself stays. The repository's own mise
+  tools install into `~/.local/share/mise` as without a bundle, and the user's own files and installs there stay.
+- When the tools change, `kitchen-t3.service` and its keeper `kitchen-t3-keep.target` are stopped first, in one job,
+  so no agent runs on tools that are being switched and the keeper does not start T3 again; the step `t3` starts both
+  after the setup as on any Launch. A Launch that finds the bundle installed and
+  unchanged leaves T3 and the step as they are (`already`, exit 10 of `install`).
+- A file of the installed release that was edited, added or removed is drift: the probe no longer reports the
+  bundle, the Launch sends the payload again, and the install puts the release back in a new directory.
+- A failed install prints `install-bundle: the tool bundle <release> (linux-<arch>, sha256 <12 hex>): <reason>`, and
+  `box.sh` stops the Launch in the step `tools` with exit 1, before the clone and the setup. The release that was
+  current stays current and the user's tools keep working. Launching again tries again; nothing falls back to a
+  live install or another image.
+
 ## A Launch, in order
 
 Every command runs on the Box as its login user, through `sc connect <machine> -- '<command>'`, with
@@ -68,10 +129,10 @@ holds `box/...` and optionally `kitchen-setup.toml` and `thread/` at its root:
 
 ```sh
 tar --no-xattrs -C <dir holding box/ and kitchen-setup.toml> -c box [kitchen-setup.toml] [thread] |
-  sc connect <machine> -- 'mkdir -p ~/.kitchen-setup && rm -f ~/.kitchen-setup/kitchen-setup.toml && tar -x -C ~/.kitchen-setup'
+  sc connect <machine> -- 'mkdir -p ~/.kitchen-setup && rm -rf ~/.kitchen-setup/kitchen-setup.toml ~/.kitchen-setup/tool-bundle && tar -x -C ~/.kitchen-setup'
 ```
 
-The `rm` drops a `kitchen-setup.toml` of an earlier Launch when the repository has none now. A Launch that sends
+The `rm` drops a `kitchen-setup.toml` of an earlier Launch when the repository has none now, and the tool bundle manifest an earlier Launch sent, so only a Launch in the tool bundle mode installs a bundle. In that mode the Launch then runs `install-bundle.sh probe` and `install-bundle.sh receive`, see "The tool bundle on a Box". A Launch that sends
 `thread/` also runs `rm -rf ~/.kitchen-setup/thread` first, so no file of an earlier first thread is left; a Launch
 without one leaves `thread/` as it is, so a relaunch keeps the thread the Box started. Send the copy of this
 directory that belongs to the Kitchen's own release, not the image's: a Box keeps the scripts of its last Launch.
@@ -102,6 +163,20 @@ since the wait began (`Restart=on-failure` brings a crashed unit back every 5 se
 wait after about 15). A T3 that does not answer stops the Launch with exit 1. The wait fits in the 25 minutes the Kitchen gives this
 connection (`kitchen/src/actions/launch/run.rs`): three minutes, plus one last ask.
 
+The step `t3` also writes, enables and starts the keeper `kitchen-t3-keep.target`, whose `Upholds=kitchen-t3.service`
+makes systemd start T3 again whenever it stops (#488). `Restart=on-failure` never applies after `systemctl stop`,
+so without the keeper a plain `systemctl --user stop kitchen-t3.service` leaves T3 down, and every agent session on
+the Box ends with it. With the keeper the same stop comes back with a new T3 at once. A stop meant to last stops
+both in one job: `systemctl --user disable --now kitchen-t3-keep.target kitchen-t3.service`. The keeper starts once
+the unit runs T3. A T3 that an older `box.sh` started outside the unit holds its port, so the keeper is only
+enabled then, and both take over at the next boot.
+
+A stop sent from inside T3's own process tree ends the shell that sent it, before anything starts T3 again. Every
+agent's shell is in that tree, its cgroup under `app-t3code` or `kitchen-t3.service`. So `box.sh generalize`, and
+the step `t3` before it restarts a T3 that does not answer, check `/proc/self/cgroup` first. Inside the tree they
+stop nothing and exit 1 with one line, `!! <what> stops T3, and this shell runs inside T3, so it would end with it:
+run it from a shell outside T3, such as sc connect`.
+
 #### `box.sh secrets`
 
 Stdin is `KEY=value` lines, one each, with the value quoted for bash (`printf '%s=%q\n'`): the files it writes are
@@ -121,6 +196,7 @@ renewal under way finishes first. Exit 0.
 | `GH_PUSH` | `0` when the Box's token cannot push to its repository, and absent otherwise. A setting, not a secret. See "A read-only Box" |
 | `GH_FORK` | A read-only Box's outlet in launcher mode: the launcher's fork (`owner/name`) that its token can push to. Absent otherwise. See "A read-only Box" |
 | `GH_FORK_FIRST` | `1` when a read-only Box's launcher has no such fork and the Kitchen's App is installed on their account. Absent otherwise. See "A read-only Box" |
+| `GH_APP_INSTALL_URL` | Launcher mode, a read-only Box: the Kitchen's GitHub App's install link, when the App is not installed for the repository, or not on the launcher's own account so that the outlet is a patch. Absent otherwise. See "A read-only Box" |
 | `KITCHEN_GIT_CACHE` | `1` or `0`. A setting, not a secret: `1` when the Kitchen was deployed with the git cache, which is the default. See "The git cache" |
 | `<NAME>` | Each Repository secret that has a value, by the name `kitchen-setup.toml` gives it |
 
@@ -183,7 +259,7 @@ so it runs after `secrets` at least once. It changes nothing else on the Box.
 | `box.sh kitchen` | What `~/.kitchen-setup/kitchen-setup.toml` asks for, run alone. Needs `~/.kitchen-setup/env` |
 | `box.sh branch <issues\|pull> <n>` | In a clone: switch to the branch for `<n>`. Needs `~/.kitchen-setup/env` |
 | `box.sh setup` | In a clone: the repository's mise task `setup`, if it has one. Needs `~/.kitchen-setup/env` |
-| `box.sh serve <port> <clone>` | T3 in the shells' environment. The user unit `kitchen-t3.service` runs it at every boot |
+| `box.sh serve <port> <clone>` | T3 in the shells' environment. The user unit `kitchen-t3.service` runs it at every boot, and the keeper `kitchen-t3-keep.target` starts the unit again whenever it stops |
 | `github-token.sh get` / `renew` | Print the token, renewing it when it expires within 10 minutes / renew now |
 | `github-token.sh grant <owner/name>` | The grant's token for that repository, asked again when it expires within 10 minutes; exit 1 and no output when the Box holds no grant for it. See "Grants" |
 | `github-token.sh ask <repository> <name:level>...` / `grants` | Ask the Kitchen for a grant / list the grants the Box holds. See "Grants" |
@@ -229,14 +305,15 @@ siblings=<the siblings the bake's token reached, or ->`. The secrets hash says t
 ### `box.sh generalize`
 
 Every Box made from the image belongs to someone else, so `generalize` takes out what the bake's Launch left. Each
-step skips what is already gone, so a second run finds every step `already`. It reads no secret. When a step fails,
+step skips what is already gone, so a second run finds every step `already`. It reads no secret. Run from inside
+T3's process tree, as from an agent's shell, it refuses and changes nothing (see "A Launch, in order"). When a step fails,
 `generalize` exits non-zero, and the bake saves no image and leaves the alias as it was: an image keeps what
 `generalize` could not take out.
 
 | Step | What goes | What stays |
 |---|---|---|
-| `t3` | `kitchen-t3.service` is stopped and disabled first, so T3 and its agents write nothing after. `~/.t3/userdata`: pairings, threads, sessions, settings, and T3's secret store | T3's runtime. Disabled, the unit does not start at the image's first boot without a Launch's environment; the Launch's step `t3` enables and starts it |
-| `kitchen-setup` | In `~/.kitchen-setup`: `github-renewal`, `github-refresh`, `jot-token`, `t3-antigravity-key`, `ports-opened`, `t3.log`, `ghcr-login`, `kitchen-setup.toml`, `github-token.lock`, `github-grants/`, `repository`, every `*.new`. `env` and `agent.env` are emptied | `box/` and `shell.sh`. `env` and `agent.env` stay as empty files, because `shell.sh` sources both in every shell before the next Launch writes them |
+| `t3` | `kitchen-t3-keep.target` and `kitchen-t3.service` are stopped and disabled first, in one job, so T3 and its agents write nothing after and the keeper does not start T3 again. A Box without the keeper's file has the unit alone stopped. `~/.t3/userdata`: pairings, threads, sessions, settings, and T3's secret store | T3's runtime and both unit files. Disabled, neither starts at the image's first boot without a Launch's environment; the Launch's step `t3` enables and starts both |
+| `kitchen-setup` | In `~/.kitchen-setup`: `github-renewal`, `github-refresh`, `jot-token`, `t3-antigravity-key`, `ports-opened`, `t3.log`, `t3.log.1`, `ghcr-login`, `kitchen-setup.toml`, `github-token.lock`, `github-grants/`, `repository`, every `*.new`. `env` and `agent.env` are emptied | `box/` and `shell.sh`. `env` and `agent.env` stay as empty files, because `shell.sh` sources both in every shell before the next Launch writes them |
 | `git` | `user.name` and `user.email` in git's global config. The step `github` sets them only where they are unset, so a name left here would sign every later launcher's commits | The rest of git's config, the credential helper `box/bin/git-credential-kitchen` and `useHttpPath` among it |
 | `agents` | Claude Code's sessions, projects, history, todos, shell snapshots, statsig, file history, paste cache, debug, plans, backups, `.credentials.json` and `~/.claude.json`. Codex's sessions, archived sessions, history, log, `auth.json`, shell snapshots and its state, log, memory, goal and queue databases. The model proxy, as a Launch without a proxy removes it | Plugins, skills, instructions, `pstack-models.md`, Codex's other tables and agy's other settings |
 | `history` | The histories of bash, zsh, fish, Python, Node, less, sqlite, psql, mysql and vim | |
@@ -497,6 +574,10 @@ first because connecting starts a stopped Box. Each answer occupies one line of 
 The five-minute `orchestration:read` token stays on the Box. The Kitchen excludes its own `Kitchen cleanup` and
 `Kitchen T3` sessions from the device list. A failed command or an incomplete reply means T3 state is unavailable.
 The Box list caches that result or the parsed state for 30 seconds. The open T3 sheet requests fresh state on each poll.
+
+T3's own output, its standard output and errors, is in `~/.kitchen-setup/t3.log`. The unit appends to it, and each
+start first writes a line `-- T3 starts <UTC time>`, so a stop and the start after it can be read in one file. A
+start that finds `t3.log` over 10 MiB moves it to `t3.log.1` first, replacing the one before.
 
 ## The agent plugins
 
@@ -804,7 +885,7 @@ too. `--dissociate` copies what the clone needs, so the clone does not depend on
 | Form | 0 | Not 0 |
 |---|---|---|
 | `secrets` | written | the files could not be written |
-| main form | the Box is set up. The repository's `setup` task may have failed (step `setup` closes `failed`) | 1: a pull request from a fork, `kvm` required and missing, a pinned tool missing (`box.sh: missing on this box: <tools>`), an sshd that refuses its configuration or keeps the `noauth` penalty (see "sshd"), T3 not answering after its restart, a missing argument, a missing `~/.kitchen-setup/env`, or a `<proxy-url>` without `PROXY_API_KEY` (bash's `unbound variable`, inside the step `proxy`). Any other command that fails, such as `gh repo clone`, ends the script with its own code |
+| main form | the Box is set up. The repository's `setup` task may have failed (step `setup` closes `failed`) | 1: a tool bundle that did not install (`box.sh: the tool bundle <release> did not install (above); the Box goes no further`), a pull request from a fork, `kvm` required and missing, a pinned tool missing (`box.sh: missing on this box: <tools>`), an sshd that refuses its configuration or keeps the `noauth` penalty (see "sshd"), T3 not answering after its restart, a missing argument, a missing `~/.kitchen-setup/env`, or a `<proxy-url>` without `PROXY_API_KEY` (bash's `unbound variable`, inside the step `proxy`). Any other command that fails, such as `gh repo clone`, ends the script with its own code |
 | `pair` | links printed | T3's own code, after `!! t3 pair failed (exit <n>)`; 1 without `~/.kitchen-setup/env` |
 | `tools` | every pinned tool answers, sshd has no `noauth` penalty, and every plugin is at its pin | 1 with `box.sh: a plugin did not install (above)`, or `box.sh: missing on this box: <tools>`, `box.sh: sshd refuses its configuration: <why>` or `box.sh: sshd penalises connections that never authenticate (noauth)`, or the failing command's code |
 
@@ -880,6 +961,14 @@ error and does not call the Box read-only. A read-only Launch sends `GH_PUSH=0` 
 | A fork first | Launcher mode, no such repository, and the App's installation would cover one: it is installed on the launcher's account for all its repositories | `GH_FORK_FIRST=1` | give the person `https://<host>/<owner>/<repo>/fork` and say the next Launch gives the Box the fork; a patch until then |
 | A patch | Everything else: app mode (an installation token never reaches the launcher's account), the App not installed on the launcher's account, a repository of that name that is no fork of the Box's repository. Also when the lookup fails, which is logged | neither | `git format-patch origin/HEAD..` or a `git bundle`, for the person to apply where they can push |
 
+**Installing the App (#407).** In launcher mode, when the Box is read-only because the Kitchen's App is not
+installed for the repository, or its outlet is a patch because the App is not installed on the launcher's own
+account (a fork it does not cover, or no fork), the Launch also sends `GH_APP_INSTALL_URL`, the App's install link
+`https://<host>/apps/<slug>/installations/new`. The section then says, before the patch, that the person can install
+the App there and launch again: on the repository's owner if they can push to the repository, which lets the Box
+push there, else on their own account, which lets it push to their fork. Every other read-only Box, and every Box
+that can push, gets no such line.
+
 Only the repository of the same name in the launcher's own account is looked at: a fork under another name, or in
 another account, is not found. The Kitchen creates no fork, which needs the App permission `administration: write`
 that every launcher-mode Box's token would then carry, and opens no pull request. `<host>` is `GH_HOST`, else
@@ -888,7 +977,8 @@ that every launcher-mode Box's token would then carry, and opens no pull request
 With `GH_FORK` the step `fork` (after `repo`) adds the remote `fork`, `https://<host>/<GH_FORK>.git`, to the Box's
 repository, moves it when the fork's name changed, and is `already` when it is there. git's credential helper hands
 the Box's own token for it. A remote `fork` stays when a later Launch sends no `GH_FORK`. The step `instructions`
-appends `read-only.md`, the outlet's part (`read-only-fork.md` or `read-only-fork-first.md`) and `read-only-patch.md`,
+appends `read-only.md`, the outlet's part (`read-only-fork.md` or `read-only-fork-first.md`), `read-only-install.md`
+with `GH_APP_INSTALL_URL`, and `read-only-patch.md`,
 with the placeholders replaced, to the Launch's section of `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, and the
 step `thread` opens the first thread's prompt (the default `please read issue <n>` and a launcher's own message alike)
 with one sentence that fits the outlet and points at the section. A Launch after the launcher gained write access
@@ -917,6 +1007,18 @@ longer the one the Box was launched for. It answers `503` for what may pass by i
 GitHub App lacks a permission a Box needs (the body names the permission and where an organisation owner accepts
 it). The script tries three times, five seconds apart, on `503` and on no answer at all, and gives up at once on
 every other status. A Box launched before #296 POSTs `refresh_token=` and gets `410`: launch it again.
+
+### Temporary personal access tokens
+
+The injected instructions direct agents to the `github-access` skill when a task needs extra GitHub access.
+When a Kitchen grant is unavailable, the agent requests a narrowly scoped PAT with an `sc-eph-` name and a
+one-day expiration by default. The creation link prefills the supported settings. The user selects the
+repository on GitHub and supplies the token through the harness's secure input.
+
+The agent saves PATs in `~/.kitchen-setup/.env`, mode `0600`, for reuse on that Machine. This file is separate
+from the Launch-managed `env` and is not loaded automatically. Machine deletion loses the local copy unless
+it was saved elsewhere. It does not revoke the token on GitHub. `box.sh generalize` removes the file before
+saving a Repository image. Snapshots and shared homes can retain additional copies.
 
 ### Grants
 
@@ -1015,15 +1117,47 @@ Everyone who can reach a Box can read the pull token, and it reads every package
 A renewal that fails makes `get` fail, so `gh` and git get no token until a renewal succeeds or a Launch sends a
 new one, even in the last 10 minutes the old token is still valid. kitchen-setup behaved the same.
 
+### `[image]` (#472)
+
+`[image]` names the Dockerfile a fresh Box's software is to be built from, and the build files beside it:
+
+```toml
+[image]
+dockerfile = ".kitchen/Dockerfile"   # from the repository's root
+files = ["packages.txt"]             # from the Dockerfile's directory; without it, the Dockerfile alone
+```
+
+Only the default branch's file selects an image, so the two readers have three projections. The whole file
+(`KitchenSetup::parse`, `kitchen.py plan`) checks `[image]` with everything else, for a config check. A branch's
+setup (`KitchenSetup::parse_branch`, and `kitchen.py box`, `plugins`, `skills`, `secrets` and `features`, which
+`box.sh` and a Launch use) skips `[image]` whatever it holds: no refusal and no warning, and `kitchen.py box`
+assigns nothing for it. `[image]` alone (`ImageConfig::parse_default`, `kitchen.py image`) reads only `[image]` of
+the default branch's file and prints one line of JSON, `null` without it:
+
+```json
+{"dockerfile": ".kitchen/Dockerfile", "context": ".kitchen", "files": [{"path": "packages.txt", "repository_path": ".kitchen/packages.txt"}]}
+```
+
+Each path is refused, in this order, when it is empty, has a control character, a backslash, starts with `/`, ends
+with `/`, has a `:` in its first component (a drive or a URL), an empty, `.` or `..` component, a `.git` component in
+any case, or a glob character (`*?[]`). `files` must not name a path twice or the Dockerfile itself. Case and
+Unicode are kept as written. A key of `[image]` the reader does not know is left out with a warning, like any other.
+A Launch of a new Box whose repository has `[image]` on its default branch starts from the verified Dockerfile
+image of that branch's pinned commit, never from the stock or the Repository image (#472, `kitchen/AGENTS.md`,
+"Dockerfile images"). The final stage starts `FROM sandcastle/kitchen-base:1`, the Kitchen base of
+`images/kitchen-base`, which the builder builds under that tag. `VOLUME` is refused: a Box's storage is its own
+root and the Launch Project's mounts. After boot the Box runs every step of this README as on a stock Box: tools,
+GitHub, the checkout of the requested target, setup, agents, T3. A Box that exists keeps its disk.
+
 ## Files on the Box
 
 Everything a Launch writes is under `~/.kitchen-setup`: `box/`, `kitchen-setup.toml`, `env`, `github-renewal`,
 `github-grants/` (a file per grant, see "Grants"), `repository` (the Box's repository, `owner/name`), `agent.env` (the proxy's variables for Claude Code and agy; empty without a proxy), `shell.sh` (sourced from the top of
-`~/.bashrc`; a caller that needs the Box's environment sources it too), `t3.log` (T3's output since it last
-started), `github-token.lock`, `ghcr-login` (a `docker login ghcr.io` made on the Box) and `ports-opened` (empty: the step `ports` opened 8000 to 8999 once). Outside it: the clone `~/<repo>`, `~/.bashrc` (one line at its top),
+`~/.bashrc`; a caller that needs the Box's environment sources it too), `t3.log` (T3's output, a dated
+`-- T3 starts` line at each start) and `t3.log.1` (the log before the start that found it over 10 MiB), `github-token.lock`, `ghcr-login` (a `docker login ghcr.io` made on the Box) and `ports-opened` (empty: the step `ports` opened 8000 to 8999 once). Outside it: the clone `~/<repo>`, `~/.bashrc` (one line at its top),
 `~/.codex/config.toml` (with a proxy, its provider, and what Codex writes for its plugins; every top-level `model_provider` of the user's is replaced by the proxy's, a profile's own stays), `~/.gemini/antigravity-cli/settings.json` with a proxy (a file that is not JSON is left alone, with a `!!` line), `providerInstances.antigravity` in `~/.t3/userdata/settings.json` with a proxy and an `agy`, `skills/sandcastle/`, `skills/github-access/`, `skills/deliver-issue/` and `skills/publish-port/` in `~/.claude` and `skills/sandcastle/`, `skills/github-access/` and `skills/deliver-issue/` in `~/.codex`, `~/.claude/plugins/`, `~/.codex/plugins/`, `~/.gemini/config/plugins/` and each agent's `pstack-models.md`, `skills/<name>/` of tstack in `~/.claude` and `~/.codex` (each with `.kitchen-skill`), `~/.kitchen-setup/plugins/` (the versions agy was given, and the tstack commit each of Claude Code and Codex was given), the section between `<!-- kitchen-box: begin, written by box/box.sh -->` and
 `<!-- kitchen-box: end -->` in `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, the global git config, `credHelpers` in `~/.docker/config.json`, the user unit
-`~/.config/systemd/user/kitchen-t3.service`, `~/.config/mise/` from `box.sh tools`, and, with `sudo`,
+`~/.config/systemd/user/kitchen-t3.service` and its keeper `~/.config/systemd/user/kitchen-t3-keep.target`, `~/.config/mise/` from `box.sh tools`, and, with `sudo`,
 `/etc/systemd/network/10-netplan-eth0.network.d/kitchen-setup-dhcp.conf` and `/etc/ssh/sshd_config.d/10-kitchen-box.conf`, `/etc/docker/daemon.json` and the link `/usr/local/bin/docker-credential-kitchen`.
 The step `ports` adds a file per open port to `/etc/sandcastle/ports.d/`, through `sc-port`.
 With the git cache on, every `git clone` on the Box, the step `repo`'s first, writes mirrors and their locks under

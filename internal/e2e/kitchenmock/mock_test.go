@@ -706,6 +706,59 @@ func TestBrainRecordsPutPage(t *testing.T) {
 	}
 }
 
+// The App installs on a person's account beside the organization (#407): each installation
+// says its account's type, and one granted less than the App asks for mints no more.
+func TestTheAppInstallsOnAPersonsAccountBesideTheOrganization(t *testing.T) {
+	_, srv := newMock(t)
+	mf, _ := json.Marshal(map[string]any{
+		"name": "Any Owner", "redirect_url": "https://kitchen.test/",
+		"default_permissions": map[string]string{"contents": "write", "packages": "read"},
+	})
+	resp, _ := noRedirect.PostForm(srv.URL+"/organizations/acme/settings/apps/new", url.Values{"manifest": {string(mf)}})
+	resp.Body.Close()
+	back, _ := url.Parse(resp.Header.Get("Location"))
+	_, body := call(t, "POST", srv.URL+"/app-manifests/"+back.Query().Get("code")+"/conversions", "", nil)
+	app := decode[map[string]any](t, body)
+	block, _ := pem.Decode([]byte(app["pem"].(string)))
+	key, _ := x509.ParsePKCS1PrivateKey(block.Bytes)
+	jwt := signJWT(key, int64(app["id"].(float64)))
+
+	status, body := call(t, "POST", srv.URL+"/_mock/installations", "", map[string]any{
+		"account": "alice", "permissions": map[string]string{"contents": "write"},
+	})
+	installed := decode[map[string]any](t, body)
+	if status != 200 || installed["account"] != "alice" || installed["type"] != "User" {
+		t.Fatalf("install on alice: %d %s", status, body)
+	}
+	if status, again := call(t, "POST", srv.URL+"/_mock/installations", "", map[string]any{"account": "alice"}); status != 200 ||
+		decode[map[string]any](t, again)["id"] != installed["id"] {
+		t.Fatalf("installing again on alice is another installation: %d %s", status, again)
+	}
+	call(t, "POST", srv.URL+"/_mock/installations", "", map[string]any{"account": "alice", "permissions": map[string]string{"contents": "write"}})
+
+	status, body = call(t, "GET", srv.URL+"/app/installations", jwt, nil)
+	types := map[string]string{}
+	for _, inst := range decode[[]map[string]any](t, body) {
+		account := inst["account"].(map[string]any)
+		types[account["login"].(string)] = account["type"].(string)
+	}
+	if status != 200 || types["acme"] != "Organization" || types["alice"] != "User" || len(types) != 2 {
+		t.Fatalf("installations: %d %v", status, types)
+	}
+	if status, _ := call(t, "POST", fmt.Sprintf("%s/app/installations/%v/access_tokens", srv.URL, installed["id"]), jwt,
+		map[string]any{"permissions": map[string]string{"packages": "read"}}); status != 422 {
+		t.Fatalf("a permission alice's installation did not grant was minted: HTTP %d", status)
+	}
+
+	alice := signIn(t, srv.URL, "alice")
+	for login, want := range map[string]string{"acme": "Organization", "alice": "User"} {
+		status, body := call(t, "GET", srv.URL+"/users/"+login, alice.AccessToken, nil)
+		if status != 200 || decode[map[string]any](t, body)["type"] != want {
+			t.Errorf("/users/%s: %d %s", login, status, body)
+		}
+	}
+}
+
 func TestWebhooksTellOfInstallationsAndWhenAnIssueChanged(t *testing.T) {
 	_, srv := newMock(t)
 	got := make(chan map[string]any, 4)

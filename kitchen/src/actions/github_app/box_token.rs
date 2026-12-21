@@ -16,7 +16,7 @@ use laravel::time::{Timestamp, ToSpan};
 use serde::Deserialize;
 
 use super::installations::{
-    self, AppUnavailable, InstallationToken, Minted, Named, Reach, RepositoryReader, accept_url,
+    self, AppUnavailable, InstallationToken, Minted, Named, Reach, RepositoryReader, accept_url, install_url,
 };
 use super::manifest::{BoxAccess, BoxWants, PACKAGES, admits, box_permissions};
 use crate::actions::github::{self, Repository, RepositoryAccess};
@@ -551,7 +551,7 @@ async fn token_for(
         (Ok(Ok(token)), _) => Ok(Ok(token)),
         (Err(error), SiblingTrouble::Stops) => Err(error),
         // GitHub's refusal of the ids does not say which one it refuses.
-        (Ok(Err(BoxTokenRefused::Unavailable(AppUnavailable::NotInstalled(_)))), SiblingTrouble::Stops) => Ok(Err(
+        (Ok(Err(BoxTokenRefused::Unavailable(AppUnavailable::NotInstalled { .. }))), SiblingTrouble::Stops) => Ok(Err(
             match mint(own, &alone.ids(), &wants.required, &wants.if_granted).await? {
                 Ok(_) => BoxTokenRefused::SiblingsNotReached {
                     repository: own.name.clone(),
@@ -725,7 +725,12 @@ pub(super) async fn mint(
             !installation.suspended && installation.account.eq_ignore_ascii_case(repository.name.owner())
         })
     };
-    let not_installed = || BoxTokenRefused::Unavailable(AppUnavailable::NotInstalled(repository.name.clone()));
+    let not_installed = || {
+        BoxTokenRefused::Unavailable(AppUnavailable::NotInstalled {
+            repository: repository.name.clone(),
+            install_url: install_url(&app.slug),
+        })
+    };
     let not_granted = |installation: &GitHubInstallation, missing: Vec<String>| BoxTokenRefused::NotGranted {
         account: installation.account.clone(),
         missing,

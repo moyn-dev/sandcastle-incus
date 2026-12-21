@@ -41,6 +41,9 @@ pub struct GitHubInstallation {
     pub installation_id: u64,
     /// The organization or person the App is installed on.
     pub account: String,
+    /// GitHub's `account.type`. `None` for a row recorded before the column, until the next
+    /// sync, and for a type the Kitchen does not know.
+    pub account_type: Option<AccountType>,
     pub repository_selection: RepositorySelection,
     /// The selected repositories' full names. `None` when the selection is `all`, or when
     /// GitHub has not said yet which were selected.
@@ -65,6 +68,25 @@ impl GitHubInstallation {
         self.repositories
             .as_ref()
             .is_some_and(|names| names.0.iter().any(|name| name.eq_ignore_ascii_case(&full_name)))
+    }
+}
+
+/// What kind of GitHub account an installation is on, or a repository's owner is (#407).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountType {
+    Organization,
+    User,
+}
+
+impl AccountType {
+    /// GitHub's `type` of an account. `None` for anything else, such as an enterprise.
+    pub fn from_github(kind: Option<&str>) -> Option<Self> {
+        match kind {
+            Some("Organization") => Some(Self::Organization),
+            Some("User") => Some(Self::User),
+            _ => None,
+        }
     }
 }
 

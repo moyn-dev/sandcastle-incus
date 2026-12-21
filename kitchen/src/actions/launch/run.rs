@@ -9,6 +9,9 @@ use laravel::prelude::*;
 use laravel::process::{OutputKind, Process, ProcessTimedOut};
 use laravel::stream::StreamExt;
 
+use super::dockerfile_image::{self, Chosen};
+use super::image_wait::{self, Carried, Waiting};
+use super::tool_bundle::{self, ToolBundles};
 use super::{
     BoxName, BoxSecrets, FirstThread, KitchenSetup, LaunchTarget, Packages, SiblingName, Siblings, TargetKind,
     box_files_archive,
@@ -47,6 +50,8 @@ const ANSWER_TRIES: u32 = 30;
 
 /// One attempt's time. It is under the queued job's own limit (`jobs::LaunchBox`), so the
 /// attempt ends here, with a line in the log, and not in the queue's timeout.
+/// A cold build of a Dockerfile image (#472) is not part of it: the Launch waits for its build
+/// without a worker (`image_wait`).
 const DEADLINE: Duration = Duration::from_secs(27 * 60);
 
 /// A Launch that cannot go on, for a reason the launcher can read. It is the launch that failed,
@@ -68,6 +73,19 @@ impl<E: Into<laravel::Error>> From<E> for Failure {
     }
 }
 
+impl Failure {
+    /// The same failure, with `tail` after a stop's sentence.
+    pub(super) fn then(self, tail: &str) -> Self {
+        match self {
+            Self::Stopped(Stopped { exit, failure }) => Self::Stopped(Stopped {
+                exit,
+                failure: failure + tail,
+            }),
+            error => error,
+        }
+    }
+}
+
 pub(super) fn stop<T>(failure: impl Into<String>) -> Result<T, Failure> {
     Err(Failure::Stopped(Stopped {
         exit: None,
@@ -83,6 +101,32 @@ pub async fn run(
     thread: Option<FirstThread>,
     link_to_hub: Option<bool>,
 ) -> laravel::Result<()> {
+    attempt(
+        job,
+        Carried {
+            token: &token,
+            thread,
+            link_to_hub,
+        },
+        None,
+    )
+    .await
+}
+
+/// The Launch again, after the build it waited for is done (`image_wait`). It begins from the
+/// start, as every attempt does, and finds the image.
+pub(super) async fn run_after_wait(job: Job, carried: Carried<'_>, waited: Waiting) -> laravel::Result<()> {
+    attempt(job, carried, Some(waited)).await
+}
+
+/// What `launch` ended with when it did not fail.
+pub(super) enum Launched {
+    Done,
+    /// The Box's image is being built by the build job of this ID; the Launch waits for it.
+    Waits(u64),
+}
+
+async fn attempt(job: Job, carried: Carried<'_>, waited: Option<Waiting>) -> laravel::Result<()> {
     // The queue's copy of the job is as old as the dispatch. The row says what happened since:
     // an attempt that was interrupted, or a job that has ended and is delivered again.
     let Some(begun) = jobs::begin(&job).await? else {
@@ -90,12 +134,19 @@ pub async fn run(
     };
 
     let mut log = JobLog::open(&job).withhold_from(PAIRING);
-    if begun == Begun::Again {
+    if begun == Begun::Again && waited.is_none() {
         log.say("The Kitchen was interrupted during this launch. It runs again from the start; what is there is kept.")
             .await?;
     }
 
-    let launched = match tokio::time::timeout(DEADLINE, launch(&job, &token, thread, link_to_hub, &mut log)).await {
+    let Carried {
+        token,
+        thread,
+        link_to_hub,
+    } = carried;
+    let launched = match tokio::time::timeout(DEADLINE, launch(&job, token, thread.clone(), link_to_hub, &mut log))
+        .await
+    {
         Ok(launched) => launched,
         Err(_) => {
             let phase = log.phase().unwrap_or_else(|| "1. machine".to_owned());
@@ -107,9 +158,17 @@ pub async fn run(
         }
     };
     match launched {
-        Ok(()) => {
+        Ok(Launched::Done) => {
             log.end(PhaseOutcome::Done).await?;
             conclude(&job, End::done()).await
+        }
+        Ok(Launched::Waits(build)) => {
+            let carried = Carried {
+                token,
+                thread,
+                link_to_hub,
+            };
+            image_wait::enter(&job, build, waited.map(|waited| waited.since), carried, &mut log).await
         }
         Err(Failure::Stopped(stopped)) => {
             log.end(PhaseOutcome::Failed).await?;
@@ -181,7 +240,7 @@ async fn launch(
     thread: Option<FirstThread>,
     link_to_hub: Option<bool>,
     log: &mut JobLog,
-) -> Result<(), Failure> {
+) -> Result<Launched, Failure> {
     let Some(mut record) = BoxRecord::first_where(BoxRecord::machine.eq(&job.machine)).await? else {
         return stop("The Box's record is gone, so there is nothing to launch.");
     };
@@ -193,6 +252,11 @@ async fn launch(
     let config = laravel::config();
     let settings = config.section::<Launch>();
 
+    // Off unless an operator set the store (#472); a half-set mode stops before anything is made.
+    let tool_bundles = match ToolBundles::configured(settings) {
+        Ok(bundles) => bundles,
+        Err(failure) => return stop(failure),
+    };
     let mut secrets = BoxSecrets::default();
     let mut given = Vec::new();
     let proxy_url = match (&settings.proxy_url, &settings.proxy_api_key) {
@@ -231,6 +295,11 @@ async fn launch(
 
     log.begin(1, "machine").await?;
     let kitchen_setup = kitchen_setup(token, &target, &record.branch, log).await?;
+    let mut default_file = DefaultFile {
+        token,
+        repository: &target.repository,
+        read: (kitchen_setup.2 == ReadFrom::DefaultBranch).then(|| kitchen_setup.0.clone()),
+    };
     let for_box = with_siblings(
         job,
         &record,
@@ -239,6 +308,7 @@ async fn launch(
         &target,
         token,
         &kitchen_setup,
+        &mut default_file,
         &mut secrets,
         log,
     )
@@ -267,11 +337,44 @@ async fn launch(
     )
     .await?;
     personal_jot(job, &record, state, &mut secrets, log).await?;
-    let (from, aliases) = images(&for_box, &target.repository, state, log).await?;
+    let chosen = dockerfile_image::choose(
+        job,
+        token,
+        &for_box.repository,
+        default_file.text().await?,
+        state.is_some().then_some(&record),
+        log,
+    )
+    .await?;
+    // A repository whose default branch has `[image]` boots the Dockerfile image and never the
+    // Repository image of #395, so no bake runs for it either.
+    let dockerfile = !matches!(chosen, Chosen::Legacy);
+    let created_from = match &chosen {
+        Chosen::Image(image) => image
+            .checked
+            .as_ref()
+            .map(|checked| (image.alias.clone(), checked.fingerprint.clone())),
+        _ => None,
+    };
+    let (from, aliases) = match chosen {
+        Chosen::Wait(build) => return Ok(Launched::Waits(build)),
+        Chosen::Image(image) => (vec![image], None),
+        Chosen::Existing => (vec![FromImage::box_image()], None),
+        Chosen::Legacy => images(&for_box, &target.repository, state, log).await?,
+    };
     machine(&name, state, &kitchen_setup.1, &from, log).await?;
+    // A new Machine notes its Dockerfile image, and one from another image notes none: the image
+    // of an earlier Machine of the Box is no longer what the Box runs.
+    if state.is_none() {
+        dockerfile_image::note_created(&record, created_from.as_ref()).await?;
+        (record.dockerfile_alias, record.dockerfile_fingerprint) = created_from.unzip();
+    }
 
     log.begin(2, "files").await?;
     send_files(&name, kitchen_setup.0.as_deref(), thread.as_ref(), log).await?;
+    if let Some(bundles) = &tool_bundles {
+        tool_bundle::deliver(bundles, &name, log).await?;
+    }
 
     let renewal = for_box.offer(&record).await?;
     secrets.set("GH_RENEWAL_SECRET", renewal.as_str());
@@ -357,12 +460,12 @@ async fn launch(
             };
             if for_box.access == BoxAccess::Write {
                 update!(Job::query().filter(Job::id.eq(job.id)) { by_writer: true }).await?;
-                if repository_image::enabled() {
+                if repository_image::enabled() && !dockerfile {
                     refresh_image(&record, saw, aliases, log).await?;
                 }
             }
 
-            Ok(())
+            Ok(Launched::Done)
         }
         (exit, _) => {
             // The pairing's output holds a token. Of a pairing that failed, only T3's own
@@ -412,7 +515,7 @@ pub(super) async fn send_files(
         sc::connect(
             name,
             &format!(
-                "mkdir -p ~/.kitchen-setup && rm -rf ~/.kitchen-setup/kitchen-setup.toml{old_thread} && \
+                "mkdir -p ~/.kitchen-setup && rm -rf ~/.kitchen-setup/kitchen-setup.toml ~/.kitchen-setup/tool-bundle{old_thread} && \
                  tar -x -C ~/.kitchen-setup"
             ),
         )?
@@ -592,6 +695,7 @@ async fn with_siblings(
     target: &LaunchTarget,
     token: &Token,
     read: &(Option<String>, KitchenSetup, ReadFrom),
+    default_file: &mut DefaultFile<'_>,
     secrets: &mut BoxSecrets,
     log: &mut JobLog,
 ) -> Result<ForBox, Failure> {
@@ -613,7 +717,7 @@ async fn with_siblings(
     } else {
         let (asked, alone) = setup
             .siblings
-            .also_in(&siblings_on_the_default_branch(token, repository).await?);
+            .also_in(&siblings_on_the_default_branch(default_file.text().await?));
         if !alone.is_empty() {
             let names: Vec<&str> = alone.iter().map(SiblingName::as_str).collect();
             log.say(format!(
@@ -709,13 +813,29 @@ async fn packages_line(for_box: &ForBox, repository: &Repository, log: &mut JobL
 /// The sibling repositories `kitchen-setup.toml` on the default branch names. A file that is not
 /// there, or that is refused, names none. What it leaves out is not logged: this read only checks
 /// names, and the log already warns of what the file the Launch reads leaves out.
-async fn siblings_on_the_default_branch(token: &Token, repository: &Repository) -> laravel::Result<Siblings> {
-    let text = github::file(token, repository, "kitchen-setup.toml", None).await?;
-
-    Ok(text
-        .and_then(|text| KitchenSetup::parse(&text).ok())
+fn siblings_on_the_default_branch(text: Option<&str>) -> Siblings {
+    text.and_then(|text| KitchenSetup::parse_branch(text).ok())
         .map(|read| read.setup.siblings)
-        .unwrap_or_default())
+        .unwrap_or_default()
+}
+
+/// The default branch's `kitchen-setup.toml`, read from GitHub at most once per Launch: the
+/// sibling check and the Dockerfile image (#472) both ask. A Launch that read its file from the
+/// default branch starts with it.
+pub(super) struct DefaultFile<'a> {
+    token: &'a Token,
+    repository: &'a Repository,
+    read: Option<Option<String>>,
+}
+
+impl DefaultFile<'_> {
+    async fn text(&mut self) -> laravel::Result<Option<&str>> {
+        if self.read.is_none() {
+            self.read = Some(github::file(self.token, self.repository, "kitchen-setup.toml", None).await?);
+        }
+
+        Ok(self.read.as_ref().and_then(Option::as_deref))
+    }
 }
 
 async fn has_a_machine(name: &BoxName) -> laravel::Result<bool> {
@@ -749,7 +869,7 @@ async fn kitchen_setup(
     };
     log.say(format!("kitchen-setup.toml: from {on}")).await?;
 
-    match KitchenSetup::parse(&text) {
+    match KitchenSetup::parse_branch(&text) {
         Ok(read) => {
             for left_out in &read.left_out {
                 log.say(left_out.to_string()).await?;
@@ -892,11 +1012,12 @@ pub(super) struct FromImage {
     checked: Option<Checked>,
 }
 
-/// A Repository image's build, and the full fingerprint its alias named when the Launch checked
-/// it. The Machine is created from the fingerprint, which never moves: a bake can move the alias
-/// between the check and the create, to an image nobody checked.
+/// A Repository image's build, or a Dockerfile image's alias, and the full fingerprint its alias
+/// named when the Launch checked it. The Machine is created from the fingerprint, which never
+/// moves: a bake can move the alias between the check and the create, to an image nobody checked.
 struct Checked {
-    build: String,
+    /// What the log calls it, such as `Repository image <build>`.
+    what: String,
     fingerprint: String,
 }
 
@@ -906,6 +1027,17 @@ impl FromImage {
         Self {
             alias: laravel::config().section::<Launch>().box_image.clone(),
             checked: None,
+        }
+    }
+
+    /// The verified Dockerfile image of #472, by its fingerprint.
+    pub(super) fn dockerfile(alias: String, fingerprint: String) -> Self {
+        Self {
+            checked: Some(Checked {
+                what: format!("Dockerfile image {fingerprint}"),
+                fingerprint,
+            }),
+            alias,
         }
     }
 
@@ -972,7 +1104,7 @@ async fn images(
                 FromImage {
                     alias: image.alias,
                     checked: Some(Checked {
-                        build: image.build,
+                        what: format!("Repository image {}", image.build),
                         fingerprint,
                     }),
                 },
@@ -1131,7 +1263,7 @@ pub(super) async fn create(
                 image
                     .checked
                     .as_ref()
-                    .map_or_else(String::new, |checked| format!(" (Repository image {})", checked.build)),
+                    .map_or_else(String::new, |checked| format!(" ({})", checked.what)),
                 if access.nesting { ", with nesting" } else { "" },
                 if access.kvm { ", with /dev/kvm" } else { "" },
                 if access.vsock { ", with vsock and vhost-net" } else { "" },
@@ -1143,7 +1275,14 @@ pub(super) async fn create(
         }
     }
 
-    let image = &FromImage::box_image().alias;
+    let box_image = FromImage::box_image();
+    if let Some(image) = from.last().filter(|image| image.alias != box_image.alias) {
+        return stop(format!(
+            "The Box's Machine could not be created from the image {}. The Launch does not fall back to another image.",
+            image.alias
+        ));
+    }
+    let image = &box_image.alias;
     stop(format!(
         "The Box's Machine could not be created from the image {image}. `mise run image:box:build-in-project` and `image:box:promote` make that image in the Launch Project."
     ))

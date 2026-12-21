@@ -1,4 +1,5 @@
-use app::models::{BoxRecord, GitHubInstallation, TargetState, User};
+use app::actions::github_app;
+use app::models::{AccountType, BoxRecord, GitHubInstallation, TargetState, User};
 use laravel::model::create;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -164,6 +165,28 @@ fn installation_event(action: &str, selection: &str, extra: Value) -> Value {
     }
 
     event
+}
+
+/// An installation on a person's account is recorded as one, and its permissions are accepted in
+/// the person's own settings (#407).
+#[laravel::test(app = fresh_kitchen)]
+async fn an_installation_event_records_a_personal_account(app: Application) -> laravel::Result<()> {
+    stored_app().await?;
+    let mut created = installation_event("created", "all", json!({}));
+    created["installation"]["account"] = json!({ "login": "lena", "type": "User" });
+
+    deliver(&app, "installation", &created).await.assert_ok();
+
+    let installation = GitHubInstallation::first_where(GitHubInstallation::installation_id.eq(77_u64))
+        .await?
+        .expect("the installation is recorded");
+    assert_eq!(installation.account_type, Some(AccountType::User));
+    assert_eq!(
+        github_app::accept_url(&installation),
+        "https://github.com/settings/installations/77"
+    );
+
+    Ok(())
 }
 
 #[laravel::test(app = fresh_kitchen)]

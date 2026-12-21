@@ -2,6 +2,15 @@
 
 You run on a Kitchen Box, a Sandcastle Machine. The Box's Launch wrote this section; the next Launch replaces it.
 
+## Temporary access tokens
+
+When extra access requires a PAT, read `~/.kitchen-setup/box/skills/github-access/SKILL.md` for the request,
+creation link, and storage procedure. Always request only the repositories and permissions the task needs.
+Name tokens `sc-eph-<repo>-<purpose>-<YYYYMMDD>` and default to one-day expiry. Receive them through the
+harness's secret input and save them in `~/.kitchen-setup/.env` with mode `0600`, outside the checkout.
+Tell the user that this local copy disappears with the Machine unless they save it elsewhere. Deleting the
+Machine does not revoke a token at its provider; it remains valid until expiry or revocation.
+
 ## Docker
 
 Docker Engine and Compose v2 are installed, and the daemon runs on the Box. Your user is in the group `docker`.
@@ -24,3 +33,15 @@ A browser outside the Box reaches an app only at its official HTTPS address, thr
 4. Open the official URL and check that the right app answers, with its assets and its sign-in redirect on the same
    hostname. The Box's bare hostname is T3, not your app. If the official URL does not work, report the failure
    instead of giving the user another address.
+
+## T3
+
+Every agent session on the Box, yours included, runs inside T3. Never stop, restart or kill `kitchen-t3.service`,
+`kitchen-t3-keep.target` or the `t3` process: that ends every session on the Box. When T3 needs a restart, ask the
+user to do it.
+
+A test that runs a Box script reaches the Box's own systemd, even with a scratch `HOME`: a script that finds no
+`XDG_RUNTIME_DIR` uses `/run/user/<uid>`, as `box.sh` does. Leaving the variable out is not enough. Point it at a
+scratch directory and leave out `DBUS_SESSION_BUS_ADDRESS`, as in
+`env -i HOME="$scratch" XDG_RUNTIME_DIR="$scratch/run" PATH="$PATH" bash <script>`, or put a stub `systemctl` first
+on `PATH`.

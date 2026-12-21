@@ -288,6 +288,12 @@ sc-adm image sync <image-ref>
 sc-adm image build base|ai|dev                 # local OCI build (docker)
 sc-adm image build-remote all --ghcr-repo …    # build in the Image Builder appliance, push to GHCR
 sc-adm image builder provision|status|destroy
+sc-adm image kitchen-base load --approvals F --allowed-signers F --artifacts DIR [--tenant T] [--prefix P] \
+  [--version N]                                  # signed Kitchen base → the install's registry, by digest
+# --registry HOST --username U --password-file F [--ca-file PEM] load into another registry instead.
+# A load into the install's registry is recorded in ~/.config/sandcastle/registry/<prefix>-<tenant>.kitchen-base.json
+# (version, index_digest, per-platform manifest_digest, approvals_serial, contract_version);
+# `sc-adm registry status --output json` shows it as kitchenBase.
 ```
 
 Sandcastle needs **no prebuilt images**: base, AI, and dev all default to stock
@@ -298,6 +304,25 @@ OCI images run as *application* containers under Incus — systemd never boots, 
 they are **not** usable as machine images. A machine image must be a system
 container image (systemd as PID 1); build one by provisioning a throwaway machine
 and publishing it (`sc image save`, or `mise run image:dev:build-in-project`).
+
+## Image build service (opt-in, ADR-0042)
+
+```bash
+sc-adm image-build deploy --tenant T [--worker-type container|virtual-machine] [--cpus 2] [--memory-mib 4096] \
+  [--disk-gib 30] [--processes 4000] [--build-minutes 30] [--deny CIDR]... [--subnet CIDR]   # controller + restricted build project
+sc-adm image-build enroll --tenant T      # the Kitchen's key on its Machine, enrollment, KITCHEN_IMAGE_BUILD_SERVICE drop-in
+sc-adm image-build status --tenant T      # controller, workers now, enrollments, egress rules
+sc-adm image-build unenroll --tenant T    # back to the Kitchen's builder Box
+sc-adm image-build destroy --tenant T --yes
+```
+
+The Kitchen then builds `[image]` Dockerfiles in a disposable `ibw-` worker of the project
+`imagebuild-<prefix>-<tenant>`, on the bridge `ibn-<hash>`, which reaches the internet and no private or tailnet
+address, instead of a `kb-` builder Box. A worker holds no secret and is deleted on every way out. The controller
+(Machine `image-build` in the services project) answers only enrolled certificates, with mutual TLS on port 9471.
+Its Incus certificate reaches the build project alone. The Kitchen's side is
+`sc image build remote|service …` (`reference/kitchen.md` does not need it: the Kitchen runs it). Diagnose with
+`sc-adm image-build status` and `journalctl -u sandcastle-image-build` on the controller.
 
 ## Fleet updates
 
@@ -461,6 +486,38 @@ sc-adm kitchen destroy --yes               # Machine + credential; Launch Projec
   command: `sc tunnel unpublish <project>:<machine> --hostname <fqdn>`. It
   needs no running Machine, leaves the tenant's own SSH keys alone, and a
   destroy that stopped midway is finished by running it again.
+
+## The install's OCI registry
+
+Opt-in, one per install (ADR-0041): zot on a Machine of a Shared Tenant's
+services project, reachable on the tailnet and from the install's Machines
+only, under a hostname the tenant sidecar serves with Let's Encrypt TLS.
+
+```bash
+sc-adm registry deploy --tenant kitchen --hostname registry.example.com   # needs sc login, a zone, sidecar routing
+sc-adm registry deploy ... --no-hostname         # leave the name unclaimed
+sc-adm registry deploy ... --rotate-credential   # new push password; the old one stops working
+sc-adm registry status [--output json]           # address, machine, volume, repositories, credentialFile
+sc-adm registry login                            # docker login with the push credential (stdin)
+sc-adm registry destroy --yes [--delete-data]    # Machine + record; the volume stays unless --delete-data
+```
+
+- Anyone who reaches it pulls; push is user `sandcastle-push` with the
+  password in `~/.config/sandcastle/registry/<prefix>-<tenant>.json` (0600).
+  Never copy that file to a Machine, Box or build worker.
+- A tag never moves: a push of another manifest under an existing tag is
+  `denied`. Push a new tag; refer to images by digest.
+- On the Machine: `/usr/local/bin/zot`, `/etc/sandcastle-registry/`,
+  unit `sandcastle-registry.service` (`journalctl -u sandcastle-registry`),
+  zot on `127.0.0.1:5000`, data on volume `sandcastle-registry-<machine>`
+  at `/var/lib/sandcastle-registry`.
+- A destroy keeps the volume, and the next deploy with the same tenant and
+  Machine serves the same images.
+- `--hostname` must lie outside the project's own Project Domain (the Auth App
+  refuses an overlapping explicit name), e.g. `registry.<zone>`.
+- Anonymous pull needs a containerd-based client (Docker's containerd image
+  store, BuildKit, crane). Docker's classic store fails with `no basic auth
+  credentials`: zot answers its `/v2/` ping with 401 by design.
 
 ## Services and appliances
 

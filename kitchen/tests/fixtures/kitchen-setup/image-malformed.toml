@@ -1,0 +1,3 @@
+# expect: refused
+[image]
+dockerfile = ".kitchen/Dockerfile

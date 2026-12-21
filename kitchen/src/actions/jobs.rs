@@ -19,11 +19,13 @@ use crate::models::{BoxRecord, Job, JobKind, JobState, User};
 ///
 /// The count is from the latest attempt and not from the job's creation or its first attempt,
 /// because the queue bounds neither the wait before an attempt nor the one between two. It
-/// bounds an attempt: the worker drops it at the queued job's `timeout`, 30 minutes at most, and
-/// the `sc` it waits for is killed with it. So a job that is given up has had no worker for 45
-/// minutes, and nothing of it can write to the Box beside the job that takes its place.
+/// bounds an attempt: the worker drops it at the queued job's `timeout`, 40 minutes at most (a
+/// build of a Dockerfile image, #472), and the `sc` it waits for is killed with it. So a job that
+/// is given up has had no worker for an hour, and nothing of it can write to the Box beside the
+/// job that takes its place. A Launch that waits for its image's build polls, and each poll is
+/// an attempt, so it is not lost while it waits.
 /// `every_attempt_ends_long_before_its_job_is_given_up_as_lost` holds the two numbers together.
-const LOST_AFTER_MINUTES: i64 = 75;
+const LOST_AFTER_MINUTES: i64 = 105;
 
 pub enum Start {
     Started(Job),
@@ -202,7 +204,9 @@ mod tests {
     use laravel::queue::Job as Queued;
 
     use super::LOST_AFTER_MINUTES;
-    use crate::jobs::{BakeRepositoryImage, DeleteBox, DeleteIdleBox, LaunchBox, StopBox};
+    use crate::jobs::{
+        AwaitDockerfileImage, BakeRepositoryImage, DeleteBox, DeleteIdleBox, LaunchBox, RebuildDockerfileImage, StopBox,
+    };
 
     /// The queue worker drops an attempt at its job's timeout, and that is what ends the work of
     /// a job before it is given up as lost. A job without a timeout, or with one near the limit,
@@ -213,10 +217,12 @@ mod tests {
         let lost_after = Duration::from_secs(LOST_AFTER_MINUTES.unsigned_abs() * 60);
         let timeouts = [
             ("LaunchBox", LaunchBox::options().timeout),
+            ("AwaitDockerfileImage", AwaitDockerfileImage::options().timeout),
             ("DeleteBox", DeleteBox::options().timeout),
             ("DeleteIdleBox", DeleteIdleBox::options().timeout),
             ("StopBox", StopBox::options().timeout),
             ("BakeRepositoryImage", BakeRepositoryImage::options().timeout),
+            ("RebuildDockerfileImage", RebuildDockerfileImage::options().timeout),
         ];
 
         for (job, timeout) in timeouts {

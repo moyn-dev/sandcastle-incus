@@ -999,7 +999,7 @@ async fn a_job_that_was_given_up_as_lost_does_not_run_when_the_queue_delivers_it
         .await;
     let lost = Job::query().first().await?.expect("a job");
 
-    app.travel(76.minutes());
+    app.travel(106.minutes());
     let signed_in = sign_in_as_bob(&app).await;
     app.post("/moyn-dev/kitchen/issues/7")
         .with_cookies_from(&signed_in)
@@ -2634,10 +2634,10 @@ async fn siblings_the_default_branch_does_not_name_leave_the_box_shared(app: App
     Ok(())
 }
 
-/// The additive rule for the second read: a branch whose file names no sibling sends GitHub
-/// one read of the file, as before.
+/// A branch whose file names no sibling asks for no sibling, and reads the default branch's file
+/// once: that one decides the Box's image (#472), never the branch's.
 #[laravel::test(app = live_app)]
-async fn a_branch_whose_file_names_no_sibling_reads_no_second_file(app: Application) -> laravel::Result<()> {
+async fn a_branch_whose_file_names_no_sibling_reads_the_default_file_once(app: Application) -> laravel::Result<()> {
     let http = github_with_a_branch(
         "[setup]\napt = [\"jq\"]\n",
         Some("[github]\nrepositories = [\"studio\"]\n"),
@@ -2655,7 +2655,7 @@ async fn a_branch_whose_file_names_no_sibling_reads_no_second_file(app: Applicat
     .assert_succeeded();
 
     assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done);
-    assert_eq!(file_reads(&http), ["branch"]);
+    assert_eq!(file_reads(&http), ["branch", "default"]);
     assert_eq!(mints_sent(&http), [json!([REPOSITORY_ID])]);
     assert_eq!(the_box().await?.github_siblings, None);
 

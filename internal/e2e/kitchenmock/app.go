@@ -71,7 +71,7 @@ func (m *Mock) newAppFromManifest(w http.ResponseWriter, r *http.Request, info *
 		app.Permissions = map[string]any{}
 	}
 	m.apps[app.ID] = app
-	inst := &Installation{ID: m.id(), AppID: app.ID, Account: owner}
+	inst := &Installation{ID: m.id(), AppID: app.ID, Account: owner, Type: m.accountType(owner)}
 	m.installations[inst.ID] = inst
 	code := random(32)
 	m.manifestCodes[code] = &manifestCode{app: app, expires: m.now().Add(time.Hour)}
@@ -85,6 +85,30 @@ func (m *Mock) newAppFromManifest(w http.ResponseWriter, r *http.Request, info *
 	}
 	redirect.RawQuery = q.Encode()
 	http.Redirect(w, r, redirect.String(), http.StatusFound)
+}
+
+// accountType is GitHub's account.type of a login: the seed's organization is one, every other
+// account a person's. Call it with m.mu held.
+func (m *Mock) accountType(login string) string {
+	if strings.EqualFold(login, m.seed.Organization) {
+		return "Organization"
+	}
+	return "User"
+}
+
+// install installs the App on account, as a person does at /apps/<slug>/installations/new, or
+// changes what an installation there granted. nil permissions grant the App's own. Call it with
+// m.mu held.
+func (m *Mock) install(app *App, account string, permissions map[string]any) *Installation {
+	for _, inst := range m.installations {
+		if inst.AppID == app.ID && strings.EqualFold(inst.Account, account) {
+			inst.Permissions = permissions
+			return inst
+		}
+	}
+	inst := &Installation{ID: m.id(), AppID: app.ID, Account: account, Type: m.accountType(account), Permissions: permissions}
+	m.installations[inst.ID] = inst
+	return inst
 }
 
 func slugOf(name string) string {
@@ -174,10 +198,10 @@ func (m *Mock) appAPI(w http.ResponseWriter, r *http.Request, info *requestInfo,
 
 func installationJSON(inst *Installation, app *App, base string) map[string]any {
 	return map[string]any{
-		"id": inst.ID, "app_id": app.ID, "app_slug": app.Slug, "target_type": "Organization",
-		"account":              map[string]any{"login": inst.Account, "type": "Organization"},
+		"id": inst.ID, "app_id": app.ID, "app_slug": app.Slug, "target_type": inst.Type,
+		"account":              map[string]any{"login": inst.Account, "type": inst.Type},
 		"access_tokens_url":    fmt.Sprintf("%s/api/v3/app/installations/%d/access_tokens", base, inst.ID),
-		"repository_selection": "all", "permissions": app.Permissions, "events": app.Events,
+		"repository_selection": "all", "permissions": inst.granted(app), "events": app.Events,
 	}
 }
 
@@ -345,8 +369,8 @@ func (m *Mock) sendWebhook(req WebhookRequest, base string) (Delivery, error) {
 		if req.Action == "suspend" {
 			suspended = updated
 		}
-		payload["installation"] = map[string]any{"id": inst.ID, "account": map[string]any{"login": inst.Account},
-			"repository_selection": selection, "permissions": app.Permissions, "suspended_at": suspended}
+		payload["installation"] = map[string]any{"id": inst.ID, "account": map[string]any{"login": inst.Account, "type": inst.Type},
+			"repository_selection": selection, "permissions": inst.granted(app), "suspended_at": suspended}
 	case inst != nil:
 		payload["installation"] = map[string]any{"id": inst.ID, "node_id": fmt.Sprintf("MDIz_%d", inst.ID)}
 	}
@@ -404,7 +428,7 @@ func (m *Mock) installationToken(w http.ResponseWriter, r *http.Request, inst *I
 		}
 	}
 	granted := map[string]string{}
-	for name, level := range app.Permissions {
+	for name, level := range inst.granted(app) {
 		if s, ok := level.(string); ok {
 			granted[name] = s
 		}

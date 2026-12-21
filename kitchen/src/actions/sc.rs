@@ -28,6 +28,8 @@ pub struct Machine {
     /// The port the tenant sidecar sends its derived hostname to. A Box created before the
     /// Kitchen passed `--port` has Sandcastle's default, not T3's.
     pub default_port: Option<u16>,
+    /// When it was created. `None` from an `sc` that does not print it (before #472 MVP-C).
+    pub created_at: Option<laravel::time::Timestamp>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +75,8 @@ pub async fn machines() -> laravel::Result<Vec<Machine>> {
         public_hostnames: Vec<String>,
         #[serde(rename = "defaultPort", default)]
         default_port: Option<u16>,
+        #[serde(rename = "createdAt", default)]
+        created_at: Option<String>,
     }
 
     let project = project()?;
@@ -104,6 +108,7 @@ pub async fn machines() -> laravel::Result<Vec<Machine>> {
             private_ip: entry.private_ip.filter(|ip| !ip.is_empty()),
             public_hostnames: entry.public_hostnames,
             default_port: entry.default_port,
+            created_at: entry.created_at.and_then(|at| at.parse().ok()),
         })
         .collect())
 }
@@ -188,6 +193,49 @@ pub async fn image_aliases() -> laravel::Result<Vec<ImageAlias>> {
     })
 }
 
+/// An image of the Launch Project, as `sc image list --all --json` names it: `name` is its first
+/// alias, empty for an image without one.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Image {
+    #[serde(default)]
+    pub name: String,
+    pub fingerprint: String,
+    pub created_at: laravel::time::Timestamp,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// Every image of the Launch Project, those without an alias too: `sc image list --all` there.
+pub async fn images() -> laravel::Result<Vec<Image>> {
+    let result = sc([
+        "image".to_owned(),
+        "list".to_owned(),
+        "--all".to_owned(),
+        "--project".to_owned(),
+        project_name()?,
+        "--json".to_owned(),
+    ])
+    .timeout(30.seconds())
+    .run()
+    .await?;
+    if result.failed() {
+        return Err(ScFailed {
+            what: "Sandcastle did not list the Launch Project's images".to_owned(),
+            output: format!("{}{}", result.output(), result.error_output()),
+        }
+        .into());
+    }
+
+    serde_json::from_str(&result.output()).map_err(|error| {
+        ScFailed {
+            what: format!("`sc image list --all --json` printed no list of images: {error}"),
+            output: String::new(),
+        }
+        .into()
+    })
+}
+
 /// An instance of the Launch Project and what it uses now, as `sc stats --json` reports it. The
 /// numbers are absent for an instance that does not run.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -244,7 +292,7 @@ pub fn save_image(name: &BoxName, image: &str) -> laravel::Result<Process> {
     Ok(sc(["image".to_owned(), "save".to_owned(), path(name)?, image.to_owned()]).timeout(20.minutes()))
 }
 
-/// `sc image rm`: deletes the Launch Project's image of this alias.
+/// `sc image rm`: deletes the Launch Project's image of this alias, or of this full fingerprint.
 pub fn remove_image(image: &str) -> laravel::Result<Process> {
     Ok(sc([
         "image".to_owned(),
@@ -274,6 +322,144 @@ pub fn move_alias(alias: &str, target: &str, description: &str) -> laravel::Resu
     .timeout(2.minutes()))
 }
 
+/// `sc image alias rm`: removes the alias `alias` of the Launch Project and keeps the image it
+/// names, with its other aliases.
+pub fn remove_alias(alias: &str) -> laravel::Result<Process> {
+    Ok(sc([
+        "image".to_owned(),
+        "alias".to_owned(),
+        "rm".to_owned(),
+        alias.to_owned(),
+        "--project".to_owned(),
+        project_name()?,
+    ])
+    .timeout(2.minutes()))
+}
+
+/// `sc image build filter --json`: splits a build's selected names by Docker's ignore rules,
+/// with Moby's own matcher (#472). `input` is its JSON, `{"recipe", "paths", "ignore_rules"}`,
+/// given on stdin. It runs on the Kitchen's Machine and reaches no Box.
+pub fn image_build_filter(input: Vec<u8>) -> Process {
+    sc(["image", "build", "filter", "--json"])
+        .input(input)
+        .timeout(30.seconds())
+}
+
+/// `sc connect -q <box> -- <export>` piped into `sc image build package --out <out> --arch
+/// <arch> --json` on the Kitchen's Machine: the root filesystem `export` prints, packaged as a
+/// Machine image with the canonical templates. The pipe fails when either side does. The JSON of
+/// the package is the only stdout.
+pub fn export_and_package(name: &BoxName, export: &str, out: &str, arch: &str) -> laravel::Result<Process> {
+    let config = laravel::config();
+    let sc_bin = config.section::<Launch>().sc_bin.clone();
+
+    Ok(Process::new([
+        "bash".to_owned(),
+        "-o".to_owned(),
+        "pipefail".to_owned(),
+        "-c".to_owned(),
+        r#""$0" connect -q "$1" -- "$2" | "$0" image build package --out "$3" --arch "$4" --json"#.to_owned(),
+        sc_bin,
+        path(name)?,
+        export.to_owned(),
+        out.to_owned(),
+        arch.to_owned(),
+    ])
+    .without_inheriting_env()
+    .envs(kept_environment())
+    .timeout(20.minutes()))
+}
+
+/// `sc image import <dir> --alias <alias> --description <text> --json`: imports the packaged
+/// image privately into the Launch Project with the Kitchen's own project certificate. An image
+/// the project holds under the same fingerprint is reused. A package of the same export has
+/// another fingerprint, so the build key's alias, never a fingerprint, is the cache.
+pub fn image_import(dir: &str, alias: &str, description: &str) -> laravel::Result<Process> {
+    Ok(sc([
+        "image".to_owned(),
+        "import".to_owned(),
+        dir.to_owned(),
+        "--alias".to_owned(),
+        alias.to_owned(),
+        "--description".to_owned(),
+        description.to_owned(),
+        "--project".to_owned(),
+        project_name()?,
+        "--json".to_owned(),
+    ])
+    .timeout(20.minutes()))
+}
+
+/// One Dockerfile image build on the image build service (#472), for
+/// [`image_build_remote`]. Nothing in it is a secret.
+pub struct RemoteBuild<'a> {
+    /// The directory `sc-adm image-build enroll` wrote; `sc` reads it.
+    pub service: &'a str,
+    pub key: &'a str,
+    /// The repository path of the Dockerfile.
+    pub recipe: &'a str,
+    pub commit: &'a str,
+    pub repository_id: u64,
+    /// The same id answers the same build again.
+    pub request_id: &'a str,
+    pub arch: &'a str,
+    /// Where `sc` writes `result.json` and the split image.
+    pub out: &'a str,
+    /// Build it again even when the service has the key's image.
+    pub refresh: bool,
+}
+
+/// `sc image build remote`: hands the build to the image build service and follows its log. The
+/// context tar goes on stdin (`.input(..)`). It prints its own steps (`-- `), its refusals (`!! `)
+/// and the worker's build output, and writes `<out>/result.json`, with the split image beside it
+/// when the build worked.
+pub fn image_build_remote(build: &RemoteBuild) -> Process {
+    let mut arguments = vec![
+        "image".to_owned(),
+        "build".to_owned(),
+        "remote".to_owned(),
+        "--service".to_owned(),
+        build.service.to_owned(),
+        "--key".to_owned(),
+        build.key.to_owned(),
+        "--recipe".to_owned(),
+        build.recipe.to_owned(),
+        "--commit".to_owned(),
+        build.commit.to_owned(),
+        "--repository-id".to_owned(),
+        build.repository_id.to_string(),
+        "--request-id".to_owned(),
+        build.request_id.to_owned(),
+        "--arch".to_owned(),
+        build.arch.to_owned(),
+        "--out".to_owned(),
+        build.out.to_owned(),
+    ];
+    if build.refresh {
+        arguments.push("--refresh".to_owned());
+    }
+
+    sc(arguments)
+}
+
+/// `sc image build service cancel`: stops the service's build of `request_id` for the repository
+/// `repository_id`. It succeeds also when nothing runs.
+pub fn image_build_cancel(service: &str, repository_id: u64, request_id: &str) -> Process {
+    sc([
+        "image".to_owned(),
+        "build".to_owned(),
+        "service".to_owned(),
+        "cancel".to_owned(),
+        "--service".to_owned(),
+        service.to_owned(),
+        "--repository-id".to_owned(),
+        repository_id.to_string(),
+        "--request-id".to_owned(),
+        request_id.to_owned(),
+    ])
+    .timeout(2.minutes())
+}
+
 /// The Launch Project's name: the last segment of its Sandcastle Path.
 fn project_name() -> laravel::Result<String> {
     let project = project()?;
@@ -292,6 +478,29 @@ pub fn connect(name: &BoxName, command: &str) -> laravel::Result<Process> {
         "--".to_owned(),
         command.to_owned(),
     ]))
+}
+
+/// `sc connect -q <box> -- <command>` with the file `stdin` as its standard input, read as it
+/// goes: a payload of hundreds of megabytes never passes through the Kitchen's memory, which
+/// `.input(..)` would need. `sh` opens the file; its path is in the environment, not the script.
+pub fn connect_from_file(name: &BoxName, command: &str, stdin: &std::path::Path) -> laravel::Result<Process> {
+    let config = laravel::config();
+    let arguments = [
+        "/bin/sh".to_owned(),
+        "-c".to_owned(),
+        r#"exec "$0" "$@" < "$KITCHEN_STDIN_FILE""#.to_owned(),
+        config.section::<Launch>().sc_bin.clone(),
+        "connect".to_owned(),
+        "-q".to_owned(),
+        path(name)?,
+        "--".to_owned(),
+        command.to_owned(),
+    ];
+
+    Ok(Process::new(arguments)
+        .without_inheriting_env()
+        .envs(kept_environment())
+        .env("KITCHEN_STDIN_FILE", stdin.as_os_str()))
 }
 
 /// `box.sh pair` on the Box: prints a new T3 pairing link, valid for `ttl` (T3's form, such as

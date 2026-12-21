@@ -307,7 +307,9 @@ async fn granted(
 
 fn app_refused(refused: BoxTokenRefused, repository: &Repository) -> AskRefused {
     match refused {
-        BoxTokenRefused::Unavailable(AppUnavailable::NotInstalled(_)) => AskRefused::NotInstalled(repository.clone()),
+        BoxTokenRefused::Unavailable(AppUnavailable::NotInstalled { .. }) => {
+            AskRefused::NotInstalled(repository.clone())
+        }
         refused => AskRefused::Token(refused),
     }
 }
@@ -332,7 +334,7 @@ async fn approval(
         }
         Err(refused) => return Ok(Err(app_refused(refused, own.name))),
     };
-    let setup = match text.as_deref().map(KitchenSetup::parse) {
+    let setup = match text.as_deref().map(KitchenSetup::parse_branch) {
         None => KitchenSetup::default(),
         Some(Ok(read)) => read.setup,
         Some(Err(refused)) => {

@@ -469,7 +469,7 @@ fn under_way(job: &Job, name: BoxName, target: LaunchTarget) -> CliLaunch {
         },
         JobKind::Delete => CliLaunch::BeingDeleted { name },
         JobKind::Stop => CliLaunch::BeingStopped { name },
-        JobKind::Bake => CliLaunch::BeingBaked { name },
+        JobKind::Bake | JobKind::Rebuild | JobKind::Build => CliLaunch::BeingBaked { name },
     }
 }
 

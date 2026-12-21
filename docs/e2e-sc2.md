@@ -2594,13 +2594,406 @@ entry per alias (`kitchen-box-latest` and the build it names both appear).
 `sc image alias set kitchen-repo-<owner>-<repo> <build> --description x
 --project <launch project>` creates the alias, a second `set` to another build
 moves it, and `sc image alias list` shows the new fingerprint with
-description `x`. **PASS:** both exit 0 and neither prints
+description `x`. `sc image alias rm <alias> --project <launch project>` (#472 MVP-C) removes the
+alias and leaves its image and its other aliases; on a missing alias it exits non-zero with `not found`. **PASS:** both exit 0 and neither prints
 `executable file not found`. Run on the local Kitchen E2E
 (2026-12-15) as the Kitchen's certificate: `list --json` printed both
 `kitchen-box-latest` and its build with the full 64-character fingerprint, and
 `set` created then moved `kitchen-repo-probe` with its description (Phase 42).
 
+## Phase 8g — A Machine image built with Docker (#137, #472 plan PR 01) ✅ runner PASS 2026-12-19 on `acdcde2e`
+
+This phase proves the first acceptance item of #472. A Docker-built Kitchen base plus one package boots twice,
+with distinct identities and working provisioning, and launches the same way as a stock Box. The image contract
+is in `docs/machine-image-contract.md`. The runner case is `scripts/kitchen-e2e.sh run 472`. It needs 18a, 8f
+and the mock group. Docker runs on the computer that runs the runner.
+
+```bash
+docker build -t sc472-kitchen-base:proof images/kitchen-base
+printf 'FROM sc472-kitchen-base:proof\nRUN apt-get update && apt-get install -y hello\n' | docker build -t sc472-kitchen-child:proof -
+id=$(docker create sc472-kitchen-child:proof /never-run)        # never started
+docker export "$id" | go run ./internal/machineimage/testdriver -arch amd64 -out out -require usr/bin/hello
+incus image import out/metadata.tar out/rootfs.tar --project <launch project>   # private, no alias
+sc create boxes:proof-a --nesting --image <fingerprint>
+sc create boxes:proof-b --nesting --image <fingerprint>
+```
+
+**PASS 472-image:** each layer that the base and the child add has no forbidden content. The layers of the
+pinned `ubuntu` image are only recorded, because they hold Docker's `ubuntu` login, which `bootstrap.sh` removes.
+The exported container stays `created`. The driver prints `clean: nothing forbidden, nothing missing`. The six
+templates and the `templates` section of `metadata.yaml` equal those of the current stock
+`images:ubuntu/resolute/cloud` build. Both images import with `public: false`. The Launch Project's aliases do not
+change.
+
+**PASS 472-boot:** `proof-a`, `proof-b` and `proof-stock` (from `kitchen-box-latest`) all answer the same probes.
+The probes check that PID 1 is systemd, that `cloud-init status --wait` reports `done`, and that the rendered
+seed contains the profile's `users:`. They also check the login user and the owner of its HOME, `sudo -n true`,
+DNS for the Kitchen and the archive, and HTTP to the archive. They check that `docker info`,
+`docker compose version` and `docker run hello-world` work. Only the FQDN `<m>.boxes.<tenant>` and `hello`
+differ, and the child prints `Hello, world!`. `https://<m>.boxes.<tenant>` answers with the Tenant CA. `sc connect`
+and plain `ssh <m>.boxes` both work. The machine IDs, SSH host keys and cloud-init instance IDs of the two
+Machines differ. A root-only canary on `proof-a` is absent on `proof-b`, and the login user cannot read it
+without sudo. After `sc restart`, each Machine keeps the same identity. The test Machines are deleted at the end.
+
+**PASS 472-control:** the same rootfs with `templates: {}`, as written by
+`scripts/import-docker-image-to-incus.sh`, boots with systemd as PID 1. It has no seed and no login user.
+
+**PASS 472-launch:** with `KITCHEN_BOX_IMAGE=<fingerprint>` and `KITCHEN_REPOSITORY_IMAGES=false` set in
+`/etc/kitchen/env` for this step only, alice's Launch of `acme/widgets#1` completes all five phases with its
+pairing, thread and app links. The Box's `volatile.base_image` is the fingerprint. On the Box, `hello` answers,
+the checkout is on `issues/1`, and the tools answer. The log records the first tool installation by
+`box.sh tools`, which is today's post-boot mise step. `/etc/kitchen/env` returns to its earlier sha256. Then the
+stock `mock-launch` runs as the comparison.
+
+**PASS 472-perf:** five alternating pairs time stock and child from `sc create` to an SSH answer after
+`cloud-init status --wait`. Each command finishes within 180 s. The child's median is at most twice the stock
+median. The timings are in `~/.local/state/kitchen-e2e/472/perf.tsv`.
+
+**PASS 472-cleanup:** the proof Machines and the two images that this run imported, identified by the
+fingerprints it recorded, are deleted. No image described `Sandcastle Machine image (proof)` remains. No other
+image, alias or Machine changes.
+
+**Run 2026-12-19 (runner, `acdcde2e`, x86_64):** all 6 steps passed (`logs/kitchen-e2e/20261219-183910`). The
+image had fingerprint `9b0bda5c…` and the control `f0cf7139…`. `proof-a` and `proof-b` had different machine IDs,
+ed25519 host keys and instance IDs, and each kept them after a restart. The Launch's first tool installation took
+27 s. Create to SSH answer had a median of 27.5 s for the child and 51.8 s for the stock Box over five pairs. The
+stock Box image carries the pinned tools and the child image does not. That is the likely reason, but it was not
+measured. Not covered: aarch64, a Box with `--home-share`, and agents invoked through T3.
+
+## Phase 8h — The Kitchen base released and loaded into an install registry (#472 plan PR 04b) ✅ runner PASS 2026-12-19, linux/amd64 only
+
+This phase checks that the base of Phase 8g can be released apart from the tools, as signed files, and loaded
+by digest into a private registry. A Dockerfile then reaches the base by the stable name
+`sandcastle/kitchen-base:<version>` without an edit. The per-install registry is plan PR 04a. Until it exists, use
+a throwaway `registry:2` on the loopback interface, with TLS from a test CA and an htpasswd user. Delete it at the
+end. The contract is in `docs/machine-image-contract.md`, "Releasing the Kitchen base".
+
+```bash
+scripts/kitchen-base.sh upstream-check
+scripts/kitchen-base.sh release --version 1 --store file://$S --key $K --allowed-signers $A   # builds 1
+scripts/kitchen-base.sh release --version 1 --store file://$S --key $K --allowed-signers $A   # builds 0
+scripts/kitchen-base.sh approve --version 1 --store file://$S --key $K --allowed-signers $A
+sc-adm image kitchen-base load --approvals $S/approvals/kitchen-base-approvals-1.json --allowed-signers $A \
+  --artifacts $S/1 --registry 127.0.0.1:5472 --ca-file ca.crt --username pusher --password-file pw   # twice
+KITCHEN_E2E_472_BASE=127.0.0.1:5472/sandcastle/kitchen-base@<digest> DOCKER_CONFIG=<login only> \
+  scripts/kitchen-e2e.sh run 472-image 472-boot 472-cleanup
+```
+
+**PASS unit:** `go test ./internal/kitchenbase ./images/boxtest` passes. It covers the following:
+
+- Version reuse and refusal, in the store and in the approval list.
+- Signatures: another key, a changed file, an unsigned file, and a tool bundle namespace.
+- The platform mapping, and native builds only.
+- An input key that a tools-only or checkout-only change leaves the same, and that a change to
+  `images/kitchen-base` changes.
+- Refusal of a layer with Git metadata, an image for another platform and an image without the contract label.
+- A Docker stand-in that fails when any credential is visible to it, in its environment or in its config.
+- In the loader: a second load uploads nothing, a version tag is never moved, `stable` never moves back, and a
+  refused load writes nothing to the registry.
+
+**PASS release:** `upstream-check` prints `ok` for linux/amd64 and linux/arm64. The first `release` ends
+`builds 1` and the second ends `builds 0`. After a change only to `images/box` or other files, `release` still
+ends `builds 0` and runs no `docker build`.
+
+**PASS load:** the first load prints `tag created`, uploads every blob and moves `stable`. The second load
+uploads 0 blobs and prints `stable unchanged`.
+
+**PASS clean pull:** a new `docker:dind` with no images pulls
+`<registry>/sandcastle/kitchen-base@<manifest digest>`. Its image ID is that digest, its architecture is the
+platform, and its contract label is `machineimage.ContractVersion`.
+
+**PASS name mapping:** BuildKit, with `[registry."docker.io"] mirrors = ["<registry>"]`, builds
+`FROM sandcastle/kitchen-base:1` with no change to the Dockerfile. The log shows that the version index that the
+loader pushed resolved the name. The child's first layers are the approved base's layers.
+
+**PASS 472-boot with the released base:** `472-image` pulls the base by digest. The pulled image ID equals the
+digest. The step builds the child `FROM` that digest and finds nothing forbidden in the base's or the child's
+layers, so the image has no tools and no Git history. The Launch Project's aliases do not change. `472-boot`
+passes as in Phase 8g, and `472-cleanup` deletes only what the run imported.
+
+**Perf:** a commit that changes only the tools or the checkout starts no base build and no push. The
+`release` line ends `builds 0`, and the Docker stand-in records no `docker build`.
+
+**Run 2026-12-19 (this Box, x86_64, PR 04b working tree on `ba56922b`):** version 1 for linux/amd64 is image
+`sha256:224ebfd0…`, artifact `sha256:505320ac…` (466,519,552 bytes). Two packs of that image gave the same
+bytes. The second `release` ended `builds 0`, and so did a run with a changed `images/box`, with 0 Docker image or
+container events. A control tag and untag showed 2 events. The two loads into a TLS `registry:2` uploaded 5 blobs
+and then 0. The index is `sha256:523fc778…`. A clean `docker:dind` 29.10.2 pulled the image by digest, and its
+image ID was that digest. BuildKit 0.35.2, with a mirror for `docker.io`, resolved `FROM sandcastle/kitchen-base:1`
+to `@sha256:523fc778…`. The child had the 4 base layers and 1 more. `472-image`, `472-boot` and `472-cleanup` with
+`KITCHEN_E2E_472_BASE` passed (`logs/kitchen-e2e/20261219-195651`). The pulled ID was the approved digest, and
+layers 3 to 5 were clean. The aliases did not change. The machine IDs, host keys and instance IDs differed. Not
+covered: linux/arm64, which needs a native arm64 builder, and PR 04a's real per-install registry.
+
 ---
+
+## Phase 8i — A Dockerfile build planned to pinned inputs (#472 plan PR 06) ✅ local PASS 2026-12-19, linux/amd64
+
+This phase checks `sc image build plan` before any build service exists. It needs no VM and no install: the
+runner case `scripts/kitchen-e2e.sh run 472-plan` (`scripts/kitchen-472-plan.sh`) uses Docker on this computer,
+a throwaway `registry:2` on loopback as the build's `docker.io` mirror, a stand-in Kitchen base pushed as
+`sandcastle/kitchen-base:1`, an approval list signed with a throwaway key, and a throwaway `moby/buildkit:v0.30.0`
+for the solve. The recipe is a Git checkout with the Dockerfile at its root, `FROM alpine:3 AS tools`,
+`FROM sandcastle/kitchen-base:1`, `COPY --from=tools /etc/ /tools-etc/` and `COPY . /src/`, the selection
+`packages.txt`, `bin/setup` (0755) and `ignored.txt` (named in `Dockerfile.dockerignore`), and an unselected
+`sentinel.txt`. The log is under `logs/kitchen-e2e/472-plan-<time>/`; the run removes its containers, network,
+images and files.
+
+```bash
+sc image build plan --repo "$repo" --dockerfile Dockerfile --file packages.txt --file bin/setup --file ignored.txt \
+  --approvals approvals.json --allowed-signers signers --registry 127.0.0.1:$port --plain-http \
+  --context-tar plan1.tar --source-policy plan1.policy.json --output json
+```
+
+**PASS 472-plan context:** the physical context tar holds `Dockerfile`, `bin/`, `bin/setup` and `packages.txt`,
+and each file's mode, size and SHA-256 equal the plan's `context_manifest`. No sentinel, ignored file, ignore file
+or `.git` is in it. The plan shows `recipe_sha256` apart from `key`.
+
+**PASS 472-plan resolution:** the registry's access log during one plan has exactly one GET of each tag
+(`library/alpine/manifests/3`, `sandcastle/kitchen-base/manifests/1`) and of each image configuration blob, and
+no layer blob, no write and no repeated request. No VM is created and nothing is exported while planning.
+
+**PASS 472-plan pinned solve:** after `library/alpine:3` moves to other bytes, a BuildKit solve held by the first
+plan's source policy uses the planned alpine digest (its `/tools-etc/alpine-release` is in the image, the solve
+log names the digest). `/src` holds `Dockerfile`, `packages.txt` and `bin/setup` with mode 0755, and no
+sentinel, ignored file or `.git`. Controls: the same solve without the policy takes the moved tag, and under the
+policy an extra `FROM busybox:1.36` is refused as `denied by policy`.
+
+**PASS 472-plan replan:** a second plan resolves the moved digest and yields another key. Five warm plans finish
+in well under a second each (measured 32 to 92 ms).
+
+Unit cover in `go test ./internal/imagebuild/recipe`: multi-stage and `ARG` resolution, stage aliases of the base,
+an unrelated final stage with a copy from the base refused before any registry is asked, approval by platform and
+contract, inherited and stage `VOLUME`, mount sources, ignore precedence and negation (vectors in
+`internal/imagebuild/testdata/filter-vectors.json`), executable bits, renames, ordering, tag movement,
+architectures, packaging contract and frontend, changed recipe and copied bytes, and the key's golden vectors
+(`build-key-vectors.json`). Ignored edits, unselected files, commit, request and repository leave the key as it is.
+
+## Phase 8j — A Dockerfile image packaged and imported with `sc` (#472 MVP-A) ✅ live PASS 2026-12-19, linux/amd64
+
+The Kitchen's short path to a repository image needs no admin credential: a builder Machine runs `docker build`,
+streams `docker export` back, and the Kitchen packages and imports it with its own project-scoped `sc`. This phase
+checks the two verbs it calls. Docker runs on the operator's computer; the import runs on the kitchen-e2e VM's
+Kitchen Machine, as the service user `kitchen`, whose certificate is `restricted: true` to the Launch Project only,
+and the Machine has no `incus` binary.
+
+```bash
+docker build -t base images/kitchen-base
+printf 'FROM base\nRUN apt-get update && apt-get install -y hello\n' >Dockerfile && docker build -t child .
+id=$(docker create child /never-run)
+docker export "$id" | sc image build package --out img --json     # {"metadata","rootfs","sha256","fingerprint","architecture","contract_version"}
+sc image import img --alias A --description D --project boxes --json   # {"fingerprint","alias","reused":false}
+sc image import img/metadata.tar img/rootfs.tar.zst --alias B --project boxes --json   # reused: true
+sc create boxes:x --nesting --image <fingerprint>; sc create boxes:y --nesting --image <fingerprint>
+```
+
+**PASS package:** `img` holds `metadata.tar` (`metadata.yaml` plus the six templates of Phase 8g) and
+`rootfs.tar.zst`; the printed `fingerprint` is what the import reports. A 1.4 GB export packed in 27 s at 79 MB
+peak RSS (measured). The same child with `/srv/app/.git` is refused (`refusing the image … Git metadata`, exit 1)
+and leaves `img` empty.
+
+**PASS import:** the first import prints `reused: false` and the image is `public: false` in the Launch Project
+with the description; a second import of the same files prints `reused: true` in under a second and uploads
+nothing. An alias moved elsewhere with `sc image alias set B kitchen-box-latest` is moved back by the next import.
+
+**PASS boot:** two Machines from the fingerprint: `pid1=systemd`, `cloud-init status` done, the profile's login
+user owns its home, `sudo -n` works, `hello` prints `Hello, world!`, Docker answers, and the machine IDs, SSH
+host keys and instance IDs differ. Cleanup deletes both Machines and the image (`sc image rm A`), nothing else.
+
+Unit cover: `go test ./internal/machineimage -run NormalizeMachine` and `./internal/cli -run 'ImageBuildPackage|ImageImport'`.
+
+## Phase 8k — A Kitchen Launch from the default branch's Dockerfile (#472 MVP-B) ✅ runner PASS 2026-12-19, linux/amd64
+
+A repository opts in with `[image]` on its default branch. The Kitchen builds the image once per build key in a
+throwaway builder Box, packages and imports it with the verbs of Phase 8j, boots it once in a throwaway verifier
+Box, and only then names it with the alias `kitchen-dockerfile-<32 hex of the key>` in the Launch Project. The
+runner's step is `472-dockerfile` (`scripts/kitchen-e2e/steps/74-dockerfile-image.sh`), against kitchen-mock's
+`acme/widgets`:
+
+```toml
+# kitchen-setup.toml on main
+[image]
+dockerfile = ".kitchen/Dockerfile"
+files = ["packages.txt"]
+```
+
+```dockerfile
+# .kitchen/Dockerfile on main; .kitchen/packages.txt holds "hello"
+FROM sandcastle/kitchen-base:1
+COPY packages.txt /tmp/packages.txt
+RUN apt-get update && xargs -a /tmp/packages.txt apt-get install -y && rm /tmp/packages.txt
+```
+
+**PASS miss:** the first Launch of issue 1 logs `Dockerfile image: .kitchen/Dockerfile from refs/heads/main at
+<commit>`, the recipe's SHA-256 and the build key, `miss`, the builder `kb-<12 hex>` and the verifier `kv-<12 hex>`
+with each phase's seconds, `verified: systemd, cloud-init done, <user> with sudo`, and ends `done`. The Box's
+`volatile.base_image` is the fingerprint the alias names, the image is `public: false`, no `kb-` or `kv-` Box is
+left, `hello` prints `Hello, world!`, the checkout is on `issues/1`, T3 is active. No `kitchen-dockerfile-candidate-` alias is left (MVP-C: `sc image alias rm`
+removes it once the cache alias names the image). The log holds `docker build printed <n> lines; the last 60:` and at most 60 of Docker's lines
+(MVP-C: #494's log carried 3,400 of them); a failed build logs all of them, up to its last 5,000.
+
+**PASS hit:** after the Dockerfile changes on the branch `issues/1` alone, a second Launch of the same Box logs
+`Dockerfile image: hit, <alias> is <fingerprint>`, creates no builder, and boots the same fingerprint. The branch's
+Dockerfile is in the checkout and its `RUN touch /pr-only` is not in the image.
+
+**Measured** (kitchen-e2e VM, nested Incus, one run): cold Launch 431 s, of which the image took 313 s (builder
+55 s, `docker build` of the base and the recipe 201 s, package 20 s, import 3 s, verify 32 s); warm Launch 92 s.
+
+**PASS sweep (MVP-C, unit `a_build_deletes_old_builders_of_any_key_but_not_one_whose_build_runs`):** at the start
+of a build, `kb-`/`kv-` Boxes of other keys created more than 30 minutes ago are deleted (`deleting kb-<12 hex>, left
+by a build that did not finish`); one whose key's lock is held stays (`kept, a build of their key runs`), and so does
+one younger than the deadline. `sc ls --json` carries each Machine's `createdAt`.
+
+**PASS rebuild (MVP-C):** `sc kitchen image rebuild acme/widgets --json` as alice (a Kitchen admin) prints a job;
+the job ends `done`, its log has `Dockerfile image: rebuilt, <alias> is <new fingerprint>`, the cache alias names the
+new fingerprint and `kitchen-dockerfile-previous-<32 hex>` the one before. Unit (`cargo test --test dockerfile_image
+--test dockerfile_rebuild`, `go test ./internal/cli -run KitchenImage`): the alias moves only after the verifier
+answered; a rebuild that fails verification ends `failed` with `still names the image it named before` and leaves the
+alias; a third generation removes the image two builds back; a rebuild of a repository without `[image]` builds
+nothing; only a Kitchen admin starts one (`403`), a second is `409`.
+
+**PASS drift (MVP-C):** after the default branch's Dockerfile changes, a relaunch of the existing Box (no delete)
+logs `!! Dockerfile image drift: the Box was created from <old alias> (<old fingerprint>), the default branch now builds
+<new alias> (not built yet)`, builds nothing, and the Box's `volatile.base_image` stays the old fingerprint. A relaunch
+whose key did not move logs `the Box exists and runs this key's image, <fingerprint>`. A Box created before MVP-C logs
+that its image is not recorded.
+
+**PASS wait (H1, step `472-wait`, `scripts/kitchen-e2e/steps/75-dockerfile-wait.sh`):** with a new Dockerfile on
+main, Launches of issues 3 and 4 started one after the other both name one build job in `props.job.waits_for`;
+that job's kind is `build`, and it is the only build job of the run. While the build runs, a relaunch of the
+existing Box `alice-widgets-1` ends `done` and the build job is still `running`: the waiting Launches hold no Launch
+worker. The queue's polls (`AwaitDockerfileImage`) carry no plaintext token (`jobs.payload` has no `"access"`,
+`gho_` or `ghu_`). After `systemctl restart kitchen-web kitchen-queue kitchen-bake` during the build's docker build,
+the build job's log has `interrupted during this build`, it ends `done`, and both Launches end `done`; each Launch's
+log has `waiting for build job <id>` (issue 4: `builds this repository's image already; this Launch waits for
+it`), the build's own lines (`verified: systemd, cloud-init done`), `is done; the Launch goes on` and a `hit`. Both
+Boxes boot one fingerprint, the image's own file is on the Box, and no `kb-`/`kv-` Box is left. Unit
+(`cargo test --test dockerfile_image`): a Launch that misses ends its worker's turn with the job `running` and builds
+nothing itself; a second Launch joins; a poll before the build ends queues the next; a failed build fails every
+waiting Launch with its sentence; a wait past 90 minutes, and one without a poll for 10 minutes, fail with a
+sentence that says to launch again; a build whose earlier attempt was killed holding the key's lock releases that
+lock (`released kitchen-dockerfile:<12 hex>`) and builds without waiting.
+
+**PASS page (H1):** the deferred prop `image` of the Launch's job page (an Inertia partial reload of `image`) names
+the Box's alias and fingerprint, the main commit the Launch logged, `drift: none`, and for alice (a Kitchen admin)
+`rebuild_path: /acme/widgets/image/rebuilds`. Posting there redirects to a rebuild job that ends `done`; the page then
+shows `drift: rebuilt` with a newer current fingerprint, and the running Box keeps its image. Unit
+(`cargo test --test dockerfile_images`): bob, no admin, gets no `rebuild_path` and a `403` from the route; a second
+post redirects to the rebuild that runs and queues nothing.
+
+**PASS collection (H1):** `kitchen images:collect --dry-run --grace-hours 0` lists at least the images of
+472-dockerfile's first key, and none of: the repository's current image, its `-previous-`, any fingerprint in
+`boxes.dockerfile_fingerprint`, any image with an alias outside `kitchen-dockerfile-` (`kitchen-box-latest`, a
+Repository image); each listed image's description starts `kitchen-dockerfile key=`. The same command without
+`--dry-run` deletes exactly the listed images and leaves every protected one. Unit (`dockerfile_images.rs`,
+`tests/dockerfile_images.rs`): a repository's current and previous images stay and older keys go; an unaliased leftover
+goes; an image younger than the grace, one with another alias and a stock image stay; a Box's image stays; a leased
+image stays; a Box re-created from the stock image clears its record's image. Go (`go test ./internal/cli -run
+TestImage`): `sc image list --all` lists an image without an alias, and `sc image rm` takes a full fingerprint and
+refuses a prefix.
+
+**PASS no `[image]`:** after a mock reset the Launch is the stock one (`mock-launch`), on another image, with no
+`Dockerfile image` line.
+
+**PASS refusals (unit, `cargo test --test dockerfile_image`):** a final image whose layers do not start with
+`sandcastle/kitchen-base:1`'s stops the Launch in its `build` phase, deletes the builder and creates no Box; a
+`VOLUME` stops it the same way; no command, stdin or environment of a builder, verifier or the packaging carries a
+token or a Kitchen secret; a second Launch of the same key waits for the first one's lock and takes its image.
+
+## Phase 8l — Dockerfile images on the isolated image build service (#472 PR 08/09, ADR-0042)
+
+Runner 2026-12-20, linux/amd64, nested install: `472-service` **ok** with `IBS_SKIP_LAUNCH=1` (27 checks). An earlier
+full run passed every miss check (the service path, seven phases, test boot, the Box on the service's fingerprint,
+`hello`, no worker left), and its second Launch hit. That Box then failed in Launch phase 4, after its image, while
+another run shared the VM. The worker's isolation also ran on a host Incus (`SANDCASTLE_IMAGEBUILD_LIVE=1 go test
+./internal/incusx -run TestImageBuildWorkersLive`): ready in 3m16s, `build_failed`, `build_deadline` and `cancelled`
+attempts each left no worker.
+
+Runner step `472-service` (`scripts/kitchen-e2e/steps/76-image-build-service.sh`), after `472-dockerfile`. The
+service is opt-in: an install without `sc-adm image-build deploy` and `enroll` runs Phase 8k unchanged.
+
+**PASS deploy:** `sc-adm image-build deploy --tenant kt` exits 0 and a second run prints `Nothing changed.`. The
+project `imagebuild-sc2-kt` has `restricted.containers.privilege=unprivileged` and `restricted.networks.access`
+naming only the `ibn-` bridge. The controller's trust entry `image-build-…` is restricted to that project and does
+not name the Launch Project. No hostname, route or tunnel is made.
+
+**PASS egress:** a container of the worker image on the build network connects to `deb.debian.org:80`, and is
+refused at the Kitchen's address (`:443`), the controller (`:9471`), the tenant gateway's Incus port (`:8443`),
+the VM's gateway (`:22`), `100.100.100.100:53` and `169.254.169.254:80`. Unit (`go test ./internal/incusx -run
+Egress`): the ACL rejects RFC 1918, `100.64.0.0/10`, link-local, loopback, `fd7a:115c:a1e0::/48` and each `--deny`,
+and lets `1.1.1.1` and `2606:4700:4700::1111` out.
+
+**PASS enroll:** `sc-adm image-build enroll --tenant kt` exits 0. `kitchen-bake.service` has
+`KITCHEN_IMAGE_BUILD_SERVICE=/var/lib/kitchen/.config/sandcastle/image-build`. The Kitchen's `key.pem` is mode 600,
+owned by `kitchen`, and was made on its Machine. `sc image build service info` as `kitchen` prints
+`Execution: isolated`.
+
+**PASS miss then hit:** with `[image]` on main, the first Launch logs `Dockerfile image: the build service builds it
+in an isolated worker`, no `builder kb-`, `Dockerfile image: <phase> done` for builder, context, build, package,
+import, verify and alias, and `verified: systemd, cloud-init done`. The Box's `volatile.base_image` is the logged
+fingerprint, `hello` runs on it, and no `ibw-` instance is left. The second Launch logs `Dockerfile image: hit,`
+and no build.
+
+**PASS failure, cancellation, limits, deadline:** a recipe with `RUN false` ends with `result.json`
+`"code": "build_failed"`, `"phase": "build"`. A `RUN sleep 900` build whose `sc image build remote` gets SIGTERM
+ends `"ok": false`, and so does one stopped with `sc image build service cancel --request-id`. A running worker has
+`limits.memory=4096MiB`, its eth0 on the `ibn-` bridge and no `/run/secrets`. After a redeploy with
+`--build-minutes 1`, a `RUN sleep 900` build fails with a `_deadline` code. After each of the four, no `ibw-`
+instance is left. Unit (`go test -race ./internal/imagebuild/...`): replay of a request ID, two requests joining
+one worker, cancel by subscription and by request ID, deadline, a sweep deleting a leftover worker.
+
+**PASS refusals:** a request without a client certificate gets no `200`. A certificate nobody enrolled is refused.
+One enrolled for another Launch Project gets `not_found` for a job of the Kitchen's project, while the Kitchen's
+own client gets it. Unit: another repository, logs, cancel, fetch and submit from another project are `not_found`.
+A revoked or expired enrollment is refused without a restart.
+
+**PASS off again:** after `sc-adm image-build unenroll --tenant kt` the setting is gone and the next miss logs
+`builder kb-`, as in Phase 8k. `sc-adm image-build destroy --tenant kt --yes` leaves no build project, `ibn-`
+network, `image-build` Machine or `image-build-` trust entry. Kitchen unit (`cargo test --test dockerfile_image`):
+with the setting, a miss runs `sc image build remote` and no builder; a failed result names its phase; a timeout
+cancels the request; and an import whose fingerprint differs from the service's is refused.
+
+## Phase 8m — The Kitchen's tool bundle mode (#472 plan PR 12) ✅ runner PASS 2026-12-20, linux/amd64
+
+A Kitchen with `KITCHEN_TOOL_BUNDLE_STORE`, `_RELEASE` and `_ALLOWED_SIGNERS` installs the release's signed tool
+bundle on a Box in place of `box.sh`'s live mise install (`images/box/README.md`, "The tool bundle on a Box"). The
+runner's step is `472-tools` (`scripts/kitchen-e2e/steps/76-tool-bundle.sh`). It needs two bundles made by hand
+with a throwaway key, in `TOOLS_472_DIR`:
+
+```sh
+ssh-keygen -q -t ed25519 -N '' -f $DIR/key; echo "tool-bundle@sandcastle $(cat $DIR/key.pub)" >$DIR/allowed_signers
+scripts/box-tools.sh build --release v0.0.1-t472a --out $DIR/a                    # this checkout's pins
+scripts/box-tools.sh build --release v0.0.2-t472b --out $DIR/b --box <checkout with jot at 0.7.0>/images/box
+for r in a b; do scripts/box-tools.sh sign $DIR/$r --key $DIR/key
+  scripts/box-tools.sh publish $DIR/$r --store file://$DIR/store --allowed-signers $DIR/allowed_signers; done
+```
+
+and the two Kitchens built from those pins on the VM (`scripts/kitchen-e2e.sh build kitchen` from each checkout,
+copied to `TOOLS_472_KITCHEN_A` and `TOOLS_472_KITCHEN_B`). The repository's `setup` task writes the time, whether
+`kitchen-t3.service` runs and `jot --version` to `~/tools-472-setup.log`.
+
+**PASS install:** a new Box's Launch logs `The tool bundle v0.0.1-t472a for linux-amd64 (sha256 <12 hex>): read from
+the store and checked.` and `Sent to the Box: <size> bytes`, runs no `mise install` of the pins, and ends `done`.
+`~/.local/share/sandcastle-tools/current` names release A, `jot` and `claude` answer A's versions, the user's
+`~/.local/share/mise/downloads` is empty, the setup ran with T3 `inactive` and A's jot, and T3 is `active` after.
+
+**PASS unchanged:** a relaunch logs `checked, from the Kitchen's cache` and `The Box holds this bundle already: only
+its manifest was sent.`; `current` is unchanged and the setup ran with T3 `active`.
+
+**PASS tampered:** the Kitchen with B's pins and `_RELEASE` B, with an `sc` that changes one byte of the payload on
+its way to the Box. The Kitchen's own check passes; the Box prints `install-bundle: the tool bundle v0.0.2-t472b …`,
+the Launch fails in phase 2 with `did not reach the Box intact` and never reaches `box.sh` (no setup ran),
+`current` is still A, A's jot answers, and nothing of the payload stays in `~/.kitchen-setup/tool-bundle/incoming`.
+
+**PASS upgrade:** the same Launch with the real `sc` takes B from the Kitchen's cache (the store is read once),
+sends it, and ends `done`: `current` is B, `previous` is A, jot is 0.7.0, the setup ran with T3 `inactive` and
+jot 0.7.0, T3 is `active` and the job page has its pairing link, and the Machine ID and a file in the clone
+are unchanged.
+
+**PASS Dockerfile image:** with `[image]` on the default branch a new Box from the Dockerfile image gets the bundle
+the same way (`Sent to the Box`, `current` is B) and holds what its Dockerfile made.
+
+The step ends with a Kitchen without the mode. Without `TOOLS_472_DIR` and the two binaries it is skipped.
 
 ## Phase 10 preflight — delegated in-place update
 
@@ -3044,9 +3437,32 @@ references are `<project>:<machine>` (`sc create zp:web`).
 ```bash
 # from an enrolled client: `sc login` done as a Sandcastle Admin, tenant tailnet route approved,
 # dig/openssl/curl/jq on PATH, .env.sc2 carrying the two gate variables
-SANDCASTLE_E2E=1 scripts/e2e.sh pdz            # sources .env.sc2, runs TestPublicDNSZonePhase12E2E → scripts/e2e-pdz.sh
-SANDCASTLE_E2E=1 make e2e-safe                 # same, after the unit + gated tiers
+SANDCASTLE_E2E=1 SANDCASTLE_E2E_REMOTE=<test remote> scripts/e2e.sh pdz   # sources .env.sc2, runs TestPublicDNSZonePhase12E2E → scripts/e2e-pdz.sh
+SANDCASTLE_E2E=1 SANDCASTLE_E2E_REMOTE=<test remote> make e2e-safe        # same, after the unit + gated tiers
 ```
+
+**The target guard (#497).** Phase 12 never runs against the caller's default `sc` remote: on a Kitchen Box that
+is the production install, and a 2026-12-19 run created and removed a project, a machine and a zone there.
+`scripts/e2e-target.sh` holds the guard; `scripts/e2e.sh pdz`/`publications`, `scripts/e2e-pdz.sh`,
+`scripts/e2e-machine-publications.sh` and `scripts/e2e-kitchen-hostnames.sh` call it before any `sc` command.
+With `SANDCASTLE_E2E=1` and the gate variables set:
+
+- `SANDCASTLE_E2E_REMOTE` unset → exit 2, `refuses to run against the default sc remote`, before `go test` builds
+  anything and before any `sc` call.
+- `SANDCASTLE_E2E_REMOTE` without the e2e mark (`e2e` at the start of the name or after `-`, `.` or `_`: `e2e`,
+  `e2e-pdz`, `kitchen-e2e`) → exit 2, `does not carry the e2e mark`, before any `sc` call.
+- A marked name that `sc remote list --long` does not show as the current remote with an Auth Hostname → exit 2,
+  `to an enrolled install with an Auth Hostname`. That check is offline.
+- Otherwise the script prints `e2e target: sc remote <name>, Auth App <host>` and exports
+  `SANDCASTLE_REMOTE=<name>`, so every later `sc` call runs against it, whatever `config.yml`, a `.sandcastle`
+  file or the caller's own `SANDCASTLE_REMOTE` selects.
+
+Enrol the test install under a marked remote name. The Go harness has no default remote either:
+`LoadConfig` no longer falls back to `local`, and `Validate` refuses an empty `SANDCASTLE_E2E_REMOTE`, so the
+`incus`, `images` and publication tiers name their target too. `scripts/e2e-shared-tenant.sh` (Phase 13) refuses
+in local admin mode without `SANDCASTLE_E2E_ADMIN_REMOTE`. Without `SANDCASTLE_E2E=1` or without the gate
+variables the tier still prints `SKIP:` and exits 0. The tests are
+`internal/e2e/e2e_target_script_test.go`, with a stub `sc` whose default remote is a production install.
 The script drives 12a → 12b (with the move to `machine` routing) → 12c/12d (create: `DNS:` + `Public name:` lines,
 A records at `1.1.1.1`, the Project Certificate `ok`, `sc project status`,
 `openssl s_client`, HTTPS on the derived name) → 12g (`sc create --hostname` with an apex-level name, the
@@ -4696,6 +5112,15 @@ launch() { curl -sS -b jar -c jar -o /dev/null -w '%{http_code} %{redirect_url}\
 | **19-mock** against kitchen-mock | `scripts/kitchen-e2e/steps/60-mock-github.sh`. `mock-app`: the admin's `/setup/github-app?replace=true` manifest flow at the mock stores the Kitchen's App, and `$K/admin/github-app` lists `"missing":[]`. `mock-box`: on the Box `gh api repos/$ORG/kitchen` succeeds, `gh api user` fails with `403`, `git config user.name` is the launcher's name, `~/.kitchen-setup/env` has `GH_TOKEN=ghs_` and no `ghu_`, `ghr_` or `GH_REFRESH`. `mock-push`: `$M/_mock/requests` records the push by `installation:<id>`, and the commit's author is the launcher. `mock-renew`: `github-token.sh renew` adds two `POST /app/installations/<id>/access_tokens` at the mock, both by `repository_ids`: one for the repository's metadata, with which the Kitchen asks `GET /repos/<repo>/collaborators/<login>/permission`, and the Box's own (the mock refuses a mint for any repository but the ones asked for, and any permission not granted). The mock mints GitHub's long token (`ghs_<app id>_<JWT>`, with `.` and `-`), and `~/.kitchen-setup/env` holds it whole. `mock-renew-access` (#296, written and not yet run): the mock sets the launcher to `read` on the repository, and after `github-token.sh renew` a `git push` from the Box is refused while `gh api repos/<repo>` still answers; set to `none`, the renewal prints the Kitchen's `403` sentence and the Box keeps its files; set to `write` again, the next renewal pushes again. No launch runs in between. A Kitchen without its own App (feature coverage, `tests/launch_without_app.rs`): the launch page and `sc box launch` refuse with the sentence that names `/setup/github-app`, the person's grant is still there and no job exists; `sc-adm kitchen deploy` ends with the `WARNING` (`internal/cli/kitchen_test.go`). A missing permission (feature coverage, `tests/launch.rs` `a_permission_the_app_lacks_stops_the_launch_with_what_to_accept`): the launch log names the permission and the installation page to accept it on, and the job fails with `Nothing was created or changed.` |
 | **19i** cleanup | `sc delete $P/e2e-kitchen-kitchen-7 --yes` |
 
+### Temporary PAT instructions on a Box
+
+After Launch, inspect the managed section in `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`.
+Both must point to the installed `github-access` skill and specify the `sc-eph-` naming prefix,
+one-day expiry, narrow repository permissions, and `~/.kitchen-setup/.env` storage with mode `0600`.
+Check that the skill's creation link prefills the name, owner, expiry and permissions, and directs the
+user to select the repository. Use a dummy value to check storage. Generalization in the scratch Box
+must remove this file. The explanation must distinguish loss of the local copy from provider revocation.
+
 ## Phase 20 — Kitchen: the Box list, jobs and launch log (#261) ✅ runner PASS 2026-12-05 on `6f72170`, 20a, 20f and 20h in part; ⚠️ gutemine by hand, in part (2026-12-06, 2026-12-07)
 
 Run after Phase 19 on the same Kitchen, with the same `K`, `ORG` and `P`, and
@@ -4789,6 +5214,9 @@ as admin admin; as reader read; as stranger ""
 | **22d2** a launcher with read access gets a Box without the values (#296) | `as reader read`, then `post reader $K/$ORG/kitchen/issues/7`. The job's phase 3 `secrets` has `"outcome":"done"`; its log has `secret API_KEY: not handed to the Box. That takes write access to $ORG/kitchen, which the launcher does not have.` and no `secret API_KEY: set`; `page reader $K/jobs/<id>` does not contain `$V`. `sc connect -q $P/e2e-reader-kitchen-7 -- 'grep -c "^API_KEY=" ~/.kitchen-setup/env; test -s ~/.kitchen-setup/env && echo env'` prints `0` then `env`: the Box has its other settings and no repository secret. The Box's token and the secrets follow one GitHub answer of the Launch (#341): no e2e step renames a repository during a Launch, and the Kitchen suite holds that case (`tests/repository_secrets.rs`, `a_box_gets_the_secrets_of_the_repository_its_token_is_for_and_of_no_other`). The job's log also stores no value the Kitchen knows for the repository or the Box, should a tool on the Box print one that an earlier Launch left there; no e2e step makes a Box print one, and the Kitchen suite holds that case (`tests/repository_secrets.rs`, `a_relaunch_by_a_reader_logs_no_value_the_box_was_given_before`). After an `APP_KEY` change without `APP_PREVIOUS_KEYS` the launch log and the session pages both fail closed (#337): the pages answer `500`, and a Launch stops before a Machine is touched with a failure that names `APP_PREVIOUS_KEYS`, also when only one of the values the Box was given cannot be read. That job page is what simulated GitHub shows. A Kitchen with its own GitHub App cannot read the App's secrets either and makes no job: the launch page answers `422` with the same sentence as its `refusal`, and `POST /api/cli/launches` answers `422` with it as `error`. No e2e step changes `APP_KEY`; the Kitchen suite holds these cases too (`tests/repository_secrets.rs`: `a_relaunch_stops_when_a_value_the_box_was_given_cannot_be_read`, `a_launch_stops_when_a_stored_value_cannot_be_read`; `tests/launch_without_app.rs`: `an_app_whose_secrets_cannot_be_read_launches_nothing_and_says_why`; `tests/launch.rs`: `a_launch_stops_when_the_apps_secrets_cannot_be_read`). (Under simulated GitHub the job then fails in phase 4 at `github`, as in Phase 19.) |
 | **22e** the value reaches a writer's Box and no log | `as reader write`, then `post reader $K/$ORG/kitchen/issues/7`, which launches the Box of 22d2 again. The job's phase 3 `secrets` has `"outcome":"done"`; its log has `secret API_KEY: set` and `secret MIRROR_TOKEN: optional, and it has no value, so the Box goes without it`; `page reader $K/jobs/<id>` does not contain `$V`. `sc connect -q $P/e2e-reader-kitchen-7 -- 'grep -c "^API_KEY=" ~/.kitchen-setup/env; grep -c "^MIRROR_TOKEN=" ~/.kitchen-setup/env'` prints `1` then `0`. (Under simulated GitHub the job then fails in phase 4 at `github`, as in Phase 19.) |
 | **22f** reserved names | `as admin admin $'[secrets.GH_TOKEN]\ndescription = "x"\nrequired = false\n'`: `page admin $K/$ORG/kitchen/secrets` has `"state":"invalid"` and `GH_TOKEN is the Kitchen's own`; `post admin $K/$ORG/kitchen/issues/7` makes a job that fails with the same words, and `sc ls --json $P` lists no `e2e-admin-kitchen-7`. The same for `$'[setup]\nrun = "x"\n'`, whose failure says `[setup] run is gone`, and for a file in TOML 1.1 (#326), `$'[secrets]\nAPI_KEY = {\n  description = "x",\n  required = false,\n}\n'`, whose failure says `TOML 1.0 is required: line 2 has a line break inside an inline table`. A table or key the Kitchen does not know is no refusal: `as admin admin $'[network]\nmode = "bridged"\n'`, then `page admin $K/$ORG/kitchen/secrets` has `"state":"read"` and `"left_out":["[network]"]` and does not contain `bridged`. A Launch of such a file ends `done` and its log has `kitchen-setup.toml: [network] is unknown to this version and left out` after `kitchen-setup.toml: from …`; no e2e step launches one, and the Kitchen suite holds that case (`tests/repository_secrets.rs`, `a_kitchen_setup_toml_with_tables_and_keys_this_kitchen_does_not_know_launches_with_warnings`) |
+| **22f2** `[image]` is read from the default branch alone (#472, plan PR 02; not scripted, not yet run on an install) | `as admin admin $'[image]\ndockerfile = "Dockerfile"\nfiles = ["../secrets"]\n'`, then `page admin $K/$ORG/kitchen/secrets` has `"state":"read"`, no `left_out` entry for `[image]` and no refusal: a branch's setup skips `[image]` whatever it holds. A Launch of `issues/7` with it ends `done`, its log has no line naming `[image]`, and the Box's `python3 ~/.kitchen-setup/box/kitchen.py box ~/.kitchen-setup/kitchen-setup.toml` prints the six assignments it prints without `[image]` and nothing on stderr. On the same Box `kitchen.py plan` and `kitchen.py image` refuse the file with `[image] files "../secrets" has a . or .. component`; with `files = ["packages.txt"]` `kitchen.py image` prints `{"dockerfile": "Dockerfile", "context": "", "files": [{"path": "packages.txt", "repository_path": "packages.txt"}]}`. No image is selected by any of this until the Launch reads the default branch's pinned `[image]` (plan PR 14). Feature coverage: `tests/kitchen_setup.rs` over the `image-*` fixtures and `images/boxtest/tools.sh` |
+| **22f3** the image is snapshotted from one pinned default commit (#472, plan PR 05; not on an install, no Launch calls it until plan PR 14) | `PATH=$HOME/.cargo/bin:$PATH scripts/kitchen-472-snapshot.sh` (also `scripts/kitchen-e2e.sh run 472-snapshot`): kitchen-mock on loopback with `kitchen/tests/fixtures/image-snapshot-seed.json`, and `launch::image_at` against it. PASS: `test result: ok. 1 passed`; the log has `472-snapshot: pinned <A>, main moved to <B>` with A ≠ B (a commit held back with `POST /_mock/commit` `"on": "blob"` lands before the first blob request); one `ls-tree matches <mode> blob <id>\t<path> (<n> bytes)` line per context entry, each equal to `git ls-tree -r A:.kitchen` and `git cat-file -s`, with `bin/run` at `100755` and the binary `data/blob.bin`; one `cat-file matches A:.kitchen/<path>` line per read body; the request log names only `git/ref`, `git/commits`, `git/trees` and `git/blobs` by ID, no `/contents/`, no clone and no blob of `.kitchen/sentinel.txt`; `acme/plain` (an `[image]` only on a pull request's branch) and `acme/bare` (no `kitchen-setup.toml`) are Legacy. Logs under `logs/kitchen-e2e/472-snapshot-<UTC time>/`. Refusals (links, submodules, a directory as a file, missing objects, a replaced or truncated object, a rate limit, sizes past the limits or past u64, another repository id, simulated GitHub) and the request count with 10 and 10,000 unrelated files are `kitchen/tests/image_snapshot.rs` |
+| **22f4** a Dockerfile build is planned to pinned inputs (#472, plan PR 06; local, no install, no service until plan PR 08) | `scripts/kitchen-472-plan.sh` (also `scripts/kitchen-e2e.sh run 472-plan`): a throwaway `registry:2` on loopback as the `docker.io` mirror, a stand-in `sandcastle/kitchen-base:1` approved by a list signed with a throwaway key, and `sc image build plan --repo` on a Git checkout with `COPY . /src/`. PASS: the lines `PASS context tar equals the plan's manifest`, `PASS planning read 2 tags, their manifests and 2 config blobs once each; no layer blob`, `PASS the solve used the planned alpine <digest> after the tag moved`, both `PASS control:` lines and `PASS plan 2 sees the moved digest`, then `exit 0`. Phase 8i has the criteria. Logs under `logs/kitchen-e2e/472-plan-<UTC time>/` |
 | **22g2** a secret belongs to the repository's id, not its name (#325) | `numbered() { curl -sS -c jar-admin -o /dev/null -d token="$KITCHEN_SIMULATE_GITHUB_TOKEN" -d login=e2e-admin -d "admin=$ORG/$1" -d "ids=$ORG/$1=$2" -d issues="$ORG/$1#7" --data-urlencode kitchen_setup="$ASKS" "$K/auth/simulate"; }`. Runs while `API_KEY` has the value of 22d. **A new repository under the name:** `numbered kitchen 4101`, then `page admin $K/$ORG/kitchen/secrets` shows `"value":null` for `API_KEY` and `"others":[]`; `post admin $K/$ORG/kitchen/issues/7` makes a job that ends `"state":"failed"` with a `"failure"` that names `API_KEY`, and `sc ls --json $P` lists no `e2e-admin-kitchen-7`. **A rename:** `post admin $K/$ORG/kitchen/secrets -d name=API_KEY --data-urlencode value="$V2"` with a second value `V2`, then `numbered galley 4101`: `page admin $K/$ORG/galley/secrets` has `"label":"$ORG/galley"`, shows `"set_by":"e2e-admin"` for `API_KEY` and does not contain `$V2`; in the Kitchen's database `select repo from repository_secrets where repository_id = 4101` prints `galley`. `post admin $K/$ORG/galley/secrets/API_KEY -d _method=DELETE` redirects to `$K/$ORG/galley/secrets`. **The first repository is untouched:** `as admin admin`, then `page admin $K/$ORG/kitchen/secrets` still shows `"set_by":"e2e-admin"` for `API_KEY` |
 | **22g3** an operator's commands for leftovers (#325) | On `KM`, as the service user with the unit's environment: `kitchen secrets:leftovers` exits 0 and prints `No repository secret is left over from before the Kitchen stored GitHub's repository id.` (#338; deploy and `sc-adm update` run it after the migrations and print its listing); `kitchen secrets:place-leftovers $ORG/kitchen --id 1` exits non-zero with `refusing to place the leftover secrets under $ORG/kitchen without --yes`, and with `--yes` it exits 0 and prints `No secret is left over under $ORG/kitchen.`; `kitchen secrets:remove-leftovers $ORG/kitchen` exits non-zero with `refusing to remove the leftover secrets under $ORG/kitchen without --yes` (#338); and `kitchen secrets:remove-leftovers $ORG/kitchen --yes` prints `Removed 0 leftover secrets under $ORG/kitchen.`. Then `page admin $K/$ORG/kitchen/secrets` still shows `"set_by":"e2e-admin"` for `API_KEY`: a value that has an id is no leftover. Not covered here, because the e2e cannot write a row from before the id and simulated GitHub has no App to ask: the listing shows GitHub's answer for each stored name with a verdict (`candidate`, `newer repository`, `another owner`, `no repository`, `cannot ask`) and changes nothing, so an older repository that has the name now gets no row; `place-leftovers` gives the rows under a stored name to the repository with the named id, follows a rename, refuses when GitHub's answer for the name is another id, never places a value set before the repository was created, and changes nothing on a second run; no page view or Launch gives a row an id, and the page and the Launch's stop say that a value waits for an operator; and a Launch that GitHub does not answer about its repository creates nothing and is tried again (#341). `tests/repository_secrets.rs` and `tests/database.rs` cover these |
 | **22g** remove | `as admin admin`, then `post admin $K/$ORG/kitchen/secrets/API_KEY -d _method=DELETE` redirects to the page, which shows `"value":null` for `API_KEY` |
@@ -5361,6 +5789,29 @@ unchanged; `go test ./internal/cli -run BoxSession` (text, `--json`, sign-in on
 first use, renewal on `428`, `--follow` from each read's `to`, a Box that does
 not answer once, the end when the Box stops).
 
+- **cli-sess-e (#468, written, not yet scripted).** On the same Box, run
+  `codex exec "Reply with OK"` and `agy -p "Run the shell command 'cat
+  /etc/hostname', then reply in one sentence."`, then `sc box session list
+  alice-widgets-3`.
+  **PASS:** the list has an `AGENT` column and rows for `claude`, `codex` and
+  `agy`; `sc box session show alice-widgets-3 <agy id> --agent agy --from 0`
+  prints the prompt, a `run_command: cat /etc/hostname` line with its result,
+  and the reply; the Box's sessions page names each agent and its agy link
+  opens `/boxes/alice-widgets-3/sessions/<agy id>?agent=agy`, which follows
+  the conversation by step; `--agent gemini` exits 1 before asking the
+  Kitchen. After the Box is deleted (Phase 25), `sc box archive show` lists
+  the three agents' sessions, `sc box archive session <n> <agy id> --agent
+  agy` prints the same steps, and the Statistics page lists the agy session
+  with its prompt, tool calls and errors once the index ran.
+
+PASS without an install (#468): `cargo test --test native_agents` (Claude
+Code only, Codex only, agy only and all three: the live listing, an agy read
+by row and its follow, a Codex read, `?agent=` refused for an unknown agent
+before any Box is asked, redaction and a stranger's `404` for agy, `PACK`'s
+files and agy's whole database, `FINGERPRINT` after agy writes, the archive
+page and the index), the unit tests in `agent_sessions/agy.rs` and
+`native.rs`, and `go test ./internal/cli -run 'Agent|BoxSession|BoxArchive'`.
+
 ### 33e — Archives (`sc box archive show, session, download`)
 
 Runner steps `cli-arch-*` in `scripts/kitchen-e2e/steps/65-cli-archives.sh` (slice 5).
@@ -5920,7 +6371,7 @@ repository_image_bake --test repository_image_triggers`.
 
 | Step | PASS when |
 |---|---|
-| **42a** generalize leaves nothing of the Launch | on a Box after a Launch with a proxy, `bash ~/.kitchen-setup/box/box.sh generalize` exits 0. None of these is left: `~/.t3/userdata`; in `~/.kitchen-setup` `github-renewal`, `github-refresh`, `jot-token`, `t3-antigravity-key`, `ports-opened`, `t3.log`, `ghcr-login`, `kitchen-setup.toml`, `github-token.lock`, `*.new`; Claude Code's `projects`, `sessions`, `history.jsonl`, `todos`, `shell-snapshots`, `statsig`, `.credentials.json` and `~/.claude.json`; Codex's `sessions`, `history.jsonl`, `log`, `auth.json` and `state_*.sqlite`; the bash, zsh, Python, Node and less histories; `~/.config/gh/hosts.yml`. `wc -c ~/.kitchen-setup/env ~/.kitchen-setup/agent.env` prints `0` for both. `git config --global user.name` and `user.email` print nothing. `systemctl --user is-enabled kitchen-t3.service` is not `enabled`. `jq .auths ~/.docker/config.json` prints `null`, and `credHelpers` is still there. The clone, `~/.kitchen-setup/box`, `~/.t3/runtime`, the plugins, the skills and the instructions are still there. A second `generalize` prints `already` for every step and no `removed` line. Launch the Box again afterwards: T3 and its pairing come back. With `sudo` that asks for a password (or a `journalctl` that fails), the step `journal` ends `failed` with a `!!` line and `generalize` exits 1 |
+| **42a** generalize leaves nothing of the Launch | on a Box after a Launch with a proxy, `bash ~/.kitchen-setup/box/box.sh generalize` exits 0. None of these is left: `~/.t3/userdata`; in `~/.kitchen-setup` `.env`, `github-renewal`, `github-refresh`, `jot-token`, `t3-antigravity-key`, `ports-opened`, `t3.log`, `t3.log.1`, `ghcr-login`, `kitchen-setup.toml`, `github-token.lock`, `*.new`; Claude Code's `projects`, `sessions`, `history.jsonl`, `todos`, `shell-snapshots`, `statsig`, `.credentials.json` and `~/.claude.json`; Codex's `sessions`, `history.jsonl`, `log`, `auth.json` and `state_*.sqlite`; the bash, zsh, Python, Node and less histories; `~/.config/gh/hosts.yml`. `wc -c ~/.kitchen-setup/env ~/.kitchen-setup/agent.env` prints `0` for both. `git config --global user.name` and `user.email` print nothing. `systemctl --user is-enabled kitchen-t3.service kitchen-t3-keep.target` prints no `enabled`, and neither is `active`. `jq .auths ~/.docker/config.json` prints `null`, and `credHelpers` is still there. The clone, `~/.kitchen-setup/box`, `~/.t3/runtime`, the plugins, the skills and the instructions are still there. A second `generalize` prints `already` for every step and no `removed` line. Launch the Box again afterwards: T3 and its pairing come back. With `sudo` that asks for a password (or a `journalctl` that fails), the step `journal` ends `failed` with a `!!` line and `generalize` exits 1 |
 | **42b** a bake saves a build and moves the alias | after a writer's Launch that ends `done` and finds no image, its log has `Repository image $A: there is none, so the Kitchen bakes it again (job <n>)`. Job `<n>` has kind `bake` and the Machine `bake<owner><repo><8 hex>` (letters and digits only, no dash), ends `done`, and has the phases `machine`, `files`, `secrets`, `box`, `generalize`, `image`, `alias`, `remove`. Its log has `$A names $A-<YYYYMMDD-HHMMSS>, before nothing`. `sc image alias list` shows `$A` and the build with one fingerprint, and `$A`'s description is one line `kitchen-repo-image repository=<GitHub id> build=$A-<time> base=<the fingerprint of kitchen-box-latest> setup=<64 hex> secrets=<64 hex> siblings=-` (or the siblings, comma-separated). No Repository secret's value is in the description or the job's log. The log's last phase ends with `<bake Machine> deleted`, and `sc ls $P` has no bake Machine |
 | **42c** current and previous build stay | a second and a third bake (redeploy with another `kitchen-box-latest`, or change `mise.toml` on the default branch, and Launch as the writer). After the second, the log says `$A names <build 2>, before <build 1>` and both builds are listed. After the third, `<build 1>` is gone, and `<build 2>` and `<build 3>` are listed |
 | **42d** a failed bake leaves the alias | make the bake fail after phase 1 (for example a `mise.toml` whose task `setup` exits 1 on the default branch). The bake ends `failed` with `The bake failed in phase … The Repository image is as it was.` `$A` names the same fingerprint, with the same description, as before. The failed bake's log ends with `<bake Machine> deleted`, and `sc ls $P` has no bake Machine: it held the Repository secrets |
@@ -6160,10 +6611,9 @@ organization, and `$OTHER` an owner that is not `$ORG` (such as `thieso2`).
 | **48g** the admission changes through the Auth App (not scripted, not yet run) | on a Kitchen deployed without `--admission`, signed in with `mise run deploy:login` as a Sandcastle Admin and with no Incus certificate on the client: `sc-adm kitchen admission network --via-auth --yes` prints `admission network (was organization); restarted, /healthz answered`, and `sc-adm kitchen status` then prints `Admission: network`. The environment file differs from before only in `KITCHEN_ADMISSION`. The same command again prints `unchanged`. With a Machine Tunnel recorded on the Kitchen's Machine, it fails and names `sc tunnel unpublish`; `organization --via-auth` still goes back. A person who is no Sandcastle Admin gets `403` |
 
 In `app` mode a Launch for an owner on which the Kitchen's GitHub App is not
-installed stops as before (a real App only; simulated GitHub hands every Box
-a simulated token). The link that installs the App there is #407's third
-slice. In `launcher` mode (`--box-token launcher`) such a Launch needs no
-installation: the Box gets its launcher's own token.
+installed is refused before any job on a network Kitchen, with the link that installs the App
+there (Phase 52). In `launcher` mode (`--box-token launcher`) such a Launch
+needs no installation: the Box gets its launcher's own token.
 
 Feature coverage (`mise run kitchen:test`): `tests/admission.rs` (an unknown
 mode stops the Kitchen, a member of nothing signs in with no membership noted,
@@ -6215,6 +6665,106 @@ and `images/boxtest/tools.sh` (the section in both instruction files for each
 outlet, the remote `fork` and a relaunch that keeps it, a fork under a new
 name and the Enterprise host, the first thread's sentence, no `gh repo fork`,
 and a Launch that can push again).
+
+## Phase 50 — The install's OCI registry (`sc-adm registry`, ADR-0041, #472 plan PR 04a) ⚠️ 50a–50l PASS 2026-12-19 on the Kitchen E2E VM with Let's Encrypt production and `kt472.moyn-dev.net` ([run record](e2e-runs/2026-12-19-phase50-oci-registry.md)); 50m–50o PASS 2026-12-19 ([run record](e2e-runs/2026-12-19-phase50-kitchen-base-load.md)); a pull from a tailnet client not yet run
+
+One private OCI registry per install: zot on a Machine of a Shared Tenant's
+services project, with its name served by the tenant sidecar (ADR-0037) and
+its images on a marked custom volume. Without `sc-adm registry deploy`,
+every other phase is unchanged.
+
+Names: Shared Tenant `T`, its services project `services` with the Project
+Domain `D` and sidecar routing, registry hostname `R`, a name of a registered
+zone outside `D` (the Auth App refuses an explicit hostname inside the
+project's own Project Domain), a Machine
+`m` in another project `P` of `T`, the sidecar's bridge address `S`. `crane`
+or `docker` runs on the operator's computer (on the tailnet) and on `m`.
+Unit coverage without an install:
+`go test ./internal/incusx -run Registry`, `go test ./internal/cli -run 'Registry|KitchenBase'`,
+`go test ./internal/kitchenbase -run LoadRecord` and `go test ./internal/update -run FetchZot`.
+**PASS:** every row. Until a row has a record it counts as not run.
+
+| Step | Do, and what must be observed |
+|---|---|
+| **50a** deploy | `sc-adm registry deploy --tenant T --hostname R` as a person logged in with Tenant Access. Exit 0. The output names `machine registry in project services`, `Reachable on the tailnet: https://R`, the credential file and `Changed:` with the record, the volume, the Machine, `/usr/local/bin/zot`, `tailnet hostname R` and `open port 5000`. `incus project get <prefix>-T user.sandcastle.v2.registry` is JSON with `project`, `machine`, `hostname`, `volume`, `pool`. `incus storage volume show <pool> sandcastle-registry-registry --project <prefix>-T-services` carries `user.sandcastle.registry-data: <prefix>-T`. `~/.config/sandcastle/registry/<prefix>-T.json` is mode 0600 |
+| **50b** converge | the same command again ends with `Nothing changed.`; `systemctl show -p ActiveEnterTimestamp sandcastle-registry` on the Machine is unchanged |
+| **50c** loopback only | on the registry Machine `ss -ltn` shows zot on `127.0.0.1:5000` and nothing else of zot. From `m`, `curl -s -o /dev/null -w '%{http_code}' http://<registry address>:5000/v2/` fails to connect |
+| **50d** push | `sc-adm registry login`, then `docker push R/sandcastle/e2e-probe:1` (or `crane append` after `crane auth login` with the password on stdin) exits 0 and prints the digest `DG`; a Docker v2 schema 2 manifest is accepted as well as an OCI one. `grep -c <password> ` over the Machine's files, `journalctl` and `sc-adm registry status --output json` finds nothing |
+| **50e** pull by digest, TLS trusted | on `m`, with Docker's containerd image store (`docker info` driver-type `io.containerd.snapshotter.v1`), no `insecure-registries` and no extra CA: `getent hosts R` answers `S`; `docker pull R/sandcastle/e2e-probe@DG` exits 0; `curl -sS https://R/v2/` is `200` with a Let's Encrypt certificate for `R`. With the classic image store the same pull fails with `no basic auth credentials` (see ADR-0041) |
+| **50f** push refused | on `m`, logged out, `docker push R/sandcastle/e2e-probe:2` fails with `no basic auth credentials` or `401`; `curl -s -o /dev/null -w '%{http_code}' -X DELETE https://R/v2/sandcastle/e2e-probe/manifests/DG` is `401` |
+| **50g** tag never moves | with the push credential, push another image as `R/sandcastle/e2e-probe:1`: refused with `denied`; `crane digest R/sandcastle/e2e-probe:1` is still `DG`. A push of the same manifest under the same tag succeeds |
+| **50h** not on the internet | `dig +short R @1.1.1.1` answers only `S`, a private address; `sc tunnel list` and the Machine's config hold no Machine Tunnel for `R`; from a host off the tailnet `curl https://R/v2/` does not connect |
+| **50i** recreate keeps the images | `sc-adm registry destroy --yes` keeps the volume (`incus storage volume show` succeeds); `sc-adm registry deploy --tenant T --hostname R` again: `Changed:` names the Machine and no new volume; `docker pull R/sandcastle/e2e-probe@DG` on `m` (after `docker image rm`) exits 0 |
+| **50j** one per install | `sc-adm registry deploy --tenant <another tenant> --hostname registry2.D` is refused with `this install has its registry already`; `--machine registry2` for `T` is refused with `already runs the install's registry` |
+| **50k** status | `sc-adm registry status` prints `Address: R (tailnet only)`, `Unit: sandcastle-registry.service active`, `Health: zot answers /v2/`, `Repositories: sandcastle/e2e-probe`, and the credential file; `--output json` carries `address`, `volumePresent: true` and `credential: true` |
+| **50m** load the Kitchen base from the install (plan PR 04c), before 50l | release and approve a test version `N` with `scripts/kitchen-base.sh` and a throwaway key (Phase 8h). `sc-adm image kitchen-base load --approvals … --allowed-signers … --artifacts … --version N --tenant T`, with no `--registry`, `--username`, `--password-file` or `--ca-file`: exit 0, `tag created`, every blob uploaded. The password is in no output. `~/.config/sandcastle/registry/<prefix>-T.kitchen-base.json` has `registry: R` and one entry for `N` with its `index_digest`, a `manifest_digest` per platform, `approvals_serial` and `contract_version` |
+| **50n** reload uploads nothing | the same load again: every platform `0 blobs uploaded`, `already there`, `stable unchanged`. `sc-adm registry status --output json` carries `kitchenBaseFile` and `kitchenBase` with the same digests as the file; the text output has `Kitchen base N: R/sandcastle/kitchen-base@<index digest>` |
+| **50o** pull the base by digest | on `m`, `docker pull R/sandcastle/kitchen-base@<manifest digest>` exits 0 and the image ID is the recorded digest's config, or `crane digest R/sandcastle/kitchen-base:N` is the recorded `index_digest` |
+| **50l** remove | `sc-adm registry destroy --yes --delete-data`: the Machine, the record, the volume and `<prefix>-T.kitchen-base.json` are gone. The Kitchen and every other Machine of the install are unchanged (`incus list --all-projects` before and after differ by the registry only) |
+
+## Phase 51 — Box: T3 comes back after a stop (#488) ⚠️ written, not yet run: no runner step and no install has these steps
+
+Every agent on a Box runs as a T3 session, so a stopped T3 ends them all.
+The step `t3` makes systemd start T3 again after any stop. Run every step
+from a shell outside T3, as the runner does with `sc connect -q $P/<box> --`,
+never from an agent session on the Box itself: a stop sent from inside T3
+ends the shell that sent it. `$B` is a Box launched with this `box.sh`.
+**PASS:** every row.
+
+| Step | Do, and what must be observed |
+|---|---|
+| **51a** a plain stop comes back | `systemctl --user is-enabled kitchen-t3-keep.target` and `is-active` print `enabled` and `active`. Note `systemctl --user show -p MainPID --value kitchen-t3.service`, run `systemctl --user stop kitchen-t3.service`, and within 5 s the unit is `active` again with another `MainPID`, and T3 answers on its port |
+| **51b** a stop meant to last | `systemctl --user disable --now kitchen-t3-keep.target kitchen-t3.service`: after 10 s both are `inactive`. Launch `$B` again: the step `t3` ends `done`, both are `enabled` and `active`, and T3 answers |
+| **51c** no stop from inside T3 | in a T3 terminal on `$B` (its shell's `/proc/self/cgroup` names `app-t3code`), `bash ~/.kitchen-setup/box/box.sh generalize; echo rc=$?` prints the one line `!! box.sh generalize stops T3, and this shell runs inside T3, so it would end with it: run it from a shell outside T3, such as sc connect` and `rc=1`. T3 keeps its `MainPID`, both units stay `enabled`, and `~/.t3/userdata` is still there |
+| **51d** the log keeps a stop | after 51a, `grep -c '^-- T3 starts ' ~/.kitchen-setup/t3.log` is one more than before the stop, and the lines T3 printed before the stop are still above the last one. `truncate -s 11M ~/.kitchen-setup/t3.log`, then stop the unit as in 51a: when it is back, `t3.log.1` is 11 MiB and `t3.log` starts with a new `-- T3 starts` line followed by T3's output |
+| **51e** the agents are told | `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` on `$B` hold, inside the Launch's section, `## T3` with `Never stop, restart or kill` and the line on running a Box script's test without `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` |
+
+## Phase 52 — Kitchen: the GitHub App on any owner, and where to install it (#407, slice 3) ⚠️ 52a–52c PASS locally against kitchen-mock (`scripts/kitchen-github-app-check.sh`); 52d–52h written, not yet run: no runner step and no install has these steps
+
+The Kitchen's GitHub App can be installed on any organization or personal
+account. A Kitchen deployed with `--admission network` asks GitHub for a
+public App; an App made before stays private until its owner makes it public
+in its settings, which the status page says. Each installation records
+GitHub's account type (`organization` or `user`), which decides where an
+owner accepts a permission. On a network Kitchen in `app` mode a Launch for an owner with no
+installation is refused before any job with the App's install link
+`https://<GitHub>/apps/<slug>/installations/new`; in `launcher` mode it is not
+refused, and a read-only Box is told where installing the App lets it push.
+Without `--admission network`, and with the App installed on the
+organization, every phase above is unchanged. `$K`, `$ORG` and `$OTHER` are
+those of Phase 48; `$INSTALL` is the install link (`sc kitchen github-app`
+prints it as `Install it:`; simulated GitHub without a stored App uses the
+slug `kitchen-simulated`). **PASS:** every row.
+
+| Step | Do, and what must be observed |
+|---|---|
+| **52a** two owners on the status page (PASS locally, kitchen-mock) | `scripts/kitchen-github-app-check.sh bin/kitchen /tmp/kitchen-mock` passes: after `POST /_mock/installations` installs the App on `acme` (without `members`) and on the person `alice` (without `packages`), `/admin/github-app` has `installations[].account_type` `organization` and `user`, `app.install_url` is `$INSTALL`, and `missing` has `An owner of acme accepts it at <mock>/organizations/acme/settings/installations/<id>.` and `alice accepts it on their own account at <mock>/settings/installations/<id>.` |
+| **52b** the make-public hint (PASS locally, kitchen-mock) | the same Kitchen restarted with `KITCHEN_ADMISSION=network`: the page's `make_public.url` is `<mock>/organizations/acme/settings/apps/<slug>/advanced`, its sentence has `App settings → Advanced → Make public`, and `missing` names no `members: read`. The organization Kitchen of 52a has no `make_public` |
+| **52c** `sc kitchen github-app` (PASS in `go test ./internal/cli`) | on a network Kitchen, `sc kitchen github-app` prints `Make public:    <advanced settings URL>`, each installation as `<account> (organization)` or `<account> (personal account)`, and a `Make public:` paragraph with the sentence |
+| **52d** a new App is public (not yet run) | on a Kitchen deployed with `--admission network` and no App, the setup page's manifest (`/setup/github-app`, the `manifest` prop) has `"public": true`; on an organization Kitchen `"public": false` |
+| **52e** app mode refuses with the link (not yet run) | on a network Kitchen in `app` mode, sign `e2e-stranger` in with `member=false`, `write=e2e-stranger/notes` and `uninstalled=e2e-stranger`. `sc connect e2e-stranger/notes` answers `422` with `The Kitchen's GitHub App is not installed on e2e-stranger, so a Box for e2e-stranger/notes cannot get a GitHub token. Install it on your account at $INSTALL, then launch again.`, and no job exists. With `read=$OTHER/archiv` and `uninstalled=$OTHER`, `sc connect $OTHER/archiv` answers `422` with `An owner of the organization $OTHER installs it at $INSTALL, or approves the request you send from there; then launch again.` (simulated GitHub calls every owner but the person an organization). The launch page `$K/$OTHER/archiv` shows the same sentence with status `422` |
+| **52f** installed on a second owner, it launches (not yet run) | sign `e2e-stranger` in again without `uninstalled`, and `sc connect e2e-stranger/notes` launches the Box `e2e-stranger-e2e-stranger-notes`, whose job ends done. With a real App: install it on a second owner at `$INSTALL`, then `sc kitchen github-app` lists that installation with its type, and a Launch there starts |
+| **52g** launcher mode is not refused (not yet run) | on a Kitchen deployed with `--box-token launcher`, sign `e2e-launcher` in with `write=$ORG/kitchen`, `issues=$ORG/kitchen#7` and `uninstalled=$ORG`. The Launch starts and ends done as in 49c, `~/.kitchen-setup/env` has `GH_APP_INSTALL_URL=$INSTALL`, and the read-only section holds `Tell the person that they can install the Kitchen's GitHub App at $INSTALL and launch this Box again: on $ORG if they can push to $ORG/kitchen` before `Hand the change to the person as a patch` |
+| **52h** only where installing helps (not yet run) | on the launcher-mode Kitchen: `read=$ORG/kitchen` with `uninstalled=e2e-launcher` (no fork, the App not on the launcher's account) gets `GH_APP_INSTALL_URL` and the sentence; 49d (a fork the App covers), 49e (a fork first), a repository of the same name that is no fork, a Box that can push, and an app-mode reader get no `GH_APP_INSTALL_URL` and no such sentence |
+
+Feature coverage (`mise run kitchen:test`): `tests/github_app/any_owner.rs`
+(the manifest's `public` by admission, `accept_url` by account type and the
+fallback for a row without one, a sync that records the type and keeps it,
+each installation's type and missing sentence, the make-public hint and its
+URL for an App an organization or a person owns, none under `organization`),
+`tests/github_app/webhooks.rs` (`an_installation_event_records_a_personal_account`),
+`tests/app_installation.rs` (an app-mode Launch refused before any job on a
+personal account, on another owner and on the organization, on the launch
+page and for `sc`; a Launch where the App is installed starts; a
+launcher-mode Launch is not refused; GitHub's own answers through
+`client::fake()`), `tests/read_only_box.rs` (`GH_APP_INSTALL_URL` in the two
+cases and in no other), `tests/kitchen_setup.rs` (the reserved name
+`GH_APP_INSTALL_URL`), `tests/owners_scan.rs`. Go:
+`TestKitchenGitHubAppOnANetworkKitchenSaysHowToMakeTheAppPublic`
+(`internal/cli`), kitchen-mock's
+`TestTheAppInstallsOnAPersonsAccountBesideTheOrganization`, and
+`images/boxtest/tools.sh` (the install sentence before the patch, in both
+instruction files, and none without the line).
 
 ## Phase 39 — Personal jot access on Boxes (#388)
 

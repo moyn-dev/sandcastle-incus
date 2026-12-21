@@ -2,7 +2,7 @@ export type JobState = 'queued' | 'running' | 'done' | 'failed';
 
 export interface JobSummary {
     id: number;
-    kind: 'launch' | 'delete' | 'stop' | 'bake';
+    kind: 'launch' | 'delete' | 'stop' | 'bake' | 'rebuild' | 'build';
     state: JobState;
 }
 

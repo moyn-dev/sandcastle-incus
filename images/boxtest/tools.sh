@@ -72,6 +72,19 @@ check "a sibling repository named with its owner is refused" "[github] repositor
 printf '[github]\nrepositories = ["studio", "Studio"]\n' > "$kt/bad.toml"
 check "a sibling repository named twice is refused, whatever its case" "[github] repositories names Studio twice" kp plan "$kt/bad.toml"
 
+# [image] (#472): only the default branch's file selects an image, so the Box's own calls skip it.
+printf '[image]\ndockerfile = ".kitchen/Dockerfile"\nfiles = ["packages.txt", "etc/extra.list"]\n' > "$kt/image.toml"
+check "kitchen.py image prints the paths from the repository's root" '{"dockerfile": ".kitchen/Dockerfile", "context": ".kitchen", "files": [{"path": "packages.txt", "repository_path": ".kitchen/packages.txt"}, {"path": "etc/extra.list", "repository_path": ".kitchen/etc/extra.list"}]}' kp image "$kt/image.toml"
+check "the plan names it" 'image      from the default branch only: {"dockerfile": ".kitchen/Dockerfile"' kp plan "$kt/image.toml"
+exact "a file without [image] has none" "null" kp image "$kt/kitchen-setup.toml"
+exact "box.sh's assignments are the same with [image], so none selects an image" "" bash -c "diff <(python3 images/box/kitchen.py box '$kt/nope.toml') <(python3 images/box/kitchen.py box '$kt/image.toml')"
+printf '[image]\ndockerfile = "Dockerfile"\nfiles = ["../secrets"]\n[agents]\nplugins = ["pstack"]\n' > "$kt/bad-image.toml"
+check "a wrong [image] is refused by the full check" '[image] files "../secrets" has a . or .. component' kp plan "$kt/bad-image.toml"
+check "and by kitchen.py image" '[image] files "../secrets" has a . or .. component' kp image "$kt/bad-image.toml"
+check "the Box's setup skips it" "agents_plugins=pstack" kp box "$kt/bad-image.toml"
+exact "without a word" "" sh -c "python3 images/box/kitchen.py box '$kt/bad-image.toml' 2>&1 >/dev/null"
+exact "and so does its plugin call" "1" sh -c "python3 images/box/kitchen.py plugins images/box/plugins.toml '$kt/bad-image.toml' 2>/dev/null | grep -c ^pstack"
+
 check "without [agents] the box has every plugin of plugins.toml" "$(printf 'mattpocock-skills\tmattpocock-skills@mattpocock\tmattpocock/skills\t')" kp plugins images/box/plugins.toml "$kt/nope.toml"
 check "a plugin line has the registry's pin, tag prefix and agy source" "$(printf 'pstack\tpstack@pstack-claude\tmichael-denyer/pstack-claude\t')" kp plugins images/box/plugins.toml "$kt/nope.toml"
 check "a set of skills is no plugin line" "" kp plugins images/box/plugins.toml "$kt/nope.toml"
@@ -661,12 +674,15 @@ esac'
   stub dpkg-query 'for _ in $(seq $(($# - 3))); do echo installed; done'
   stub getent 'echo "$2:x:992:"'
   stub loginctl 'echo no'
+  # The user units it enabled are lines of $HOME/enabled, the ones it started lines of $HOME/active.
   stub systemctl 'echo "systemctl $*" >> "$HOME/calls"
+drop() { local f=$1 u; shift; touch "$HOME/$f"; for u in "$@"; do grep -vxF "$u" "$HOME/$f" > "$HOME/$f.new"; mv "$HOME/$f.new" "$HOME/$f"; done; }
 case "$2 $3" in
   "-q enable") echo "$4" >> "$HOME/enabled" ;;
   "-q is-enabled") grep -qxF "$4" "$HOME/enabled" 2>/dev/null ;;
-  "-q disable") grep -vxF "$5" "$HOME/enabled" > "$HOME/enabled.new"; mv "$HOME/enabled.new" "$HOME/enabled" ;;
-  "-q is-active") exit 1 ;;
+  "-q disable") drop enabled "${@:5}"; drop active "${@:5}" ;;
+  "-q is-active") grep -qxF "$4" "$HOME/active" 2>/dev/null ;;
+  "-q start" | "restart "*) drop active "${@: -1}"; echo "${@: -1}" >> "$HOME/active" ;;
   "show kitchen-t3.service") n=$(cat "$HOME/t3-shows" 2>/dev/null || echo 0); echo $((n + 1)) > "$HOME/t3-shows"
     case $(cat "$HOME/t3-unit" 2>/dev/null) in
       crashed-once) printf "ActiveState=active\nNRestarts=%s\n" $((n > 0)) ;;
@@ -739,7 +755,9 @@ git -C "$lb" -c init.defaultBranch=main clone -q origin.git seed 2>/dev/null
 git -C "$lb/seed" -c user.name=t -c user.email=t@t commit -q --allow-empty -m first
 git -C "$lb/seed" push -q origin main
 rm -rf "$lb/seed"
-on_lb() { env -i HOME="$lb" USER=tester PATH="$lb/stub:/usr/bin:/bin:$(dirname "$(command -v node)")" XDG_RUNTIME_DIR="$lb/run" "$@"; }
+# The test itself may run inside T3, as an agent does, so box.sh reads a cgroup outside it: a login shell's.
+echo "0::/user.slice/user-1000.slice/session-1.scope" > "$lb/cgroup"
+on_lb() { env -i HOME="$lb" USER=tester PATH="$lb/stub:/usr/bin:/bin:$(dirname "$(command -v node)")" XDG_RUNTIME_DIR="$lb/run" KITCHEN_SELF_CGROUP="$lb/cgroup" "$@"; }
 # shellcheck disable=SC2329 # check calls it
 launch() { # launch <proxy-url>: what the Kitchen sends at a Launch of moyn-dev/foo#12, as one stream
   printf 'PROXY_API_KEY=%s\nGH_TOKEN=ghs_LAUNCH\nGH_GIT_NAME=%q\nGH_GIT_EMAIL=7+tester@users.noreply.github.com\n' "${LAUNCH_KEY:-pk}" 'Test Er' |
@@ -925,6 +943,20 @@ check "the proxy goes to Claude Code" "ANTHROPIC_BASE_URL=https://proxy.test" ca
 check "the proxy goes to Codex" 'base_url = "https://proxy.test/v1"' cat "$lb/.codex/config.toml"
 check "T3 runs as a user unit named for the Kitchen" "ExecStart=/bin/bash $lb/.kitchen-setup/box/box.sh serve 3773 $lb/foo" cat "$lb/.config/systemd/user/kitchen-t3.service"
 check "the unit is enabled and starts at boot" "systemctl --user -q enable kitchen-t3.service" cat "$lb/calls"
+check "a keeper upholds the unit, so T3 comes back after a systemctl stop (#488)" "$(printf '%s\n' "# Written by box/box.sh." "[Unit]" \
+  "Description=Keeps T3 running: systemd starts kitchen-t3.service again whenever it stops" "Upholds=kitchen-t3.service" "" \
+  "[Install]" "WantedBy=default.target")" cat "$lb/.config/systemd/user/kitchen-t3-keep.target"
+check "T3's output is appended to t3.log, so a restart keeps what T3 printed before it" "StandardOutput=append:$lb/.kitchen-setup/t3.log" cat "$lb/.config/systemd/user/kitchen-t3.service"
+# The unit's start command, as systemd hands it to the shell: \$\$ is \$ and %% is %.
+t3_starts() { bash -c "$(sed -n 's/^ExecStartPre=//p' "$lb/.config/systemd/user/kitchen-t3.service" | sed 's/\$\$/$/g; s/%%/%/g')"; }
+truncate -s 11M "$lb/.kitchen-setup/t3.log"
+t3_starts
+exact "a start moves a t3.log over 10 MiB to t3.log.1" "11534336" stat -c %s "$lb/.kitchen-setup/t3.log.1"
+check "and begins the new t3.log with a dated line" "-- T3 starts $(date -u +%Y-)" cat "$lb/.kitchen-setup/t3.log"
+t3_starts
+exact "a start under 10 MiB appends its line to t3.log and leaves t3.log.1" "211534336" sh -c "echo \$(grep -c '^-- T3 starts ' '$lb/.kitchen-setup/t3.log') \$(stat -c %s '$lb/.kitchen-setup/t3.log.1')"
+check "the keeper is enabled and starts at boot" "systemctl --user -q enable kitchen-t3-keep.target" cat "$lb/calls"
+exact "a T3 that answers outside its unit gets no keeper, which would start the unit on T3's port" "0" grep -c "start kitchen-t3-keep.target" "$lb/calls"
 check "the login user joins the group docker" "sudo usermod -aG docker tester" cat "$lb/calls"
 # On a Kitchen Box the host file may already have the setting, so box.sh need not write a drop-in.
 daemon=$lb/root/etc/docker/daemon.json
@@ -934,6 +966,9 @@ for f in .claude/CLAUDE.md .codex/AGENTS.md; do
   check "$f holds the Box's instructions for every session" "$(printf '<!-- kitchen-box: begin, written by box/box.sh -->\n# Kitchen Box\n')" cat "$lb/$f"
   # shellcheck disable=SC2016 # the text is searched for as written
   check "$f tells the agent to take each app's origin from sc-port url" 'sc-port url "$port"' cat "$lb/$f"
+  check "$f tells the agent never to stop T3, which ends its own session (#488)" "Never stop, restart or kill \`kitchen-t3.service\`,
+\`kitchen-t3-keep.target\` or the \`t3\` process" cat "$lb/$f"
+  check "$f tells a test of a Box script to leave the Box's systemd alone" "Leaving the variable out is not enough" cat "$lb/$f"
 done
 printf 'my own line\n%s\n' "$(cat "$lb/.claude/CLAUDE.md")" > "$lb/.claude/CLAUDE.md"
 check "a Launch opens T3's port and 8000 to 8999 with sc-port" "sc-port open 3773 8000 8001 " cat "$lb/calls"
@@ -943,6 +978,7 @@ exact "a Launch writes no router" "0" sh -c "ls '$lb/.config/systemd/user/' '$lb
 # shellcheck disable=SC2016 # the line as ~/.bashrc holds it
 check "the shells source the Box's environment" '. "$HOME/.kitchen-setup/shell.sh"' head -1 "$lb/.bashrc"
 # Each invocation runs from the clone as an agent would, without restarting T3.
+# shellcheck disable=SC2016,SC2329 # the inner bash expands them; check calls it
 jot_from_clone() { on_lb bash -c '. "$HOME/.kitchen-setup/shell.sh"; cd "$HOME/foo"; jot "$@"' bash "$@"; }
 jot_secrets() { printf '%s\n' GH_TOKEN=ghs_LAUNCH "$@" | on_lb bash "$lb/.kitchen-setup/box/box.sh" secrets; }
 exact "writing the launcher token prints nothing" "" jot_secrets "KITCHEN_JOT_TOKEN='first+token='"
@@ -1325,15 +1361,26 @@ check "a T3 that answers after 40 s is waited for" "$(printf 'T3 answers on http
 exact "the Launch with a slow T3 ends well, after 40 tries" "rc=0sleeps=40" tail -2 <<<"$late"
 exact "the Launch says once that it waits for T3" "1" grep -c "^kitchen-t3.service does not answer yet: waiting up to 3 minutes while it starts$" <<<"$late"
 exact "the slow T3 was restarted once" "1" grep -c "restart kitchen-t3.service" "$lb/calls"
+exact "and its keeper started once T3 answered" "1" grep -c "systemctl --user -q start kitchen-t3-keep.target" "$lb/calls"
+launch https://proxy.test >/dev/null
+exact "a Launch with T3 and its keeper running starts the keeper no second time" "1" grep -c "systemctl --user -q start kitchen-t3-keep.target" "$lb/calls"
 crashing=$(slow 1000 crashes)
 check "a T3 that keeps crashing stops the Launch with the unit's status and the log's tail" "$(printf "!! kitchen-t3.service keeps failing: systemd has started it again 3 times\nthe status of kitchen-t3.service\nthe last line of T3's log\nrc=1")" echo "$crashing"
 exact "a T3 that keeps crashing is not waited out" "sleeps=3" tail -1 <<<"$crashing"
 exact "a T3 that crashed once and then answers is waited for" "rc=0sleeps=4" tail -2 <<<"$(slow 5 crashed-once)"
 ended=$(slow 1000 ended)
-check "a T3 whose unit ended stops the Launch at once" "$(printf "!! kitchen-t3.service is inactive: it ended, and systemd does not start it again\nthe status of kitchen-t3.service\nthe last line of T3's log\nrc=1\nsleeps=0")" echo "$ended"
+check "a T3 whose unit ended stops the Launch at once" "$(printf "!! kitchen-t3.service is inactive: it ended\nthe status of kitchen-t3.service\nthe last line of T3's log\nrc=1\nsleeps=0")" echo "$ended"
 silent=$(slow 1000)
 check "a T3 that runs and never answers stops the Launch after three minutes of tries" "$(printf "!! kitchen-t3.service runs and did not answer in 180 tries, ")" echo "$silent"
 check "and the Launch shows the unit's status and the log's tail" "$(printf " s\nthe status of kitchen-t3.service\nthe last line of T3's log\nrc=1\nsleeps=180")" echo "$silent"
+# A Launch run from T3's own process, whose T3 does not answer (#488): its restart would end the Launch.
+restarts_before=$(grep -c "restart kitchen-t3.service" "$lb/calls")
+cp "$lb/cgroup" "$lb/cgroup.outside"
+echo "0::/user.slice/user-1000.slice/user@1000.service/app.slice/kitchen-t3.service" > "$lb/cgroup"
+inside=$(slow 1)
+mv "$lb/cgroup.outside" "$lb/cgroup"
+check "a Launch inside T3 refuses to restart a T3 that does not answer, and exits 1" "$(printf '%s\nrc=1' "!! Restarting kitchen-t3.service stops T3, and this shell runs inside T3, so it would end with it: run it from a shell outside T3, such as sc connect")" echo "$inside"
+exact "and restarts nothing" "$restarts_before" grep -c "restart kitchen-t3.service" "$lb/calls"
 mv "$lb/stub/sc-port" "$lb/sc-port.off"
 noscport=$(launch https://proxy.test)
 mv "$lb/sc-port.off" "$lb/stub/sc-port"
@@ -1470,6 +1517,15 @@ check "its instructions give the fork link" "\`https://github.com/moyn-dev/foo/f
 check "and say the next Launch gives the fork" "the next Launch gives this Box the fork as the git remote \`fork\`" cat "$lb/.claude/CLAUDE.md"
 check "and use a patch until then" "Hand the change to the person as a patch" cat "$lb/.claude/CLAUDE.md"
 check "its first thread asks for the fork" "This Box can read moyn-dev/foo but cannot push to it: ask the person to fork it on GitHub, and hand over a change as a patch until then, as" cat "$lb/calls"
+exact "and says nothing of installing the App" "0" grep -c "install the Kitchen's GitHub App" "$lb/.claude/CLAUDE.md"
+# GH_APP_INSTALL_URL (#407): installing the Kitchen's App would let the next Launch's Box push.
+ro=$(read_only_launch 16 'GH_APP_INSTALL_URL=https://github.com/apps/kitchen-acme/installations/new
+')
+check "a read-only Launch with the App's install link ends well" "rc=0" tail -1 <<<"$ro"
+for f in .claude/CLAUDE.md .codex/AGENTS.md; do
+  check "its $f says where to install the App, before the patch" "$(printf "Tell the person that they can install the Kitchen's GitHub App at https://github.com/apps/kitchen-acme/installations/new and launch this Box again: on\nmoyn-dev if they can push to moyn-dev/foo, which lets this Box push there, else on their own account, which lets it\npush to their fork of moyn-dev/foo.\n\nHand the change to the person as a patch")" cat "$lb/$f"
+  exact "and keeps no placeholder" "0" grep -c "OWNER\|INSTALL_URL" "$lb/$f"
+done
 git -C "$lb/foo" remote remove fork
 writable=$(launch -)
 check "a Box that can push again ends well" "rc=0" tail -1 <<<"$writable"
@@ -1482,7 +1538,7 @@ exact "a pairing prints no router line" "0" grep -c "^Router: " <<<"$(on_lb bash
 paired=$(on_lb env T3_PAIR_FAILS=1 bash "$lb/.kitchen-setup/box/box.sh" pair 2>&1; echo "rc=$?")
 check "a failed pairing says so on a line of its own and exits with T3's code" "$(printf '!! t3 pair failed (exit 7)\nrc=7')" echo "$paired"
 # The contract in images/box/README.md names the same commands the build and the test run.
-send=$(grep -o "'mkdir -p ~/.kitchen-setup && rm -f[^']*'" scripts/box-image.sh)
+send=$(grep -o "'mkdir -p ~/.kitchen-setup && rm -rf[^']*'" scripts/box-image.sh)
 check "the README sends the files as the image build does" "sc connect <machine> -- $send" cat images/box/README.md
 order=${steps#-- }
 check "the README lists the steps of the main form in order" "${order// -- /\`, \`}" tr '\n' ' ' < images/box/README.md
@@ -1497,7 +1553,7 @@ for f in .claude/projects/foo/s.jsonl .claude/history.jsonl .claude/todos/t.json
   .claude/statsig/s .claude.json .claude/.credentials.json .codex/sessions/2026/s.jsonl .codex/history.jsonl \
   .codex/log/codex.log .codex/auth.json .codex/state_5.sqlite .bash_history .zsh_history .python_history \
   .node_repl_history .lesshst .config/gh/hosts.yml .t3/runtime/versions/v .kitchen-setup/github-refresh \
-  .kitchen-setup/ghcr-login .kitchen-setup/env.new .kitchen-setup/github-renewal .kitchen-setup/jot-token \
+  .kitchen-setup/.env .kitchen-setup/ghcr-login .kitchen-setup/env.new .kitchen-setup/github-renewal .kitchen-setup/jot-token \
   .config/incus/client.crt .config/incus/client.key .config/incus/config.yml .config/incus/servercerts/other.crt; do
   echo secret > "$lb/$f"
 done
@@ -1510,17 +1566,27 @@ printf '\n[marketplaces.keep]\nsource = "k"\n' >> "$lb/.codex/config.toml"
 printf '{"auths":{"quay.io":{"auth":"cTpy"}},"credsStore":"pass","credHelpers":{"ghcr.io":"kitchen"}}\n' > "$lb/.docker/config.json"
 jq '. + {"theme": "mine"}' "$lb/.gemini/antigravity-cli/settings.json" > "$lb/agy.new" && mv "$lb/agy.new" "$lb/.gemini/antigravity-cli/settings.json"
 generalize() { on_lb bash "$lb/.kitchen-setup/box/box.sh" generalize 2>&1; echo "rc=$?"; }
+# An agent's shell, inside T3's tree (#488): the stop would end it.
+cp "$lb/cgroup" "$lb/cgroup.outside"
+echo "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-t3code.slice/app-t3code-agents.slice/t3code-claude-1.scope" > "$lb/cgroup"
+calls_before=$(wc -l < "$lb/calls")
 gen=$(generalize)
-check "generalize ends well" "rc=0" echo "$gen"
-check "generalize stops T3 first and keeps it from starting at the image's first boot" "$(printf -- "-- t3: kitchen-t3.service stopped and disabled, T3's userdata removed; its runtime stays\nkitchen-t3.service stopped and disabled")" echo "$gen"
-exact "T3's unit is no longer enabled" "0" sh -c "grep -c kitchen-t3.service '$lb/enabled'"
+mv "$lb/cgroup.outside" "$lb/cgroup"
+exact "generalize from inside T3 prints one line" "1" grep -c . <<<"${gen%rc=*}"
+check "which refuses, and generalize exits 1" "$(printf '%s\nrc=1' "!! box.sh generalize stops T3, and this shell runs inside T3, so it would end with it: run it from a shell outside T3, such as sc connect")" echo "$gen"
+exact "and stops, disables and removes nothing" "0enabledkept" sh -c "echo \$(tail -n +$((calls_before + 1)) '$lb/calls' | grep -c systemctl) \$(grep -qxF kitchen-t3.service '$lb/enabled' && echo enabled) \$(test -d '$lb/.t3/userdata' && echo kept)"
+gen=$(generalize)
+check "generalize from a shell outside T3 ends well" "rc=0" echo "$gen"
+check "generalize stops T3 first and keeps it from starting at the image's first boot" "$(printf -- "-- t3: kitchen-t3-keep.target and kitchen-t3.service stopped and disabled, T3's userdata removed; its runtime stays\nkitchen-t3-keep.target kitchen-t3.service stopped and disabled")" echo "$gen"
+check "it stops the keeper in the same job, so the keeper does not start T3 again" "systemctl --user -q disable --now kitchen-t3-keep.target kitchen-t3.service" cat "$lb/calls"
+exact "T3's unit and its keeper are no longer enabled, nor running" "0" sh -c "cat '$lb/enabled' '$lb/active' | grep -c kitchen-t3"
 check "generalize removes the managed Kitchen MCP entry" "codex mcp remove kitchen" cat "$lb/calls"
 check "generalize names what it removed" "removed $lb/.kitchen-setup/github-renewal" echo "$gen"
 check "generalize empties the journal, with sudo" "sudo -n journalctl --vacuum-time=1s" cat "$lb/calls"
 # Every path a Launch, T3, the agents or the shells left that names the launcher or holds a secret.
 left=''
-for f in .kitchen-setup/github-renewal .kitchen-setup/github-refresh \
-  .kitchen-setup/jot-token .kitchen-setup/kitchen-mcp .kitchen-setup/t3-antigravity-key .kitchen-setup/ports-opened .kitchen-setup/t3.log \
+for f in .kitchen-setup/.env .kitchen-setup/github-renewal .kitchen-setup/github-refresh \
+  .kitchen-setup/jot-token .kitchen-setup/kitchen-mcp .kitchen-setup/t3-antigravity-key .kitchen-setup/ports-opened .kitchen-setup/t3.log .kitchen-setup/t3.log.1 \
   .kitchen-setup/ghcr-login .kitchen-setup/kitchen-setup.toml .kitchen-setup/env.new .kitchen-setup/github-token.lock \
   .kitchen-setup/github-grants .kitchen-setup/repository .t3/userdata .claude/projects .claude/history.jsonl .claude/todos .claude/shell-snapshots .claude/statsig \
   .claude.json .claude/.credentials.json .codex/sessions .codex/history.jsonl .codex/log .codex/auth.json \
@@ -1542,13 +1608,19 @@ for f in .kitchen-setup/box/box.sh .kitchen-setup/shell.sh .t3/runtime/versions/
   .claude/skills/sandcastle/SKILL.md .claude/CLAUDE.md .claude/pstack-models.md .codex/AGENTS.md .codex/pstack-models.md \
   .codex/skills/sandcastle/SKILL.md .claude/skills/github-access/SKILL.md .codex/skills/github-access/SKILL.md \
   .claude/skills/deliver-issue/SKILL.md .codex/skills/deliver-issue/SKILL.md \
-  .claude/skills/full-send/SKILL.md .codex/skills/full-send/.kitchen-skill .config/systemd/user/kitchen-t3.service foo/.git; do
+  .claude/skills/full-send/SKILL.md .codex/skills/full-send/.kitchen-skill .config/systemd/user/kitchen-t3.service .config/systemd/user/kitchen-t3-keep.target foo/.git; do
   [ -e "$lb/$f" ] || kept+=" $f"
 done
 exact "generalize keeps the setup: box, shell.sh, T3's runtime, plugins, skills, instructions, the clone" "" echo "$kept"
 again=$(generalize)
 exact "a second generalize finds every step already" "77" echo "$(grep -c '^-- ' <<<"$again") $(grep -cE '^   already [0-9]+s$' <<<"$again")"
 exact "and removes nothing" "0" grep -c '^removed ' <<<"$again"
+# A Box whose Launch was before the keeper: systemctl would stop nothing if it named the keeper without its file.
+mv "$lb/.config/systemd/user/kitchen-t3-keep.target" "$lb/keep.off"
+echo kitchen-t3.service > "$lb/enabled"
+generalize >/dev/null
+exact "on a Box without the keeper, generalize stops the unit alone" "systemctl--user-qdisable--nowkitchen-t3.service" sh -c "grep '^systemctl --user -q disable' '$lb/calls' | tail -1"
+mv "$lb/keep.off" "$lb/.config/systemd/user/kitchen-t3-keep.target"
 # An image must not keep a journal with what a program printed: a journal generalize cannot empty fails it, and the
 # bake then saves no image.
 touch "$lb/journal-fails"
@@ -1685,6 +1757,58 @@ rm "$lb/sshd-line" "$dropin"
 rm "$lb/stub/msb"
 tools=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
 check "a Box without a pinned tool fails the check" "$(printf 'box.sh: missing on this box: msb\nrc=1')" echo "$tools"
+# A Launch with a tool bundle (#472, README.md "The tool bundle on a Box"): the step tools runs box/install-bundle.sh,
+# played here by a script that notes its call, stops T3 as the installer does when tools change, and exits with
+# $HOME/bundle-rc. The repo's setup task notes whether T3 ran while it did.
+cp "$lb/.local/bin/mise" "$lb/mise.saved"
+# The case before took msb away; a Launch needs every pinned command.
+stub msb 'exit 0'
+cat > "$lb/.local/bin/mise" <<'SH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "which jot") [ "$PWD" = "$HOME" ] && echo "$HOME/stub/jot" ;;
+  "ls --current") [ "$3" = --missing ] || echo "gh 2.106.0" ;;
+  "tasks info") [ -e "$HOME/has-setup" ] || exit 1 ;;
+  "run setup") if [ -s "$HOME/t3-down" ]; then t3=stopped; else t3=running; fi; echo "setup ran, T3 $t3" >> "$HOME/calls" ;;
+  "install "*) echo "mise install in $PWD" >> "$HOME/calls" ;;
+esac
+exit 0
+SH
+mv "$lb/.kitchen-setup/box/install-bundle.sh" "$lb/install-bundle.saved"
+# shellcheck disable=SC2016 # the stub expands them
+printf '#!/usr/bin/env bash\necho "install-bundle $*" >> "$HOME/calls"\nrc=$(cat "$HOME/bundle-rc" 2>/dev/null || echo 0)\n[ "$rc" != 0 ] || echo 1 > "$HOME/t3-down"\nexit "$rc"\n' > "$lb/.kitchen-setup/box/install-bundle.sh"
+mkdir -p "$lb/.kitchen-setup/tool-bundle"
+echo '{"release": "v9.9.9", "linux_arch": "amd64"}' > "$lb/.kitchen-setup/tool-bundle/manifest.json"
+touch "$lb/has-setup"
+: > "$lb/calls"
+: > "$lb/.kitchen-setup/env"
+bundled=$(launch https://proxy.test)
+check "a Launch with a tool bundle runs the same steps in the same order" "-- packages -- kvm -- docker -- dhcp -- sshd -- tools -- check -- github -- repo -- kitchen-setup.toml -- plugins -- setup -- proxy -- shells -- skill -- instructions -- t3 -- ports -- project" echo "$(grep -E '^-- [a-z0-9.-]+: ' <<<"$bundled" | cut -d: -f1 | xargs)"
+check "its step tools installs the bundle" "-- tools: the tool bundle v9.9.9 for linux-amd64, offline" echo "$bundled"
+check "with the manifest the Launch sent" "install-bundle install $lb/.kitchen-setup/tool-bundle/manifest.json" cat "$lb/calls"
+exact "and no installer of mise's for the box's pins" "0" sh -c "grep -c -x -e 'mise install in $lb' -e '.*mise.run.*' '$lb/calls'"
+check "the repo's own mise tools still install, in its clone" "mise install in $lb/foo" cat "$lb/calls"
+check "the check runs as without a bundle" "-- check: git curl jq make python3 mise gh claude codex agy node t3 msb jot docker incus sc sc-adm op" echo "$bundled"
+exact "a Launch with a tool bundle exits 0" "rc=0" tail -1 <<<"$bundled"
+order=$(grep -n -e '^install-bundle' -e '^gh repo clone' -e '^setup ran' -e 'restart kitchen-t3' "$lb/calls" | cut -d: -f2- | cut -c1-20 | xargs)
+check "the bundle comes before the setup and T3's start, in that order" "install-bundle insta setup ran, T3 stoppe systemctl --user res" echo "$order"
+check "the setup runs while T3 is stopped" "setup ran, T3 stopped" cat "$lb/calls"
+echo 10 > "$lb/bundle-rc"
+same=$(launch https://proxy.test)
+check "a bundle the Box has as it is closes the step as already" "$(printf -- '-- tools: the tool bundle v9.9.9 for linux-amd64, offline\n   already')" echo "$same"
+echo 1 > "$lb/bundle-rc"
+: > "$lb/calls"
+broken=$(launch https://proxy.test)
+check "a bundle that does not install stops the Launch, naming the release" "box.sh: the tool bundle v9.9.9 did not install (above); the Box goes no further" echo "$broken"
+exact "with exit 1" "rc=1" tail -1 <<<"$broken"
+exact "before the step github, the clone and the setup" "0" sh -c "printf '%s\n' \"\$1\" | grep -c -e '^-- github' -e '^-- repo' -e '^-- setup'" sh "$broken"
+: > "$lb/calls"
+image=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+check "box.sh tools, the image build, takes no bundle" "-- tools: what box/mise.toml pins, by mise" echo "$image"
+exact "and does not call the installer" "0" grep -c install-bundle "$lb/calls"
+rm -rf "$lb/.kitchen-setup/tool-bundle" "$lb/bundle-rc" "$lb/has-setup"
+mv "$lb/install-bundle.saved" "$lb/.kitchen-setup/box/install-bundle.sh"
+mv "$lb/mise.saved" "$lb/.local/bin/mise"
 rm "$lb/.kitchen-setup/env" 2>/dev/null
 paired=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" pair 2>&1; echo "rc=$?")
 exact "the pairing needs the secrets of a Launch before it" "rc=1" tail -1 <<<"$paired"

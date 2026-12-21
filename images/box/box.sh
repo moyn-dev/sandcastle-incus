@@ -75,6 +75,14 @@ put() {
 }
 # copy <from> <to>   the same for a file. Sets wrote when it wrote.
 copy() { cmp -s "$1" "$2" || { cp "$1" "$2"; wrote=1; }; }
+# t3_guard <what>   before <what> stops T3: exits 1 with a line, and stops nothing, when this shell runs inside T3's
+# own tree, as every agent's does. The stop would end this shell before anything starts T3 again (#488).
+# KITCHEN_SELF_CGROUP names a file in place of /proc/self/cgroup, for the tests.
+t3_guard() {
+  grep -qE 'app-t3code|kitchen-t3\.service' "${KITCHEN_SELF_CGROUP:-/proc/self/cgroup}" 2>/dev/null || return 0
+  echo "!! $1 stops T3, and this shell runs inside T3, so it would end with it: run it from a shell outside T3, such as sc connect"
+  exit 1
+}
 # mise_tools   installs what the mise config of this directory asks for. Sets installed when a tool was missing,
 # or when mise could not say. With none missing, mise install still runs, quietly: it repairs a lost shim.
 mise_tools() {
@@ -218,6 +226,26 @@ tools() {
     sudo systemctl try-reload-or-restart ssh
   fi
 
+  # A Launch that sent a tool bundle (README.md, "The tool bundle on a Box") installs it in place of mise's
+  # installers: offline, checked, switched in one rename, with T3 stopped while its tools change. Only the main form
+  # does: box.sh tools, the image build, stays as it is.
+  local bundle=$home/tool-bundle/manifest.json
+  if [ "${1:-}" = launch ] && [ -f "$bundle" ]; then
+    step "tools: the tool bundle $(jq -r .release "$bundle") for linux-$(jq -r .linux_arch "$bundle"), offline"
+    local rc=0
+    bash "$home/box/install-bundle.sh" install "$bundle" || rc=$?
+    case $rc in
+      0) ;;
+      10) already ;;
+      *) echo "box.sh: the tool bundle $(jq -r .release "$bundle") did not install (above); the Box goes no further" >&2; exit 1 ;;
+    esac
+    # Left by older images, as below.
+    [ ! -e "$HOME/.config/mise/conf.d/t3.toml" ] || rm "$HOME/.config/mise/conf.d/t3.toml"
+    [ ! -L "$HOME/.local/bin/msb" ] || rm "$HOME/.local/bin/msb"
+    tools_check
+    return
+  fi
+
   step "tools: what box/mise.toml pins, by mise"
   wrote=''
   command -v mise >/dev/null || { curl -fsSL https://mise.run | sh; wrote=1; }
@@ -239,7 +267,11 @@ tools() {
   mise_tools
   cd - >/dev/null
   [ -n "$wrote$installed" ] || already
+  tools_check
+}
 
+# The step check, the same with and without a tool bundle.
+tools_check() {
   step "check: $commands"
   local c missing=''
   for c in $commands; do command -v "$c" >/dev/null || missing+=" $c"; done
@@ -531,7 +563,7 @@ skillset_put() {
 skillset_drop() {
   local h=$1 m dir keep=" ${*:2} "
   for m in "$(skills_dir "$h")"/*/.kitchen-skill; do
-    [ -f "$m" ] && grep -qxF "set=$p_name" "$m" || continue
+    { [ -f "$m" ] && grep -qxF "set=$p_name" "$m"; } || continue
     dir=${m%/*}
     [[ $keep != *" ${dir##*/} "* ]] || continue
     skillset_ours "$dir" || continue
@@ -794,16 +826,21 @@ gone() {
 }
 # An image keeps what generalize could not take out, so a step that failed fails generalize, and the bake saves no image.
 generalize() {
-  local unit=kitchen-t3.service f before after dconf=$HOME/.docker/config.json failed=''
+  local unit=kitchen-t3.service keep=kitchen-t3-keep.target units f before after dconf=$HOME/.docker/config.json failed=''
+  t3_guard "box.sh generalize"
   export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
   # First, so T3 and the agents it started write nothing after. Disabled too: a T3 that started at the image's first
   # boot would have no Launch's environment, and the Launch's step t3 leaves a T3 that answers. Disabled, that step
   # enables it and starts it with the Launch's environment. A Box without the user's systemd has nothing to stop.
-  step "t3: $unit stopped and disabled, T3's userdata removed; its runtime stays"
+  # The keeper goes in the same job, or it starts T3 again. systemctl disables nothing when one unit it names has no
+  # file, so a Box from before the keeper names the unit alone.
+  step "t3: $keep and $unit stopped and disabled, T3's userdata removed; its runtime stays"
   removed=''
-  if systemctl --user -q is-enabled "$unit" 2>/dev/null || systemctl --user -q is-active "$unit" 2>/dev/null; then
-    systemctl --user -q disable --now "$unit"
-    echo "$unit stopped and disabled"
+  units=("$unit")
+  [ ! -e "$HOME/.config/systemd/user/$keep" ] || units=("$keep" "$unit")
+  if systemctl --user -q is-enabled "${units[@]}" 2>/dev/null || systemctl --user -q is-active "${units[@]}" 2>/dev/null; then
+    systemctl --user -q disable --now "${units[@]}"
+    echo "${units[*]} stopped and disabled"
     removed=1
   fi
   # userdata holds the pairings, threads, sessions, settings, and T3's secret store with the Antigravity key.
@@ -823,7 +860,7 @@ generalize() {
     jq -e --arg bridge "$home/kitchen-mcp/bridge.py" '.transport.command == "python3" and .transport.args == [$bridge]' >/dev/null; then
     codex mcp remove kitchen
   fi
-  gone "$home"/{github-renewal,github-refresh,jot-token,kitchen-mcp,t3-antigravity-key,ports-opened,t3.log,ghcr-login} \
+  gone "$home"/{.env,github-renewal,github-refresh,jot-token,kitchen-mcp,t3-antigravity-key,ports-opened,t3.log,t3.log.1,ghcr-login} \
     "$home"/{kitchen-setup.toml,github-token.lock,github-grants,repository} "$home"/*.new
   [ -n "$removed" ] || already
 
@@ -962,7 +999,7 @@ unit_answers() { # unit_answers <unit> <probe...>: 0 when the probe passes
     [[ $restarts =~ ^[0-9]+$ ]] || restarts=0
     : "${first:=$restarts}"
     case $state in
-      failed | inactive) echo "!! $unit is $state: it ended, and systemd does not start it again"; return 1 ;;
+      failed | inactive) echo "!! $unit is $state: it ended"; return 1 ;;
     esac
     if [ $((restarts - first)) -ge "$wait_restarts" ]; then
       echo "!! $unit keeps failing: systemd has started it again $((restarts - first)) times"
@@ -1117,7 +1154,7 @@ if [ -s "$home/thread/message" ]; then
 fi
 
 one_stream
-tools
+tools launch
 
 step "github: gh and git with the box's token, commits in the launcher's name"
 before=$(git config --global --list 2>/dev/null || true)
@@ -1344,6 +1381,8 @@ rm -f "$marker"
 # The section between the two marks is the Launch's: it replaces it and keeps what is around it. A Box whose token
 # cannot push (GH_PUSH=0 from the Launch, #407) gets box/read-only.md after it, for its own repository, with the part
 # for its outlet (#458): the launcher's fork (GH_FORK), a fork to make first (GH_FORK_FIRST), and a patch for all.
+# Where installing the Kitchen's GitHub App would let it push (GH_APP_INSTALL_URL, #407), the part that says so comes
+# before the patch.
 step "instructions: box/session.md for every Claude Code and Codex session"
 wrote=''
 outlet='patch'
@@ -1351,10 +1390,12 @@ if [ -n "${GH_FORK:-}" ]; then outlet='fork'; elif [ "${GH_FORK_FIRST:-}" = 1 ];
 read_only() {
   local base fork=${GH_FORK:-} parts=("$home/box/read-only.md")
   [ "$outlet" = patch ] || parts+=("$home/box/read-only-$outlet.md")
+  [ -z "${GH_APP_INSTALL_URL:-}" ] || parts+=("$home/box/read-only-install.md")
   parts+=("$home/box/read-only-patch.md")
   base=$(git -C "$work" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null) || base='origin/<base>'
   cat "${parts[@]}" | sed -e "s|FORK_OWNER|${fork%%/*}|g" -e "s|FORK_REPO|$fork|g" -e "s|BASE_BRANCH|${base#origin/}|g" \
-    -e "s|GITHUB_HOST|${GH_HOST:-github.com}|g" -e "s|OWNER/REPO|$slug|g"
+    -e "s|GITHUB_HOST|${GH_HOST:-github.com}|g" -e "s|INSTALL_URL|${GH_APP_INSTALL_URL:-}|g" \
+    -e "s|REPO_OWNER|${slug%%/*}|g" -e "s|OWNER/REPO|$slug|g"
 }
 begin='<!-- kitchen-box: begin, written by box/box.sh -->' finish='<!-- kitchen-box: end -->'
 for f in "$HOME/.claude/CLAUDE.md" "$HOME/.codex/AGENTS.md"; do
@@ -1373,18 +1414,33 @@ done
 # A user unit, so T3 comes back when the box starts again, stopped by the cleanup or by hand. Linger starts the
 # user's systemd at boot, without a login. A T3 that answers is left running, also one an older box.sh started
 # without the unit: the unit then takes over at the next boot.
+# The keeper upholds the unit. Restart= never applies after systemctl stop, so without it a stop sent from anywhere
+# leaves T3 down, and every agent session on the Box with it (#488). A stop meant to last stops both in one job.
 step "t3: serving on port $port, and again at every boot"
 wrote=''
 unit=kitchen-t3.service
+keep=kitchen-t3-keep.target
 mkdir -p "$HOME/.config/systemd/user"
+put "$HOME/.config/systemd/user/$keep" <<UNIT
+# Written by box/box.sh.
+[Unit]
+Description=Keeps T3 running: systemd starts $unit again whenever it stops
+Upholds=$unit
+
+[Install]
+WantedBy=default.target
+UNIT
+# t3.log keeps what T3 printed before a stop: each start appends a dated line, and a log over 10 MiB moves to
+# t3.log.1 first. systemd opens the append: file for each command it runs, so T3 writes into the new file.
 put "$HOME/.config/systemd/user/$unit" <<UNIT
 # Written by box/box.sh.
 [Unit]
 Description=T3 for ${title:-$slug} in $work
 
 [Service]
+ExecStartPre=/bin/sh -c 'if [ "\$\$(stat -c %%s $home/t3.log 2>/dev/null || echo 0)" -gt 10485760 ]; then mv -f $home/t3.log $home/t3.log.1; fi; echo "-- T3 starts \$\$(date -u +%%FT%%TZ)" >> $home/t3.log'
 ExecStart=/bin/bash $home/box/box.sh serve $port $work
-StandardOutput=truncate:$home/t3.log
+StandardOutput=append:$home/t3.log
 StandardError=inherit
 Restart=on-failure
 RestartSec=5
@@ -1401,19 +1457,27 @@ export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 for _ in $(seq 10); do [ -S "$XDG_RUNTIME_DIR/systemd/private" ] && break; sleep 1; done
 systemctl --user daemon-reload
 systemctl --user -q is-enabled "$unit" 2>/dev/null || { systemctl --user -q enable "$unit"; wrote=1; }
+systemctl --user -q is-enabled "$keep" 2>/dev/null || { systemctl --user -q enable "$keep"; wrote=1; }
 # A T3 hub links to this Box, or this Box is one (#445): T3 takes a link only with linked environments on at both
 # ends. T3 reads the file as it changes, so it needs no restart.
 if ! jq -e '.linkedEnvironmentsEnabled == true' "$t3_settings" >/dev/null 2>&1; then
   t3_settings_write '.linkedEnvironmentsEnabled = true' "T3 takes no T3 hub link"
 fi
-if curl -fs -o /dev/null -m 3 "http://127.0.0.1:$port"; then
-  [ -n "$wrote" ] || already
-else
+if ! curl -fs -o /dev/null -m 3 "http://127.0.0.1:$port"; then
   # Restarted, not started: a T3 that runs and does not answer is repaired too.
+  t3_guard "Restarting $unit"
   systemctl --user restart "$unit"
   unit_answers "$unit" curl -fs -o /dev/null -m 2 "http://127.0.0.1:$port" ||
     { systemctl --user --no-pager status "$unit" || true; tail -20 "$home/t3.log"; exit 1; }
+  wrote=1
 fi
+# The keeper starts with a T3 the unit runs. Beside an older box.sh's T3 it would start the unit on a port that T3
+# holds, so then both take over at the next boot.
+if systemctl --user -q is-active "$unit" 2>/dev/null && ! systemctl --user -q is-active "$keep" 2>/dev/null; then
+  systemctl --user -q start "$keep"
+  wrote=1
+fi
+[ -n "$wrote" ] || already
 echo "T3 answers on http://$(hostname -f):$port (${title:-$slug})"
 
 # The tenant sidecar ends HTTPS for the Box's names (ADR-0037): <box>.<domain> goes to the Box's default port, T3's,

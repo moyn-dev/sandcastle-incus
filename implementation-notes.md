@@ -5,6 +5,166 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-20 — Live e2e refuses the default sc remote (#497, #496)
+
+**The test install is recognised by its remote name.** A live e2e that drives `sc` runs only when
+`SANDCASTLE_E2E_REMOTE` names the remote and the name carries `e2e` at its start or after `-`, `.` or `_`.
+Alternatives: a marker the install carries (the Auth App or a tenant tag) would need a server round trip and a
+new field on every install, and a run that reaches production before it can read the marker has already lost.
+Any explicit name would stop the accident but not an operator who copies `SANDCASTLE_E2E_REMOTE=thies` from a
+shell history. The name check is offline, runs before `go test` builds anything, and the e2e installs already
+use such names (`kitchen-e2e`, `e2eserver`). Enrolling a test install under a marked name is the one cost.
+
+**The guard pins `SANDCASTLE_REMOTE`, not `--remote`.** `sc` has no global `--remote`; the environment
+variable wins over `config.yml` and a `.sandcastle` file for every verb, including `sc admin`, so exporting it
+covers every call the scripts make without touching each one. `e2e_check_target` then reads
+`sc remote list --long` offline and refuses unless the pinned remote is the current one with an Auth Hostname
+of its own, so no command can fall back to another install's credentials.
+
+**The Go harness lost its `local` default.** `SANDCASTLE_E2E_REMOTE` there names an Incus remote, not an `sc`
+remote, so the e2e mark does not apply; an explicit name is the bar. `e2e-shared-tenant.sh` likewise refuses
+local admin mode without `SANDCASTLE_E2E_ADMIN_REMOTE` instead of letting `sc admin` guess.
+
+**#496: the kitchenmock gh tests drop `~/.kitchen-setup/` directories from `PATH`.** Removing them from the
+process `PATH` (not only the child env) makes both `exec.LookPath("gh")` and git's `!gh auth git-credential`
+reach the real gh. A hermetic gh stub would stop proving the mock against the real client, which is the test's
+point.
+
+## 2026-12-19 — The install's OCI registry: zot on a services Machine (#472, plan PR 04a, ADR-0041)
+
+**Software.** zot, not distribution/registry. zot's access control separates
+`create` from `update`, so a push account with `read` and `create` cannot move
+a tag. With Docker 29.1.3 against zot v2.1.24 minimal on loopback: an
+anonymous push was refused with `no basic auth credentials`, the push account
+pushed, a different manifest under an existing tag was refused with
+`requested access to the resource is denied`, the same manifest under the same
+tag was accepted, and an anonymous `DELETE` was `401`. distribution/registry
+cannot refuse a tag overwrite, and its htpasswd mode gives no anonymous read.
+The minimal binary (95 MB against 236 MB) has every feature used here.
+
+**Placement.** An ordinary Machine of a Shared Tenant's services project,
+like the Kitchen, so the tenant sidecar serves the name (ADR-0037) with no
+new DNS or TLS path. The alternative, an appliance in the infra project,
+would need its own certificate and record. "Per install" is enforced by the
+record on the tenant's infra project and a deploy that refuses a second
+tenant of the same prefix.
+
+**Credential.** The push password is made by `sc-adm` and kept in the
+operator's config directory, because the brief says `sc-adm` holds it. The
+Machine gets a bcrypt hash; a converge keeps the stored hash when it still
+matches, so it rewrites nothing. `sc-adm registry login` pipes it to
+`docker login --password-stdin` so it never shows on a command line.
+
+**Storage.** A separate marked custom volume instead of the Machine's root
+or scratch volume: scratch is deleted with the Machine, and the images must
+outlive it. Destroy keeps the volume by default and only `--delete-data`
+deletes it, so "recreate" is destroy plus deploy and needs no extra flag.
+
+**Shared code.** `syncKitchenFiles` became a wrapper over
+`syncApplianceFiles`, which takes the restart-pending path, so the registry
+reuses the Kitchen's compare-then-write file sync.
+
+**Found live (Phase 50 run).** zot refused Docker v2 schema 2 manifests
+(`MANIFEST_INVALID`) until `compat: ["docker2s2"]` was set. Docker's classic
+image store cannot pull anonymously from zot with mixed policies: zot answers
+Docker's `/v2/` ping with `401` on purpose so `docker login` works, and the
+classic store then wants credentials. The containerd image store, BuildKit
+and crane read anonymously. Alternatives were a non-secret read account
+(a credential on every Box, against the brief) or patching zot. I documented
+the limit instead, because the Box's Docker 29 and the build workers'
+BuildKit both use the containerd resolver. The status catalog probe nested a
+single quote inside `bash -c '…'` and printed nothing; it now reads the last
+line of the answer, and a test guards the quoting.
+
+**Not done here.** No publication flag. The record is not copied into the
+Infrastructure Seed File, which is a bootstrap bundle the operator writes;
+`sc-adm registry status --output json` is the interface later PRs read.
+## 2026-12-19 — #472 PR 03: the Box's tool bundle
+
+`scripts/box-tools.sh` builds the ToolBundle of the #472 plan. Decisions the
+plan left open:
+
+- **Signature: `ssh-keygen -Y sign`.** OpenSSH is on every runner, Box and Mac,
+  so signing and checking need no new tool. cosign keyless needs an OIDC
+  identity a Box cannot check offline, and minisign is not installed anywhere.
+  The namespace `sandcastle-tool-bundle` and identity `tool-bundle@sandcastle`
+  keep the key from signing anything else. The operator creates the key: the
+  public half is meant to be committed as
+  `images/box/tool-bundle.allowed_signers`. Neither the key nor that file
+  exists yet.
+- **The bundle carries its mise.** `mise.toml` cannot pin mise itself, and a
+  Box's wrappers (`box/bin/sc`, `jot`) call `mise which`. The payload holds the
+  mise that built it as `bin/mise`, listed in `tools` with its version.
+- **Payload shape.** `sandcastle-tools/{bin/mise, config/mise/, data/installs/, t3/runtime/versions/}`.
+  mise's shims link to mise by absolute path and `downloads/` is a cache, so
+  both stay out, and the installer runs `mise reshim`. The npm backend (aube)
+  records its store in `node_modules/.modules.yaml` by absolute path. The build
+  rewrites it to `.mise`, relative to `node_modules`, as pnpm writes it. The
+  build then refuses a payload that still names its directory. aube's
+  `.mise-state/*.json` records its lockfile's mtime, so two real builds
+  differed by one byte. tar stores every mtime as 0, so the build writes 0
+  there too, which makes builds byte-identical and matches the extracted file.
+- **T3's runtime rides in the bundle.** The npm package `t3` is a launcher:
+  its first run downloads T3's runtime from the GitHub release, checked
+  against `SHA256SUMS`, into `$T3CODE_HOME/runtime/versions/<version>`. The
+  first live offline smoke failed with `t3: fetch failed`. The build now runs
+  the launcher once with a scratch `T3CODE_HOME` and packs only that version's
+  directory as `sandcastle-tools/t3/runtime/versions/`. The installer (PR 12)
+  links or copies it into the user's T3 home, as `smoke` does. A stock Box
+  downloads the same runtime online on first use, so this adds no new source.
+  The payload grew from 632 MB to 780 MB.
+- **A fixed build directory.** aube's state holds a `settings_hash` over paths
+  that include the build directory, so builds in random `mktemp` directories
+  differed. The build uses `/tmp/sandcastle-tools-build` (`BOX_TOOLS_WORK`),
+  emptied first and guarded by `flock`, and two real builds now give the same
+  SHA-256. A tag rerun in CI then reuses the stored bundle rather than being
+  refused.
+- **Path rules.** An allowlist of the three top paths, then refusals for links
+  out, setuid, world-writable files, fifos and devices, VCS and agent
+  directories, and credential file names. Node ships an empty `.npmrc`, so a
+  credential name is refused only when the file is non-empty.
+- **Compression: zstd level 9.** On the amd64 payload (1.97 GB unpacked),
+  level 3 gave 700 MB in 17 s, level 9 gave 632 MB in 65 s, and level 12 gave
+  625 MB in 133 s. Level 15 took about 5 minutes for 620 MB. 2% of bytes is not
+  worth 4 more minutes per build. `BOX_TOOLS_ZSTD_LEVEL` overrides it.
+- **Immutable store.** `file:///` stores write a read-only temporary file and
+  `ln` it into place, which never replaces a file that is there. `gh:` stores
+  are GitHub release assets, uploaded without `--clobber`. The manifest goes
+  last, so a store with the manifest holds the whole bundle. A rerun after an
+  interruption keeps a leftover payload only when its bytes are equal.
+- **Lock refresh.** `mise lock --platform linux-x64,linux-arm64,macos-arm64`
+  added only `linux-arm64` entries: the existing ones are byte-identical.
+  `image:box:update` now runs `lock-check` after it locks.
+## 2026-12-19 — The first Machine image from Docker (#472 plan PR 01)
+
+**Templates copied from the stock image.** `internal/machineimage/templates/` holds the six template files of
+`images:ubuntu/resolute/cloud` byte for byte, and `Templates()` declares the triggers and properties that the
+stock metadata declares. The alternative was writing our own seed templates. Copying keeps a Machine from the
+image provisioned exactly like a stock Box, and step `472-image` checks the copy against the current stock build.
+
+**The base starts from Docker's `ubuntu:26.04`, pinned by digest.** The other option was a debootstrap rootfs
+imported with `FROM scratch`. Docker's image already matches the stock distribution and release, and a repository
+Dockerfile can then use ordinary Docker tooling. That image creates a `ubuntu` login (uid 1000) and minimizes
+dpkg. `bootstrap.sh` removes both, along with Docker's `policy-rc.d` and apt settings.
+
+**Two paths are normalized after the export, not in the Dockerfile.** Docker bind-mounts `/etc/resolv.conf` and
+creates `/.dockerenv` in every container, so no `RUN` can fix them. `machineimage.Normalize` drops `/.dockerenv`
+and links `resolv.conf` to systemd-resolved's stub, as on the stock image. Everything else is copied unchanged.
+
+**Layer inspection skips the pinned ubuntu layers.** That layer holds Docker's `ubuntu` login and home. A later
+layer whites them out, so the exported rootfs has neither. The step records the upstream layers and fails on any
+forbidden content in the layers that the base or the child adds. Rebuilding the base `FROM scratch` only to keep
+a public, credential-free login out of a lower layer did not earn its cost here. PR 04, which publishes the base,
+can revisit this.
+
+**The packaging driver is a `go run` command, not an `sc` verb.** `internal/machineimage/testdriver` exists only
+for the proof. The build service in PR 10 calls the package directly. Adding a user-facing verb now would add CLI
+surface that the plan does not ask for.
+
+**`472-launch` changes `/etc/kitchen/env` directly.** It sets `KITCHEN_BOX_IMAGE` and turns off
+`KITCHEN_REPOSITORY_IMAGES`, restarts the Kitchen units, and restores the file afterwards, checking it by sha256.
+A redeploy with `--env-file` would also reset the mock settings that later steps rely on.
+
 ## 2026-12-19 — The exec fake records connect order before the upgrade (#466)
 
 `TestExecStreamDeliversAllOutputWithoutWritingOnOutputSockets` flaked on the
@@ -21,6 +181,68 @@ added for stdin-last, or recording in the client-side `GetOperationWebsocket`.
 That would also work, but it would no longer show what the server saw. With
 the change, 0 of 1000 runs fail, and a temporary stdin-first dial in
 `ExecStream` still fails the test.
+## 2026-12-19 — Every native agent's sessions, live and archived (#468)
+
+**One table.** `agent_sessions::native::NATIVE` has one row per agent that keeps
+sessions in files of the home directory (Claude Code, Codex, agy): its root, the
+file name's prefix and suffix, whether sessions nest below the root, and how a
+record becomes entries (`Store::Lines(parse)` for JSON lines, `Store::Steps`
+for agy's SQLite). The live listing command, the live read, the archive reader,
+`PACK`, `FINGERPRINT` and the index's file dispatch derive from it. The
+alternative, a `match agent` in each of those files, was what the issue named as
+the bug's shape: two of four readers had forgotten agy. T3 stays out of the
+table: its sessions are threads of one database, read on their own.
+`PACK` and `FINGERPRINT` became `LazyLock<String>` built from the table instead
+of `&str` constants.
+
+**agy's schema was reversed from real conversations.** agy is on this Box, so
+three short harmless conversations were run (`agy -p` with two shell commands,
+a missing file, a write and a reply). The `steps` table's `step_payload`
+protobuf holds the transcript: field 19.2 the person's text, 20.1 a reply,
+20.7 a tool call (`1` id, `2` tool, `3` arguments JSON), a result step's 5.4
+the call it answers and a field of 100 or more (by tool; 140 for these)
+whose `2.1` is the text the model read, `error_details`/31 the failure, 5.1
+the time, 5.9 the model call's tokens and 5.24.8 the model. The committed
+fixture `tests/fixtures/sessions/agy.sql` is one of those conversations with
+each blob pruned to those fields and encoded again, and the home path
+rewritten. Not seen and so not parsed: thinking text (20.3 is a guess that
+never appeared), subagents (`has_subtrajectory`, `parent_references` were
+empty), and other tool step types than 132.
+
+**agy's failures.** agy marks a `run_command` that exits 2 as done (status 3).
+The parser counts `Command exited with code N` with N other than 0 as a
+failed result, as Claude Code's Bash does, and status 7 or `error_details` as
+failed too.
+
+**Following agy by row.** The live read runs `agy::DUMP` with the Box's
+`python3`, read-only (`mode=ro`), which prints `<rows> <first row>` and one JSON
+line per row (blobs in hex). The offset is a row's `idx`, where a file's is a
+byte. A row longer than the read's 512 KiB alone is passed over as a record is.
+Without `from` the read takes the rows of the end that fit. The page and `sc`
+keep `from` and `to` as before; only their unit differs, which `sc` says.
+
+**Redaction of agy.** A JSON line is redacted before it is parsed because the
+parser clips; agy's line is hex, where no value shows. Its parser does not
+clip, so `Redactor::read_entries` redacts each decoded text whole, and the
+reader clips after (`ENTRY_CHARS`). So the same guarantee holds by another
+order. A shape rule can no longer corrupt a blob, because nothing redacts the
+hex.
+
+**`?agent=` defaults to Claude Code.** Every URL, `sc` call and MCP call from
+before reads Claude Code's session. `sc` sends `?agent=` only for another agent,
+so a new `sc` against an old Kitchen reads Claude Code's sessions as before, and
+an old Kitchen's listing without `agent` shows as `claude`. A Codex session's
+live id is its file name (`rollout-…`), not the id inside it that the index
+keys it by, so the Statistics page links agy's and Claude Code's live pages and
+not Codex's.
+
+**The brain still reads Claude Code alone.** `archives::sessions` now returns
+every agent's sessions with their agent; the brain's digest filters to Claude
+Code's, as it read before. Widening what the brain summarises is a separate
+choice from showing sessions.
+
+**Index version 2.** Every archive is read again once so the archives kept
+before this read agy's conversations.
 
 ## 2026-12-18 — A read-only Box says so (#407)
 
@@ -13073,6 +13295,53 @@ name (a dynamic tool's `toolName`, else the item type), never its input. The sto
 
 **Measured** with the test binary pinned to one CPU beside three busy loops (`taskset -c 0`): before, 7 failures in 20 runs, all the lost byte; after, 0 lost bytes in 60 runs. In those 60 runs, 3 failed for another reason: a `403 Sign in first.` when the door loop opens a second terminal after `app.travel(6.minutes())`. The lost byte had hidden that flake, because the test failed before it reached the loop. It has a separate cause, in the session, and is not fixed here.
 
+## 2026-12-19 — #472 plan PR 04b: release the Kitchen base and load it into an install registry
+
+- **The loader is an `sc-adm` subcommand (`sc-adm image kitchen-base load`), and the release is a script.** The
+  release is a maintainer action in a checkout with Docker, like `scripts/box-tools.sh`. Loading is an operator
+  action against an install, so it belongs in the binary that operators have and that PR 04a's registry
+  appliance already uses. The alternative was a `load` verb in `scripts/kitchen-base.sh` with `curl`. It would
+  need the repository on the operator's machine, and it would have a second parser for the formats. The formats
+  (`Release`, `Approvals`, the OCI layout) are Go in `internal/kitchenbase`. The script calls them through
+  `go run`-built `internal/kitchenbase/releasetool`, so one implementation writes what the loader reads.
+- **The push is a small OCI distribution client, not `docker push`.** `docker push` from the containerd store can
+  compress layers again, which gives other digests. The loader PUTs the layout's own blobs and manifest bytes, so
+  the registry serves exactly the approved digest. It answers Basic and Bearer challenges, which covers
+  `registry:2` with htpasswd and zot. It adds no dependency.
+- **"The same inputs give the same digest" holds by reuse, not by a reproducible rebuild.** Docker image configs
+  record a build time, and apt resolves packages at build time. Pinning a snapshot mirror and normalizing times
+  was the alternative. It is much more work, and it would still depend on apt's behaviour. So the release keys
+  each platform of a version by an input key: the `images/kitchen-base` files, the platform's pinned upstream,
+  the platform and the contract. The same key is reused without a build, and another key under a stored version
+  is refused. Packing is deterministic: the same image always gives the same artifact bytes (measured, two packs
+  of one image gave sha256 `505320ac…`).
+- **The upstream pins are a new file, `images/kitchen-base/upstream`.** The Dockerfile's `ARG UBUNTU` keeps the
+  index digest, so `docker build images/kitchen-base` and step 41 work as before. The release passes the
+  platform's own digest as `UBUNTU`. `upstream-check` compares the two with the registry. Moving the pins into
+  the Dockerfile would have changed PR 01's default build.
+- **Versions are positive integers. The version tag names a multi-platform index made from the approved entries
+  alone.** The index has no approval serial in it, so loading a version from a newer list gives the same digest
+  and is not refused as a moved tag. `stable` moves only forward. A registry has no compare-and-set, so two
+  loaders that race on one new tag can both pass the check. Loads are an operator action, and the version tag
+  is checked again on the next run.
+- **No release workflow.** This Box's token cannot push `.github/workflows/`. The plan also makes publication a
+  separate, named release action. The release runs by hand. A workflow that does no public push can come later.
+- **What the loader records.** It prints the approved digests, and `--json` returns them with the index digest
+  and the approval serial. Where the install keeps the approved digest list for the build controller (PR 06/09)
+  is PR 04a's decision. The loader does not write install state.
+## 2026-12-19 — #472 PR 07 the build attempt store
+
+`internal/imagebuild/store` persists build attempts in controller SQLite with the repository's `modernc.org/sqlite` (no cgo, so static `sc` builds keep working). Decisions the plan did not settle:
+
+- **One transition table, enforced twice.** `state.go` holds the job state machine; `schema.go` compiles the same table into a trigger, so raw SQL cannot make an illegal move either. Two edges beyond the contract's list: an owned phase may go back to `queued` (recovery of a lapsed owner, from the pinned input), and `queued` may go straight to `cancelled` (no worker to stop). Alternative: model recovery as a new linked job; rejected because the subscribers, request answers and generation then move between rows on every crash.
+- **Every write is `BEGIN IMMEDIATE`** (`_txlock=immediate`), so a lookup and the insert it decides on never interleave across goroutines or processes. A partial unique index enforces one active job per scoped key, and another one live input spool per key, as a backstop.
+- **Generation counts jobs per key.** A retry is a new job with `attempt+1`, `retry_of` and the next generation; a refresh and a rebuild after invalidation also take the next generation. Versions keep the generation of the job that produced them, so the last-good pointer can be forward-only (a trigger refuses a move back). Alternative: keep the generation across retries; rejected because `(scope, key, generation)` would then name several jobs.
+- **A newer input for a key replaces the retained one.** Retry needs the old job's spool; once a newer submission for the same key queued, or retention expired, retry answers `ErrInputExpired` (take a fresh snapshot). This keeps one live spool per key.
+- **A request during cancellation is refused, not joined** (`ErrKeyCancelling`, nothing recorded). Joining would hand a new requester a cancellation it never asked for; queuing beside it would break one active job per key.
+- **Refused requests record nothing**, so the client retries a quota or cancellation refusal with the same request ID. Accepted answers are immutable (trigger) and replayed, including a failed job's ID, never an older version.
+- **Leases are not here.** Promote delivers the version to every active subscriber; minting Launch leases at promotion and `acquire`/`renew`/`release` belong to PR 11. Availability is a separate mutable row beside the immutable version; the store never checks Incus, so the controller calls `InvalidateVersion` when the private image is missing.
+- **Cleanup is a queue, not an action.** Ending or requeuing an owned attempt queues `attempt` cleanup keyed `<job>@<epoch>`; releasing an input queues `spool` deletion. The controller performs them idempotently and marks them done; the rows survive restarts.
+- **Logs are capped per job** by dropping the oldest whole lines, with a single over-long line cut to the cap at a UTF-8 boundary.
 ## 2026-12-19 — #469 a terminal that ended dropped its recheck halfway
 
 **The cause was in the relay, and the test showed it.** The `403 Sign in first.` after `app.travel(6.minutes())` did not come from the session. carol's `users` row was gone. Instrumented runs showed the guard finding the session's `_auth` key, then `User::find` answering `Ok(None)`, so the guard invalidated the session (new ID, `_token` only). Each failure came right after the first socket of the door loop closed. Its relay's `pump` returned `BrowserLeft` and dropped `reach_ends` while `reach::still` was still running (a drop guard printed `recheck dropped mid-ask` right before each failing open). The framework's test database is one transaction that never commits, and "if a query is canceled before the database answers, Laravel discards the connection and what the test wrote" (`refresh_database`). So the cancelled recheck query took carol's row with it. Unloaded, 2 runs in 15 failed, and those were exactly the 2 that dropped a recheck. Under load, all 4 instrumented failures followed a dropped recheck.
@@ -13124,6 +13393,33 @@ add one entry. Only the plugins the Box installed are listed, not every agy
 plugin: the step manages its own plugins and nothing else. agy outside T3 then
 sees each plugin skill twice at one resolved path; agy deduplicates by path, and
 the live run showed no doubled names.
+## 2026-12-19 — #472 plan PR 02: `[image]` in both kitchen-setup readers
+
+**Three projections, and which caller gets which.** `KitchenSetup::parse` (with `kitchen.py plan`) reads the whole file, `[image]` included, as the plan's contract asks. `parse_branch` (with every other `kitchen.py` command) skips `[image]` whatever it holds, and `ImageConfig::parse_default` (with the new `kitchen.py image`) reads `[image]` alone. The deployed callers, `run.rs`, `bake.rs`, `repository_secrets::asked` and `box_github::grants`, move from `parse` to `parse_branch`, and `box.sh`'s calls (`box`, `plugins`, `skills`) are branch commands. Without the move, `parse` turning strict would make a Launch refuse a repository whose `[image]` is wrong, before anything reads an image (plan PR 14). Alternative: keep a fourth, legacy mode in which `[image]` stays "unknown to this version and left out". Rejected as throwaway code PR 14 would delete. The one observable change for deployed callers is that a file with `[image]` no longer gets that warning line; every file without `[image]` reads byte for byte as on main (checked over the 109 old fixtures, every `kitchen.py` command, against main's `kitchen.py`).
+
+**`[image]` alone reads nothing else of the default branch's file.** `parse_default` checks the TOML syntax (byte order mark, TOML 1.0) and `[image]`, and ignores `[env]`, `[setup] run` and every other table. Alternative: run the full check and take its image. Rejected because a wrong unrelated table on the default branch would then stop the image of every PR's Launch, which the contract's "must not import unrelated default-branch setup into a PR" rules out.
+
+**Paths are shown as warnings show keys.** A refused path is printed with `key_shown` / `shown_key` (bare when `[A-Za-z0-9_-]+`, else a quoted TOML string with everything outside printable ASCII escaped), not `python_repr`, which escapes only ASCII controls in Rust and would print a C1 control or U+2028 raw where Python's `repr` escapes it. So a refusal is one line in both readers and the two agree on every path. `got …` for a value that is not a string keeps the existing `shown` / `repr`.
+
+**The path rules, in one order.** Empty, control character (Unicode `Cc`: U+0000–001F and U+007F–009F, which is what Rust's `char::is_control` tests; Python checks the same ranges, without `unicodedata`), backslash, leading `/`, trailing `/`, `:` in the first component (a drive or a URL), an empty component, `.` or `..`, `.git` in any ASCII case (Git refuses it in a tree that way), a glob character `*?[]`. The first that applies is the refusal, so both readers name the same fault. `files` must not repeat a path (compared exactly: case and Unicode are kept as written, no normalization) or name the Dockerfile's own file name. Not checked here, because it needs the tree: that a name is a directory, a symlink or missing (plan PR 05).
+
+**Normalized shape.** `{"dockerfile", "context", "files": [{"path", "repository_path"}]}`, `context` `""` at the root. The plan prints it on one line after `image      from the default branch only: `; the test compares both readers' JSON as values.
+
+## 2026-12-19 — #472 plan PR 05: the image snapshot from one pinned default commit
+
+**Every Git object is checked against its ID.** `github::image_tree` recomputes the SHA-1 of each tree from GitHub's entries (mode, name, raw ID, with GitHub's `040000` written as Git's `40000`) and of each blob from its bytes, and refuses an answer that does not hash to the ID its parent named. The plan asked for reads by ID and refusal of truncated results; checking the hash makes "ID replacement" and truncation one test, and makes the ref moving midway harmless by construction. Alternative: trust GitHub's answer for an ID. Rejected because the snapshot is the trust boundary of a build, and the check is a few lines over `ring`, already a dependency (no new crate). Risk: a tree name GitHub cannot render as UTF-8 fails the check; that is an error, never Legacy, and such names are not selectable anyway.
+
+**One tree level per directory, never `recursive=1`.** The request count is the depth of the selected paths (16 for the test fixture with every body), the same with 10 and 10,000 unrelated files, and a repository with a huge tree cannot truncate the walk. Main's Launch reads the config with one `/contents/` request; that read stays as it is for branch setup.
+
+**`Snapshot` carries `repository` (the name GitHub answered) and each entry carries `size`.** Beyond the contract's shape: `bodies` needs the name to ask for a blob outside the pinned reader, and the build spec (PR 06) needs each file's size; both come from the same pinned answers. The Dockerfile is the first entry, at its file name in the context, so a later filter can decide whether `COPY` sees it; its bytes are also `recipe_bytes`.
+
+**Limits.** `MAX_SETUP_BYTES`, `MAX_RECIPE_BYTES` and `MAX_IGNORE_BYTES` are 1 MiB, `MAX_CONTEXT_FILES` 256 (the Dockerfile counted), `MAX_CONTEXT_BYTES` 64 MiB, all from tree sizes before a body is read, with checked sums. The plan named no numbers; these are generous for a package list and keep a Kitchen job's memory bounded. Raise them in one place.
+
+**Empty repository, missing default branch, hidden repository: errors.** Only a root tree without `kitchen-setup.toml` or a file without `[image]` is Legacy. A `404` for the ref or any object the commit names is `GitDataUnreadable`, because the contract says never to read a GitHub failure as absence.
+
+**Simulated GitHub proves absence only.** It has a `kitchen-setup.toml` and no Git objects, so `image_at` answers Legacy without `[image]` and an error with one. Alternative: synthesize trees. Rejected as a second Git model nobody needs before PR 14.
+
+**The live probe runs on this Box's loopback, not on the shared kitchen-e2e VM.** `472-snapshot` needs only kitchen-mock and git, which run here; the VM would add a Box and nothing the probe checks. `scripts/kitchen-472-snapshot.sh` builds the mock, serves `kitchen/tests/fixtures/image-snapshot-seed.json` on a random loopback port and runs the ignored test `tests/image_snapshot_live.rs`; the e2e runner's `472-snapshot` step calls the same script. The mock gained Git objects by ID, `binary` and `modes` in a seed, `POST /_mock/commit` (now, or held back until the first tree or blob request) and `POST /_mock/objects` (missing, truncated).
 ## 2026-12-19 — #468 the Dashboard tells the truth about a Box's agents with T3 slow or down
 
 **The cause of "T3 unavailable" beside live activity.** The two readers of a Box have different budgets. The activity sampler starts one `python3` that reads T3's SQLite and the agents' files itself, within 20 seconds, and its output counts as stale after 3 minutes. The T3 read (`t3.sh`, for the card's live status and for the `t3-attention` tick) ran three `t3` CLI calls one after another, each a Node cold start, within 15 seconds including `sc connect`. Measured on a Kitchen Box at load average 200 to 237: one `t3` call 2.8 to 5.1 s, the whole script 7.8 to 20.7 s alone, over the budget in two of four runs before `sc connect` is counted. So on a busy Box both T3 reads time out together ("T3 unavailable" and "threads stale") while the sampler still answers. **Fix:** `t3.sh` starts the three calls together and waits for each (`wait <pid>` under `set -e`, so a failed call still fails the read). The same script then took 5.3 to 9.5 s. Kept the 15-second budget: the measured time fits it, and a longer one would only hide a slower Box. Alternatives: read pairings and sessions from T3's SQLite as `activity.py` does (couples the Kitchen to T3's private schema, and the token still needs the CLI), or raise the timeout (treats the symptom).
@@ -13147,3 +13443,320 @@ another repository with a pin.
 **Why.** The skill is meant to be the one instruction a launch through the Kitchen's MCP needs ("deliver #N"), on a Box
 for any repository. Every step that needs a person (a protected merge, a deploy login) becomes a handoff comment on
 the issue, so the run continues with everything else while nobody watches the Box.
+## 2026-12-19 — #472 plan PR 06: planning a Dockerfile build to pinned inputs
+
+**BuildKit v0.30.0, not the newest.** The plan asks for a pinned frontend and static `sc` builds. BuildKit v0.32 and later require Go 1.26 and raise `golang.org/x/{crypto,net,sys}` across the module; v0.30.0 builds with the module's `go 1.25.6`, changes no direct dependency, and adds 1.04 MB to the stripped static binary (31.27 → 32.31 MB, linux/amd64, CGO_ENABLED=0; darwin/arm64 and linux/arm64 cross-compile). Only the parser, `instructions`, `shell` and `dfgitutil` packages are imported, plus `moby/patternmatcher` and `distribution/reference`. `recipe.Frontend` names the version; bumping it changes every key, which is what a frontend change must do.
+
+**The planner re-implements the stage graph instead of calling `dockerfile2llb`.** `dockerfile2llb.Dockerfile2LLB` needs a solver client and pulls in the gRPC client stack. The planner uses BuildKit's own parser, `instructions.Parse` and shell lexer with the same rules (FROM matches earlier stage names exactly, `--from` and mounts case-insensitively, meta ARGs with the automatic platform ARGs, the native build platform as target), and refuses what it cannot follow exactly: variables in `--from`, a FROM `--platform` other than the target, `# syntax=`. The worker's solve is still held to the plan by the source policy, so a divergence fails closed (`denied by policy`, proved live).
+
+**The source policy is DENY `*`, ALLOW the two local inputs, CONVERT each source to `name:tag@digest` and ALLOW that exact identifier.** BuildKit evaluates a CONVERT again under the new identifier, so the pinned form must be allowed explicitly; anything else, including a source the frontend found and the plan did not, is denied. Measured with `moby/buildkit:v0.30.0`: the pinned solve kept the old digest after the tag moved, the same solve without the policy took the new one, and an extra `FROM busybox` was denied.
+
+**Mirror resolution.** `RegistryResolver` asks a mirrored domain at its mirror first and at the origin only on a proven 404, as BuildKit's mirror does, except for `sandcastle/kitchen-base`, which resolves at the `docker.io` mirror (the install's registry) or not at all, so a squatted name on Docker Hub is never asked. Its digest must also be on the signed approval list for the platform and contract, so a fallback could not pass anyway; the mirror-only rule just makes the error say "load it". Other registries are asked directly and anonymously. It reuses `kitchenbase`'s registry client (exported read-only as `kitchenbase.Registry`) rather than adding go-containerregistry.
+
+**The approval check uses `kitchenbase.Approvals` as the amendment says.** `sc image build plan` verifies the list's signature with `kitchenbase.VerifySignature` (ssh-keygen) before reading it. The base must resolve to a release's `manifest_digest` for the target platform with the current `machineimage.ContractVersion`; a digest approved for the other architecture does not count.
+
+**Inherited VOLUME and ONBUILD are refused.** A `VOLUME` in any stage of the final chain, or in the base image's configuration, is refused with storage guidance; a `VOLUME` in a side stage is harmless and allowed. A `FROM` image with `ONBUILD` triggers is refused, since those would run unseen. Remote `ADD` (HTTP or Git, by BuildKit's own `dfgitutil` test), `ADD` with a variable source, secret and SSH mounts, `--network=host`, `--security=insecure` and devices are refused before execution. Not refused: cache and tmpfs mounts, which carry no external source.
+
+**The key's encoding.** Each field is an 8-byte big-endian length and bytes, name then value, after the format tag `sandcastle.image-build-key/v1`. The context is sorted by path, sources by reference. The frontend is in the key as well as the contract: the plan says to bump the contract on a frontend change, and keeping it as its own field means a BuildKit bump cannot be forgotten. Golden vectors in `internal/imagebuild/testdata/build-key-vectors.json`, and Kitchen-usable filter vectors in `filter-vectors.json`; regenerate with `-update` only for a new format.
+
+**`RecipeVisibleToCopy` is checked against the files.** When the ignore rules keep the Dockerfile, the Spec carries it among the files with the recipe's bytes; when they drop it, it is absent. `Spec.Validate` refuses either mismatch, so the frontend always gets the recipe apart (`local://dockerfile`) while `COPY` sees exactly the planned context.
+
+**`sc image build plan --repo` exists beside `--spec`.** The plan names only the Kitchen path. A checkout input lets an operator or the live probe plan without Kitchen; `recipe.LocalSpec` reads exactly what Kitchen would (the named files, the ignore file, no walk, no symlink at any component) and feeds the same `MakePlan`.
+
+**Live probe on this Box, not the kitchen-e2e VM.** `472-plan` needs Docker, a registry and BuildKit, which run here on loopback; the VM adds nothing the probe checks. The solve runs in a `--privileged` throwaway `moby/buildkit` container because Docker 29 here has no buildx. That is test scaffolding, not the worker design (PR 09). The baseline "main's stock lookup" was not measurable: the shared VM's Launch Project has no `kitchen-box-latest` alias at the moment, and this Box has no tenant.
+## 2026-12-19 — #472 plan PR 04c: `kitchen-base load` takes the install's registry and records what it loaded
+
+**The install's registry is the default.** Without `--registry`, or with `--tenant`/`--prefix` (the same resolution as `sc-adm registry login`, via `oneRegistry`), the load takes the address from the registry record on Incus and the push user and password from `~/.config/sandcastle/registry/<prefix>-<tenant>.json`. `--username` and `--password-file` still win. `--registry` alone keeps PR 04b's behaviour and touches nothing of the install. `--registry` with `--tenant`/`--prefix` must be the install's address, else it is refused: otherwise the install's password would go to whatever host the flag names. No CA is taken from the install: the sidecar serves the registry with a Let's Encrypt certificate the system trusts (Phase 50e), so `--ca-file` stays an explicit override.
+
+**The record is a sibling file, not Incus config.** What was loaded goes to `~/.config/sandcastle/registry/<prefix>-<tenant>.kitchen-base.json` (`kitchenbase.LoadRecord`: registry, repository, and per version the index digest, each platform's manifest digest, the approval serial and contract version), and `sc-adm registry status --output json` shows it as `kitchenBase` beside `kitchenBaseFile`. Alternatives: a key on the tenant's infra project next to `user.sandcastle.v2.registry`, which every admin computer would see, or only the registry's tags. The file is the smallest change: it needs no new Incus write path, and a load can only run on the computer that holds the push credential anyway, which is where the build controller's deploy will run. The tags alone lose the approval serial. If a later PR needs the record off the operator's computer (a controller that reads Incus), moving it into an infra project key is a contained change behind `readKitchenBaseRecord`. A load into another registry or repository starts the record afresh, since that registry holds none of the earlier versions, and `sc-adm registry destroy --delete-data` deletes the file with the images; a destroy that keeps the volume keeps it. The record keeps no `stable` field: `LoadResult` says only whether this load moved it, which is not enough to know what it names, and later PRs pin by digest.
+
+**A loader seam for the CLI tests.** `commandConfig.kitchenBaseLoad` replaces `kitchenbase.Load` in tests, as the other managers there do, so the CLI tests assert what reaches the loader (address, user, password) and what is recorded, without a signed release fixture in `internal/cli`. The real load is covered by `internal/kitchenbase`'s tests and the live run.
+
+## 2026-12-19: sandcastle-incus is the first repository with a Dockerfile Box image (#472)
+
+**Decision.** `kitchen-setup.toml` gains `[image]` pointing at `.kitchen/Dockerfile`, with `.kitchen/install.sh` as the only selected build file. The image bakes in the slow, unchanging half of `mise run setup`: the `[setup]` apt packages, Incus from Zabbly and Tailscale. `scripts/kitchen-setup.sh` is unchanged and still runs every Launch; it already skips what is installed and keeps the steps that need the running Box (`incus admin init`, groups, the socket ACL).
+
+**Alternatives.** Moving `incus admin init` into the image too (rejected: it needs a running daemon and the Box's own storage, and a Box must start with a fresh Incus state); dropping `[setup] apt` (kept, so a Box from the stock image during rollout still works).
+
+**Why.** It makes this repo's own e2e Boxes start with Incus and Tailscale present, and it is the dogfood case for the Dockerfile path. Locally the image builds from `sandcastle/kitchen-base:1` in about 2 minutes and holds incus, tailscale, jq, make, setfacl and gpg.
+## 2026-12-19 — #488 T3 on a Box comes back after a stop
+
+**The keeper starts only beside a T3 its unit runs.** The step `t3` enables `kitchen-t3-keep.target` at every Launch, but starts it only when `kitchen-t3.service` is active. The step leaves a T3 that answers running, also one an older `box.sh` started outside the unit. Started beside that T3, the keeper would start the unit on a port T3 holds, and the unit would fail every 5 s. Alternative: always `enable --now`, as the brief puts it. Rejected for that loop; on every Box since #255 the unit runs T3, so the two are the same there.
+
+**generalize names the keeper only when its file is there.** Measured on systemd 259 with a probe unit: `systemctl --user disable --now <missing>.target <unit>.service` fails with `Unit ... does not exist` and stops neither. A Box from before the keeper would then keep T3 running through generalize. Alternative: one call with both always, then a second call for the unit on failure. Rejected: two paths for one stop.
+
+**The test's systemctl stub keeps the started units.** `-q is-active` read a constant `exit 1` before; it now reads `$HOME/active`, which `start`, `restart` and `disable --now` keep, so the tests see the keeper start and stop. A Launch's step `t3` is never `already` in the tests (the `loginctl` stub answers `no` for linger), so the idempotence check counts the keeper's starts instead.
+
+**The guard reads `/proc/self/cgroup` for `app-t3code` or `kitchen-t3.service`.** Measured on this Box: an agent's shell is in `app.slice/app-t3code.slice/app-t3code-agents.slice/t3code-claude-<id>.scope`, not in `kitchen-t3.service`, which holds T3's own process. Both patterns count. `KITCHEN_SELF_CGROUP` names another file for the tests, which may themselves run inside T3; `on_lb` hands them a login session's cgroup. It is left out of the README's surface: no user sets it. `generalize` calls the guard before its first step, so a refusal changes nothing; the step `t3` calls it only on the path that restarts T3, so a Launch from inside T3 whose T3 answers still runs.
+
+**`install-bundle.sh` (#472, item 3 of #488) is not on any branch yet.** When it lands, its `install` must stop the keeper with the unit in one job (`systemctl --user stop kitchen-t3-keep.target kitchen-t3.service`, or T3 comes back in the middle of the tool swap) and call `t3_guard` from `box.sh`, or the same check, before it stops anything. Its tests must run with a scratch `HOME`, `env -i` with a scratch `XDG_RUNTIME_DIR` and no `DBUS_SESSION_BUS_ADDRESS`, and a stub `systemctl` first on `PATH`, as `images/boxtest/tools.sh` does.
+
+**t3.log is appended and rotated by the unit itself, at 10 MiB, one old copy.** `StandardOutput=append:` plus an `ExecStartPre=/bin/sh -c '...'` that moves a `t3.log` over 10 MiB (10485760 bytes) to `t3.log.1` and appends `-- T3 starts <UTC time>`. Measured with probe units on this Box's systemd 259, the second with the exact line `box.sh` writes: systemd opens the `append:` file for each command, so after the move `ExecStart`'s output and errors (`StandardError=inherit`) land in the new `t3.log`, and a start under the limit appends to the old one. The marker is written with `>>` to the path, not to the `ExecStartPre`'s own standard output, which systemd opened before the move. 10 MiB with one copy bounds the log at about 20 MiB and keeps several restarts of a normal T3. Alternatives: `logrotate` (not on every image, and it runs on a timer, not at a start); a rotation inside `box.sh serve` (its output is already open when it runs); the journal (the Box has none to read, and generalize empties it). A running T3 keeps the `truncate:` it started with until its next start, which then rotates as above.
+
+### 2026-12-19: #488 review follow-up, a scratch XDG_RUNTIME_DIR, not an absent one
+
+`box.sh` sets `XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}`, so a test that only leaves the variable out
+still reaches the Box's systemd. `session.md` now says to point it at a scratch directory, as `tools.sh` does, or to
+stub `systemctl`. The considered alternative, dropping the fallback in `box.sh`, would break a Launch over
+`sc connect`, which opens no session and relies on it. `unit_answers` now says only "it ended" for an inactive or
+failed unit: with the keeper active, systemd does start it again, after its start limit.
+## 2026-12-19 — #472 MVP-A: `sc image build package` and `sc image import`
+
+**The package resets identity; the proof's Normalize does not.** `machineimage.NormalizeMachine` drops SSH host keys, cloud-init state and `/var/lib/dbus/machine-id` and writes `uninitialized` to `/etc/machine-id`, because a child's `RUN apt-get install` can create any of them and the Kitchen cannot fix a Dockerfile. `Normalize` stays as it was so the Kitchen base proof (Phase 8g) still sees what the base itself leaves. Everything else `Forbidden` lists (Git metadata, credentials, agent and Launch state, homes, logins) is refused, not stripped: deleting someone's files silently would hide a recipe mistake.
+
+**Required paths are the boot minimum, not `BaseRequired`.** `MachineRequired` is systemd, cloud-init, sshd and sudo. `BaseRequired` holds the Kitchen base's tools too; a repository may remove one of those and still boot.
+
+**Extra JSON fields.** The interface named `metadata`, `rootfs`, `sha256`, `contract_version`; `package` also prints `fingerprint` (SHA-256 of metadata.tar then rootfs, as Incus computes it) and `architecture`. Additive; the Kitchen may check the import's fingerprint against it.
+
+**Rootfs compressed with zstd in-process** (`klauspost/compress`, already in the module graph, now direct): no `zstd` binary on the Kitchen Machine, static build. Encoder concurrency 2. A 1.4 GB export measured 79 MB peak RSS. The rootfs bytes are not reproducible across runs; reuse keys on the fingerprint of the files actually imported, so a re-import of the same directory converges, a re-package does not.
+
+**Idempotent import.** The fingerprint is computed locally first; an image already there is reused, an upload that fails while another import of the same files lands is treated as reused, and the alias goes through the same create-or-move-in-one-update helper as `sc image alias set` (extracted to `setImageAlias`). `--description` sets the image's description property on a fresh upload and the alias description; without it a moved alias keeps its own.
+
+
+## 2026-12-19 — #472 MVP-B: the Kitchen Launches from the default branch's Dockerfile
+
+**The gate reads the default branch's file, at most once.** A Launch that read its `kitchen-setup.toml` from the default branch already holds the text and asks nothing more, so a repository without `[image]` launches with the same GitHub requests as before. A Launch of an existing branch reads the default branch's file once; `run.rs`'s `DefaultFile` shares that read with the sibling check, which read it in the same case before. Two tests changed for it: a branch launch whose file names no sibling now reads the default file once (`a_branch_whose_file_names_no_sibling_reads_the_default_file_once`), and a branch launch that judges its Repository image reads the default `kitchen-setup.toml` once and `mise.toml` never (`repository_image_triggers.rs`). Alternative: trust the branch's file to say whether to look, which lets a branch that predates `[image]` boot the stock image. A default file that does not parse counts as opting in only when a line starts with `[image]`, so a broken file elsewhere does not stop a Launch that never asked for an image.
+
+**The key's content ID is Git's blob ID.** `image_at` already verifies every blob against its ID, so the SHA-1 blob ID is a content hash the snapshot proved; hashing every body with SHA-256 again would make a hit read every file. The recipe's own SHA-256 is in the key too, as the recipe revision the log shows. The repository's ID is not in the key: two repositories with the same inputs build the same image, and the image holds no secret. The key has its own format tag (`kitchen-dockerfile-key/1`) apart from `sc image build plan`'s, which the MVP does not call: it needs the install's registry and approvals.
+
+**The ignore rules go through `sc image build filter`.** That is Moby's matcher; a second matcher in Rust would drift. The call happens only when the snapshot has ignore rules. The recipe goes to the builder apart (`recipe/<name>`, `docker build -f`), and into `context/` only when the rules keep it, so `COPY . .` sees what Docker would.
+
+**Candidate alias, then the cache alias.** `sc image import` needs `--alias`; the import names `kitchen-dockerfile-candidate-<32 hex>`, and only the verified fingerprint gets `kitchen-dockerfile-<32 hex>` with `sc image alias set`. A candidate that fails verification is removed with `sc image rm`. The candidate alias of a verified image stays beside the cache alias: `sc` has no verb that deletes an alias alone (MVP-C added `sc image alias rm`, see below).
+
+**The export pipe is `bash -o pipefail` on the Kitchen's Machine.** The framework's process API has no pipe between two processes, and a root filesystem does not fit in memory. `sc::export_and_package` runs `"$0" connect -q "$1" -- "$2" | "$0" image build package ...` with every value as its own argument, so nothing is interpolated into the script, and with `sc`'s minimal environment.
+
+**The builder runs Docker with `sudo` and without BuildKit flags.** The stock Box image has `docker.io` but no `docker-buildx`, and the builder runs no `box.sh`, so its login user is not in the group `docker`. The derivation check compares the final image's `RootFS.Layers` with the base's prefix; `jq` and `python3` are in the stock image.
+
+**Timeouts grew for every job kind's lost rule.** A cold build (about 15 minutes) and a normal Launch do not fit in 27 minutes. `LaunchBox` has `timeout = 50.minutes()`, the attempt's `DEADLINE` 47 minutes, the build its own `BUILD_DEADLINE` of 30 minutes inside it (so the builder and verifier are deleted on a slow build), and `jobs::LOST_AFTER_MINUTES` went from 75 to 105 to keep `timeout * 2 <= lost`. A lost job of any kind now frees its Box 30 minutes later. Alternative: move the build out of the Launch into its own queued job and resume the Launch, which the long plan's PR 13 does; out of scope for the MVP.
+
+**Cleanup on cancel.** `build` deletes the builder and the verifier after its own deadline, failure or success. A worker killed mid-build leaves them; the next build of the same key deletes `kb-`/`kv-` of its key first, and the key's lock (`Lock::get`) is released on drop or expires after 40 minutes. A builder of a key never built again stays until an operator deletes it.
+
+**Names.** `kb-<12 hex>` and `kv-<12 hex>` are valid Box names and could in theory match a Box of a person `kb` and a repository named like twelve hex digits. Accepted for the MVP; the brief chose these names.
+
+**Architecture.** The Kitchen's own (`std::env::consts::ARCH`): the Launch Project's Boxes run on the same host.
+
+
+## 2026-12-20 — #472 MVP-C: gaps of the first production Dockerfile Launch (#494)
+
+**Docker's output waits for the build's end.** #494's Launch log held 3,400 lines of `docker build`. The builder's script lines (`-- `, `!! `) stream as before, so a Launch page still shows which phase runs; Docker's lines are kept in memory, bounded at 5,000, and written when the build ends: the last 60 on success, all kept lines on failure. Alternatives: stream with a rolling window (the log is append-only rows, so a window means deleting rows the page may be showing) or write Docker's output to a file the page links to (a new storage path and access rule for one gap). Every kept line goes through `redact::redact`'s shape rules as well as the log's known values; the builder holds no secret, so this is belt and braces.
+
+**`sc image alias rm` checks no owner.** The brief allowed refusing aliases `sc` does not own only if that matched existing conventions. It does not: `sc image rm` and `sc image alias set` act on any alias of the project the caller's certificate reaches, and the restricted certificate is the boundary. So `alias rm` removes any alias of the project and refuses only a missing one, like `sc image rm`. The Kitchen treats a failed removal as a log line, so a Kitchen running an `sc` from before this verb (gutemine's v0.67.0) keeps the old behaviour: a second alias, no failure.
+
+**The sweep takes each leftover key's lock, and the lock is named by 12 hex digits.** The builder and verifier are `kb-`/`kv-<12 hex>`, so a sweep that sees a leftover knows only those 12 digits, not the key; the lock was `kitchen-dockerfile:<64 hex>`. It is now `kitchen-dockerfile:<12 hex>`: two keys sharing those digits would delete each other's Boxes anyway, so sharing the lock is the correct exclusion. The sweep acquires the lock without waiting and deletes while it holds it, so no build of that key can start mid-delete; a check-then-delete would race. Age comes from a new additive `createdAt` in `sc ls --json`; a Box without it is never swept, so a Kitchen on an older `sc` keeps the old behaviour (the next build of the same key still deletes its own leftovers). A rolling deploy that changes the lock name could let an old-binary build and a new-binary build of one key overlap for the length of one build; the queue worker restarts on deploy, so both run in one binary in practice.
+
+**Drift is recorded on the Box, not read from Incus.** The Kitchen has no Incus client and `sc ls` does not print a Machine's base image, so `boxes` gets `dockerfile_alias` and `dockerfile_fingerprint`, written after the Machine is created from a Dockerfile image. A relaunch of an existing Box now computes the key (one `sc image build filter` when there are ignore rules, no build) and compares aliases. A Box created before MVP-C, or a legacy Box whose repository opted in later, has no record and gets a line that says so instead of a false drift claim. Alternative: add the base image to `sc ls --json`; rejected because a fingerprint alone cannot say which key built it, and the alias is the key.
+
+**The explicit rebuild is a job on the bakes' queue, started through `/api/cli`.** A build takes up to 30 minutes, past a request's 30 seconds, and the default queue's one worker runs Launches, so the rebuild is a `JobKind::Rebuild` job on `bakes` (its own worker, `kitchen-bake.service`) whose log `sc kitchen job show` already follows. It reads the default branch with the admin's GitHub token, carried encrypted in the payload like a Launch's, because the Kitchen's App token is minted for one repository's Box permissions and `image_at` is written against a person's token; the admin must be able to read the repository. Alternatives: the App's installation token (a second token path into `image_at` for one verb), or a web button (the issue asked for an admin action; the CLI is the Kitchen's admin surface for Cleanup already).
+
+**The image before a rebuild keeps an alias, and only one.** Moving the cache alias leaves the old image without a name; Incus keeps it, and nothing would ever remove it. `kitchen-dockerfile-previous-<32 hex>` names it, for a rollback with `sc image alias set`, and the image that alias named before is removed. Deleting the old image at once was rejected: a Launch that read the old fingerprint just before the move would fail its `sc create`. Two builds back is old enough for that race to be gone. A rebuild that does not get the key's lock stops instead of waiting: the other build is as fresh.
+
+**`failed()` no longer says "The Launch does not fall back".** The sentence belongs to the caller: a Launch adds it (`Failure::then`), a rebuild adds that the alias still names the image before.
+
+## 2026-12-20 — #472 H1: a Launch waits for its build without a worker; collection; the image on the job page
+
+**Releasing the Launch worker: a delayed poll job, not a stored continuation.** On a miss the Launch starts the
+repository's build job (`JobKind::Build`, queue `bakes`) or joins the one that runs, and returns its worker. A
+separate queued job, `AwaitDockerfileImage`, polls every 10 seconds; each poll copies the build's new log lines
+into the Launch's log and queues the next, and the poll that sees the build `done` runs the Launch again from its
+start. Alternatives: (a) the build job dispatches every waiting Launch's continuation when it ends — needs each
+Launch's token stored in a table of its own, and a lost dispatch leaves the Launch stuck; (b) re-dispatching
+`LaunchBox` itself with a delay — every poll would re-run the Launch's first steps (mint a token, read repository
+secrets and 1Password) and its log would repeat; (c) the plan's `LaunchImage` row with an encrypted continuation and
+a lease — the controller of plan PR 08 does not exist, and the queue already persists delayed jobs with the token
+encrypted. The poll keeps the token where `LaunchBox` keeps it (the queue's payload, encrypted with `APP_KEY`), so
+no new place holds a credential. A separate job type rather than a field on `LaunchBox` leaves its 41 call sites
+alone. The cost is one short worker turn per poll, and the first part of the Launch (token, secrets) runs twice
+for a cold build, as a retry does; moving the image choice before secrets (plan PR 14) changes the pinned request
+order of Launches without `[image]` and stays for PR 14.
+
+**Dedupe by the existing claim.** The build job's `machine` is `rebuild_machine(repository)`, the rebuild's, so the
+partial unique index of unfinished `box_jobs` gives one build or rebuild per repository, and `Start::Busy` is the
+join. Concurrent Launches of one key are of one repository, so they join one build. Two repositories with the same
+key still serialize on the key's lock, and the second finds the alias.
+
+**Restart recovery.** The queue re-delivers a killed attempt after its 60-second lease. The key's cache lock would
+stay held for its 40 minutes, so each attempt notes the lock's owner in the cache (`kitchen-dockerfile-holder:<job
+id>`), and the next attempt releases exactly that owner's lock. Forcing the lock open would also have worked while
+every build runs on the one `bakes` worker, but would break the lock's guard against a second worker. The build's
+own leftover builder and verifier are deleted at the start of every build, as before. A Launch whose polls stop is
+ended by the scheduler after 10 minutes without a poll, and every wait ends after 90 minutes, with a sentence that
+says to launch again.
+
+**`LaunchBox` back to 30 minutes and `DEADLINE` to 27.** MVP-B raised them to 50/47 for the inline build; the build
+is no longer in the attempt. `LOST_AFTER_MINUTES` stays 105: the build job's 40 minutes need twice that.
+
+**Collection keeps what the catalog says is current, not what GitHub says.** Asking GitHub for each repository's
+current key would need a token per repository on the schedule. The current image of a repository is the newest image
+its key's main alias names, by the repository id the import's description carries. A repository whose default branch
+moved to a new key keeps its old image until the new one is built, which is what its next Launch needs anyway. Kept
+as well: the `-previous-` image, any fingerprint a Box's record names, any a Launch leased, anything younger than 6
+hours, and any image with an alias the Kitchen did not set. No report-only mode on the schedule: the rules only delete
+the Kitchen's own images that no record names, and `kitchen images:collect --dry-run` reports.
+
+**Leases.** A hit reads the alias under the lock each deletion takes and leaves a 60-minute cache entry for the
+fingerprint, longer than a Launch's attempt; once the Machine exists the record names the image. The lease is not
+released early, because two Launches may lease one fingerprint.
+
+**`sc image list --all` and `sc image rm <fingerprint>`.** The Kitchen must see and delete images without an alias
+(a candidate whose alias was lost, or the image two builds back when moving the previous alias failed). Both are
+additive: `list` without `--all` and `rm <alias>` behave as before, and a fingerprint is taken only in full.
+
+**A stock re-create clears the record's image.** MVP-C wrote `dockerfile_alias`/`dockerfile_fingerprint` only when a
+Machine came from a Dockerfile image, so a Box re-created from the stock image after an opt-out kept naming the old
+image, and the collection would have kept that image for good. A new Machine now writes both columns, `NULL` for any
+other image.
+
+**The job page.** The image state is a deferred Inertia prop, so the page's 2-second polls run no `sc`. Drift on the
+page compares the Box's image with the repository's newest build in the Launch Project, without GitHub: a default
+branch that moved without a build yet shows `none` until a Launch logs the drift line. The Rebuild button is a web
+route beside the CLI's, with the session's token.
+## 2026-12-19 — #472 plan PR 12: reconcile tools on the Box from the tool bundle
+
+**The login user reads the bundle through mise's `shared_install_dirs`, not a copy into `~/.local/share/mise`.** Each release is unpacked once into `~/.local/share/sandcastle-tools/releases/<sha256>.<id>/`, made read-only, and `current` names it; `~/.config/mise/conf.d/sandcastle-tools.toml` points `shared_install_dirs` at `current/data/installs` and `~/.local/bin/mise` is a link to `current/bin/mise`. Proven on this Box with the real 780 MB bundle and mise 2026.12.8: `mise ls --current --missing` is empty offline, the user's shims run `~/.local/bin/mise` (so they follow `current`), and a repository's `mise install` (node 22 beside the bundle's 24) writes only into the user's own data directory, also with the release read-only. Alternative: copy the installs into the user's data directory. Rejected: no atomic switch, an upgrade leaves the two mixed, and the repository's mise would write into what was verified. Without the read-only bits, mise rewrote the `latest` links in the shared directory on a repository's `mise install`; read-only, it does not try.
+
+**An install is a state per directory, not flags.** `incoming/<sha>.tar.zst` (received, size and digest checked), `releases/<sha>.<id>/` (staged), `.verified` stamp beside it (every pinned command answered from it, plus a fingerprint), `current`/`previous` links (switched, each by one rename). An unstamped directory or a `current.new` is debris of an interrupted run and is removed at the next. A directory is unique per stage, so a drifted current release is repaired beside itself and switched to, never deleted under running tools. Observed by accident: the first scratch run on this Box was killed after the stamp and before the switch; the rerun found the release verified and switched in 0.5 s.
+
+**Drift is a metadata fingerprint (path, type, mode, size, mtime, link target), not a content hash.** 28 ms over the bundle's 8,864 files; hashing 780 MB would cost seconds at every Launch. Payload files have mtime 0 from the build, so an edit shows. A person who edits a file and sets its mtime back to 0 defeats it; that is not a threat the check is for.
+
+**The Box keeps no payload once installed.** A drifted or removed release no longer counts in `probe`, so the Kitchen sends the payload again. Alternative: keep the 780 MB tar on every Box for local repair. Rejected for disk.
+
+**T3 is stopped only when the tools change.** The installer stops `kitchen-t3.service` before it switches `current`, and box.sh's step t3 starts it after the setup as on every Launch. A relaunch whose bundle is installed and unchanged leaves T3 running, so agents running in it keep going. The plan says "keep T3 stopped through setup"; doing that on every relaunch would interrupt running agent sessions for no tool change. A stopped Box that restarts with unchanged tools starts T3 from its unit at boot, as today; with changed tools the installer stops it first. Revisit in PR 14 if a custom Box needs T3 down through every setup.
+
+**One command table, `images/box/tool-commands.tsv`.** `scripts/box-tools.sh` (lock-check, smoke) and `install-bundle.sh` read the same lines, so the Box checks exactly what the build smoke-tested.
+
+**The Kitchen is the trust anchor; the Box checks bytes.** The Kitchen verifies the signature (`ssh-keygen -Y verify`, identity `tool-bundle@sandcastle`) and the manifest's release, architecture, `pins_digest` against `PINS_DIGEST`, which `kitchen/build.rs` computes from the embedded Box files as `box-tools.sh pins-digest` does, so a bundle built from other pins than the Box files this Kitchen sends is refused. The Box checks size, SHA-256 and architecture again before it unpacks, and runs every pinned command; it holds no signer list.
+
+**Transfer: the manifest as a base64 argument, the payload as stdin read from the cache's file.** The framework's `Process::input` takes bytes in memory; 780 MB per Launch is too much. `sc::connect_from_file` runs `/bin/sh -c 'exec "$0" "$@" < "$KITCHEN_STDIN_FILE"' sc connect ...`, the file's path in the environment, not the script. The probe (`install-bundle.sh probe`) runs after the files; a Box that holds the digest gets the manifest alone.
+
+**The Kitchen's cache.** `<cache>/manifests/<release>/` and `<cache>/payloads/<sha256>.tar.zst`, under one `File::lock`, so two first Launches read the store once. The payload is hashed again at every Launch (about a second for 780 MB) to catch a damaged copy, which is then read again from the store. Nothing removes old bundles from the cache yet.
+
+**The mode is one global setting until PR 14.** `KITCHEN_TOOL_BUNDLE_STORE` (with `_RELEASE` and `_ALLOWED_SIGNERS`) turns it on for every Launch; unset, a Launch runs exactly the commands it ran before except that the files step also removes `~/.kitchen-setup/tool-bundle`, which a Box without the mode never has. PR 14 narrows the condition to a Verified image selection in `run.rs`.
+
+**Tests never reach the computer's own systemd.** The first scratch run of the installer on this Kitchen Box used the real `XDG_RUNTIME_DIR` and stopped this Box's `kitchen-t3.service`. `images/boxtest/install.sh` now runs every Box script with `env -i` (no `XDG_RUNTIME_DIR`, no `DBUS_SESSION_BUS_ADDRESS`), a stub `systemctl` first on `PATH`, and fails unless that stub is what resolves. The real stop of T3 is checked only on the disposable Box in the kitchen-e2e VM.
+
+## 2026-12-20 — #472 plan PR 12, finished: a GitHub release store and the live step
+
+**The Kitchen reads a `gh:<owner>/<repo>@<tag>` store from GitHub's public download URL, not with `gh`.** `<GITHUB_URL>/<owner>/<repo>/releases/download/<tag>/<file>`, streamed through the framework's HTTP client into a part file while it is hashed, so `client::fake()` answers it in tests and the Kitchen's Machine needs neither `gh` nor a token. Alternative: run `gh release download` as `scripts/box-tools.sh` does. Rejected: the appliance has no `gh` and no token, and the signature, not the transport, is what the Kitchen trusts. A private repository's release is out of reach this way; a private store is a file store on the Kitchen's Machine. The tag must equal `KITCHEN_TOOL_BUNDLE_RELEASE`, the rule `box-tools.sh publish` already enforces, so a mismatch stops at the configuration rather than as a missing file.
+
+**A manifest from the store is checked before it enters the cache.** Both stores now copy into `<name>.json.part.<pid>` beside the cache file and rename only after `ssh-keygen -Y verify` and the fit pass; a refused manifest leaves nothing. Before, a file store's manifest was verified in place and then copied.
+
+**The image build sends the files with the Launch's command.** `scripts/box-image.sh` now also removes `~/.kitchen-setup/tool-bundle`, so the README's one command stays the one both run (`images/boxtest/tools.sh` compares them). An image never holds a manifest a later Launch would take for its own.
+
+**The release workflow is not touched.** Publishing a bundle per release from CI needs a token with `workflows`; until then `docs/usage.html` ("The Box's tool bundle") has the operator's steps by hand.
+
+**The live step tampers in transit with an `sc` wrapper on the Kitchen's Machine.** `472-tools` moves `/usr/local/bin/sc` aside for one Launch and puts a script there that changes byte 1001 of the payload's stdin, so the Kitchen's own check passes and the Box's check is what refuses. Changing the store instead would only show the Kitchen's refusal, which `tests/tool_bundle.rs` covers.
+
+**The installer stops T3's keeper with T3.** Main's keeper `kitchen-t3-keep.target` (#488, `Upholds=kitchen-t3.service`) arrived after the WIP of this PR, and the live run `472-tools` caught it: on an upgrade the installer's `systemctl --user stop kitchen-t3.service` was undone at once, and the setup ran beside a T3 on switched tools. `quiesce` now stops `kitchen-t3-keep.target kitchen-t3.service` in one job, the form the README gives for a stop meant to last, but without `disable`: the step `t3` restarts the unit and starts the keeper again after the setup. `images/boxtest/install.sh`'s stub plays the keeper, so the old stop fails there.
+
+## 2026-12-20 — #472 PR 08/09: the isolated image build service (ADR-0042)
+
+**The worker builds the Kitchen's tar, not the pinned recipe plan.** The WIP controller (`issues/472-pr08-wip`)
+admitted a `recipe.Spec` and planned it against the signed Kitchen base approvals and the install registry (PR 06).
+Neither exists on most installs, and the Kitchen's Launch already computes its own build key and tar. The service takes
+that tar and key, so the Kitchen's cache, aliases and phases stay the same. The plan op, the approvals and the
+registry mirror are removed from the controller. Alternative: keep both inputs. That would mean two submission shapes
+and a path no Launch uses. Feeding the pinned plan to the worker is the next step.
+
+**The controller hands files over; the Kitchen imports.** The controller's Incus certificate is restricted to the
+build project. Importing into the Launch Project itself would need a credential that reaches every Box. The Kitchen
+fetches the split image over mTLS, checks its fingerprint, and runs its existing import, verifier Box and alias steps.
+A test boot in the build project was considered. It would need Sandcastle's provisioning there, and the verifier Box
+proves the same thing on the real path.
+
+**The setting is a systemd drop-in, not an `--env-file` line.** `sc-adm kitchen deploy` rewrites the env file and
+keeps only the settings it knows, so an extra line would vanish on the next deploy unless the operator passed the file
+again. A drop-in per Kitchen unit survives deploys and updates, and `unenroll` removes it.
+
+**The tar is the request body, and the envelope travels in a header.** A JSON body would carry up to 80 MiB as base64
+in memory. The envelope (key, recipe path, commit, architecture, request ID) is at most 8 KiB, so it is checked before
+any byte of the body is read. The client buffers the tar so it can resend it.
+
+**The build project's name does not start with the install prefix** (`imagebuild-<prefix>-<tenant>`), so nothing that
+grants or lists a tenant's projects by name reaches the workers.
+
+**Packaging moved to `internal/machineimage.Package`.** The controller and `sc image build package` share one
+implementation. `sc image build package` now calls it unchanged.
+
+**The client always asks with `--refresh` for a rebuild and plain for a miss.** A plain request whose key has a
+verified version answers `hit`, but that version's files may be gone after two hours. The client then asks again with
+`--refresh` under `<request id>-again`. That costs a build only when the Kitchen lost its alias and the service still
+remembers the key.
+
+**`docker.io` on Debian 13 is the worker image.** It is built once at deploy, on the build network, from
+`images:debian/13`. `--refresh-worker-image` rebuilds it. A pinned worker image release is future work.
+
+**Found by the live run on local Incus (`SANDCASTLE_IMAGEBUILD_LIVE=1 go test ./internal/incusx -run
+TestImageBuildWorkersLive`).** On Debian 13, `docker.io` with `--no-install-recommends` has no `docker` command, so
+the worker image installs `docker-cli` as well. `security.protected` is not an Incus key and was removed.
+`ipv4.address=auto` finds no free range on a host with a `10.0.0.0/8` route, so the deploy takes `--subnet`. Incus
+allows DNS from an ACL'd bridge to every host address on port 53. That is recorded in ADR-0042, and the test accepts
+port 53 on a host address and nothing else.
+
+**A job log flush waits for any flush already in flight (2026-12-20).** The heartbeat flushes the job's log while the
+attempt runs. `jobLog.flush` used to take the pending lines and then write them in a separate transaction. If the
+attempt's last flush, right before `Promote` or `Fail`, ran inside that gap, it found nothing pending and returned at
+once. The job then finished, its owner was cleared, and the heartbeat's write failed as a stale owner (or with "Rows
+are closed" once the attempt's context ended). The lost lines included `phase-done package`, so the client reported
+three phases. `-count=40 -race` reproduced this. Production can hit it too, when a 20 s heartbeat lands within
+milliseconds of the end of the package phase or of a failure's cleanup. Flushes are now serialized by a mutex held
+across the write. The alternative was to put lines back into the buffer when a write failed. It does not help:
+after `Promote` no owner can write them.
+
+## 2026-12-21 — Short-lived PATs in the injected Box instructions
+
+The operator requested narrow PATs, local .env storage, short expiry and names beginning with sc-eph-.
+Use one day as the default and ~/.kitchen-setup/.env as the storage location. This keeps tokens outside
+repository checkouts and separate from the Launch-managed environment. Keep the existing grant route,
+then request a PAT when it cannot supply the access or the operator asks for one. Generalization removes
+the PAT file so it cannot enter a Repository image. Machine deletion removes a local copy but does not
+revoke a provider credential, and shared homes or snapshots can preserve copies.
+## 2026-12-21 — #407 slice 3: the Kitchen's GitHub App on any owner
+
+**The make-public hint shows for every App on a network Kitchen.** GitHub's `GET /app` (JWT) answers `id`, `slug`,
+`owner`, `name`, `permissions`, `events`, `installations_count` and the like, and no field says whether the App is
+public (checked against the REST reference for "Get the authenticated app", API version 2022-11-28). So the Kitchen
+cannot show the hint only for a private App. It shows `make_public` under network for every stored App and says so
+in its sentence. Under organization admission there is no hint.
+
+**Which advanced settings page.** The App's owner is an organization when the App's installation on its own owner
+says `Organization`, else when the owner is `KITCHEN_GITHUB_ORG` (the Kitchen creates its App there when one is set).
+The alternative, a column for the owner's type on `github_apps`, needs the type from the manifest conversion, which
+older rows lack; the installation's type is already recorded and is right whenever the owner installed its own App.
+
+**The account type of a refused Launch's owner comes from `GET /users/{owner}`**, asked with the person's token, only
+when the Launch is refused. GitHub answers organizations there too. A refused Launch has no installation to read the
+type from. Taking `owner.type` from the repository answer of `can_read` would mean widening `repository_access`, which
+every door calls; the extra request is on the refusal path alone. An unknown type gets the organization's wording
+without the word "organization".
+
+**Simulated GitHub calls the person's own login a personal account and every other owner an organization.** It has
+no account types. A form field for them was the alternative; the e2e steps need only the two cases, and the live
+type is proved through `client::fake()` (`tests/app_installation.rs`). Simulated GitHub's App has the slug
+`kitchen-simulated` when the Kitchen stored none, so its install link has a shape and reaches nothing, like its
+tokens.
+
+**`members: read` is asked only of the admitted organization's installation.** Under network admission the Kitchen
+asks no membership, so the status page no longer names that permission as missing on any installation. Under
+organization admission nothing changed.
+
+**The Box's install sentence names both targets.** The brief allows one more reserved line, `GH_APP_INSTALL_URL`.
+The two cases need different owners (the repository's owner when the App is not installed for the repository, the
+launcher's own account when only a patch is left for want of it), and `box.sh` cannot tell them apart from the line
+alone. The sentence therefore says both, with the condition: on the repository's owner if the person can push to the
+repository, else on their own account for their fork. Both halves are true in both cases.
+
+**`AppUnavailable::NotInstalled` became a struct variant** (`repository`, `install_url`), so that a job that still
+hits it (a sibling, a renewal, an installation on selected repositories that leaves the Box's out) says where to
+install. Three assertions in `tests/github_app/tokens.rs` moved to the new shape; what they assert is unchanged.
+
+**The refusal is for a network Kitchen only.** The brief asked for it in `app` box-token mode and also for
+organization-mode Launches and their tests to stay unchanged. `tests/github_app/tokens.rs`
+(`what_a_person_does_uses_their_own_token_and_never_the_apps`) failed with the check in organization mode: an
+organization Kitchen whose App is not installed on its organization opened the launch page with a request made with
+the App's JWT (the sync). The check is therefore gated on `Admission::Network`; an organization Kitchen stops such a
+Launch in its job as before, and that job's refusal now carries the install link (`AppUnavailable::NotInstalled`).
+Changing the existing test was the alternative and was ruled out by the brief.
+
+**The refusal is a `422`, like every other launch refusal but `NotFound`.** The renderers (launch page, list flash,
+`/api/cli/launches`, MCP through it) already answer every non-`NotFound` refusal with its sentence and `422`, so the
+new variant needed no arm of its own.

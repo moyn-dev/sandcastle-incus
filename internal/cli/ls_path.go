@@ -44,6 +44,9 @@ type pathEntry struct {
 	// DefaultPort is where sidecar routing sends the machine's derived
 	// name (meta.Machine.EffectiveDefaultPort).
 	DefaultPort int `json:"defaultPort,omitempty"`
+	// CreatedAt is a machine's creation time, RFC 3339 in UTC, when Incus
+	// reports one.
+	CreatedAt string `json:"createdAt,omitempty"`
 }
 
 // pathListing is one directory's listing.
@@ -292,7 +295,7 @@ func machineEntriesOf(machines []meta.Machine) []pathEntry {
 	entries := []pathEntry{}
 	for _, m := range machines {
 		state := machineState(m)
-		entries = append(entries, pathEntry{Name: m.Name, Kind: "machine", Fields: []string{m.Name, m.Type, state, m.PrivateIP, formatListCreatedAt(m.CreatedAt), displayValue(m.RenderedVersion)}, State: state, PrivateIP: m.PrivateIP, PublicHostnames: m.PublicNames(), DefaultPort: m.EffectiveDefaultPort()})
+		entries = append(entries, pathEntry{Name: m.Name, Kind: "machine", Fields: []string{m.Name, m.Type, state, m.PrivateIP, formatListCreatedAt(m.CreatedAt), displayValue(m.RenderedVersion)}, State: state, PrivateIP: m.PrivateIP, PublicHostnames: m.PublicNames(), DefaultPort: m.EffectiveDefaultPort(), CreatedAt: m.CreatedAt})
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
 	return entries

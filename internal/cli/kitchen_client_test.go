@@ -281,9 +281,9 @@ var kitchenCommandTree = map[string][]string{
 	"box delete":           {"yes", "detach"},
 	"box pair":             {"qr"},
 	"box session list":     {},
-	"box session show":     {"follow", "from"},
+	"box session show":     {"agent", "follow", "from"},
 	"box archive show":     {},
-	"box archive session":  {},
+	"box archive session":  {"agent"},
 	"box archive download": {"file", "force"},
 
 	"kitchen status":           {},
@@ -303,6 +303,7 @@ var kitchenCommandTree = map[string][]string{
 	"kitchen cleanup set-mode": {"yes"},
 	"kitchen cleanup run":      {"yes"},
 	"kitchen github-app":       {},
+	"kitchen image rebuild":    {},
 }
 
 // builtKitchenTree walks the Kitchen commands and returns each command

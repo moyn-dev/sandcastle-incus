@@ -1,18 +1,24 @@
+mod await_dockerfile_image;
 mod bake_repository_image;
+mod collect_dockerfile_images;
 mod delete_box;
 mod delete_idle_box;
 mod evaluate_session;
 mod launch_box;
+mod rebuild_dockerfile_image;
 mod run_cleanup;
 mod session_index;
 mod stop_box;
 mod summarize_archive;
 
+pub use await_dockerfile_image::AwaitDockerfileImage;
 pub use bake_repository_image::BakeRepositoryImage;
+pub use collect_dockerfile_images::CollectDockerfileImages;
 pub use delete_box::DeleteBox;
 pub use delete_idle_box::DeleteIdleBox;
 pub use evaluate_session::EvaluateSession;
 pub use launch_box::LaunchBox;
+pub use rebuild_dockerfile_image::RebuildDockerfileImage;
 pub use run_cleanup::RunCleanup;
 pub use session_index::{CaptureSessions, IndexSessions};
 pub use stop_box::StopBox;

@@ -21,6 +21,9 @@ func (m *Mock) control(w http.ResponseWriter, r *http.Request, path string) {
 	get := r.Method == http.MethodGet
 	post := r.Method == http.MethodPost
 
+	if m.controlObjects(w, r, path, body) {
+		return
+	}
 	switch {
 	case post && path == "/reset":
 		m.mu.Lock()
@@ -95,6 +98,36 @@ func (m *Mock) control(w http.ResponseWriter, r *http.Request, path string) {
 		m.mu.Unlock()
 		writeJSON(w, http.StatusOK, out)
 
+	case post && path == "/installations":
+		// Installs the App (the one named by `app`, else the only one) on `account`, as a person
+		// or an organization's owner does at the App's install link, or changes what that
+		// installation granted (`permissions`, absent for the App's own).
+		account := str("account")
+		var permissions map[string]any
+		if p, ok := body["permissions"].(map[string]any); ok {
+			permissions = p
+		}
+		m.mu.Lock()
+		var app *App
+		for _, a := range m.apps {
+			if str("app") == "" || a.Slug == str("app") || itoa(a.ID) == str("app") {
+				app = a
+			}
+		}
+		var inst *Installation
+		if app != nil && account != "" {
+			inst = m.install(app, account, permissions)
+		}
+		var out Installation
+		if inst != nil {
+			out = *inst
+		}
+		m.mu.Unlock()
+		if inst == nil {
+			apiError(w, http.StatusUnprocessableEntity, "the mock has no such App, or no account was named")
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
 	case get && path == "/tokens":
 		m.mu.Lock()
 		out := []Token{}

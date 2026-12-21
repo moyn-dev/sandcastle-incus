@@ -23,6 +23,8 @@ func newImageCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	command.AddCommand(newImageListCommand(config, opts))
 	command.AddCommand(newImageRemoveCommand(config, opts))
 	command.AddCommand(newImageAliasCommand(config, opts))
+	command.AddCommand(newImageBuildCommand(config, opts))
+	command.AddCommand(newImageImportCommand(config, opts))
 	return command
 }
 
@@ -31,10 +33,11 @@ func newImageCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 func newImageAliasCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "alias",
-		Short: "List image aliases and point one at an image",
+		Short: "List image aliases, point one at an image, or remove one",
 	}
 	command.AddCommand(newImageAliasListCommand(config, opts))
 	command.AddCommand(newImageAliasSetCommand(config, opts))
+	command.AddCommand(newImageAliasRemoveCommand(config, opts))
 	return command
 }
 
@@ -103,6 +106,38 @@ func newImageAliasSetCommand(config commandConfig, opts *rootOptions) *cobra.Com
 	return command
 }
 
+func newImageAliasRemoveCommand(config commandConfig, opts *rootOptions) *cobra.Command {
+	var project string
+	command := &cobra.Command{
+		Use:     "rm alias",
+		Aliases: []string{"remove", "delete"},
+		Short:   "Remove one image alias and keep its image",
+		Long: "Remove the alias alone. The image it named stays, with any other alias of it;\n" +
+			"`sc image rm` removes an image with its alias.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			summary, err := requireV2Tenant(cmd.Context(), config)
+			if err != nil {
+				return err
+			}
+			incusProject, err := resolveV2ProjectFlag(summary, config, project)
+			if err != nil {
+				return err
+			}
+			name := strings.TrimSpace(args[0])
+			if err := validateImageName(name); err != nil {
+				return err
+			}
+			if err := config.tenantCreator.DeleteImageAliasV2(incusProject, name); err != nil {
+				return err
+			}
+			return writeOutput(config.stdout, opts.output, "Removed image alias "+name, map[string]string{"removed": name})
+		},
+	}
+	command.Flags().StringVar(&project, "project", "", "project of the image store (default "+naming.DefaultProjectName+")")
+	return command
+}
+
 func formatImageAliasList(aliases []incusx.ImageAlias) string {
 	if len(aliases) == 0 {
 		return "No image aliases."
@@ -162,11 +197,14 @@ func newImageSaveCommand(config commandConfig, opts *rootOptions) *cobra.Command
 
 func newImageListCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	var project string
+	var all bool
 	command := &cobra.Command{
 		Use:     "list",
 		Aliases: []string{"ls"},
 		Short:   "List saved base images",
-		Args:    cobra.NoArgs,
+		Long: "List the project's aliased images. --all lists every image, one without an\n" +
+			"alias too (an empty NAME), with its full fingerprint and description.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			summary, err := requireV2Tenant(cmd.Context(), config)
 			if err != nil {
@@ -176,7 +214,11 @@ func newImageListCommand(config commandConfig, opts *rootOptions) *cobra.Command
 			if err != nil {
 				return err
 			}
-			images, err := config.tenantCreator.ListImagesV2(incusProject)
+			list := config.tenantCreator.ListImagesV2
+			if all {
+				list = config.tenantCreator.ListAllImagesV2
+			}
+			images, err := list(incusProject)
 			if err != nil {
 				return err
 			}
@@ -184,6 +226,7 @@ func newImageListCommand(config commandConfig, opts *rootOptions) *cobra.Command
 		},
 	}
 	command.Flags().StringVar(&project, "project", "", "project to list images from (default "+naming.DefaultProjectName+")")
+	command.Flags().BoolVar(&all, "all", false, "also list images without an alias")
 	return command
 }
 
@@ -193,7 +236,9 @@ func newImageRemoveCommand(config commandConfig, opts *rootOptions) *cobra.Comma
 		Use:     "rm name",
 		Aliases: []string{"remove", "delete"},
 		Short:   "Remove a saved base image",
-		Args:    cobra.ExactArgs(1),
+		Long: "Remove the image an alias names, with the alias. A name that is no alias but\n" +
+			"an image's full 64-digit fingerprint removes that image, with any alias it has.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			summary, err := requireV2Tenant(cmd.Context(), config)
 			if err != nil {

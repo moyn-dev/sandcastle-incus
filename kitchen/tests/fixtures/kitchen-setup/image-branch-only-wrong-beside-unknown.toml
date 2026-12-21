@@ -1,0 +1,8 @@
+# expect: refused: [image] files "../secrets" has a . or .. component
+# branch: accepted
+# branch-warns: [zebra] is unknown to this version and left out
+[zebra]
+stripes = true
+[image]
+dockerfile = "Dockerfile"
+files = ["../secrets"]

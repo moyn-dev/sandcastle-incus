@@ -10,8 +10,8 @@ pub fn rows() -> Vec<Row> {
             api: |subject| Call::get(format!("/api/cli/boxes/{}/sessions", subject.machine)),
             sc: Some(|project| {
                 project.with(
-                    "sc connect -q * -- *sort -k2,2nr*",
-                    format!("120 1765000000 -home-dev-kitchen/{SESSION}.jsonl\n"),
+                    "sc connect -q * -- *sort -k3,3nr*",
+                    format!("claude 120 1765000000 -home-dev-kitchen/{SESSION}.jsonl\n"),
                 )
             }),
             fakes: None,

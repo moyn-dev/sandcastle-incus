@@ -95,7 +95,14 @@ func (m *Mock) api(w http.ResponseWriter, r *http.Request, info *requestInfo, pa
 	case is(http.MethodGet, "users", "*"):
 		m.mu.Lock()
 		u := m.users[strings.ToLower(seg[1])]
+		org := strings.EqualFold(seg[1], m.seed.Organization)
 		m.mu.Unlock()
+		// GitHub answers /users/{login} for an organization too, with type Organization.
+		if org {
+			writeJSON(w, http.StatusOK, map[string]any{"login": m.seed.Organization, "type": "Organization",
+				"html_url": base + "/" + m.seed.Organization})
+			return
+		}
 		if u == nil {
 			apiError(w, http.StatusNotFound, "Not Found")
 			return
@@ -212,6 +219,8 @@ func (m *Mock) repoAPI(w http.ResponseWriter, r *http.Request, info *requestInfo
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"name": rest[1], "commit": map[string]any{"sha": sha}, "protected": false})
+	case r.Method == http.MethodGet && len(rest) == 3 && rest[0] == "git" && (rest[1] == "commits" || rest[1] == "trees" || rest[1] == "blobs"):
+		m.gitObjects(w, r, info, repo, rest[1], rest[2])
 	case r.Method == http.MethodGet && len(rest) >= 3 && rest[0] == "git" && rest[1] == "ref":
 		branch := strings.TrimPrefix(strings.Join(rest[2:], "/"), "heads/")
 		sha := m.branchSHA(repo, branch)

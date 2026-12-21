@@ -1,4 +1,4 @@
-import { Link } from '@inertiajs/react';
+import { Deferred, Form, Link } from '@inertiajs/react';
 
 import JobStateTag from '@/components/JobStateTag';
 import PairingQrCode, { usePairingPoll } from '@/components/PairingQrCode';
@@ -8,7 +8,7 @@ import type { JobState, Target } from '@/types/boxes';
 
 interface Job {
     id: number;
-    kind: 'launch' | 'delete' | 'stop' | 'bake';
+    kind: 'launch' | 'delete' | 'stop' | 'bake' | 'rebuild' | 'build';
     state: JobState;
     machine: string;
     /** The Box's visible ID, such as `B-42`; `null` for a bake and for a job from before IDs were kept. */
@@ -18,6 +18,28 @@ interface Job {
     seconds: number | null;
     exit: number | null;
     failure: string | null;
+    /** The build job a Launch waits for while its Dockerfile image is built; `null` otherwise. */
+    waits_for: number | null;
+}
+
+/** The newest build of the repository: what its new Boxes boot. */
+interface CurrentImage {
+    alias: string;
+    fingerprint: string;
+    commit: string;
+}
+
+/** The Dockerfile image the Box was created from, and how it stands beside the repository's newest build. */
+interface ImageState {
+    alias: string;
+    fingerprint: string;
+    /** The default branch's commit it was built from; `null` when the Kitchen does not find the image. */
+    commit: string | null;
+    current: CurrentImage | null;
+    drift: 'none' | 'rebuilt' | 'key_changed' | 'unknown';
+    error: string | null;
+    /** Where a Kitchen admin rebuilds the repository's image; `null` for everyone else. */
+    rebuild_path: string | null;
 }
 
 interface Phase {
@@ -47,9 +69,71 @@ interface Props {
     /** Lines the Kitchen wrote before the first phase and after the last. */
     notes: string[];
     links: Links | null;
+    /** Deferred; `null` for a Box that was not created from a Dockerfile image. */
+    image?: ImageState | null;
 }
 
-const JOB_TITLES: Record<Job['kind'], string> = { launch: 'Launch', delete: 'Delete', stop: 'Stop', bake: 'Bake' };
+const DRIFT_WORDS: Record<ImageState['drift'], string> = {
+    none: 'The Box runs the image new Boxes of this repository boot.',
+    rebuilt:
+        'The image was built again since: new Boxes boot the newer one. The Box keeps its disk; delete it and launch it again to boot the new image.',
+    key_changed:
+        'The default branch builds another image now. The Box keeps its disk; delete it and launch it again to boot the new image.',
+    unknown: 'The Kitchen finds no newer build of this repository to compare with.',
+};
+
+function short(fingerprint: string): string {
+    return fingerprint.slice(0, 12);
+}
+
+function DockerfileImage({ image }: { image: ImageState }) {
+    return (
+        <section aria-label="Dockerfile image">
+            <h2>Dockerfile image</h2>
+            <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
+                <dt className="text-muted">Alias</dt>
+                <dd>
+                    <code>{image.alias}</code>
+                </dd>
+                <dt className="text-muted">Fingerprint</dt>
+                <dd>
+                    <code title={image.fingerprint}>{short(image.fingerprint)}</code>
+                </dd>
+                <dt className="text-muted">Built from</dt>
+                <dd>{image.commit ? <code>{image.commit.slice(0, 12)}</code> : 'not known'}</dd>
+                {image.current && image.drift !== 'none' && (
+                    <>
+                        <dt className="text-muted">Newest build</dt>
+                        <dd>
+                            <code title={image.current.fingerprint}>{short(image.current.fingerprint)}</code> from{' '}
+                            <code>{image.current.commit.slice(0, 12)}</code>
+                        </dd>
+                    </>
+                )}
+            </dl>
+            <p className={image.drift === 'none' ? 'text-muted' : ''}>{DRIFT_WORDS[image.drift]}</p>
+            {image.error && <p role="alert">{image.error}</p>}
+            {image.rebuild_path && (
+                <Form action={image.rebuild_path} method="post">
+                    {({ processing }) => (
+                        <button type="submit" disabled={processing}>
+                            {processing ? 'Starting the rebuild…' : 'Rebuild the image'}
+                        </button>
+                    )}
+                </Form>
+            )}
+        </section>
+    );
+}
+
+const JOB_TITLES: Record<Job['kind'], string> = {
+    launch: 'Launch',
+    delete: 'Delete',
+    stop: 'Stop',
+    bake: 'Bake',
+    rebuild: 'Image rebuild',
+    build: 'Image build',
+};
 
 const OUTCOME_COLORS: Record<NonNullable<Phase['outcome']>, string> = {
     done: 'text-ok',
@@ -58,7 +142,7 @@ const OUTCOME_COLORS: Record<NonNullable<Phase['outcome']>, string> = {
     failed: 'text-bad',
 };
 
-export default function Show({ job, target, phases, notes, links }: Props) {
+export default function Show({ job, target, phases, notes, links, image }: Props) {
     const unfinished = job.state === 'queued' || job.state === 'running';
     usePollWhile(unfinished, ['job', 'phases', 'notes', 'links']);
     usePairingPoll(links !== null && !unfinished);
@@ -81,6 +165,13 @@ export default function Show({ job, target, phases, notes, links }: Props) {
                 <p className="text-muted">Waiting for the Kitchen&rsquo;s worker to pick it up.</p>
             )}
             {job.failure && <p role="alert">{job.failure}</p>}
+            {job.waits_for !== null && unfinished && (
+                <p>
+                    Waiting for its Dockerfile image:{' '}
+                    <Link href={`/jobs/${job.waits_for}`}>build job {job.waits_for}</Link>. The build&rsquo;s log
+                    follows below as it goes.
+                </p>
+            )}
 
             {links && (
                 <section aria-label="Open the Box">
@@ -119,6 +210,11 @@ export default function Show({ job, target, phases, notes, links }: Props) {
                     create a new link.
                 </p>
             )}
+
+            {/* Inertia v3 throws on a null fallback, which blanked every job page (v0.69.0). */}
+            <Deferred data="image" fallback={<></>}>
+                {image ? <DockerfileImage image={image} /> : null}
+            </Deferred>
 
             <h2>Phases</h2>
             {phases.length === 0 && <p className="text-muted">Nothing has run yet.</p>}

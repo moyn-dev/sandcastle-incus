@@ -100,6 +100,17 @@ func (c TenantCreator) SaveMachineImageV2(ctx context.Context, incusProject, mac
 // ListImagesV2 returns the tenant's saved base images in the given app project.
 // Only aliased images (the ones `sc image save` creates) are surfaced.
 func (c TenantCreator) ListImagesV2(incusProject string) ([]SavedImage, error) {
+	return c.listImagesV2(incusProject, false)
+}
+
+// ListAllImagesV2 returns every image of the given app project, an image without
+// an alias too (its Name is empty), so an owner such as the Kitchen can find the
+// images it imported by their description and remove those nothing names (#472).
+func (c TenantCreator) ListAllImagesV2(incusProject string) ([]SavedImage, error) {
+	return c.listImagesV2(incusProject, true)
+}
+
+func (c TenantCreator) listImagesV2(incusProject string, unaliased bool) ([]SavedImage, error) {
 	server, err := c.resolveV2Server()
 	if err != nil {
 		return nil, err
@@ -111,11 +122,15 @@ func (c TenantCreator) ListImagesV2(incusProject string) ([]SavedImage, error) {
 	}
 	saved := make([]SavedImage, 0, len(images))
 	for _, img := range images {
-		if len(img.Aliases) == 0 {
+		if len(img.Aliases) == 0 && !unaliased {
 			continue
 		}
+		name := ""
+		if len(img.Aliases) > 0 {
+			name = img.Aliases[0].Name
+		}
 		saved = append(saved, SavedImage{
-			Name:        img.Aliases[0].Name,
+			Name:        name,
 			Fingerprint: img.Fingerprint,
 			Size:        img.Size,
 			CreatedAt:   img.CreatedAt,
@@ -123,34 +138,68 @@ func (c TenantCreator) ListImagesV2(incusProject string) ([]SavedImage, error) {
 			Description: img.Properties["description"],
 		})
 	}
-	sort.Slice(saved, func(i, j int) bool { return saved[i].Name < saved[j].Name })
+	sort.Slice(saved, func(i, j int) bool {
+		if saved[i].Name != saved[j].Name {
+			return saved[i].Name < saved[j].Name
+		}
+		return saved[i].Fingerprint < saved[j].Fingerprint
+	})
 	return saved, nil
 }
 
 // DeleteImageV2 removes a saved base image (alias + underlying image) from the
-// tenant's app project.
+// tenant's app project. A name that is no alias but an image's full fingerprint
+// removes that image, with any alias it has.
 func (c TenantCreator) DeleteImageV2(incusProject, baseName string) error {
 	server, err := c.resolveV2Server()
 	if err != nil {
 		return err
 	}
 	project := server.UseProject(incusProject)
+	target := ""
 	alias, _, err := project.GetImageAlias(baseName)
-	if err != nil {
-		if api.StatusErrorCheck(err, http.StatusNotFound) {
-			return fmt.Errorf("image %q not found in project %s", baseName, incusProject)
-		}
+	switch {
+	case err == nil:
+		target = alias.Target
+		_ = project.DeleteImageAlias(baseName)
+	case !api.StatusErrorCheck(err, http.StatusNotFound):
 		return fmt.Errorf("look up image %s: %w", baseName, err)
+	case isFullFingerprint(baseName):
+		if _, _, err := project.GetImage(baseName); err != nil {
+			if api.StatusErrorCheck(err, http.StatusNotFound) {
+				return fmt.Errorf("image %q not found in project %s", baseName, incusProject)
+			}
+			return fmt.Errorf("look up image %s: %w", baseName, err)
+		}
+		target = baseName
+	default:
+		return fmt.Errorf("image %q not found in project %s", baseName, incusProject)
 	}
-	_ = project.DeleteImageAlias(baseName)
-	op, err := project.DeleteImage(alias.Target)
+	op, err := project.DeleteImage(target)
 	if err != nil {
 		return fmt.Errorf("delete image %s: %w", baseName, err)
+	}
+	if op == nil {
+		return nil
 	}
 	if err := op.Wait(); err != nil {
 		return fmt.Errorf("wait for image %s deletion: %w", baseName, err)
 	}
 	return nil
+}
+
+// isFullFingerprint reports whether name is a whole image fingerprint: 64
+// lower-case hex digits, never a prefix that could name another image.
+func isFullFingerprint(name string) bool {
+	if len(name) != 64 {
+		return false
+	}
+	for _, r := range name {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // ImageAlias is one alias of a project's image store: the image it points at
@@ -180,6 +229,26 @@ func (c TenantCreator) ListImageAliasesV2(incusProject string) ([]ImageAlias, er
 	return aliases, nil
 }
 
+// DeleteImageAliasV2 removes one alias from the given app project and leaves
+// its image and the image's other aliases as they are.
+func (c TenantCreator) DeleteImageAliasV2(incusProject, alias string) error {
+	server, err := c.resolveV2Server()
+	if err != nil {
+		return err
+	}
+	project := server.UseProject(incusProject)
+	if _, _, err := project.GetImageAlias(alias); err != nil {
+		if api.StatusErrorCheck(err, http.StatusNotFound) {
+			return fmt.Errorf("image alias %q not found in project %s", alias, incusProject)
+		}
+		return fmt.Errorf("look up image alias %s: %w", alias, err)
+	}
+	if err := project.DeleteImageAlias(alias); err != nil {
+		return fmt.Errorf("delete image alias %s: %w", alias, err)
+	}
+	return nil
+}
+
 // SetImageAliasV2 points alias at image in the given app project, creating the
 // alias or moving it in one update, so a reader sees the old or the new target
 // and never no alias. image is an existing alias name or a fingerprint. A nil
@@ -194,6 +263,12 @@ func (c TenantCreator) SetImageAliasV2(incusProject, alias, image string, descri
 	if err != nil {
 		return ImageAlias{}, err
 	}
+	return setImageAlias(project, alias, target, description)
+}
+
+// setImageAlias creates alias at target or moves it there in one update; a nil description keeps a moved
+// alias's own.
+func setImageAlias(project TenantResourceServer, alias, target string, description *string) (ImageAlias, error) {
 	current, etag, err := project.GetImageAlias(alias)
 	switch {
 	case err == nil:

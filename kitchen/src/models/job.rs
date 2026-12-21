@@ -37,6 +37,9 @@ pub struct Job {
     /// When the queue worker began the job's latest attempt. `started_at` is the first one's.
     pub attempt_started_at: Option<Timestamp>,
     pub ended_at: Option<Timestamp>,
+    /// The build job a Launch waits for, without a queue worker, while its Dockerfile image is
+    /// built (#472). `None` while the Launch runs, and for every other job.
+    pub waits_for: Option<u64>,
     /// Whether the job and its log are for its Box's launcher alone (`Job::audience`). Set when
     /// the job starts for such a Box, and by the Launch that reads the Box's first ask for a
     /// sibling repository. It stays when the Box's record is gone.
@@ -61,6 +64,13 @@ pub enum JobKind {
     /// A bake of a Repository image (#395). Its `machine` is the bake Machine
     /// (`repository_image::bake_machine`), a name no Box can have.
     Bake,
+    /// An explicit rebuild of a repository's Dockerfile image (#472). Its `machine` is
+    /// `launch::rebuild_machine`'s, a name no Box can have.
+    Rebuild,
+    /// A build of a repository's Dockerfile image that a Launch missed (#472). It shares its
+    /// `machine` with a rebuild, so a repository has one build or rebuild at a time, and the
+    /// Launches that miss meanwhile wait for it.
+    Build,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]

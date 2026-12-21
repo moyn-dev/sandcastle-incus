@@ -64,6 +64,8 @@ configured for this repository correspond to the GH_HOST environment variable".
 ```
 
 - A branch is one commit on top of `from` (the default branch when empty). The first branch is the root commit.
+- A branch may also take `binary` (path to base64 bytes) and `modes` (path to `100755`, `120000` with the link's target as
+  its content, or `160000` with the submodule's commit as its content). Every other path is `100644`.
 - `access` is `none`, `read`, `write` or `admin` per login. A repository is private unless `"private": false`.
 - Issues and pull requests share one number space. `pull.head_repository` names a fork, which makes the pull
   request cross-repository.
@@ -95,7 +97,7 @@ not issue, or that expired, gets 401 `Bad credentials`. What a person may not re
 
 | | |
 |---|---|
-| `GET /user`, `/user/emails`, `/users/{login}` | The person, their primary verified email |
+| `GET /user`, `/user/emails`, `/users/{login}` | The person, their primary verified email. `/users/{login}` has `type: User`, and answers the seed's organization too, with `type: Organization` |
 | `GET /user/memberships/orgs/{org}` | `state: active` for a member, else 404 |
 | `GET /orgs/{org}/members/{login}` | 204 or 404 |
 | `GET /user/{id}` | The account with that id, else 404 |
@@ -105,6 +107,7 @@ not issue, or that expired, gets 401 `Bad credentials`. What a person may not re
 | `GET /repos/{o}/{r}/pulls/{n}` | `head` and `base` with `ref`, `sha` and `repo` |
 | `GET /repos/{o}/{r}/contents/{path}?ref=` | base64 JSON, or the raw file with `Accept: application/vnd.github.raw` |
 | `GET /repos/{o}/{r}/branches/{b}`, `/git/ref/heads/{b}` | The branch's commit |
+| `GET /repos/{o}/{r}/git/commits/{sha}`, `/git/trees/{sha}`, `/git/blobs/{sha}` | Git objects by ID (#472): a commit's `tree` and `parents`; one tree level with `path`, `mode` (`040000` for a tree), `type`, `sha` and a blob's `size`, and `truncated`; a blob as base64 JSON, or its raw bytes with an `Accept` that names `raw`. Any object of the repository answers, also one no branch reaches any more. `recursive` is not served (422), and an ID of another kind is 404. The request log's `detail` is `<kind> <sha>` |
 | `GET /installation/repositories` | With an installation token |
 
 ### GraphQL, at `/api/graphql` and `/graphql`
@@ -162,7 +165,8 @@ Control requests are not in the request log. Bodies are JSON.
 | `GET /_mock/pages` | Pages written with `put_page` |
 | `GET /_mock/model` | Model calls |
 | `GET /_mock/apps` | Apps made through the manifest flow, with their installations and secrets |
-| `GET`, `POST /_mock/webhooks` | Deliveries sent; send one: `{"event": "issues"\|"pull_request", "action": "opened", "repository": "acme/widgets", "number": 1, "app": "<slug>", "badly_signed": false}`. The answer is the delivery with the receiver's status. `"event": "installation"` (actions `created`, `deleted`, `suspend`, `unsuspend`) and `"installation_repositories"` (`added`, `removed`) take `"repositories": ["acme/widgets"]` and no number; their payload has `installation` with `id`, `account.login`, `repository_selection`, `permissions` and `suspended_at`, and `repositories`, or `repositories_added` and `repositories_removed`. An issue's and a pull request's payload carry `updated_at`, the time of the delivery |
+| `POST /_mock/installations` | Installs the App on an account, as its install link does: `{"account": "alice", "app": "<slug>", "permissions": {"contents": "write"}}` (`app` may be left out with one App; without `permissions` the installation grants the App's own). The account's `type` is `Organization` for the seed's organization and `User` for any other. Asked again for the same account, it changes only what the installation granted. The answer is the installation: `id`, `app_id`, `account`, `type`, `permissions` |
+| `GET`, `POST /_mock/webhooks` | Deliveries sent; send one: `{"event": "issues"\|"pull_request", "action": "opened", "repository": "acme/widgets", "number": 1, "app": "<slug>", "badly_signed": false}`. The answer is the delivery with the receiver's status. `"event": "installation"` (actions `created`, `deleted`, `suspend`, `unsuspend`) and `"installation_repositories"` (`added`, `removed`) take `"repositories": ["acme/widgets"]` and no number; their payload has `installation` with `id`, `account.login`, `account.type`, `repository_selection`, `permissions` and `suspended_at`, and `repositories`, or `repositories_added` and `repositories_removed`. An issue's and a pull request's payload carry `updated_at`, the time of the delivery |
 | `GET`, `POST /_mock/tokens` | Every token issued; issue a pair for `{"login": "alice"}` without the web flow |
 | `POST /_mock/tokens/expire` | Expire access tokens now: `{"token": "..."}`, `{"login": "alice"}`, or `{}` for all. Refresh tokens stay valid |
 | `POST /_mock/brain`, `POST /_mock/model` | `{"fail": 500}`: every `/mcp` request, or every `/v1/messages` request, answers that status until `{"fail": 0}` or a reset |
@@ -172,6 +176,9 @@ Control requests are not in the request log. Bodies are JSON.
 | `POST /_mock/access` | `{"repository": "acme/widgets", "login": "alice", "permission": "none"}` |
 | `POST /_mock/rename` | `{"repository": "acme/widgets", "name": "gadgets"}` renames the repository. It keeps its `id`, its commits, issues and access; the answer is `{"repository": "acme/gadgets", "id": 1004}`. The old name is a 404 afterwards for the API and for git: the mock does not redirect as GitHub does. A name another repository has is a 422. A reset gives the seed's names back |
 | `POST /_mock/issue` | `{"repository": "acme/widgets", "number": 1, "state": "closed"}` |
+| `POST /_mock/commit` | `{"repository": "acme/widgets", "branch": "main", "files": {..}, "binary": {..}, "modes": {..}, "remove": ["README.md"]}` adds one commit on top of the branch (the default branch when empty) and moves the branch to it; the answer is `{"commit": <sha>}`. With `"on": "tree"` or `"blob"` the commit is held back and lands right before the first such request by ID is answered, so a test moves a branch between a reader's tree and blob requests; the answer is `{"armed": "blob"}` |
+| `GET /_mock/landed` | The held-back commits that landed: `repository`, `on`, `commit` |
+| `POST /_mock/objects` | `{"repository": "acme/widgets", "sha": "<sha>", "answer": "missing"}` makes the object by that ID answer 404; `"truncated"` makes a tree leave out its last entry and answer `truncated: true`; `""` ends it. A reset ends all |
 | `GET /_mock/ca.pem` | The CA |
 
 ## Pointing the Kitchen at it
@@ -241,7 +248,8 @@ and in `images/box/box.sh`, step `github`, git's credential helper for the mock 
 `go test ./internal/e2e/kitchenmock` drives the mock over HTTP and with the real `git`: the web flow with PKCE and
 state, refresh rotation and the old token refused, expiry on demand, 404 without access, clone, push of a branch
 and reading it back, a read-only push refused, the manifest conversion, a JWT from the wrong key refused, an
-installation token, a signed and a badly signed webhook, the model whole and streamed, and `put_page`.
+installation token, a signed and a badly signed webhook, the model whole and streamed, `put_page`, and Git objects by
+ID with modes, a commit that lands before the first blob, and missing and truncated objects (`objects_test.go`).
 
 The `gh` tests (`TestBoxCommandsWithGh`, `TestGhSeesNoRepositoryWithoutAccess`) need port 443. `TestMain`
 re-runs the test binary in a new user and network namespace (`unshare -rn`, then `ip link set lo up`) when the

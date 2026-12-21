@@ -14,8 +14,10 @@ Tiers:
   pdz       e2e Phase 12 — Public DNS Zones against Let's Encrypt staging (docs/e2e-sc2.md). Reads
             SANDCASTLE_E2E_CLOUDFLARE_TOKEN + SANDCASTLE_E2E_PUBLIC_DNS_ZONE from the environment or
             .env.sc2 (on a kitchen-setup box: ~/.kitchen-setup/env); SKIPPED (exit 0) when either is absent or SANDCASTLE_E2E is not 1.
+            With SANDCASTLE_E2E=1 it REFUSES (exit 2) unless SANDCASTLE_E2E_REMOTE names the test install's sc
+            remote and that name carries the e2e mark (scripts/e2e-target.sh): never the default remote.
   publications  Fresh nested-Incus Machine Tunnel + direct-Machine Tailnet lifecycle. Requires
-            SANDCASTLE_E2E_MACHINE_PUBLICATIONS=1 and SANDCASTLE_E2E_SIMULATED_GITHUB=1.
+            SANDCASTLE_E2E_MACHINE_PUBLICATIONS=1, SANDCASTLE_E2E_SIMULATED_GITHUB=1 and an e2e-marked SANDCASTLE_E2E_REMOTE.
   all       Run unit, gated, incus, images and pdz tiers.
 
 Examples:
@@ -23,10 +25,13 @@ Examples:
   SANDCASTLE_E2E=1 SANDCASTLE_E2E_REMOTE=local scripts/e2e.sh incus
   SANDCASTLE_E2E=1 SANDCASTLE_E2E_IMAGE_BUILD=1 SANDCASTLE_E2E_CODEX_VERSION=... SANDCASTLE_E2E_CLAUDE_CODE_VERSION=... SANDCASTLE_E2E_GEMINI_CLI_VERSION=... scripts/e2e.sh images
   SANDCASTLE_E2E=1 SANDCASTLE_E2E_RUN_ID=e2e-20260520-120000 scripts/e2e.sh cleanup
-  SANDCASTLE_E2E=1 scripts/e2e.sh pdz          # .env.sc2 carries the Cloudflare token + test zone
+  SANDCASTLE_E2E=1 SANDCASTLE_E2E_REMOTE=kitchen-e2e scripts/e2e.sh pdz   # .env.sc2 carries the Cloudflare token + test zone
   SANDCASTLE_E2E=1 SANDCASTLE_E2E_MACHINE_PUBLICATIONS=1 SANDCASTLE_E2E_SIMULATED_GITHUB=1 scripts/e2e.sh publications
 USAGE
 }
+
+# shellcheck source=scripts/e2e-target.sh
+. "$(dirname "${BASH_SOURCE[0]}")/e2e-target.sh"
 
 require_e2e() {
   if [[ "${SANDCASTLE_E2E:-}" != "1" ]]; then
@@ -132,6 +137,7 @@ run_pdz() {
     echo "SKIP: e2e Phase 12 (Public DNS Zones) — zone + token present; set SANDCASTLE_E2E=1 to run it against the enrolled install"
     return 0
   fi
+  e2e_require_test_remote "e2e tier pdz"
   ensure_run_id pdz
   run go test ./internal/e2e -run 'TestPublicDNSZonePhase12E2E' -count=1 -v
 }
@@ -157,6 +163,7 @@ run_publications() {
   fi
   require_env publications SANDCASTLE_E2E_CLOUDFLARE_TOKEN
   require_env publications SANDCASTLE_E2E_PUBLIC_DNS_ZONE
+  e2e_require_test_remote "e2e tier publications"
   ensure_run_id publications
   run go test ./internal/e2e -run 'TestMachinePublicationLifecycleE2E' -count=1 -v
 }

@@ -18,6 +18,7 @@ import (
 	scconfig "github.com/moyn-dev/sandcastle-incus/internal/config"
 	"github.com/moyn-dev/sandcastle-incus/internal/images"
 	"github.com/moyn-dev/sandcastle-incus/internal/incusx"
+	"github.com/moyn-dev/sandcastle-incus/internal/kitchenbase"
 	"github.com/moyn-dev/sandcastle-incus/internal/localdns"
 	"github.com/moyn-dev/sandcastle-incus/internal/localtrust"
 	machine "github.com/moyn-dev/sandcastle-incus/internal/machine"
@@ -141,6 +142,13 @@ type commandConfig struct {
 	// kitchenHostnames overrides the Auth App client a deploy claims the
 	// Kitchen's tailnet hostname with.
 	kitchenHostnames kitchenHostnameClient
+	// registry overrides the Incus side of `sc-adm registry` (nil = the
+	// tenantCreator).
+	registry registryManager
+	// imageBuild is the Incus side of `sc-adm image-build`; nil means tenantCreator.
+	imageBuild imageBuildManager
+	// kitchenBaseLoad overrides kitchenbase.Load, for tests.
+	kitchenBaseLoad func(context.Context, kitchenbase.LoadOptions) (kitchenbase.LoadResult, error)
 }
 
 type tenantShareReconciler interface {

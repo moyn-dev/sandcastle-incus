@@ -13,6 +13,15 @@ existing behaviour. Preserve established commands, topology, DNS records, and
 defaults, and add an opt-in interface instead. Do not treat a new feature as
 permission to migrate, replace, or repurpose existing resources.
 
+### Agent compatibility
+
+Every feature must work across all supported modes, harnesses and CLIs.
+Verify the same user-visible outcome with Claude Code, Codex and Antigravity
+(`agy`), both directly and through T3. Include mixed-agent Boxes when a
+feature combines activity from multiple sessions. For skills, verify that
+each agent can discover and run them. Report any untested combination and
+keep parity gaps open until verified.
+
 ## Tailnet by default; public is an explicit action
 
 Everything Sandcastle serves is reachable on the tenant's tailnet only,
@@ -57,7 +66,7 @@ These graphs reflect the commit they were generated at (`meta.json` records it);
 - Lint: `go vet ./...` (no separate lint step; format with `gofmt`)
 - Integration tests (real Incus): `SANDCASTLE_INCUS_INTEGRATION=1 go test ./internal/integration`
 - E2E tests (creates/destroys real tenants): `SANDCASTLE_INCUS_E2E=1 go test ./internal/e2e`
-- Safe E2E suite: `make e2e-safe` (unit + gated + `pdz` stages via `scripts/e2e.sh`). The `pdz` stage is e2e Phase 12 (Public DNS Zones against Let's Encrypt staging); it sources `.env.sc2` and runs only with `SANDCASTLE_E2E=1` + `SANDCASTLE_E2E_CLOUDFLARE_TOKEN` + `SANDCASTLE_E2E_PUBLIC_DNS_ZONE`, otherwise it is skipped, never failed
+- Safe E2E suite: `make e2e-safe` (unit + gated + `pdz` stages via `scripts/e2e.sh`). The `pdz` stage is e2e Phase 12 (Public DNS Zones against Let's Encrypt staging); it sources `.env.sc2` and runs only with `SANDCASTLE_E2E=1` + `SANDCASTLE_E2E_CLOUDFLARE_TOKEN` + `SANDCASTLE_E2E_PUBLIC_DNS_ZONE`, otherwise it is skipped, never failed. With them it refuses (exit 2) unless `SANDCASTLE_E2E_REMOTE` names a test install's `sc` remote whose name carries `e2e` (`scripts/e2e-target.sh`, #497): never the default remote, which is production on a Kitchen Box
 - Build base image locally: `mise run image:base:build-upload` (docker on the host; requires `SANDCASTLE_REMOTE`)
 - Build AI image locally: `mise run image:ai:build-upload` (resolves latest npm versions, requires `SANDCASTLE_REMOTE`)
 - Build + publish to GHCR via the Image Builder appliance: `mise run image:all:build-remote` (requires `SANDCASTLE_REMOTE` and `SANDCASTLE_GHCR_TOKEN`; see `docs/adr/0010-image-builder-appliance.md`). **Produces OCI images** — good for registry distribution, *not* for machine images (Incus runs OCI images as application containers; systemd never boots)

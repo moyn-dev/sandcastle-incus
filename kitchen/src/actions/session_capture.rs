@@ -206,7 +206,7 @@ async fn fetched(name: &BoxName, partial: &str, packed: &box_tar::Tar) -> larave
 /// What the Box says of its session files now, or `None` when it said nothing the Kitchen reads.
 async fn fingerprint(name: &BoxName) -> laravel::Result<Option<String>> {
     let asked = sc::connect(name, "bash -s -- fingerprint")?
-        .input(box_tar::FINGERPRINT)
+        .input(box_tar::FINGERPRINT.as_str())
         .timeout(1.minutes())
         .run()
         .await;

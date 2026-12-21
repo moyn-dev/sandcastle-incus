@@ -7,7 +7,7 @@ import type { Agent, SessionFilterName, SessionListing, SessionRow, StatsRange }
 
 type Filters = Partial<Record<SessionFilterName, string>>;
 
-const AGENT_LABELS: Record<Agent, string> = { claude: 'Claude Code', codex: 'Codex', t3: 'T3' };
+const AGENT_LABELS: Record<Agent, string> = { claude: 'Claude Code', codex: 'Codex', t3: 'T3', agy: 'agy' };
 
 const SORTS: { key: string; label: string }[] = [
     { key: 'started', label: 'Started' },

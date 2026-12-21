@@ -14,6 +14,7 @@
 # Phase 12, or without SANDCASTLE_E2E=1. Never a failure.
 #
 # Env:
+#   SANDCASTLE_E2E_REMOTE       the test install's sc remote, with the e2e mark (scripts/e2e-target.sh)  [required]
 #   KITCHEN_E2E_LAUNCH_DOMAIN   the --launch-domain the Kitchen was deployed with, under the test zone   [required]
 #   KITCHEN_E2E_PROJECT         the Launch Project as `sc` names it, <project> in the current tenant (default boxes)
 #   KITCHEN_E2E_BOX             the Box (default e2e-kitchen-kitchen-7, the Box of Phase 19)
@@ -37,6 +38,9 @@ BOX="${KITCHEN_E2E_BOX:-e2e-kitchen-kitchen-7}"
 HOST="$BOX.$DOMAIN"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/e2e-target.sh
+. "$REPO_ROOT/scripts/e2e-target.sh"
+e2e_require_test_remote "e2e Phase 27"
 BIN="${SANDCASTLE_E2E_SANDCASTLE_BIN:-}"
 if [[ -z "$BIN" ]]; then
   if [[ -x "$REPO_ROOT/bin/sc" ]]; then BIN="$REPO_ROOT/bin/sc"; else BIN="$(command -v sc || true)"; fi
@@ -45,6 +49,7 @@ fi
 for tool in dig openssl curl jq; do
   command -v "$tool" >/dev/null || { echo "error: $tool is required on PATH" >&2; exit 2; }
 done
+e2e_check_target "e2e Phase 27" "$BIN"
 sc() { "$BIN" "$@"; }
 
 RESOLVER="${SANDCASTLE_E2E_PDZ_RESOLVER:-1.1.1.1}"

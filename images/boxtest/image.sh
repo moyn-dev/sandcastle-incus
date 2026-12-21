@@ -141,9 +141,10 @@ out=$(cd "$copy" && run $b update)
 check "update says what moves" "claude 2.1.336 -> 9.9.9" echo "$out"
 check "update says what stays" "gh 2.106.0" echo "$out"
 check "update reads a pin written as a table, agy's" "github:google-antigravity/antigravity-cli 1.5.31" echo "$out"
-check "update locks the moves for both platforms" "mise lock --platform linux-x64,macos-arm64 claude@9.9.9" cat "$CALLS"
+check "update locks the moves for every platform" "mise lock --platform linux-x64,linux-arm64,macos-arm64 claude@9.9.9" cat "$CALLS"
 exact "update locks nothing else by name" "1" grep -c "@" "$CALLS"
-check "update then bumps the lock within every pin" "mise lock --bump --platform linux-x64,macos-arm64" cat "$CALLS"
+check "update then bumps the lock within every pin" "mise lock --bump --platform linux-x64,linux-arm64,macos-arm64" cat "$CALLS"
+check "update checks that every pin is locked for every platform" "lock-check: every pin is locked for linux-x64 linux-arm64 macos-arm64" echo "$out"
 
 
 check "update plans the plugins' pins" "2. plugins   in images/box/plugins.toml, to the latest GitHub release of each: pstack mattpocock-skills" run $b update --dry-run
@@ -158,8 +159,8 @@ check "update leaves the other plugin's pin" 'version = "1.3.2"' sed -n "/^\\[ma
 check "update leaves the rest of the file" 'tag_prefix = "v"' cat "$copy/images/box/plugins.toml"
 check "update asks GitHub for each plugin's latest release" "gh api repos/mattpocock/skills/releases/latest --jq .tag_name" cat "$CALLS"
 check "update moves tstack to the head of main" "tstack $(python3 images/box/kitchen.py skills images/box/plugins.toml /dev/null | cut -f4 | cut -c1-7) -> fffffff" echo "$out"
-check "and writes the whole commit" 'commit = "ffffffffffffffffffffffffffffffffffffffff"' sed -n '/^\[tstack\]/,$p' "$copy/images/box/plugins.toml"
-check "and leaves the set's branch" 'branch = "main"' sed -n '/^\[tstack\]/,$p' "$copy/images/box/plugins.toml"
+check "and writes the whole commit" 'commit = "ffffffffffffffffffffffffffffffffffffffff"' sed -n "/^\\[tstack\\]/,\$p" "$copy/images/box/plugins.toml"
+check "and leaves the set's branch" 'branch = "main"' sed -n "/^\\[tstack\\]/,\$p" "$copy/images/box/plugins.toml"
 check "update asks GitHub for the head of tstack's branch" "gh api repos/t3dotgg/tstack/commits/main --jq .sha" cat "$CALLS"
 out=$(cd "$copy" && PATH=$tmp/bin:$PATH PSTACK_TAG=v9.9.9 scripts/box-image.sh update 2>&1)
 check "a second update finds the pins current" "== 2. plugins: already" echo "$out"

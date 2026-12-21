@@ -1,0 +1,5 @@
+# The upstream ubuntu image of the Kitchen base, pinned per platform by the platform's own manifest digest: the
+# entries of the index images/kitchen-base/Dockerfile names (ARG UBUNTU). scripts/kitchen-base.sh build passes the
+# platform's line as UBUNTU; `scripts/kitchen-base.sh upstream-check` compares the two with the registry.
+linux/amd64 ubuntu:26.04@sha256:59ece4bf6b7ecc5850550e13c2703fd252715fa4b0108bddb402651f68274c4c
+linux/arm64 ubuntu:26.04@sha256:342e1ed93443c2aa3cc044a6aea80973526c163f0944115564890a18de7d2ace

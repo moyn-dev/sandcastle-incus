@@ -118,6 +118,52 @@ whose launcher can write to the repository, starts from it; every other Launch
 starts from the Box image. An image that is out of date still works: the
 Launch repairs what changed, and the Kitchen bakes again.
 
+## Dockerfile image
+
+A Box's image built from a repository's own Dockerfile, named by `[image]` in
+`kitchen-setup.toml` on the default branch (#472). The Kitchen builds it once per
+build key, the hash of everything the build reads (the Kitchen base, the
+Dockerfile, the selected build files and the architecture, never the commit,
+branch or launcher), in a throwaway builder Box that gets no secret, then boots
+it once in a throwaway verifier Box. Only a verified image is named by the
+alias `kitchen-dockerfile-<key>`, and every new Box of the repository starts
+from it. It holds no secret, so readers and writers get the same image; a
+repository with one never gets a Repository image.
+
+## Build job
+
+The job that builds a repository's Dockerfile image when a Launch finds none
+for its build key, on the Kitchen's second worker. A repository has one build
+job or rebuild at a time. Every Launch that misses meanwhile **waits** for it:
+the Launch stays running, holds no worker, shows the build's log as it goes,
+and goes on when the build is done, or fails with the build's reason.
+
+## Image build service
+
+An isolated, admin-deployed service that builds a Dockerfile image in a worker
+of its own, outside the Launch Project, and hands back the packaged image. A
+Kitchen enrolled with one sends its builds there in place of the builder Box;
+the import, the verifier Box and the alias stay the Kitchen's. Opt-in: a Kitchen
+without one builds in the builder Box.
+
+## Unused Dockerfile image
+
+A Dockerfile image of the Kitchen's that nothing needs any more: not the
+image its repository's new Boxes boot, not the one before a rebuild, not one a
+Box was created from, and not one a Launch is about to boot. The Kitchen
+deletes those every hour. It never deletes an image it did not build.
+
+## Tool bundle
+
+The tools a Box needs from the Kitchen (Claude Code, Codex, agy, T3 and the
+Node it runs on, gh, msb, jot, sc, op) for one Kitchen release and one Linux
+architecture, built once from the pins in `images/box`, signed, and kept by the
+Kitchen. In the tool bundle mode, which an operator turns on, a Launch sends it
+to the Box only when the Box lacks it, and the Box installs it for its login
+user offline, in place of installing the tools one by one. A tool release then
+changes no Box image. A bundle that does not arrive or install whole stops the
+Launch before the checkout, and the Box keeps the tools it had.
+
 ## Kitchen admin
 
 A person the operator names when deploying the Kitchen. Kitchen admins change
@@ -253,6 +299,8 @@ App's installation covers it), a fork the person makes first (the App is on the
 launcher's account, the fork is not), or a patch the person applies. The Box's
 agent instructions and its first thread say which. The Kitchen creates no fork
 and opens no pull request: the agent gives the person GitHub's compare link.
+Where installing the Kitchen's GitHub App would let the next Launch's Box push,
+the instructions also give the App's install link.
 _Avoid_: read-only mode (nobody chooses it), forked Box.
 
 ## Outlet
@@ -281,4 +329,12 @@ The GitHub App of one Kitchen. People sign in through it, and through it the
 Kitchen learns when an issue or pull request is closed or merged. The Kitchen
 creates it itself the first time an operator opens its setup link. An operator
 may give the Kitchen the client of an App registered by hand for sign-in; a
-Kitchen with that client and no App of its own launches no Box.
+Kitchen with that client and no App of its own launches no Box. Under network
+Admission it is public, so any organization or person installs it at its
+**install link** (`/apps/<slug>/installations/new`). Each **installation** is
+on one account, whose **account type** (organization or personal account,
+GitHub's `account.type`) says who accepts a permission there: an owner of the
+organization, or the person. On a network Kitchen in app mode a Launch for an owner with no
+installation is refused with the install link.
+_Avoid_: "the integration", "install URL" for the setup link (the setup link
+creates the App; the install link installs it on an account).
