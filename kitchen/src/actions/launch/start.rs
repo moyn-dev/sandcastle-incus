@@ -179,12 +179,16 @@ pub async fn check(token: &Token, user: &User, target: LaunchTarget) -> laravel:
 
 /// `Some` when no installation of the App that is not suspended is on the repository's owner,
 /// by the records and then GitHub once, as a Box's token is minted. Simulated GitHub's App is
-/// on every owner its person was not told is `uninstalled`.
+/// on every owner its person was not told is `uninstalled`. A lookup that fails refuses nothing:
+/// the job meets the same missing installation and stops with the same link.
 async fn app_missing(token: &Token, user: &User, repository: &Repository) -> laravel::Result<Option<AppMissing>> {
     let owner = repository.owner();
     let installed = match github::simulated_app_installed(token, repository)? {
         Some(installed) => installed,
-        None => github_app::installed_on_account(owner).await?,
+        None => github_app::installed_on_account(owner).await.unwrap_or_else(|error| {
+            tracing::warn!(%owner, %error, "the Kitchen could not tell whether its GitHub App is installed on an owner");
+            true
+        }),
     };
     if installed {
         return Ok(None);
