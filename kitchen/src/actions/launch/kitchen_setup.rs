@@ -373,6 +373,7 @@ const RESERVED: &[&str] = &[
     "GH_PUSH",
     "GH_FORK",
     "GH_FORK_FIRST",
+    "GH_APP_INSTALL_URL",
     "GHCR_PULL_USER",
     "GHCR_PULL_TOKEN",
     "KITCHEN_GIT_CACHE",

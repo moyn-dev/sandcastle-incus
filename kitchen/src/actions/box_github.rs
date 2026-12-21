@@ -107,6 +107,10 @@ pub struct ForBox {
 pub struct ReadOnlyBox {
     pub why: ReadOnly,
     pub outlet: Outlet,
+    /// `launcher` mode: where the person installs the Kitchen's App, when it is missing on the
+    /// repository's owner ([`ReadOnly::AppNotInstalled`]) or on the launcher's own account, which
+    /// leaves only a patch. Installed there, the next Launch's Box pushes (#407).
+    pub install_url: Option<String>,
 }
 
 /// Why a Box's token can read its repository and cannot push to it.
@@ -263,14 +267,23 @@ pub async fn for_launch(
     };
     let read_only = match why {
         None => None,
-        Some(why) => Some(ReadOnlyBox {
-            why,
-            outlet: match box_token {
+        Some(why) => {
+            let (outlet, launcher_lacks_app) = match box_token {
                 BoxGitHubToken::Launcher(_) => outlet(launcher, token, resolved.repository()).await,
                 // An installation token reaches one owner's repositories, never the launcher's own.
-                BoxGitHubToken::Installation(_) => Outlet::Patch,
-            },
-        }),
+                BoxGitHubToken::Installation(_) => (Outlet::Patch, false),
+            };
+            let install_url = if why == ReadOnly::AppNotInstalled || launcher_lacks_app {
+                github_app::install_link().await?
+            } else {
+                None
+            };
+            Some(ReadOnlyBox {
+                why,
+                outlet,
+                install_url,
+            })
+        }
     };
 
     Ok(Ok(ForBox {
@@ -298,24 +311,26 @@ async fn installed(launcher_token: &Token, repository: &Repository) -> laravel::
     }
 }
 
-/// Where a launcher-mode read-only Box gets a change out. A `ghu_` token pushes only where the App
+/// Where a launcher-mode read-only Box gets a change out, and whether it is a patch because the
+/// App is not installed for the launcher's own account. A `ghu_` token pushes only where the App
 /// is installed, so a fork counts only where the App's installation covers it. Only the
 /// repository of the upstream's name in the launcher's own account is looked at. A lookup that
 /// fails is logged and the outlet is a patch: it never fails the Launch.
-async fn outlet(launcher: &User, launcher_token: &Token, upstream: &Repository) -> Outlet {
+async fn outlet(launcher: &User, launcher_token: &Token, upstream: &Repository) -> (Outlet, bool) {
     let found = async {
         let asked: Repository = format!("{}/{}", launcher.login, upstream.name()).parse()?;
         let same_name = github::same_name(launcher_token, &launcher.login, upstream).await?;
         Ok::<_, laravel::Error>(match same_name {
-            SameName::Fork(fork) if installed(launcher_token, &fork).await? => Outlet::Fork(fork),
-            SameName::Nothing if installed(launcher_token, &asked).await? => Outlet::ForkFirst,
-            SameName::Fork(_) | SameName::Nothing | SameName::Other => Outlet::Patch,
+            SameName::Fork(fork) if installed(launcher_token, &fork).await? => (Outlet::Fork(fork), false),
+            SameName::Nothing if installed(launcher_token, &asked).await? => (Outlet::ForkFirst, false),
+            SameName::Fork(_) | SameName::Nothing => (Outlet::Patch, true),
+            SameName::Other => (Outlet::Patch, false),
         })
     };
 
     found.await.unwrap_or_else(|error| {
         tracing::warn!(%upstream, login = %launcher.login, %error, "the Kitchen could not look up a launcher's fork for a read-only Box");
-        Outlet::Patch
+        (Outlet::Patch, false)
     })
 }
 
@@ -324,7 +339,8 @@ impl ForBox {
     /// gives: the token, where to renew, and the launcher's name and address for git, which an
     /// installation token cannot ask GitHub for. Commits on the Box stay the launcher's; pushes
     /// are the App's, or the launcher's with their own token. Never a refresh token. A read-only
-    /// Box also gets `GH_PUSH=0`, and `GH_FORK=<owner/name>` or `GH_FORK_FIRST=1` by its outlet; a
+    /// Box also gets `GH_PUSH=0`, `GH_FORK=<owner/name>` or `GH_FORK_FIRST=1` by its outlet, and
+    /// `GH_APP_INSTALL_URL` where installing the App would let it push; a
     /// Box that can push gets none of these lines.
     pub fn hand_over(&self, launcher: &User, secrets: &mut BoxSecrets) {
         secrets.set("GH_TOKEN", self.token.secret());
@@ -334,6 +350,9 @@ impl ForBox {
                 Outlet::Fork(fork) => secrets.tell("GH_FORK", fork.to_string()),
                 Outlet::ForkFirst => secrets.tell("GH_FORK_FIRST", "1"),
                 Outlet::Patch => {}
+            }
+            if let Some(url) = &read_only.install_url {
+                secrets.tell("GH_APP_INSTALL_URL", url);
             }
         }
         secrets.tell("GH_RENEWAL_URL", renewal_url());

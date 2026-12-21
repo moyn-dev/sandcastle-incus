@@ -1379,6 +1379,8 @@ rm -f "$marker"
 # The section between the two marks is the Launch's: it replaces it and keeps what is around it. A Box whose token
 # cannot push (GH_PUSH=0 from the Launch, #407) gets box/read-only.md after it, for its own repository, with the part
 # for its outlet (#458): the launcher's fork (GH_FORK), a fork to make first (GH_FORK_FIRST), and a patch for all.
+# Where installing the Kitchen's GitHub App would let it push (GH_APP_INSTALL_URL, #407), the part that says so comes
+# before the patch.
 step "instructions: box/session.md for every Claude Code and Codex session"
 wrote=''
 outlet='patch'
@@ -1386,10 +1388,12 @@ if [ -n "${GH_FORK:-}" ]; then outlet='fork'; elif [ "${GH_FORK_FIRST:-}" = 1 ];
 read_only() {
   local base fork=${GH_FORK:-} parts=("$home/box/read-only.md")
   [ "$outlet" = patch ] || parts+=("$home/box/read-only-$outlet.md")
+  [ -z "${GH_APP_INSTALL_URL:-}" ] || parts+=("$home/box/read-only-install.md")
   parts+=("$home/box/read-only-patch.md")
   base=$(git -C "$work" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null) || base='origin/<base>'
   cat "${parts[@]}" | sed -e "s|FORK_OWNER|${fork%%/*}|g" -e "s|FORK_REPO|$fork|g" -e "s|BASE_BRANCH|${base#origin/}|g" \
-    -e "s|GITHUB_HOST|${GH_HOST:-github.com}|g" -e "s|OWNER/REPO|$slug|g"
+    -e "s|GITHUB_HOST|${GH_HOST:-github.com}|g" -e "s|INSTALL_URL|${GH_APP_INSTALL_URL:-}|g" \
+    -e "s|REPO_OWNER|${slug%%/*}|g" -e "s|OWNER/REPO|$slug|g"
 }
 begin='<!-- kitchen-box: begin, written by box/box.sh -->' finish='<!-- kitchen-box: end -->'
 for f in "$HOME/.claude/CLAUDE.md" "$HOME/.codex/AGENTS.md"; do

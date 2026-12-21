@@ -23,6 +23,7 @@ This file is the contract a Launch is built against; `images/boxtest/tools.sh` c
 | `read-only.md` | What a read-only Box's agent reads after `session.md`: that the Box cannot push. The outlet's part follows it. See "A read-only Box" |
 | `read-only-fork.md` | The part for a Box with `GH_FORK`: push to the remote `fork`, give the person the compare link |
 | `read-only-fork-first.md` | The part for a Box with `GH_FORK_FIRST`: give the person the fork link, a patch until the next Launch |
+| `read-only-install.md` | The part for a Box with `GH_APP_INSTALL_URL`: where the person installs the Kitchen's GitHub App so that the next Launch's Box pushes |
 | `read-only-patch.md` | The patch or bundle, which ends every read-only section |
 | `mise.toml`, `mise.lock`, `.mise/` | The pinned tools: Claude Code, Codex, Antigravity (`agy`), `gh`, jot, msb, Node and T3, locked for linux-x64 and macos-arm64 |
 | `tool-commands.tsv` | The command that proves each pin and prints its exact version, one TAB-separated line per pin. `scripts/box-tools.sh` and `install-bundle.sh` both read it |
@@ -194,6 +195,7 @@ renewal under way finishes first. Exit 0.
 | `GH_PUSH` | `0` when the Box's token cannot push to its repository, and absent otherwise. A setting, not a secret. See "A read-only Box" |
 | `GH_FORK` | A read-only Box's outlet in launcher mode: the launcher's fork (`owner/name`) that its token can push to. Absent otherwise. See "A read-only Box" |
 | `GH_FORK_FIRST` | `1` when a read-only Box's launcher has no such fork and the Kitchen's App is installed on their account. Absent otherwise. See "A read-only Box" |
+| `GH_APP_INSTALL_URL` | Launcher mode, a read-only Box: the Kitchen's GitHub App's install link, when the App is not installed for the repository, or not on the launcher's own account so that the outlet is a patch. Absent otherwise. See "A read-only Box" |
 | `KITCHEN_GIT_CACHE` | `1` or `0`. A setting, not a secret: `1` when the Kitchen was deployed with the git cache, which is the default. See "The git cache" |
 | `<NAME>` | Each Repository secret that has a value, by the name `kitchen-setup.toml` gives it |
 
@@ -957,6 +959,14 @@ error and does not call the Box read-only. A read-only Launch sends `GH_PUSH=0` 
 | A fork first | Launcher mode, no such repository, and the App's installation would cover one: it is installed on the launcher's account for all its repositories | `GH_FORK_FIRST=1` | give the person `https://<host>/<owner>/<repo>/fork` and say the next Launch gives the Box the fork; a patch until then |
 | A patch | Everything else: app mode (an installation token never reaches the launcher's account), the App not installed on the launcher's account, a repository of that name that is no fork of the Box's repository. Also when the lookup fails, which is logged | neither | `git format-patch origin/HEAD..` or a `git bundle`, for the person to apply where they can push |
 
+**Installing the App (#407).** In launcher mode, when the Box is read-only because the Kitchen's App is not
+installed for the repository, or its outlet is a patch because the App is not installed on the launcher's own
+account (a fork it does not cover, or no fork), the Launch also sends `GH_APP_INSTALL_URL`, the App's install link
+`https://<host>/apps/<slug>/installations/new`. The section then says, before the patch, that the person can install
+the App there and launch again: on the repository's owner if they can push to the repository, which lets the Box
+push there, else on their own account, which lets it push to their fork. Every other read-only Box, and every Box
+that can push, gets no such line.
+
 Only the repository of the same name in the launcher's own account is looked at: a fork under another name, or in
 another account, is not found. The Kitchen creates no fork, which needs the App permission `administration: write`
 that every launcher-mode Box's token would then carry, and opens no pull request. `<host>` is `GH_HOST`, else
@@ -965,7 +975,8 @@ that every launcher-mode Box's token would then carry, and opens no pull request
 With `GH_FORK` the step `fork` (after `repo`) adds the remote `fork`, `https://<host>/<GH_FORK>.git`, to the Box's
 repository, moves it when the fork's name changed, and is `already` when it is there. git's credential helper hands
 the Box's own token for it. A remote `fork` stays when a later Launch sends no `GH_FORK`. The step `instructions`
-appends `read-only.md`, the outlet's part (`read-only-fork.md` or `read-only-fork-first.md`) and `read-only-patch.md`,
+appends `read-only.md`, the outlet's part (`read-only-fork.md` or `read-only-fork-first.md`), `read-only-install.md`
+with `GH_APP_INSTALL_URL`, and `read-only-patch.md`,
 with the placeholders replaced, to the Launch's section of `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, and the
 step `thread` opens the first thread's prompt (the default `please read issue <n>` and a launcher's own message alike)
 with one sentence that fits the outlet and points at the section. A Launch after the launcher gained write access
