@@ -1343,16 +1343,18 @@ fi
 # no payload. The sandcastle skill (docs/agents/skills/sandcastle, sent in box/skills) goes where
 # `sc skill install` puts it, with the same marker, so an sc on the Box later sees a managed copy. A copy without the
 # marker is someone's own and stays.
-step "skill: publish-port, sandcastle and github-access for Claude Code, sandcastle and github-access for Codex"
+step "skill: publish-port, sandcastle, github-access and deliver-issue for Claude Code, sandcastle, github-access and deliver-issue for Codex"
 wrote=''
 skill=/.sc/platform/share/skills/publish-port/SKILL.md
 if [ -r "$skill" ]; then
   mkdir -p "$HOME/.claude/skills/publish-port"
   copy "$skill" "$HOME/.claude/skills/publish-port/SKILL.md"
 fi
-for dir in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/github-access" "${CODEX_HOME:-$HOME/.codex}/skills/github-access"; do
-  mkdir -p "$dir"
-  copy "$home/box/skills/github-access/SKILL.md" "$dir/SKILL.md"
+for name in github-access deliver-issue; do
+  for dir in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/$name" "${CODEX_HOME:-$HOME/.codex}/skills/$name"; do
+    mkdir -p "$dir"
+    copy "$home/box/skills/$name/SKILL.md" "$dir/SKILL.md"
+  done
 done
 skill=$home/box/skills/sandcastle
 marker=$(mktemp)
