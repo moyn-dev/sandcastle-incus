@@ -47,7 +47,7 @@ di_run() {
 
   di_commit main main \
     $'kitchen-setup.toml=[features]\n\n[image]\ndockerfile = ".kitchen/Dockerfile"\nfiles = ["packages.txt"]\n' \
-    $'.kitchen/Dockerfile=FROM sandcastle/kitchen-base:1\nCOPY packages.txt /tmp/packages.txt\nRUN apt-get update && xargs -a /tmp/packages.txt apt-get install -y && rm /tmp/packages.txt\n' \
+    $'.kitchen/Dockerfile=FROM sandcastle/kitchen-base:1\nCOPY . /opt/launch-context/\nRUN apt-get update && xargs -a /opt/launch-context/packages.txt apt-get install -y\n' \
     $'.kitchen/packages.txt=hello\n' \
     $'.kitchen/sentinel.txt=never in the image\n'
   # A builder or verifier an earlier run left is the Kitchen's to delete; aliases of earlier runs go here.
@@ -78,13 +78,19 @@ di_run() {
   same "$out" "public: false" "the image is private"
   rc_of vmsh "incus list --project $KT_BOXES -f csv -c n | grep -E '^k[bv]-' || true"
   same "$out" "" "builder and verifier Boxes left"
-  rc_of box "$MOCK_BOX" 'hello; git -C ~/widgets rev-parse --abbrev-ref HEAD; test ! -e /tmp/packages.txt && echo clean; sudo test ! -e /tmp/ctx && ls / | grep -c sentinel || true; systemctl --user is-active kitchen-t3.service'
+  rc_of box "$MOCK_BOX" 'hello; git -C ~/widgets rev-parse --abbrev-ref HEAD; systemctl --user is-active kitchen-t3.service'
   has "$out" "Hello, world!" "hello from the image"
   has "$out" "issues/1" "the checkout of issue 1"
-  has "$out" "active" "T3 on the Box"
+  same "$(last_line "$out")" active "T3 on the Box"
 
-  # The Dockerfile changes on the issue's branch alone: the image stays the default branch's.
-  di_commit issues/1 main $'.kitchen/Dockerfile=FROM sandcastle/kitchen-base:1\nRUN touch /pr-only\n'
+  rc_of box "$MOCK_BOX" 'cd /opt/launch-context && find . -mindepth 1 -print && cat packages.txt'
+  same "$out" $'./packages.txt\nhello' "COPY . includes only the selected file, without the sentinel or Git metadata"
+
+  # Change every input on the issue branch. Only the checkout should change.
+  di_commit issues/1 main \
+    $'kitchen-setup.toml=[features]\n\n[image]\ndockerfile = ".kitchen/Dockerfile"\nfiles = ["packages.txt", "sentinel.txt"]\n' \
+    $'.kitchen/Dockerfile=FROM sandcastle/kitchen-base:1\nRUN touch /pr-only\n' \
+    $'.kitchen/packages.txt=branch-only\n'
   started=$(date +%s)
   di_launch job-472-hit
   echo "warm Launch: $(($(date +%s) - started))s"
@@ -92,9 +98,10 @@ di_run() {
   hasnt "$DI_LOG" "builder kb-" "a builder on a hit"
   rc_of vmsh "incus config get $MOCK_BOX volatile.base_image --project $KT_BOXES"
   same "$out" "$fp" "the second Box's image"
-  rc_of box "$MOCK_BOX" 'test -e /pr-only && echo pr-only-in-image; grep -c pr-only ~/widgets/.kitchen/Dockerfile; hello'
-  hasnt "$out" "pr-only-in-image" "the branch's Dockerfile in the image"
-  has "$out" "1" "the branch's Dockerfile in the checkout"
+  rc_of box "$MOCK_BOX" 'cd ~/widgets && grep -q pr-only .kitchen/Dockerfile && grep -q sentinel.txt kitchen-setup.toml &&
+    test ! -e /pr-only && cat .kitchen/packages.txt /opt/launch-context/packages.txt && cat .kitchen/sentinel.txt'
+  same "$out" $'branch-only\nhello\nnever in the image' "branch inputs in the checkout and default inputs in the image"
+  box "$MOCK_BOX" 'echo unpushed > ~/widgets/local-work'
   second="$fp"
 
   # MVP-C: alice, a Kitchen admin, rebuilds the key's image. The alias moves to a new, verified image; the image
@@ -124,6 +131,12 @@ di_run() {
   rc_of vmsh "incus config get $MOCK_BOX volatile.base_image --project $KT_BOXES"
   same "$out" "$fp" "the relaunched Box's image"
 
+  rc_of box "$MOCK_BOX" 'cat ~/widgets/local-work'
+  same "$out" unpushed "local work after a relaunch with image drift"
+
+  local marker="kitchen-mount-$$-$RANDOM"
+  box "$MOCK_BOX" "echo shared > /workspace/$marker && touch ~/$marker && sudo touch /opt/$marker"
+
   # No [image] on the default branch: the stock Launch.
   rc_of browser "mockctl reset -X POST -o /dev/null -w '%{http_code}'"
   same "$out" 200 "the mock's reset"
@@ -134,6 +147,8 @@ di_run() {
   differs "$out" "$second" "the stock Box's image"
   rc_of browser "jq -r '.props.phases[].lines[]' job-mock.json | grep -c 'Dockerfile image' || true"
   same "$out" 0 "Dockerfile image lines in the stock Launch"
+  rc_of box "$MOCK_BOX" "test ! -e ~/$marker && test ! -e /opt/$marker && cat /workspace/$marker && rm /workspace/$marker"
+  same "$out" shared "only the workspace marker survives on the stock Box"
 }
 
 step 472-dockerfile "a Launch builds, verifies and caches the default branch's Dockerfile image, a second hits, a branch change stays out, no [image] is stock" di_run

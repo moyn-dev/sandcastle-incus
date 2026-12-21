@@ -13688,3 +13688,11 @@ three phases. `-count=40 -race` reproduced this. Production can hit it too, when
 milliseconds of the end of the package phase or of a failure's cleanup. Flushes are now serialized by a mutex held
 across the write. The alternative was to put lines back into the buffer when a write failed. It does not help:
 after `Promote` no owner can write them.
+
+## 2026-12-21 — #472, what the Dockerfile Launch test can observe
+
+The previous fixture copied only the selected package list. It could pass even if the builder received
+the entire repository. The test now copies the complete build context to a dedicated directory and
+checks its exact contents in the running Box. A branch edit changes all three inputs together so the
+same Launch checks both the checkout and the image. A local file checks disk preservation on relaunch.
+The stock Launch checks which markers survive replacement under the default mount settings.

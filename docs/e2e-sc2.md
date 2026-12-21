@@ -2820,8 +2820,8 @@ files = ["packages.txt"]
 ```dockerfile
 # .kitchen/Dockerfile on main; .kitchen/packages.txt holds "hello"
 FROM sandcastle/kitchen-base:1
-COPY packages.txt /tmp/packages.txt
-RUN apt-get update && xargs -a /tmp/packages.txt apt-get install -y && rm /tmp/packages.txt
+COPY . /opt/launch-context/
+RUN apt-get update && xargs -a /opt/launch-context/packages.txt apt-get install -y
 ```
 
 **PASS miss:** the first Launch of issue 1 logs `Dockerfile image: .kitchen/Dockerfile from refs/heads/main at
@@ -2832,9 +2832,15 @@ left, `hello` prints `Hello, world!`, the checkout is on `issues/1`, T3 is activ
 removes it once the cache alias names the image). The log holds `docker build printed <n> lines; the last 60:` and at most 60 of Docker's lines
 (MVP-C: #494's log carried 3,400 of them); a failed build logs all of them, up to its last 5,000.
 
-**PASS hit:** after the Dockerfile changes on the branch `issues/1` alone, a second Launch of the same Box logs
+Check that `/opt/launch-context` contains exactly `packages.txt` with the value `hello`. The unselected
+`sentinel.txt` and Git metadata must be absent even though the Dockerfile copies the entire context.
+
+**PASS hit:** change the file selection, Dockerfile, and package list on `issues/1` alone. A second Launch logs
 `Dockerfile image: hit, <alias> is <fingerprint>`, creates no builder, and boots the same fingerprint. The branch's
-Dockerfile is in the checkout and its `RUN touch /pr-only` is not in the image.
+checkout includes the edited selection, Dockerfile, sentinel, and `branch-only` package list. The image
+still has `hello` in its package list and no `/pr-only`. Leave an untracked file in the checkout.
+The drift relaunch below must preserve its contents. Before switching to a stock Box, write markers to
+`/workspace`, the login home, and `/opt`. Only the workspace marker should appear on the stock Box.
 
 **Measured** (kitchen-e2e VM, nested Incus, one run): cold Launch 431 s, of which the image took 313 s (builder
 55 s, `docker build` of the base and the recipe 201 s, package 20 s, import 3 s, verify 32 s); warm Launch 92 s.
