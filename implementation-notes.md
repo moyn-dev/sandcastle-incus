@@ -13704,3 +13704,10 @@ scopes the Incus alias, but identical inputs from two repositories previously sh
 before the isolated service could apply its own repository scope. Increment the key format. A lookup
 of an old alias cannot establish its repository, so the first new Box builds again. Existing Boxes
 keep their disks and report drift.
+
+## 2026-12-21 — #472, skip Repository image bakes at execution time
+
+The scheduler only knows about past writer Launches. The bake worker can check the current default
+branch before it reads legacy setup or creates a Machine. Reuse the Launch opt-in check there for
+both scheduled and manual jobs. A skipped job records the reason and counts for the daily interval,
+so the scheduler does not repeat the same lookup every minute.

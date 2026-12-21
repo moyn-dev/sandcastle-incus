@@ -12,7 +12,7 @@ use std::time::Duration;
 use laravel::prelude::*;
 
 use super::run::{self, Failure, FromImage, Stopped, UNREADABLE_VALUE, stop};
-use super::{BoxName, BoxSecrets, KitchenSetup};
+use super::{BoxName, BoxSecrets, KitchenSetup, dockerfile_image};
 use crate::actions::box_github::{BoxGitHubToken, ForBox};
 use crate::actions::boxes::T3_PORT;
 use crate::actions::github::{self, Repository, ResolvedRepository};
@@ -87,7 +87,9 @@ async fn phases(job: &Job, log: &mut JobLog) -> Result<(), Failure> {
         Err(error) => return Err(error.into()),
     }
 
-    let read = default_branch(&repository, log).await?;
+    let Some(read) = default_branch(&repository, log).await? else {
+        return Ok(());
+    };
     let setup = &read.setup;
     let mut secrets = BoxSecrets::default();
     let for_box = github_token(&repository, read.resolved.clone(), setup, &mut secrets, log).await?;
@@ -224,7 +226,7 @@ struct DefaultBranch {
     setup_hash: String,
 }
 
-async fn default_branch(repository: &Repository, log: &mut JobLog) -> Result<DefaultBranch, Failure> {
+async fn default_branch(repository: &Repository, log: &mut JobLog) -> Result<Option<DefaultBranch>, Failure> {
     let Some(reader) = github_app::repository_reader(repository.owner()).await? else {
         return stop(format!(
             "The Kitchen's GitHub App is not installed on {}, so it bakes no image of {repository}.",
@@ -239,6 +241,14 @@ async fn default_branch(repository: &Repository, log: &mut JobLog) -> Result<Def
         Err(unavailable) => return stop(unavailable.to_string()),
     };
     let kitchen_setup = github::file_for_app(reading.secret(), repository, "kitchen-setup.toml").await?;
+    if dockerfile_image::requested(kitchen_setup.as_deref()) {
+        log.say(format!(
+            "Repository image bake skipped: {repository} has [image] on its default branch. \
+             A Kitchen admin can run sc kitchen image rebuild {repository}."
+        ))
+        .await?;
+        return Ok(None);
+    }
     let mise = github::file_for_app(reading.secret(), repository, "mise.toml").await?;
     let setup_hash = repository_image::setup_hash(kitchen_setup.as_deref(), mise.as_deref());
 
@@ -265,12 +275,12 @@ async fn default_branch(repository: &Repository, log: &mut JobLog) -> Result<Def
         },
     };
 
-    Ok(DefaultBranch {
+    Ok(Some(DefaultBranch {
         resolved,
         kitchen_setup,
         setup,
         setup_hash,
-    })
+    }))
 }
 
 /// The bake's GitHub token: the App's, at write access, for the repository and the siblings the
