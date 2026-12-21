@@ -97,7 +97,7 @@ not issue, or that expired, gets 401 `Bad credentials`. What a person may not re
 
 | | |
 |---|---|
-| `GET /user`, `/user/emails`, `/users/{login}` | The person, their primary verified email |
+| `GET /user`, `/user/emails`, `/users/{login}` | The person, their primary verified email. `/users/{login}` has `type: User`, and answers the seed's organization too, with `type: Organization` |
 | `GET /user/memberships/orgs/{org}` | `state: active` for a member, else 404 |
 | `GET /orgs/{org}/members/{login}` | 204 or 404 |
 | `GET /user/{id}` | The account with that id, else 404 |
@@ -165,7 +165,8 @@ Control requests are not in the request log. Bodies are JSON.
 | `GET /_mock/pages` | Pages written with `put_page` |
 | `GET /_mock/model` | Model calls |
 | `GET /_mock/apps` | Apps made through the manifest flow, with their installations and secrets |
-| `GET`, `POST /_mock/webhooks` | Deliveries sent; send one: `{"event": "issues"\|"pull_request", "action": "opened", "repository": "acme/widgets", "number": 1, "app": "<slug>", "badly_signed": false}`. The answer is the delivery with the receiver's status. `"event": "installation"` (actions `created`, `deleted`, `suspend`, `unsuspend`) and `"installation_repositories"` (`added`, `removed`) take `"repositories": ["acme/widgets"]` and no number; their payload has `installation` with `id`, `account.login`, `repository_selection`, `permissions` and `suspended_at`, and `repositories`, or `repositories_added` and `repositories_removed`. An issue's and a pull request's payload carry `updated_at`, the time of the delivery |
+| `POST /_mock/installations` | Installs the App on an account, as its install link does: `{"account": "alice", "app": "<slug>", "permissions": {"contents": "write"}}` (`app` may be left out with one App; without `permissions` the installation grants the App's own). The account's `type` is `Organization` for the seed's organization and `User` for any other. Asked again for the same account, it changes only what the installation granted. The answer is the installation: `id`, `app_id`, `account`, `type`, `permissions` |
+| `GET`, `POST /_mock/webhooks` | Deliveries sent; send one: `{"event": "issues"\|"pull_request", "action": "opened", "repository": "acme/widgets", "number": 1, "app": "<slug>", "badly_signed": false}`. The answer is the delivery with the receiver's status. `"event": "installation"` (actions `created`, `deleted`, `suspend`, `unsuspend`) and `"installation_repositories"` (`added`, `removed`) take `"repositories": ["acme/widgets"]` and no number; their payload has `installation` with `id`, `account.login`, `account.type`, `repository_selection`, `permissions` and `suspended_at`, and `repositories`, or `repositories_added` and `repositories_removed`. An issue's and a pull request's payload carry `updated_at`, the time of the delivery |
 | `GET`, `POST /_mock/tokens` | Every token issued; issue a pair for `{"login": "alice"}` without the web flow |
 | `POST /_mock/tokens/expire` | Expire access tokens now: `{"token": "..."}`, `{"login": "alice"}`, or `{}` for all. Refresh tokens stay valid |
 | `POST /_mock/brain`, `POST /_mock/model` | `{"fail": 500}`: every `/mcp` request, or every `/v1/messages` request, answers that status until `{"fail": 0}` or a reset |

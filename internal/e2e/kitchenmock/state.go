@@ -132,6 +132,19 @@ type Installation struct {
 	ID      int64  `json:"id"`
 	AppID   int64  `json:"app_id"`
 	Account string `json:"account"`
+	// Type is GitHub's account.type: "Organization" for the seed's organization, "User" for a
+	// person's account.
+	Type string `json:"type"`
+	// Permissions the installation granted; nil grants the App's own.
+	Permissions map[string]any `json:"permissions,omitempty"`
+}
+
+// granted is what the installation granted: its own permissions, else the App's.
+func (i *Installation) granted(app *App) map[string]any {
+	if i.Permissions != nil {
+		return i.Permissions
+	}
+	return app.Permissions
 }
 
 type manifestCode struct {

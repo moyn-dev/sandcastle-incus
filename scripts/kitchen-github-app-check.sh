@@ -136,4 +136,44 @@ read = [r for r in log if r["path"].endswith("/repos/acme/widgets/issues/1") and
 assert minted and read, (len(minted), len(read))
 PY
 
-echo "the Kitchen set up its GitHub App, signs in with it, takes its webhooks and reads with its token"
+echo "== two owners: the organization and a person's account (#407)"
+install() { curl -fsS -H 'content-type: application/json' -d "$1" "$github/_mock/installations" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])'; }
+acme_id="$(install '{"account":"acme","permissions":{"contents":"write","issues":"write","metadata":"read","packages":"read","pull_requests":"write"}}')"
+alice_id="$(install '{"account":"alice","permissions":{"contents":"write","issues":"write","metadata":"read","pull_requests":"write"}}')"
+page -b jar2 "$base/admin/github-app" >owners.html
+python3 - owners.html "$github" "$slug" "$acme_id" "$alice_id" <<'PY' || fail "the status page does not tell the two owners apart"
+import json, re, sys
+html, github, slug, acme, alice = sys.argv[1:]
+props = json.loads(re.search(r"\{\"component\".*\}", open(html).read()).group(0))["props"]
+types = {i["account"]: i["account_type"] for i in props["installations"]}
+assert types == {"acme": "organization", "alice": "user"}, types
+assert props["app"]["install_url"] == f"{github}/apps/{slug}/installations/new", props["app"]
+missing = props["missing"]
+org = f"The installation on acme has not granted the permission members: read. An owner of acme accepts it at {github}/organizations/acme/settings/installations/{acme}."
+person = f"alice accepts it on their own account at {github}/settings/installations/{alice}."
+assert org in missing, missing
+assert any(s.startswith("The installation on alice has not granted the permission packages: read.") and s.endswith(person) for s in missing), missing
+assert "make_public" not in props, props["make_public"]
+PY
+
+echo "== the same Kitchen under network admission"
+kill "$server"
+wait "$server" 2>/dev/null || true
+"${kitchen[@]}" KITCHEN_ADMISSION=network "$bin" >>server.log 2>&1 &
+server=$!
+for _ in $(seq 1 50); do curl -fsS "$base/healthz" >/dev/null 2>&1 && break; sleep 0.2; done
+page -b jar2 "$base/admin/github-app" >network.html
+python3 - network.html "$github" "$slug" <<'PY' || fail "the network status page does not say how to make the App public"
+import json, re, sys
+html, github, slug = sys.argv[1:]
+props = json.loads(re.search(r"\{\"component\".*\}", open(html).read()).group(0))["props"]
+assert props["admission"] == "network", props.get("admission")
+url = f"{github}/organizations/acme/settings/apps/{slug}/advanced"
+assert props["make_public"]["url"] == url, props["make_public"]
+assert "App settings → Advanced → Make public" in props["make_public"]["sentence"], props["make_public"]
+# A network Kitchen asks no membership, so it names no members permission.
+assert not any("members: read" in s for s in props["missing"]), props["missing"]
+assert any("packages: read" in s for s in props["missing"]), props["missing"]
+PY
+
+echo "the Kitchen set up its GitHub App, signs in with it, takes its webhooks, reads with its token and tells two owners apart"
