@@ -13783,3 +13783,30 @@ with neither capture nor deleted archive answers `404`.
 
 **`session_export` answers `{sessions, limit, jsonl}`**: the page's JSONL lines in one string
 (`stats_session_exports::jsonl_lines`, the page's own function, now taking a `GitHubSource`).
+## 2026-12-21 — #519 part 2: archived sessions read from a session store (Kitchen ADR-0005)
+
+**Parts, not a seek.** laravel-rust 0.2.0's disks have no public ranged read (`Store::read_range` is
+`pub(crate)`, used only by `storage::response`), so a seekable zstd file with a frame index would need either
+a crate change or reading the file outside the framework's storage. Alternatives: open the local disk's path
+with `std::fs` and seek (breaks the S3 and Laravel Cloud disks the framework supports, and the rule that
+archives go through the framework's filesystem); one compressed file per session (measured: every page reads
+the whole session, 118 ms first and last). 1 MiB parts as separate files are the frame index by name and work
+on every disk.
+
+**The store is named by the tar's sha256, written by the index, removed by a sweep.** Alternatives: name it by
+the archive's file (a retried delete reuses its file name with another tar), or write it in `archives::record`
+and `session_capture` and remove it at each place a tar is deleted (four call sites, and a crash between them
+leaks a store). The index is already due for every new tar and is the backfill, and a sweep of stores whose
+sha256 no row has converges after any crash. The index reads a new tar twice (store, then sessions) rather than
+writing parts from inside the parsers' pass, to keep `archive_sessions`'s readers unchanged; it costs 1.5 to 2 s
+per 152 MB tar, in the background.
+
+**zstd level 9 for parts.** Measured on the bench: 22.9 MB at level 9 against 26.9 MB at level 3 for a 21.9 MB
+archive, the same read time, about 1.5 s more to write.
+
+**`archives::stored_bytes` still counts the tars alone.** Counting the store needs its size on the row (a
+migration) or a walk of the disk on a page load. Left as a known gap in the ADR's consequences.
+
+**Measurement.** No copy of B-55's archive on the Box, so `tests/archive_reads.rs` synthesizes one of the same
+compressed size (152 MB raw, 21 MB compressed). The Box had no Rust toolchain; rustup installed 1.100.1 per
+`kitchen/rust-toolchain.toml` in the user's home.

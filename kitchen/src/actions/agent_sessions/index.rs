@@ -20,11 +20,13 @@ use super::{Parsed, TITLE_CHARS, What, agy, claude, codex, metrics, t3};
 use crate::actions::archives;
 use crate::actions::pull_status::{BoxStatus, PullState};
 use crate::actions::redact::Redactor;
+use crate::actions::session_store;
 use crate::models::{AgentSession, AgentSessionPrompt, Archive, BoxRecord, TargetState};
 
 /// Raise it when what the index derives changes: every archive is read again.
 /// 2: agy's conversations (#468).
-pub const CURRENT_INDEX_VERSION: i64 = 2;
+/// 3: every archive's session store (`session_store`, #519).
+pub const CURRENT_INDEX_VERSION: i64 = 3;
 
 /// How many archives a scheduled run reads.
 pub const BATCH: u64 = 10;
@@ -94,6 +96,9 @@ fn behind() -> db::Builder<Archive> {
 /// so runs one after another end.
 pub async fn run(limit: u64) -> laravel::Result<usize> {
     archives::sweep_scratch();
+    if let Err(error) = session_store::sweep().await {
+        tracing::warn!(%error, "the session index could not remove the session stores of tars no archive has");
+    }
     let mut taken = 0;
     for archive in due(limit).await? {
         let mut redacted = true;
@@ -218,9 +223,11 @@ pub struct Indexed {
     pub unread: Option<String>,
 }
 
-/// Indexes every session of one archive or capture that can be read. A part that cannot be read,
-/// T3's database, costs its own sessions alone.
+/// Indexes every session of one archive or capture that can be read, after it wrote the tar's
+/// session store (`session_store::write`) if there is none. A part that cannot be read, T3's
+/// database, costs its own sessions alone.
 pub async fn archive_sessions(archive: &Archive) -> laravel::Result<Indexed> {
+    session_store::write(archive).await?;
     let record = live_record(archive).await?;
     let known = redactor(archive).await?;
     let merged = known_merged(record.as_ref()).await;

@@ -24,6 +24,7 @@ use crate::actions::brain;
 use crate::actions::github::{self, GitHubSource, RepositoryAccess};
 use crate::actions::given_secrets;
 use crate::actions::redact::Redactor;
+use crate::actions::session_store;
 use crate::actions::transcript::{Entry, Session};
 use crate::config::archives::Archives;
 use crate::models::{Agent, Archive, BoxRecord, User};
@@ -358,6 +359,16 @@ pub async fn member_range(
     from: u64,
     limit: u64,
 ) -> laravel::Result<Option<(u64, Vec<u8>)>> {
+    if let Some(store) = session_store::open(archive).await?
+        && let Some(size) = store.size(member)
+    {
+        let from = from.min(size);
+        let start = from.saturating_sub(1);
+        return store
+            .range(member, start, limit + (from - start))
+            .await
+            .map(|read| read.map(|read| (size, read)));
+    }
     let wanted = member.to_owned();
     read_tar(&archive.path(), move |tar| {
         for entry in tar.entries()? {
@@ -380,6 +391,11 @@ pub async fn member_range(
 
 /// Copies the file `member` of an archive to `to`, and says whether the archive had it.
 pub async fn extract_member(archive: &Archive, member: &str, to: std::path::PathBuf) -> laravel::Result<bool> {
+    if let Some(store) = session_store::open(archive).await?
+        && store.copy(member, &to).await?
+    {
+        return Ok(true);
+    }
     let wanted = member.to_owned();
     read_tar(&archive.path(), move |tar| {
         for entry in tar.entries()? {
@@ -421,6 +437,14 @@ async fn transcript_end(archive: &Archive, native: &Native, session: &Session) -
             .collect();
         end.reverse();
         return Ok(end);
+    }
+    if let Some(store) = session_store::open(archive).await?
+        && let Some(size) = store.size(&wanted)
+        && let Some(end) = store
+            .range(&wanted, size.saturating_sub(TRANSCRIPT_LIMIT), TRANSCRIPT_LIMIT)
+            .await?
+    {
+        return Ok(String::from_utf8_lossy(&end).lines().map(str::to_owned).collect());
     }
     let bytes = read_tar(&archive.path(), move |tar| {
         for entry in tar.entries()? {
@@ -484,6 +508,7 @@ pub async fn expire() -> laravel::Result<u64> {
         storage::delete(&path).await?;
         removed += 1;
     }
+    session_store::sweep().await?;
 
     Ok(removed)
 }
