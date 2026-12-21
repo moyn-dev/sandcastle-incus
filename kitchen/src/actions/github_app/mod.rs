@@ -21,7 +21,8 @@ pub use self::grant_token::{DefaultBranchSetup, GrantSource, GrantedToken};
 pub use self::grantable::GrantPermissions;
 pub use self::installations::{
     AppUnavailable, InstallationToken, MembersReader, Named, RepositoryReader, TargetStatus, accept_url, install_link,
-    install_url, installation_token, installed_on, members_reader, repository_reader, sync, target_status,
+    install_url, installation_token, installed_on, installed_on_account, members_reader, repository_reader, sync,
+    target_status,
 };
 pub use self::manifest::{
     BOX_PERMISSIONS, BoxAccess, BoxWants, ConversionRefused, EVENTS, ORGANIZATION_PERMISSIONS, PACKAGES, admits,

@@ -4,10 +4,12 @@ use laravel::model::{create, update};
 
 use super::run::UNREADABLE_VALUE;
 use super::{BoxName, FirstThread, InvalidBoxName, LaunchTarget, TargetKind};
+use crate::actions::github::Repository;
 use crate::actions::jobs::{self, End, Start};
 use crate::actions::{github, github_app, owners, redact};
+use crate::config::box_token::BoxTokenMode;
 use crate::jobs::LaunchBox;
-use crate::models::{BoxRecord, Job, JobKind, User};
+use crate::models::{AccountType, BoxRecord, Job, JobKind, User};
 
 /// A Launch Target a person may launch, with what GitHub says about it.
 #[derive(Debug, Clone)]
@@ -51,6 +53,45 @@ pub enum Refusal {
         "The Box name {0} is taken by another Box. A Box name keeps only letters, digits and dashes, so two targets can come to the same one."
     )]
     Taken(BoxName),
+    /// `app` mode: the Kitchen's App is on no account of the repository's owner, so no Box there
+    /// gets a token (#407). The person can read the repository, so saying so leaks nothing.
+    #[error("{0}")]
+    NotInstalled(AppMissing),
+}
+
+/// The repository's owner, which lacks the Kitchen's App, and where it is installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppMissing {
+    pub repository: Repository,
+    /// What GitHub says the owner is; `None` when it does not say.
+    pub account: Option<AccountType>,
+    /// Whether the owner is the person's own account.
+    pub yours: bool,
+    pub install_url: String,
+}
+
+impl std::fmt::Display for AppMissing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let owner = self.repository.owner();
+        let url = &self.install_url;
+        write!(
+            f,
+            "The Kitchen's GitHub App is not installed on {owner}, so a Box for {} cannot get a GitHub token. ",
+            self.repository
+        )?;
+        match (self.account, self.yours) {
+            (Some(AccountType::User), true) => write!(f, "Install it on your account at {url}, then launch again."),
+            (Some(AccountType::User), false) => write!(
+                f,
+                "{owner} is a personal account: {owner} installs it at {url}, then you launch again."
+            ),
+            (Some(AccountType::Organization), _) => write!(
+                f,
+                "An owner of the organization {owner} installs it at {url}, or approves the request you send from there; then launch again."
+            ),
+            (None, _) => write!(f, "An owner of {owner} installs it at {url}, then you launch again."),
+        }
+    }
 }
 
 /// Everything that must hold before a Machine is created: the Kitchen can give a Box a token,
@@ -70,6 +111,12 @@ pub async fn check(token: &Token, user: &User, target: LaunchTarget) -> laravel:
     }
     if !github::can_read(token, &target.repository).await? {
         return Ok(Err(Refusal::NotFound));
+    }
+    // A launcher-mode Box reads with its launcher's own token where the App is not installed.
+    if BoxTokenMode::now().is_app()
+        && let Some(missing) = app_missing(token, user, &target.repository).await?
+    {
+        return Ok(Err(Refusal::NotInstalled(missing)));
     }
 
     let repository = &target.repository;
@@ -123,6 +170,30 @@ pub async fn check(token: &Token, user: &User, target: LaunchTarget) -> laravel:
         title,
         branch,
         name,
+    }))
+}
+
+/// `Some` when no installation of the App that is not suspended is on the repository's owner,
+/// by the records and then GitHub once, as a Box's token is minted. Simulated GitHub's App is
+/// on every owner its person was not told is `uninstalled`.
+async fn app_missing(token: &Token, user: &User, repository: &Repository) -> laravel::Result<Option<AppMissing>> {
+    let owner = repository.owner();
+    let installed = match github::simulated_app_installed(token, repository)? {
+        Some(installed) => installed,
+        None => github_app::installed_on_account(owner).await?,
+    };
+    if installed {
+        return Ok(None);
+    }
+    let Some(install_url) = github_app::install_link().await? else {
+        return Ok(None);
+    };
+
+    Ok(Some(AppMissing {
+        repository: repository.clone(),
+        account: github::account_type(token, owner).await?,
+        yours: owner.eq_ignore_ascii_case(&user.login),
+        install_url,
     }))
 }
 

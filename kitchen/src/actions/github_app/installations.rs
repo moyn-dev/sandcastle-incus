@@ -504,6 +504,25 @@ pub async fn installed_on(repository: &Repository) -> laravel::Result<bool> {
     Ok(covering(sync(&app).await?, repository).is_some())
 }
 
+/// Whether an installation of the App that is not suspended is on the account, by the records,
+/// and when they show none, by GitHub's answer once, as a Box's token is minted
+/// (`box_token::mint`). `false` without an App.
+pub async fn installed_on_account(account: &str) -> laravel::Result<bool> {
+    let Some(app) = super::stored().await? else {
+        return Ok(false);
+    };
+    let on_account = |installations: Vec<GitHubInstallation>| {
+        installations
+            .iter()
+            .any(|installation| !installation.suspended && installation.account.eq_ignore_ascii_case(account))
+    };
+    if on_account(GitHubInstallation::all().await?) {
+        return Ok(true);
+    }
+
+    Ok(on_account(sync(&app).await?))
+}
+
 /// The App as it is installed on an account, for asking which repository has a name now when no
 /// person is there to ask with their token (`kitchen secrets:leftovers`).
 pub struct RepositoryReader {
