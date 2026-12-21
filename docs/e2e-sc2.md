@@ -2969,6 +2969,11 @@ cancels the request; and an import whose fingerprint differs from the service's 
 
 ## Phase 8m — The Kitchen's tool bundle mode (#472 plan PR 12) ✅ runner PASS 2026-12-20, linux/amd64
 
+For a Release workflow run, check that both native tool bundle jobs pass the offline smoke test.
+Download and extract each `tool-bundle-linux-<arch>` artifact. Run `sha256sum -c SHA256SUMS`
+in the extracted directory. Both the manifest and the payload must pass. These artifacts are for
+testing. The installation test below uses separately published bundles.
+
 A Kitchen with `KITCHEN_TOOL_BUNDLE_STORE`, `_RELEASE` and `_ALLOWED_SIGNERS` installs the release's signed tool
 bundle on a Box in place of `box.sh`'s live mise install (`images/box/README.md`, "The tool bundle on a Box"). The
 runner's step is `472-tools` (`scripts/kitchen-e2e/steps/76-tool-bundle.sh`). It needs two bundles made by hand

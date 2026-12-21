@@ -13717,3 +13717,10 @@ so the scheduler does not repeat the same lookup every minute.
 A valid TOML document can use an inline table or a spaced header for an invalid image configuration.
 Look for the top-level key before validating paths so that neither spelling can select a legacy bake.
 Launch still validates the pinned file. Keep the existing literal-header check for unparseable TOML.
+
+## 2026-12-21 — #472, release checks without production signing
+
+Run the native builds and offline smoke tests from the unpublished workflow in read-only jobs.
+Keep SHA256SUMS with each CI artifact so a downloaded copy can be checked against the tested files.
+The operator deferred signing. The jobs have no publication step and leave the Kitchen's live install
+and the existing bundle verifier unchanged.
