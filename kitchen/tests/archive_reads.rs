@@ -358,7 +358,7 @@ impl Words {
     fn text(&mut self, words: usize) -> String {
         let mut text = String::with_capacity(words * 7);
         while text.len() < words * 6 {
-            let again = self.seen.len() > 64 && self.next() % 16 != 0;
+            let again = self.seen.len() > 64 && !self.next().is_multiple_of(16);
             let line = if again {
                 let at = (self.next() % self.seen.len() as u64) as usize;
                 self.seen[at].clone()
@@ -409,7 +409,7 @@ fn claude_session(words: &mut Words, bytes: usize) -> Vec<u8> {
                 json!({"type": "assistant", "uuid": words.id(), "timestamp": at, "message": {"id": id, "model": "claude-opus-5-5", "role": "assistant", "content": [{"type": "tool_use", "id": format!("toolu_{}", words.id()), "name": "Bash", "input": {"command": format!("cargo test {}", words.text(3)), "description": words.text(6)}}], "usage": usage}})
             }
             3 | 4 => {
-                json!({"type": "user", "uuid": words.id(), "timestamp": at, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": format!("toolu_{}", words.id()), "is_error": words.next() % 9 == 0, "content": words.text(900)}]}, "toolUseResult": {"stdout": words.text(300), "stderr": "", "interrupted": false}})
+                json!({"type": "user", "uuid": words.id(), "timestamp": at, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": format!("toolu_{}", words.id()), "is_error": words.next().is_multiple_of(9), "content": words.text(900)}]}, "toolUseResult": {"stdout": words.text(300), "stderr": "", "interrupted": false}})
             }
             _ => {
                 json!({"type": "assistant", "uuid": words.id(), "timestamp": at, "message": {"id": id, "model": "claude-opus-5-5", "role": "assistant", "content": [{"type": "text", "text": words.text(150)}], "usage": usage}})
