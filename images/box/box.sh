@@ -860,7 +860,7 @@ generalize() {
     jq -e --arg bridge "$home/kitchen-mcp/bridge.py" '.transport.command == "python3" and .transport.args == [$bridge]' >/dev/null; then
     codex mcp remove kitchen
   fi
-  gone "$home"/{github-renewal,github-refresh,jot-token,kitchen-mcp,t3-antigravity-key,ports-opened,t3.log,t3.log.1,ghcr-login} \
+  gone "$home"/{.env,github-renewal,github-refresh,jot-token,kitchen-mcp,t3-antigravity-key,ports-opened,t3.log,t3.log.1,ghcr-login} \
     "$home"/{kitchen-setup.toml,github-token.lock,github-grants,repository} "$home"/*.new
   [ -n "$removed" ] || already
 

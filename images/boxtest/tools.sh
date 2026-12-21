@@ -1543,7 +1543,7 @@ for f in .claude/projects/foo/s.jsonl .claude/history.jsonl .claude/todos/t.json
   .claude/statsig/s .claude.json .claude/.credentials.json .codex/sessions/2026/s.jsonl .codex/history.jsonl \
   .codex/log/codex.log .codex/auth.json .codex/state_5.sqlite .bash_history .zsh_history .python_history \
   .node_repl_history .lesshst .config/gh/hosts.yml .t3/runtime/versions/v .kitchen-setup/github-refresh \
-  .kitchen-setup/ghcr-login .kitchen-setup/env.new .kitchen-setup/github-renewal .kitchen-setup/jot-token \
+  .kitchen-setup/.env .kitchen-setup/ghcr-login .kitchen-setup/env.new .kitchen-setup/github-renewal .kitchen-setup/jot-token \
   .config/incus/client.crt .config/incus/client.key .config/incus/config.yml .config/incus/servercerts/other.crt; do
   echo secret > "$lb/$f"
 done
@@ -1575,7 +1575,7 @@ check "generalize names what it removed" "removed $lb/.kitchen-setup/github-rene
 check "generalize empties the journal, with sudo" "sudo -n journalctl --vacuum-time=1s" cat "$lb/calls"
 # Every path a Launch, T3, the agents or the shells left that names the launcher or holds a secret.
 left=''
-for f in .kitchen-setup/github-renewal .kitchen-setup/github-refresh \
+for f in .kitchen-setup/.env .kitchen-setup/github-renewal .kitchen-setup/github-refresh \
   .kitchen-setup/jot-token .kitchen-setup/kitchen-mcp .kitchen-setup/t3-antigravity-key .kitchen-setup/ports-opened .kitchen-setup/t3.log .kitchen-setup/t3.log.1 \
   .kitchen-setup/ghcr-login .kitchen-setup/kitchen-setup.toml .kitchen-setup/env.new .kitchen-setup/github-token.lock \
   .kitchen-setup/github-grants .kitchen-setup/repository .t3/userdata .claude/projects .claude/history.jsonl .claude/todos .claude/shell-snapshots .claude/statsig \
