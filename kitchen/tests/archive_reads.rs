@@ -78,7 +78,11 @@ async fn the_last_page_of_the_largest_archived_session_against_the_first(app: Ap
     index::run(1).await?;
     println!("index: {:.2?}", started.elapsed());
     let archive = Archive::find(archive.id).await?.expect("the archive");
-    println!("stored: {} bytes (archive and what reads use)", stored_bytes(&disk).await?);
+    println!(
+        "stored: archive {} bytes, session store {} bytes",
+        stored_bytes(&disk, "archives").await?,
+        stored_bytes(&disk, "session-store").await?
+    );
 
     let known = Redactor::of_archive(&archive).await?;
     let session = |agent: Agent, key: &'static str| async move {
@@ -116,6 +120,14 @@ async fn the_last_page_of_the_largest_archived_session_against_the_first(app: Ap
         detail::chunk(&largest, &archive, last, &known)
     })
     .await?;
+    time("largest Claude session, first 512 KiB raw (member_range)", || {
+        archives::member_range(&archive, LARGEST, 0, READ_BYTES)
+    })
+    .await?;
+    time("largest Claude session, last 512 KiB raw (member_range)", || {
+        archives::member_range(&archive, LARGEST, last, READ_BYTES)
+    })
+    .await?;
     time("largest Claude session, tail (archives::transcript)", || {
         archives::transcript(&archive, Agent::Claude, &tail, &known)
     })
@@ -124,10 +136,19 @@ async fn the_last_page_of_the_largest_archived_session_against_the_first(app: Ap
         detail::chunk(&first_claude, &archive, 0, &known)
     })
     .await?;
-    time("Codex session, first page", || detail::chunk(&codex, &archive, 0, &known)).await?;
-    time("agy conversation, first page", || detail::chunk(&agy, &archive, 0, &known)).await?;
+    time("Codex session, first page", || {
+        detail::chunk(&codex, &archive, 0, &known)
+    })
+    .await?;
+    time("agy conversation, first page", || {
+        detail::chunk(&agy, &archive, 0, &known)
+    })
+    .await?;
     let agy_last = detail::chunk(&agy, &archive, 0, &known).await?.size.saturating_sub(1);
-    time("agy conversation, last page", || detail::chunk(&agy, &archive, agy_last, &known)).await?;
+    time("agy conversation, last page", || {
+        detail::chunk(&agy, &archive, agy_last, &known)
+    })
+    .await?;
     time("T3 thread, first page", || detail::chunk(&t3, &archive, 0, &known)).await?;
     let t3_last = detail::chunk(&t3, &archive, 0, &known).await?.size.saturating_sub(1);
     time("T3 thread, last page", || detail::chunk(&t3, &archive, t3_last, &known)).await?;
@@ -162,11 +183,11 @@ fn ms(taken: Duration) -> f64 {
     taken.as_secs_f64() * 1000.0
 }
 
-/// Every file on the fake disk, in bytes.
-async fn stored_bytes(disk: &storage::FakeDisk) -> laravel::Result<u64> {
+/// Every file under `directory` on the fake disk, in bytes.
+async fn stored_bytes(disk: &storage::FakeDisk, directory: &str) -> laravel::Result<u64> {
     use laravel::stream::StreamExt;
     let mut total = 0;
-    let mut files = disk.all_files("");
+    let mut files = disk.all_files(directory);
     while let Some(path) = files.next().await {
         total += disk.size(&path?).await?;
     }
@@ -182,17 +203,140 @@ struct Words {
 }
 
 const VOCABULARY: &[&str] = &[
-    "the", "a", "to", "of", "and", "in", "is", "it", "that", "for", "on", "with", "as", "this", "be", "test", "file",
-    "function", "error", "build", "run", "fix", "change", "return", "value", "string", "type", "struct", "impl",
-    "async", "await", "let", "mut", "match", "Some", "None", "Ok", "Err", "self", "pub", "fn", "use", "crate",
-    "archive", "session", "Box", "Kitchen", "launch", "branch", "commit", "push", "pull", "request", "review",
-    "read", "write", "page", "offset", "bytes", "line", "record", "transcript", "index", "store", "tar", "zstd",
-    "now", "then", "first", "last", "next", "because", "when", "only", "every", "which", "what", "where", "how",
-    "check", "passes", "fails", "cargo", "clippy", "fmt", "npm", "node", "src/actions/archives.rs",
-    "tests/sessions.rs", "kitchen/AGENTS.md", "let's", "I'll", "looks", "good", "should", "would", "could",
-    "add", "remove", "update", "rename", "move", "keep", "drop", "clone", "into", "from", "map", "filter",
-    "collect", "iter", "len", "is_empty", "unwrap", "expect", "Result<()>", "Vec<u8>", "Option<String>", "u64",
-    "{", "}", "(", ")", ";", "=>", "->", "::", "&", "&mut", "//", "#[test]", "assert_eq!", "println!", "format!",
+    "the",
+    "a",
+    "to",
+    "of",
+    "and",
+    "in",
+    "is",
+    "it",
+    "that",
+    "for",
+    "on",
+    "with",
+    "as",
+    "this",
+    "be",
+    "test",
+    "file",
+    "function",
+    "error",
+    "build",
+    "run",
+    "fix",
+    "change",
+    "return",
+    "value",
+    "string",
+    "type",
+    "struct",
+    "impl",
+    "async",
+    "await",
+    "let",
+    "mut",
+    "match",
+    "Some",
+    "None",
+    "Ok",
+    "Err",
+    "self",
+    "pub",
+    "fn",
+    "use",
+    "crate",
+    "archive",
+    "session",
+    "Box",
+    "Kitchen",
+    "launch",
+    "branch",
+    "commit",
+    "push",
+    "pull",
+    "request",
+    "review",
+    "read",
+    "write",
+    "page",
+    "offset",
+    "bytes",
+    "line",
+    "record",
+    "transcript",
+    "index",
+    "store",
+    "tar",
+    "zstd",
+    "now",
+    "then",
+    "first",
+    "last",
+    "next",
+    "because",
+    "when",
+    "only",
+    "every",
+    "which",
+    "what",
+    "where",
+    "how",
+    "check",
+    "passes",
+    "fails",
+    "cargo",
+    "clippy",
+    "fmt",
+    "npm",
+    "node",
+    "src/actions/archives.rs",
+    "tests/sessions.rs",
+    "kitchen/AGENTS.md",
+    "let's",
+    "I'll",
+    "looks",
+    "good",
+    "should",
+    "would",
+    "could",
+    "add",
+    "remove",
+    "update",
+    "rename",
+    "move",
+    "keep",
+    "drop",
+    "clone",
+    "into",
+    "from",
+    "map",
+    "filter",
+    "collect",
+    "iter",
+    "len",
+    "is_empty",
+    "unwrap",
+    "expect",
+    "Result<()>",
+    "Vec<u8>",
+    "Option<String>",
+    "u64",
+    "{",
+    "}",
+    "(",
+    ")",
+    ";",
+    "=>",
+    "->",
+    "::",
+    "&",
+    "&mut",
+    "//",
+    "#[test]",
+    "assert_eq!",
+    "println!",
+    "format!",
 ];
 
 impl Words {
@@ -246,15 +390,30 @@ fn claude_session(words: &mut Words, bytes: usize) -> Vec<u8> {
     let mut second = 0;
     while out.len() < bytes {
         second += 1;
-        let at = format!("2026-12-16T{:02}:{:02}:{:02}.000Z", (second / 3600) % 24, (second / 60) % 60, second % 60);
+        let at = format!(
+            "2026-12-16T{:02}:{:02}:{:02}.000Z",
+            (second / 3600) % 24,
+            (second / 60) % 60,
+            second % 60
+        );
         let id = words.id();
         let usage = json!({"input_tokens": words.next() % 100, "cache_creation_input_tokens": words.next() % 5000, "cache_read_input_tokens": words.next() % 200_000, "output_tokens": words.next() % 2000});
         let line = match words.next() % 6 {
-            0 => json!({"type": "user", "uuid": words.id(), "timestamp": at, "message": {"role": "user", "content": words.text(40)}}),
-            1 => json!({"type": "assistant", "uuid": words.id(), "timestamp": at, "message": {"id": id, "model": "claude-opus-5-5", "role": "assistant", "content": [{"type": "thinking", "thinking": words.text(120), "signature": words.id()}], "usage": usage}}),
-            2 => json!({"type": "assistant", "uuid": words.id(), "timestamp": at, "message": {"id": id, "model": "claude-opus-5-5", "role": "assistant", "content": [{"type": "tool_use", "id": format!("toolu_{}", words.id()), "name": "Bash", "input": {"command": format!("cargo test {}", words.text(3)), "description": words.text(6)}}], "usage": usage}}),
-            3 | 4 => json!({"type": "user", "uuid": words.id(), "timestamp": at, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": format!("toolu_{}", words.id()), "is_error": words.next() % 9 == 0, "content": words.text(900)}]}, "toolUseResult": {"stdout": words.text(300), "stderr": "", "interrupted": false}}),
-            _ => json!({"type": "assistant", "uuid": words.id(), "timestamp": at, "message": {"id": id, "model": "claude-opus-5-5", "role": "assistant", "content": [{"type": "text", "text": words.text(150)}], "usage": usage}}),
+            0 => {
+                json!({"type": "user", "uuid": words.id(), "timestamp": at, "message": {"role": "user", "content": words.text(40)}})
+            }
+            1 => {
+                json!({"type": "assistant", "uuid": words.id(), "timestamp": at, "message": {"id": id, "model": "claude-opus-5-5", "role": "assistant", "content": [{"type": "thinking", "thinking": words.text(120), "signature": words.id()}], "usage": usage}})
+            }
+            2 => {
+                json!({"type": "assistant", "uuid": words.id(), "timestamp": at, "message": {"id": id, "model": "claude-opus-5-5", "role": "assistant", "content": [{"type": "tool_use", "id": format!("toolu_{}", words.id()), "name": "Bash", "input": {"command": format!("cargo test {}", words.text(3)), "description": words.text(6)}}], "usage": usage}})
+            }
+            3 | 4 => {
+                json!({"type": "user", "uuid": words.id(), "timestamp": at, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": format!("toolu_{}", words.id()), "is_error": words.next() % 9 == 0, "content": words.text(900)}]}, "toolUseResult": {"stdout": words.text(300), "stderr": "", "interrupted": false}})
+            }
+            _ => {
+                json!({"type": "assistant", "uuid": words.id(), "timestamp": at, "message": {"id": id, "model": "claude-opus-5-5", "role": "assistant", "content": [{"type": "text", "text": words.text(150)}], "usage": usage}})
+            }
         };
         out.push_str(&line.to_string());
         out.push('\n');
@@ -273,10 +432,18 @@ fn codex_session(words: &mut Words, bytes: usize) -> Vec<u8> {
     while out.len() < bytes {
         let call = format!("c{}", words.id());
         let line = match words.next() % 4 {
-            0 => json!({"timestamp": "2026-12-16T19:35:38.000Z", "type": "event_msg", "payload": {"type": "user_message", "message": words.text(40), "images": []}}),
-            1 => json!({"timestamp": "2026-12-16T19:35:40.000Z", "type": "response_item", "payload": {"type": "function_call", "name": "shell", "arguments": json!({"command": ["bash", "-lc", words.text(4)]}).to_string(), "call_id": call}}),
-            2 => json!({"timestamp": "2026-12-16T19:35:41.000Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": call, "output": json!({"output": words.text(700), "metadata": {"exit_code": 0, "duration_seconds": 0.5}}).to_string()}}),
-            _ => json!({"timestamp": "2026-12-16T19:35:42.000Z", "type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": words.text(120)}]}}),
+            0 => {
+                json!({"timestamp": "2026-12-16T19:35:38.000Z", "type": "event_msg", "payload": {"type": "user_message", "message": words.text(40), "images": []}})
+            }
+            1 => {
+                json!({"timestamp": "2026-12-16T19:35:40.000Z", "type": "response_item", "payload": {"type": "function_call", "name": "shell", "arguments": json!({"command": ["bash", "-lc", words.text(4)]}).to_string(), "call_id": call}})
+            }
+            2 => {
+                json!({"timestamp": "2026-12-16T19:35:41.000Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": call, "output": json!({"output": words.text(700), "metadata": {"exit_code": 0, "duration_seconds": 0.5}}).to_string()}})
+            }
+            _ => {
+                json!({"timestamp": "2026-12-16T19:35:42.000Z", "type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": words.text(120)}]}})
+            }
         };
         out.push_str(&line.to_string());
         out.push('\n');

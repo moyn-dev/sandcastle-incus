@@ -38,6 +38,7 @@ pub mod repository_image;
 pub mod repository_secrets;
 pub mod sc;
 pub mod session_capture;
+pub mod session_store;
 pub mod sessions;
 pub mod sign_in;
 pub mod stats_view;
