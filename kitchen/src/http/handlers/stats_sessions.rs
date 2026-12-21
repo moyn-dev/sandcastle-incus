@@ -34,7 +34,7 @@ pub async fn show(
     };
     let archive = Archive::find(agent_session.archive_id).await?.or_abort(404)?;
     let known = explorer::redactor_of(&source).await?;
-    let chunk = detail::chunk(&agent_session, &archive, part.from.unwrap_or(0), &known).await?;
+    let chunk = detail::chunk(&agent_session, &archive, Some(part.from.unwrap_or(0)), &known).await?;
     let prompts = explorer::prompts(&agent_session, &known).await?;
 
     head::merge(Head::new().title(format!("Session {}", agent_session.id)));

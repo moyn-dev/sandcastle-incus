@@ -192,6 +192,12 @@ redacted: only those who reach a Box may download it, the launcher and everyone
 who can write to the repository. A Box that is deleted or lost outside the
 Kitchen leaves its last **capture** as its archive.
 
+An archive is two things in the Kitchen's storage: the Box's tar, which the
+download gives as it is, and its **session store**, each session file cut into
+compressed parts, which the pages read so that a page deep in a long session
+costs what the first page does (ADR-0005). The store is derived from the tar,
+goes with it, and a page reads the tar while there is none.
+
 ## Capture
 
 A copy of a running Box's agent sessions that the Kitchen takes while the Box

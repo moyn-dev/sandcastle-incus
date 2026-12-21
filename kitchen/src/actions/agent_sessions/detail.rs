@@ -38,8 +38,14 @@ pub struct Chunk {
     pub done: bool,
 }
 
-/// The part of a session's transcript from `from` on.
-pub async fn chunk(session: &AgentSession, archive: &Archive, from: u64, known: &Redactor) -> laravel::Result<Chunk> {
+/// The part of a session's transcript from `from` on, or without `from` its last part, as a
+/// running Box's read gives its tail (`sessions::read`).
+pub async fn chunk(
+    session: &AgentSession,
+    archive: &Archive,
+    from: Option<u64>,
+    known: &Redactor,
+) -> laravel::Result<Chunk> {
     match session.agent {
         Agent::Claude => lines(session, archive, from, known, transcript::entries).await,
         Agent::Codex => lines(session, archive, from, known, codex::entries).await,
@@ -48,7 +54,12 @@ pub async fn chunk(session: &AgentSession, archive: &Archive, from: u64, known: 
     }
 }
 
-async fn steps(session: &AgentSession, archive: &Archive, from: u64, known: &Redactor) -> laravel::Result<Chunk> {
+async fn steps(
+    session: &AgentSession,
+    archive: &Archive,
+    from: Option<u64>,
+    known: &Redactor,
+) -> laravel::Result<Chunk> {
     let scratch = archives::Scratch::new(&format!("detail-{}", archive.id))?;
     let copy = scratch.path("agy.db");
     let steps = match archives::extract_member(archive, &session.member, copy.clone()).await? {
@@ -58,10 +69,10 @@ async fn steps(session: &AgentSession, archive: &Archive, from: u64, known: &Red
     drop(scratch);
     let steps = steps?;
     let Some(native) = Native::of(Agent::Agy) else {
-        return Ok(empty(from));
+        return Ok(empty(from.unwrap_or(0)));
     };
     let size = steps.len() as u64;
-    let from = from.min(size);
+    let from = from.unwrap_or(size.saturating_sub(AGY_STEPS)).min(size);
     let to = (from + AGY_STEPS).min(size);
     let entries = steps[from as usize..to as usize]
         .iter()
@@ -85,10 +96,18 @@ async fn steps(session: &AgentSession, archive: &Archive, from: u64, known: &Red
 async fn lines(
     session: &AgentSession,
     archive: &Archive,
-    from: u64,
+    from: Option<u64>,
     known: &Redactor,
     parse: fn(&str) -> Vec<Entry>,
 ) -> laravel::Result<Chunk> {
+    let from = match from {
+        Some(from) => from,
+        // The tail: the file's size first, then its last part, which may start inside a record.
+        None => match archives::member_range(archive, &session.member, u64::MAX, 0).await? {
+            Some((size, _)) => size.saturating_sub(READ_BYTES),
+            None => return Ok(empty(0)),
+        },
+    };
     let Some((size, read)) = archives::member_range(archive, &session.member, from, READ_BYTES).await? else {
         return Ok(empty(from));
     };
@@ -117,7 +136,12 @@ async fn lines(
     })
 }
 
-async fn thread(session: &AgentSession, archive: &Archive, from: u64, known: &Redactor) -> laravel::Result<Chunk> {
+async fn thread(
+    session: &AgentSession,
+    archive: &Archive,
+    from: Option<u64>,
+    known: &Redactor,
+) -> laravel::Result<Chunk> {
     let scratch = archives::Scratch::new(&format!("detail-{}", archive.id))?;
     let copy = scratch.path("t3.sqlite");
     let (database, thread_id) = t3::database_and_thread(&session.member);
@@ -127,7 +151,7 @@ async fn thread(session: &AgentSession, archive: &Archive, from: u64, known: &Re
     };
     drop(scratch);
     let Some((_, items)) = threads?.into_iter().find(|(thread, _)| thread.id == thread_id) else {
-        return Ok(empty(from));
+        return Ok(empty(from.unwrap_or(0)));
     };
 
     // Redacted before it is read, as a transcript line is: the entries clip long texts.
@@ -140,7 +164,7 @@ async fn thread(session: &AgentSession, archive: &Archive, from: u64, known: &Re
         .collect();
     let entries = t3::entries(&items);
     let size = entries.len() as u64;
-    let from = from.min(size);
+    let from = from.unwrap_or(size.saturating_sub(T3_ENTRIES)).min(size);
     let to = (from + T3_ENTRIES).min(size);
     let entries = entries[from as usize..to as usize]
         .iter()

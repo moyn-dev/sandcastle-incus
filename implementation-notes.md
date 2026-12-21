@@ -13760,3 +13760,66 @@ Changing the existing test was the alternative and was ruled out by the brief.
 **The refusal is a `422`, like every other launch refusal but `NotFound`.** The renderers (launch page, list flash,
 `/api/cli/launches`, MCP through it) already answer every non-`NotFound` refusal with its sentence and `422`, so the
 new variant needed no arm of its own.
+
+## 2026-12-21 — #519 part 1: MCP tools for archived sessions
+
+**A session's `read` handle always names its archive row, `A-<n>`, a running Box's capture included.**
+`search_sessions` and `list_sessions` rows answer `read: {box: "A-<n>", session, agent}`. The alternative was the
+machine name for a live Box's session, which would read the Box live: the index's key is not always the file name the
+live read takes (Codex), T3 has no live read, and the session may be gone from the Box (a capture only grows). The
+handle reads the same indexed copy the session page does, and keeps working after the Box is deleted, because the
+delete moves the archive into the capture's row. `read_session` with a running Box's machine name still reads live.
+
+**`A-<n>` takes a capture too.** Its access is `explorer::open_archive`, split out of `explorer::open`: a deleted
+Box's archive asks `archives::readable`, a capture asks the live Box's `can_see`. Each call asks it once for the
+archive instead of once more per session through `explorer::open`; the rule is the same function.
+
+**A Box with a record whose Machine is gone is read from its archive** when `sc ls` lacks it (`BoxState::Absent`) and
+it has a deleted archive. The resolver cannot tell a lost Machine without `sc ls`, so the fallback sits after the
+live listing or read, which ask it anyway.
+
+**`newest_deleted` puts a set-aside row last.** `box_stats` took any deleted row of the Box ID (`first_where` with no
+order); both now take the newest that is not set aside, else the newest set-aside one.
+
+**The tail of a Claude Code or Codex transcript costs two archive reads.** `detail::chunk` with no `from` asks
+`archives::member_range` for the size (offset `u64::MAX`, no bytes), then reads the last `READ_BYTES`. A size-only
+reader would have meant a new function in `archives.rs`, which part 2 is rewriting; once its storage is seekable the
+first call is cheap.
+
+**`session_prompts` on a running Box's machine name reads its capture**, since prompts come from the index; a Box
+with neither capture nor deleted archive answers `404`.
+
+**Filter arguments keep the query string's names.** `search_sessions`' `from` and `to` are dates where
+`read_session`'s `from` is an offset, so `Tool::rule` is per tool. `rating` is a string enum (`"1"` to `"5"`,
+`rated`, `unrated`), as the page's query string has it. `accepts` checks integer minimums, non-negative numbers and
+`format: date`.
+
+**`session_export` answers `{sessions, limit, jsonl}`**: the page's JSONL lines in one string
+(`stats_session_exports::jsonl_lines`, the page's own function, now taking a `GitHubSource`).
+## 2026-12-21 — #519 part 2: archived sessions read from a session store (Kitchen ADR-0005)
+
+**Parts, not a seek.** laravel-rust 0.2.0's disks have no public ranged read (`Store::read_range` is
+`pub(crate)`, used only by `storage::response`), so a seekable zstd file with a frame index would need either
+a crate change or reading the file outside the framework's storage. Alternatives: open the local disk's path
+with `std::fs` and seek (breaks the S3 and Laravel Cloud disks the framework supports, and the rule that
+archives go through the framework's filesystem); one compressed file per session (measured: every page reads
+the whole session, 118 ms first and last). 1 MiB parts as separate files are the frame index by name and work
+on every disk.
+
+**The store is named by the tar's sha256, written by the index, removed by a sweep.** Alternatives: name it by
+the archive's file (a retried delete reuses its file name with another tar), or write it in `archives::record`
+and `session_capture` and remove it at each place a tar is deleted (four call sites, and a crash between them
+leaks a store). The index is already due for every new tar and is the backfill, and a sweep of stores whose
+sha256 no row has converges after any crash. The index reads a new tar twice (store, then sessions) rather than
+writing parts from inside the parsers' pass, to keep `archive_sessions`'s readers unchanged; it costs 1.5 to 2 s
+per 152 MB tar, in the background.
+
+**zstd level 9 for parts.** Measured on the bench: 22.9 MB at level 9 against 26.9 MB at level 3 for a 21.9 MB
+archive, the same read time, about 1.5 s more to write.
+
+**`archives::stored_bytes` still counts the tars alone.** Counting the store needs its size on the row (a
+migration) or a walk of the disk on a page load. Left as a known gap in the ADR's consequences.
+
+**Measurement.** No copy of B-55's archive on the Box, so `tests/archive_reads.rs` synthesizes one of the same
+compressed size (152 MB raw, 21 MB compressed). The Box had no Rust toolchain; rustup installed 1.100.1 per
+`kitchen/rust-toolchain.toml` in the user's home.

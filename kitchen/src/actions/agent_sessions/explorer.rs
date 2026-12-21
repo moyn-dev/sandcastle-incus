@@ -224,6 +224,14 @@ impl Visible {
         })
     }
 
+    /// One archive the person may open, as [`open_archive`] answered it.
+    pub fn one(archive_id: u64, source: Source) -> Self {
+        Self {
+            sources: HashMap::from([(archive_id, source)]),
+            redactors: HashMap::new(),
+        }
+    }
+
     pub fn archive_ids(&self) -> Vec<u64> {
         self.sources.keys().copied().collect()
     }
@@ -328,18 +336,20 @@ pub async fn all_matching(visible: &mut Visible, filters: &SessionFilters) -> la
 
 type SessionQuery = db::Builder<AgentSession>;
 
+/// A session of a capture set aside is listed once: not when another archive of its Box, such as
+/// the Box's capture now, has it too.
+fn listed_once(query: SessionQuery) -> SessionQuery {
+    query.filter(db::raw!(
+        "NOT EXISTS (SELECT 1 FROM archives aside \
+         JOIN archives other ON other.box_id = aside.box_id AND other.unreadable IS NULL \
+         JOIN agent_sessions twin ON twin.archive_id = other.id \
+         WHERE aside.id = agent_sessions.archive_id AND aside.unreadable IS NOT NULL \
+         AND twin.agent = agent_sessions.agent AND twin.session_key = agent_sessions.session_key)"
+    ))
+}
+
 async fn matching(visible: &Visible, filters: &SessionFilters) -> laravel::Result<SessionQuery> {
-    let mut query = AgentSession::query()
-        .filter(AgentSession::archive_id.is_in(visible.archive_ids()))
-        .filter(db::raw!(
-            // A session of a capture set aside is listed once: not when another archive of its
-            // Box, such as the Box's capture now, has it too.
-            "NOT EXISTS (SELECT 1 FROM archives aside \
-             JOIN archives other ON other.box_id = aside.box_id AND other.unreadable IS NULL \
-             JOIN agent_sessions twin ON twin.archive_id = other.id \
-             WHERE aside.id = agent_sessions.archive_id AND aside.unreadable IS NOT NULL \
-             AND twin.agent = agent_sessions.agent AND twin.session_key = agent_sessions.session_key)"
-        ));
+    let mut query = listed_once(AgentSession::query().filter(AgentSession::archive_id.is_in(visible.archive_ids())));
     let text = SessionFilters::text;
     let number = SessionFilters::number::<i64>;
 
@@ -706,9 +716,20 @@ fn lower(c: char) -> char {
 pub async fn open(source: GitHubSource<'_>, user: &User, id: u64) -> laravel::Result<(AgentSession, Source, Access)> {
     let session = AgentSession::find(id).await?.or_abort(404)?;
     let archive = Archive::find(session.archive_id).await?.or_abort(404)?;
+    let (source, access) = open_archive(source, user, archive).await?;
+
+    Ok((session, source, access))
+}
+
+/// An archive or capture whose sessions the person may open, by the rule of [`open`].
+pub async fn open_archive(
+    source: GitHubSource<'_>,
+    user: &User,
+    archive: Archive,
+) -> laravel::Result<(Source, Access)> {
     if archive.deleted_at.is_some() {
         let (archive, access) = crate::actions::archives::readable(source, user, archive.id).await?;
-        return Ok((session, Source::Archived(archive), access));
+        return Ok((Source::Archived(archive), access));
     }
 
     let record = match archive.box_id {
@@ -725,7 +746,17 @@ pub async fn open(source: GitHubSource<'_>, user: &User, id: u64) -> laravel::Re
         return Err(laravel::abort(404));
     }
 
-    Ok((session, Source::Live(record), access))
+    Ok((Source::Live(record), access))
+}
+
+/// The sessions of one archive the list shows, oldest first: a capture set aside lists only
+/// those no other row of its Box has, as [`list`] does.
+pub async fn of_archive(archive_id: u64) -> laravel::Result<Vec<AgentSession>> {
+    listed_once(AgentSession::query().filter(AgentSession::archive_id.eq(archive_id)))
+        .order_by(db::raw!("coalesce(started_at, indexed_at)"))
+        .order_by(AgentSession::id.asc())
+        .get()
+        .await
 }
 
 /// The `Redactor` of an opened session's archive. A capture set aside without a Box ID cannot

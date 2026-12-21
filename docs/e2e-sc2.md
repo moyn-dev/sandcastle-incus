@@ -6091,7 +6091,22 @@ For a live check, use a computer on the Kitchen's tailnet. Keep the bearer out o
    `Confirm deletion with the exact Box name.` The exact machine name as `confirm` deletes it.
 6. Call `attention` twice. Compare pending requests with T3. Confirm that a second call within
    30 seconds uses the cache. Answer any approval in T3.
-7. Remove the test server with `claude mcp remove kitchen` and revoke the test token in jot.
+7. Archived sessions (#519). Run `tools/list` and check that the descriptions of `list_sessions`,
+   `read_session`, `search_sessions`, `session_prompts` and `session_export` name archived sessions
+   of deleted Boxes. Choose a deleted Box from `list_boxes` with `view=deleted` that ran Claude Code,
+   Codex and agy. Call `list_sessions` with its ID (`B-<n>`) and with `A-<archive id>`. Expect the same
+   answer, `state: deleted`, `indexed: indexed`, and one row per session, each with a `read` handle.
+   For each agent, call `read_session` with the `read` handle and `from: 0`. Repeat with `from` set to
+   `chunk.to` until `chunk.done` is true. Compare the first part with the session's page
+   (`/stats/sessions/<id>`). Call `read_session` without `from` and check that the answer is the tail:
+   `chunk.to` equals `chunk.size`. Call `session_prompts` with the same handle and compare the result
+   with the page's prompts. Call `search_sessions` with `agent`, `repo`, `q` and `errors`, and compare
+   the session IDs with `/stats` and the same filters. Sign in as a person who cannot read the
+   repository and check that the same calls answer `No such item` and that `search_sessions` omits
+   these sessions. **PASS** when every agent's session reads from the first byte to the end, the
+   redacted entries match the page, and the second person sees nothing. Feature tests:
+   `kitchen/tests/mcp_archives.rs`; parity rows: `kitchen/tests/cli_parity/mcp.rs`.
+8. Remove the test server with `claude mcp remove kitchen` and revoke the test token in jot.
 
 ### 33n — A launch with its own first thread (#438) 🚧 written, not yet run on an install
 

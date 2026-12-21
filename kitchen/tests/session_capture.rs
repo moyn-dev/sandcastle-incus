@@ -631,3 +631,37 @@ async fn a_new_snapshot_that_cannot_be_read_is_no_unreadable_capture(app: Applic
 
     Ok(())
 }
+
+/// A new snapshot gets a session store of its own and the last one's goes (#519): a page of the
+/// capture reads what the Box wrote since.
+#[laravel::test(app = simulated_app)]
+async fn a_new_snapshot_replaces_the_captures_session_store(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &lena()).await;
+    launched_box("lena", "kitchen", 7).await?;
+    let disk = storage::fake("local")?;
+    let fake = FakeBox::new(first_tar());
+    let _processes = fake.sc();
+    let store_of = |archive: &Archive| format!("session-store/{}/manifest.json", archive.tar_sha256);
+
+    session_capture::capture_due().await?;
+    index::run(10).await?;
+    let first = the_capture().await?;
+    disk.assert_exists(&store_of(&first)).await;
+
+    let grown = format!(
+        "{CLAUDE}{}\n",
+        r#"{"type":"user","timestamp":"2026-12-16T10:05:00.000Z","message":{"role":"user","content":"One more thing"}}"#
+    );
+    fake.changes_to(tar_of(&[(CLAUDE_PATH, grown.as_bytes().to_vec())]), 'b');
+    session_capture::capture_due().await?;
+    index::run(10).await?;
+    let second = the_capture().await?;
+
+    assert_ne!(second.tar_sha256, first.tar_sha256);
+    disk.assert_exists(&store_of(&second)).await;
+    disk.assert_missing(&store_of(&first)).await;
+    let read = archives::member_range(&second, CLAUDE_PATH, 0, 1 << 20).await?;
+    assert_eq!(read, Some((grown.len() as u64, grown.into_bytes())));
+
+    Ok(())
+}
