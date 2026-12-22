@@ -43,6 +43,6 @@ export function stepLabel(seconds: number): string {
     return `${Math.round(seconds / 3600)} h`;
 }
 
-export function rangeHref(path: string, range: StatsRange): string {
-    return `${path}?range=${range}`;
+export function rangeHref(path: string, range: StatsRange, keep: Record<string, string> = {}): string {
+    return `${path}?${new URLSearchParams({ range, ...keep })}`;
 }

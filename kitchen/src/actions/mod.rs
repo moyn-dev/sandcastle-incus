@@ -47,6 +47,8 @@ pub mod t3;
 pub mod t3_hub;
 pub mod t3_hub_rows;
 pub mod task_outcomes;
+pub mod task_stats;
+pub mod task_view;
 pub mod threads;
 pub mod transcript;
 pub mod visibility;

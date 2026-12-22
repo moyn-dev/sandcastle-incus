@@ -273,6 +273,20 @@ every total.
 _Avoid_: score, productivity, analysis (the evaluation is the model's opinion;
 an insight is counted).
 
+## Task
+
+An issue or a pull request that at least one agent session worked on. Two Boxes
+on one issue are one task. A Box launched for a whole repository works on no
+task. `docs/session-insights.md` ("Tasks") defines the numbers.
+
+A task goes through **stages**: launched, committed, PR opened, checks green,
+merged. Its **outcome** is what GitHub said of its pull requests, which the
+Kitchen keeps after the Box is gone. Its **size** is small, medium or large, by
+the lines its pull request changed.
+
+_Avoid_: job (a Launch or a delete), ticket, success rate (say share of tasks
+merged).
+
 ## Handoff
 
 Replacing a T3 thread whose context grew large with a new thread that starts

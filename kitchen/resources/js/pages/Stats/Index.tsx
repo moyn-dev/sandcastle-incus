@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import RangeSwitcher from '@/components/RangeSwitcher';
 import RebuildList from '@/components/RebuildList';
 import SessionExplorer from '@/components/SessionExplorer';
+import WhatWorks, { taskQuery } from '@/components/WhatWorks';
 import { bytes, compact, percent } from '@/components/statsFormat';
 import When from '@/components/When';
 import AppLayout from '@/layouts/AppLayout';
@@ -20,6 +21,7 @@ const sorts: { key: SortKey; label: string; value: (row: StatsRow) => number | n
 ];
 
 export default function Index({
+    tasks,
     range,
     ranges,
     everyone,
@@ -54,8 +56,12 @@ export default function Index({
                     {github_error}
                 </p>
             )}
+
+            <WhatWorks view={tasks} />
+
+            <h2 className="mt-10">Usage of the Boxes</h2>
             <div className="mb-4">
-                <RangeSwitcher path="/stats" range={range} ranges={ranges} />
+                <RangeSwitcher path="/stats" range={range} ranges={ranges} keep={taskQuery(tasks)} />
             </div>
 
             <h2>Busiest Boxes</h2>
@@ -201,6 +207,7 @@ export default function Index({
                 listing={sessions}
                 filters={filters}
                 agents={agent_names}
+                keep={taskQuery(tasks)}
                 range={range}
                 storageBytes={storage_bytes}
             />

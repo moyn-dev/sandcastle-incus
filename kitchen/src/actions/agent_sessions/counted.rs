@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 
+use super::pricing;
 use crate::models::{Agent, AgentSession, Tested, Via};
 
 /// One session, once.
@@ -108,5 +109,31 @@ impl Counted {
     /// Model time plus tool time.
     pub fn working_seconds(&self) -> Option<i64> {
         self.session_first(|row| Some(row.model_seconds? + row.tool_seconds?))
+    }
+
+    /// Runs of one call failing with one error. `None` until the index reads the archive again.
+    pub fn loops(&self) -> Option<i64> {
+        self.session_first(|row| row.loops)
+    }
+
+    /// What the session cost: what its agent said, else its turns at list prices. `None` when one
+    /// of its models has no price.
+    pub fn cost_usd(&self) -> Option<f64> {
+        self.session.cost_usd.or_else(|| {
+            let priced = self
+                .session
+                .model_names()
+                .iter()
+                .all(|model| pricing::of(model).is_some());
+
+            priced.then(|| Some(self.session.turn_cost_usd? * self.session.turns as f64))?
+        })
+    }
+
+    /// Whether the agent did anything: one that was only opened says nothing of a mode or a cost.
+    pub fn worked(&self) -> bool {
+        let row = &self.session;
+
+        row.turns > 0 || row.tool_calls > 0 || row.input_tokens + row.output_tokens > 0
     }
 }

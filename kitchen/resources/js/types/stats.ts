@@ -1,4 +1,6 @@
 import type { Target } from '@/types/boxes';
+import type { Tested, Via } from '@/types/insights';
+import type { TaskView } from '@/types/tasks';
 
 export type StatsRange = '1h' | '6h' | '24h' | '7d' | '30d';
 
@@ -138,6 +140,8 @@ export interface StatsRow {
 
 /** `GET /stats`. */
 export interface StatsIndexPage {
+    /** What works: the tasks of the sessions the person may see. */
+    tasks: TaskView;
     range: StatsRange;
     ranges: StatsRange[];
     /** A Kitchen admin: the totals count shared Boxes that have no row. */
@@ -203,6 +207,10 @@ export type SessionFilterName =
     | 'errors'
     | 'rating'
     | 'verdict'
+    | 'via'
+    | 'effort'
+    | 'tested'
+    | 'loops'
     | 'q'
     | 'sort'
     | 'dir';
@@ -262,6 +270,18 @@ export interface SessionRow {
     turn_cost_usd: number | null;
     /** The share of the cost spent on turns with a context over 200,000 tokens. */
     over_200k_share: number | null;
+    /** What happened in it (`types/insights.ts`): `null` is what its agent does not record. */
+    via: Via | null;
+    effort: string | null;
+    permission_mode: string | null;
+    plan_mode: boolean | null;
+    cli_version: string | null;
+    model_seconds: number | null;
+    tool_seconds: number | null;
+    waiting_seconds: number | null;
+    interruptions: number | null;
+    tested: Tested | null;
+    loops: number | null;
     snippet: SnippetPart[] | null;
 }
 

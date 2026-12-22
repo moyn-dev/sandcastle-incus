@@ -14040,3 +14040,29 @@ the operator authorized that change. Decisions not in the request:
   model server on loopback. The test's records are written by hand after them.
 - **The stored document is a tagged enum** (`version`), so a new shape is a new variant. A document that does not parse
   is no insight until the archive is read again.
+
+## 2026-12-22: what works, on the Statistics page
+
+`kitchen/docs/session-insights.md` is the contract. Decisions it did not settle, now written there too:
+
+- **Two ranges on one page.** Tasks take weeks (2, 4 or 8), as in the prototype. The Boxes' samples keep their hours and
+  days, because they are gone after 30 days. The filters of tasks do not narrow the list of sessions below, which has
+  its own; one `agent` for both would have meant two things.
+- **A task counts in the week of its newest session.** Then every task in the range is in one week of the chart. By its
+  first session, a task that started before the range would be in none.
+- **A stored outcome silences the sessions' "merged".** `gh pr merge --auto` succeeds and merges nothing yet.
+- **Sizes: 100 and 500 changed lines.** First guesses. Most tasks without a pull request did not get far, so the size
+  filter looks better than the whole; the page says that they are left out.
+- **A sum with an unknown part is unknown.** An unpriced session leaves its task out of the cost, instead of making the
+  task look cheap. Claude Code's own total has its subagents in it, so theirs are not added to it.
+- **Subagents set no mode.** Most use a smaller model, and nearly every task would have been "mixed".
+- **Two tables, not one.** `pull_outcomes` is what GitHub said, `task_refreshes` is when to ask again. An issue without a
+  pull request has something to ask and nothing to store.
+- **The refresh ends at 60 requests, or when the App has 1,000 left.** The Boxes' tokens share the installation's limit.
+- **The App may not read checks.** Its manifest asks for neither `checks` nor `statuses`. A new permission needs each
+  owner's consent, so it was not added. Unknown checks are counted on the page.
+- **Only listed programs keep an argument in a call's name.** `mysql -psecret` must not become a name, and no pattern
+  tells a subcommand from a password.
+- **An archive with a value learned since is left out of "What fails most"** until the index redacted it again, as in the
+  search. The names shown are redacted once more with the newest archive of their repository, not with each archive's.
+- **A Kitchen admin who filters by a repository they cannot read gets no task**, so the filter tells them nothing.
