@@ -13834,13 +13834,15 @@ would drift), managed hooks in `/etc/codex/requirements.toml` (root, and every u
 `--dangerously-bypass-hook-trust` (a flag on each run, which T3 does not pass). The app-server is marked
 experimental; a Launch whose app-server does not answer gets a `!!` line and Codex runs without the meter.
 
-**The Box's Codex hook goes first in each event.** Trust is tied to the hook's place in the file. Claude Code's stays
-last, as #523 shipped it; first for Codex keeps the trust when the user appends a hook.
+**The Box's Codex hook goes last in each event and then stays where it is.** Trust is tied to the hook's place in
+the file. A first draft put it first; review of #527 showed that shifted the user's trusted hooks to new, untrusted
+places. Last, and never moved once there, keeps every user hook's place; when the user puts a hook before it, the next
+Launch trusts the meter at its new place. Trust matches the exact command, not a suffix, so no other hook is trusted.
 
-**The proxy step writes its Codex table before the other tables.** It used to write the rest and then
-`[model_providers.proxy]`, so a table Codex appends (the meter's trust) moved behind the proxy's at the next Launch,
-and the step changed the file once more. Now: `model_provider`, the rest's top-level keys, the proxy's table, the
-rest's tables. A Box from before rewrites its `config.toml` once, with the same content in another order.
+**The proxy step replaces its Codex table where it stands.** It writes the rest and then `[model_providers.proxy]`,
+so a table Codex appends (the meter's trust) would move behind the proxy's at the next Launch. A draft reordered the
+file (top-level keys, the proxy table, the other tables), which split a top-level multi-line string with a line that
+starts with `[`. Now a file that has the table gets it replaced in place; a file without it is written as before.
 
 **Codex's size from the newest `token_usage_record` or `token_count`.** Codex writes a call's `token_count` only
 after its tool ran, so a `PostToolUse` hook that read `token_count` alone was one call late (seen live: 16k told

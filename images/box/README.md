@@ -760,15 +760,16 @@ The step `meter` (also `box.sh meter` alone) installs it:
   `box/bin/context-meter claude` is the Box's and is replaced, so a second Launch is `already`. A settings file that is
   not JSON stays as it is, with a `!!` line, and Claude Code then runs without the meter.
 - **Codex.** `bin/context-meter codex` as a `PostToolUse` and a `UserPromptSubmit` hook in
-  `${CODEX_HOME:-~/.codex}/hooks.json`, when the Box has `codex`, first in each event; the user's own hooks stay, as
-  for Claude Code. Codex runs a hook that is not managed only once its definition is trusted, and trusts by the hook's
+  `${CODEX_HOME:-~/.codex}/hooks.json`, when the Box has `codex`, last in each event and then left where it is, so the
+  user's own hooks keep their places. Codex runs a hook that is not managed only once its definition is trusted, and trusts by the hook's
   place in the file: `[hooks.state."<file>:<event>:<group>:<hook>"]` in `config.toml` holds its `trusted_hash`. The
   step asks `codex app-server` for the hooks (`hooks/list`, with each one's key and current hash) and has it write the
   trust of the Box's that are not trusted (`config/value/write`), with the line
-  `codex: trusted the context meter's <n> hooks in <file>`. It trusts no other hook, and writes nothing when the Box's
-  are trusted. A hook the user puts before the meter moves it off its trusted place: Codex skips it until the next
-  Launch puts it first again. The step `proxy` writes its table before `config.toml`'s other tables, so that trust,
-  which Codex adds at the end, stays where it is. Managed hooks in `/etc/codex/requirements.toml` need no trust, but
+  `codex: trusted the context meter's <n> hooks in <file>`. It trusts only hooks whose command is exactly the Box's,
+  and writes nothing when they are trusted. A hook the user puts before the meter moves it off its trusted place:
+  Codex skips it until the next Launch trusts it where it is. An app-server that does not answer leaves a `!!` line,
+  and the Launch goes on. The step `proxy` replaces its table where a Launch wrote it, so that trust, which Codex adds
+  at the end, stays where it is. Managed hooks in `/etc/codex/requirements.toml` need no trust, but
   need root and hold for every user of the machine; the step does not use them. T3 runs `codex app-server` with the
   same `~/.codex`, so Codex in T3 runs the meter too.
 - **agy.** `bin/context-meter agy` as the hook `kitchen-context-meter`, `PreInvocation`, in
