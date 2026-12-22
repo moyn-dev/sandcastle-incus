@@ -983,6 +983,8 @@ generalize() {
   fi
   gone "$home"/{.env,github-renewal,github-refresh,jot-token,kitchen-mcp,t3-antigravity-key,ports-opened,t3.log,t3.log.1,ghcr-login} \
     "$home"/{kitchen-setup.toml,github-token.lock,github-grants,repository} "$home"/*.new
+  # What the user gave the agents in a session (box/session.md, "Secrets").
+  gone "$HOME/.sc-secrets"
   [ -n "$removed" ] || already
 
   # The step github sets them only where they are unset, so a name left here would sign every later launcher's commits.

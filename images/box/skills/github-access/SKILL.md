@@ -74,8 +74,8 @@ repository unless the user authorizes another route.
 2. Open the harness's secure secret input. In T3 use `request_secret` with `delivery: "file"` and the creation
    link in `url`. Where no secure input exists, ask the user to write the token directly into the local file
    described below. Keep the token out of chat, command arguments, logs, remote URLs, and commits.
-3. Save the secret in `~/.kitchen-setup/.env` before removing the temporary delivery file. Create its parent
-   with mode `0700` and the file with mode `0600`. Preserve other entries. Quote values as shell literals. Use a distinct shell variable per
+3. Save the secret in `~/.sc-secrets` before removing the temporary delivery file. Create the file with mode
+   `0600`. Preserve other entries. Quote values as shell literals. Use a distinct shell variable per
    token, such as `SC_EPH_SANDCASTLE_WORKFLOW_PAT`, and a comment recording its provider, repository,
    permissions, and expiration. Read the delivered file in the saving command without printing its contents.
    Verify the file's permissions and variable presence without displaying the value.
@@ -84,7 +84,7 @@ repository unless the user authorizes another route.
    credential helper that reads the chosen variable from the file and reset existing helpers for that command.
    Retry the original operation and confirm it succeeds. Leave other credentials and global helpers in place.
 5. Report the token name, granted access, expiration, and local file path, never its value. Explain that the
-   saved copy is lost when the Machine is deleted unless the user saves it in their own secret store.
+   saved copy stays on the Box and is lost when the Machine is deleted.
    Provider-side expiry or revocation is separate from Machine deletion. Keep a still-valid token for reuse
    on this Machine; remove an expired or revoked entry. `box.sh generalize` removes the file before an image
    is saved. Treat snapshots and shared homes as potential extra copies; this is not a revocation mechanism.

@@ -13999,3 +13999,17 @@ showed a busy Box as settled. Decisions not in the issue:
   Cleanup has always treated as not in use, like a `waiting` thread.
 - Alternative considered: a separate `Waiting-on-tasks` state. Rejected: every
   count and the Dashboard dots would need a fourth state for the same meaning.
+
+## 2026-12-22: secrets given in a session are kept in `~/.sc-secrets`
+
+The operator asked that secrets requested during a session are recorded in `.sc-secrets` for reuse, with one rule for
+all of them, and that they stay on the Box. This replaces the PAT location of 2026-12-21, `~/.kitchen-setup/.env`;
+the operator authorized that change. Decisions not in the request:
+
+- The file is in the Box user's home, not in the checkout. One file then serves every session and worktree, and no
+  `git add` can pick it up. A file per checkout would need an ignore rule in every repository.
+- Nothing loads the file automatically: a secret reaches only the command it is meant for.
+- `box.sh generalize` removes it, or a Repository image would hand one person's secrets to others. It still removes
+  `~/.kitchen-setup/.env`, which older Boxes can hold. Entries there are not moved: those tokens last a day.
+- `agy` does not read `session.md`, which the Launch writes for Claude Code and Codex only. It does get the
+  `github-access` skill. That gap is older than this change and stays open.

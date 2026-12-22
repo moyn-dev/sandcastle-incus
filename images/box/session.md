@@ -2,14 +2,27 @@
 
 You run on a Kitchen Box, a Sandcastle Machine. The Box's Launch wrote this section; the next Launch replaces it.
 
-## Temporary access tokens
+## Secrets
 
-When extra access requires a PAT, read `~/.kitchen-setup/box/skills/github-access/SKILL.md` for the request,
-creation link, and storage procedure. Always request only the repositories and permissions the task needs.
-Name tokens `sc-eph-<repo>-<purpose>-<YYYYMMDD>` and default to one-day expiry. Receive them through the
-harness's secret input and save them in `~/.kitchen-setup/.env` with mode `0600`, outside the checkout.
-Tell the user that this local copy disappears with the Machine unless they save it elsewhere. Deleting the
-Machine does not revoke a token at its provider; it remains valid until expiry or revocation.
+Every secret the user gives you in a session (an API key, a password, a GitHub PAT) goes in `~/.sc-secrets`, and
+stays on this Box. Look there before you ask for one, by name only:
+`grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' ~/.sc-secrets`.
+
+When you have to ask, receive the secret through the harness's secret input and save it right away, so later
+sessions on this Box reuse it:
+
+- One `NAME='value'` line per secret, quoted for the shell, under a comment with its purpose, provider and expiry.
+  Keep the other entries, replace one that no longer works, and keep the file at mode `0600`.
+- Load it only for the command that needs it, as in `(set -a; . ~/.sc-secrets; exec <command>)`, and use a secret
+  only for the purpose the user gave it for.
+- Never print a value or put it in chat, command arguments, logs or commits. Never copy the file into a checkout or
+  off the Box.
+
+Tell the user the name you saved it under, and that the file disappears with the Machine. Deleting the Machine does
+not revoke a secret at its provider.
+
+For a GitHub PAT, read `~/.kitchen-setup/box/skills/github-access/SKILL.md` first. Request only the repositories and
+permissions the task needs, name the token `sc-eph-<repo>-<purpose>-<YYYYMMDD>`, and default to one-day expiry.
 
 ## Docker
 
