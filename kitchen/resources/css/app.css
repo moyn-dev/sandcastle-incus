@@ -19,6 +19,7 @@
     --kitchen-code: #eef0f3;
     --kitchen-ok: #1f7a32;
     --kitchen-bad: #c4320a;
+    --kitchen-done: #7c3aed;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -33,6 +34,7 @@
         --kitchen-code: #23262d;
         --kitchen-ok: #4ade80;
         --kitchen-bad: #f87171;
+        --kitchen-done: #b794f6;
     }
 }
 
@@ -48,6 +50,7 @@
     --color-code: var(--kitchen-code);
     --color-ok: var(--kitchen-ok);
     --color-bad: var(--kitchen-bad);
+    --color-done: var(--kitchen-done);
 }
 
 @layer base {

@@ -72,6 +72,8 @@ export interface PullStatus {
 export interface BoxStatus {
     /** The pull request Box's own, else the newest one opened from the Box's branch. */
     pull: PullStatus | null;
+    /** Every pull request made for the Box's target, newest first: from its branch, or a follow-up branch of its issue. */
+    pulls: PullStatus[];
     /** The label beside the target; `null` for a repository, or a pull request Box whose `pull` is shown. */
     issue_state: IssueState | null;
     title: string | null;

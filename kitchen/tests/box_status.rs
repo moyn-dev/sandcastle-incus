@@ -191,6 +191,51 @@ async fn a_person_who_does_not_see_the_box_gets_no_status(app: Application) -> l
     Ok(())
 }
 
+/// Issue 7 made pull requests 15 (its branch), 16 (merged) and 18 (failing) from follow-up branches;
+/// 17 belongs to issue 71.
+#[laravel::test(app = simulated_app)]
+async fn an_issue_box_lists_every_pull_request_made_for_the_issue(app: Application) -> laravel::Result<()> {
+    let bob = app
+        .post("/auth/simulate")
+        .form([
+            ("token", SIMULATE_TOKEN),
+            ("login", "bob"),
+            ("write", "moyn-dev/kitchen"),
+            ("issues", "moyn-dev/kitchen#7"),
+            (
+                "heads",
+                "moyn-dev/kitchen#15=issues/7,moyn-dev/kitchen#16=issues/7-docs,\
+                 moyn-dev/kitchen#17=issues/71,moyn-dev/kitchen#18=issues/7-tests",
+            ),
+            ("merged", "moyn-dev/kitchen#16"),
+            ("failing", "moyn-dev/kitchen#16,moyn-dev/kitchen#18"),
+        ])
+        .await;
+    let machine = boxed("bob", "issues", 7, "issues/7").await?;
+
+    let response = app
+        .get(format!("/boxes/{machine}/status"))
+        .with_cookies_from(&bob)
+        .await;
+    response.assert_json(json!({
+        "pull": { "number": 15 },
+        "pulls": [
+            { "number": 18, "state": "open", "checks": "failing" },
+            { "number": 16, "state": "merged", "checks": "none" },
+            { "number": 15, "state": "open", "checks": "passing" },
+        ],
+    }));
+    response.assert_dont_see("pull/17");
+    app.get("/")
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .equals("attention.summary.failing_pulls", 1)
+        .etc();
+
+    Ok(())
+}
+
 /// A Kitchen with a real GitHub client.
 fn live_app() -> Application {
     app::testing::configure()
@@ -252,6 +297,10 @@ async fn the_page_renders_without_github_and_the_status_comes_from_github_after(
         )
         .with(
             "api.github.com/repos/moyn-dev/kitchen/pulls?*head=moyn-dev%3Aissues%2F7*",
+            json!([pull]),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/pulls?*per_page=100*",
             json!([pull]),
         )
         .with(

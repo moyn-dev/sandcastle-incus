@@ -175,11 +175,11 @@ pub async fn attention(viewer: &mut Viewer<'_>) -> laravel::Result<Attention> {
         if let Some(activity) = box_activity::of(record.id).await? {
             summary.tokens_last_hour += activity.hour.tokens;
         }
-        if let Some(pull) = pull_status::cached(&record).await?.and_then(|status| status.pull)
-            && matches!(pull.state, PullState::Open | PullState::Draft)
-            && pull.checks == Checks::Failing
-        {
-            failing.insert(pull.url.to_ascii_lowercase());
+        let pulls = pull_status::cached(&record).await?.map(|status| status.pulls);
+        for pull in pulls.unwrap_or_default() {
+            if matches!(pull.state, PullState::Open | PullState::Draft) && pull.checks == Checks::Failing {
+                failing.insert(pull.url.to_ascii_lowercase());
+            }
         }
         let Some(snapshot) = fresh(attention::cached(&record).await?) else {
             continue;

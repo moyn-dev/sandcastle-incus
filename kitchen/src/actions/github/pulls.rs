@@ -2,12 +2,12 @@
 //! `actions::pull_status`, which turns them into what the Box list shows.
 
 use laravel::auth::social::Token;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{Repository, Source, get, hidden, path_encoded, simulated};
 
 /// A pull request as `GET /repos/{repo}/pulls/{number}` answers it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullAnswer {
     pub number: u64,
     pub html_url: String,
@@ -24,9 +24,12 @@ pub struct PullAnswer {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Head {
     pub sha: String,
+    /// `owner:branch`, whose owner is another one for a fork.
+    #[serde(default)]
+    pub label: Option<String>,
 }
 
 /// One check run on a commit.
@@ -72,34 +75,42 @@ pub async fn pull(token: &Token, repository: &Repository, number: u64) -> larave
     Ok(Some(response.json()?))
 }
 
-/// The newest pull request opened from `branch` of the repository itself, open or not.
-pub async fn pull_from_branch(
+/// The pull requests opened from `branch` of the repository itself, open or not, newest first, as
+/// GitHub lists them: without `mergeable`.
+pub async fn pulls_from_branch(
     token: &Token,
     repository: &Repository,
     branch: &str,
-) -> laravel::Result<Option<PullAnswer>> {
+) -> laravel::Result<Vec<PullAnswer>> {
+    let head = format!("{}:{}", repository.owner(), branch);
+
+    listed(token, repository, &[("head", head.as_str()), ("per_page", "20")]).await
+}
+
+/// The repository's 100 newest pull requests, open or not, newest first, without `mergeable`.
+pub async fn recent_pulls(token: &Token, repository: &Repository) -> laravel::Result<Vec<PullAnswer>> {
+    listed(token, repository, &[("per_page", "100")]).await
+}
+
+async fn listed(token: &Token, repository: &Repository, query: &[(&str, &str)]) -> laravel::Result<Vec<PullAnswer>> {
     let api = match Source::of(token)? {
         Source::Simulated(person) => {
             simulated::troubled(repository).await?;
-            return Ok(person.pull_from_branch(repository, branch));
+            let head = query.iter().find(|(name, _)| *name == "head").map(|(_, head)| *head);
+            return Ok(person.pulls(repository, head));
         }
         Source::Live(api) => api,
     };
 
-    let head = format!("{}:{}", repository.owner(), branch);
     let response = get(&api, token, &format!("/repos/{repository}/pulls"))
-        .query([("head", head.as_str()), ("state", "all"), ("per_page", "1")])
+        .query([("state", "all")])
+        .query(query)
         .await?;
     if hidden(&response)? {
-        return Ok(None);
+        return Ok(Vec::new());
     }
-    // GitHub lists the newest first. The list leaves out `mergeable`, so the pull request is
-    // asked for itself...
-    let Some(listed) = response.json::<Vec<PullAnswer>>()?.into_iter().next() else {
-        return Ok(None);
-    };
 
-    pull(token, repository, listed.number).await
+    Ok(response.json()?)
 }
 
 /// The commit statuses and check runs on a commit. A token that may not read them (a GitHub

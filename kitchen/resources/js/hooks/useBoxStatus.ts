@@ -156,6 +156,7 @@ function parse(value: unknown): BoxStatus | null {
         !(value.usage === undefined || value.usage === null || usage(value.usage)) ||
         !(value.activity === undefined || value.activity === null || activity(value.activity)) ||
         !(value.pull === null || pull(value.pull)) ||
+        !(Array.isArray(value.pulls) && value.pulls.every(pull)) ||
         !(value.issue_state === null || oneOf(value.issue_state, ['open', 'closed', 'merged'])) ||
         !(value.title === null || typeof value.title === 'string') ||
         typeof value.stale !== 'boolean'

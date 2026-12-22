@@ -1,4 +1,19 @@
 const icons = {
+    issue: (
+        <>
+            <circle cx="12" cy="12" r="8.5" />
+            <circle cx="12" cy="12" r="1.5" />
+        </>
+    ),
+    pull: (
+        <>
+            <circle cx="6.5" cy="6" r="2.5" />
+            <circle cx="6.5" cy="18" r="2.5" />
+            <circle cx="17.5" cy="18" r="2.5" />
+            <path d="M6.5 8.5v7M17.5 15.5V9a3 3 0 0 0-3-3H11" />
+        </>
+    ),
+    check: <path d="m5 12.5 4.5 4.5L19 7.5" />,
     term: (
         <>
             <rect x="3" y="4" width="18" height="16" rx="2.5" />
@@ -103,4 +118,4 @@ export default function BoxIcon({ name }: { name: keyof typeof icons }) {
 }
 
 export const iconButton =
-    'relative inline-flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-card p-0 text-fg no-underline hover:border-accent hover:text-accent focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-40';
+    'relative inline-flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-card p-0 text-fg no-underline hover:border-accent hover:text-accent focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-40';

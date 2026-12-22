@@ -23,7 +23,7 @@ export default function BoxButtons({ box, busy, unused, waiting, open, from }: P
     const back = { return: from };
 
     return (
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1">
             {box.reach &&
                 (running ? (
                     <TerminalLink machine={box.machine} />

@@ -1,8 +1,11 @@
 //! Where a Box's pull request stands on GitHub (#419): its state, checks, review and whether it
 //! merges, for the Box list, which loads it after the page rendered and again while it is open.
-//! A pull request Box's is its own; an issue's or a repository's Box's is the newest one opened
-//! from the Box's branch. GitHub failing never fails the answer: the last one known comes back,
+//! A pull request Box's is its own; an issue's or a repository's Box's are those opened from the
+//! Box's branch, and an issue's also those from a follow-up branch, `issues/7-second-part` beside
+//! `issues/7`. GitHub failing never fails the answer: the last one known comes back,
 //! marked stale.
+
+use std::collections::BTreeMap;
 
 use laravel::auth::social::Token;
 use laravel::cache;
@@ -20,6 +23,10 @@ const STORE: &str = "database";
 /// An answer younger than this is given again without asking GitHub, so that tabs open on one
 /// list do not each ask.
 const FRESH_SECONDS: i64 = 20;
+/// How long a person's Boxes of one repository share one list of its newest pull requests.
+const RECENT_SECONDS: i64 = 40;
+/// A status names this many pull requests at most: each open one costs four requests to GitHub.
+const PULLS: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -73,7 +80,11 @@ pub struct PullStatus {
 /// What the Box list shows of a Box's issue and pull request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoxStatus {
+    /// The newest pull request from the Box's own branch, else the newest of `pulls`.
     pub pull: Option<PullStatus>,
+    /// Every pull request made for the Box's target, newest first. One that is merged or closed
+    /// has its checks and review only when it is `pull`.
+    pub pulls: Vec<PullStatus>,
     /// The label beside the target: an issue's state, a pull request Box's when its pull request
     /// is not shown, `None` for a repository's Box.
     pub issue_state: Option<IssueState>,
@@ -101,7 +112,10 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
     }
 
     let asked = match viewer.token().await {
-        Ok(token) => asked(token, record).await,
+        Ok(token) => {
+            let token = token.clone();
+            asked(&token, viewer.user.id, record).await
+        }
         Err(error) => Err(error),
     };
     match asked {
@@ -128,6 +142,7 @@ fn key(record: &BoxRecord) -> laravel::Result<String> {
 fn stale(last: Option<BoxStatus>, record: &BoxRecord) -> BoxStatus {
     let status = last.unwrap_or_else(|| BoxStatus {
         pull: None,
+        pulls: Vec::new(),
         issue_state: record.target_state.map(|state| match state {
             TargetState::Open => IssueState::Open,
             TargetState::Closed => IssueState::Closed,
@@ -141,21 +156,47 @@ fn stale(last: Option<BoxStatus>, record: &BoxRecord) -> BoxStatus {
     BoxStatus { stale: true, ..status }
 }
 
-async fn asked(token: &Token, record: &BoxRecord) -> laravel::Result<BoxStatus> {
+async fn asked(token: &Token, person: u64, record: &BoxRecord) -> laravel::Result<BoxStatus> {
     let target = record.target()?;
     let repository = &target.repository;
-    let (pull, issue) = match target.kind {
-        TargetKind::PullRequest(number) => (pulls::pull(token, repository, number).await?, None),
-        TargetKind::Issue(number) => (
-            pulls::pull_from_branch(token, repository, &record.branch).await?,
-            github::issue(token, repository, number).await?,
-        ),
-        TargetKind::Repository => (pulls::pull_from_branch(token, repository, &record.branch).await?, None),
+    let own = match target.kind {
+        TargetKind::PullRequest(number) => pulls::pull(token, repository, number).await?.into_iter().collect(),
+        _ => pulls::pulls_from_branch(token, repository, &record.branch).await?,
     };
-    let pull = match pull {
-        Some(answer) => Some(pull_status(token, repository, answer).await?),
-        None => None,
+    let main = own.first().map(|answer| answer.number);
+    let (answers, issue) = match target.kind {
+        TargetKind::Issue(number) => {
+            let recent = recent_pulls(token, person, repository).await?;
+            let follow_ups = recent
+                .into_iter()
+                .filter(|answer| follows_up(answer, repository, &record.branch));
+            (
+                newest_first(own.into_iter().chain(follow_ups)),
+                github::issue(token, repository, number).await?,
+            )
+        }
+        _ => (own, None),
     };
+    let main = main.or_else(|| answers.first().map(|answer| answer.number));
+
+    let mut statuses = Vec::new();
+    for (index, answer) in answers.into_iter().enumerate() {
+        let is_main = main == Some(answer.number);
+        if index >= PULLS && !is_main {
+            continue;
+        }
+        statuses.push(if is_main || answer.state == "open" {
+            // A list leaves out `mergeable`, so the pull request is asked for itself...
+            let answer = match target.kind {
+                TargetKind::PullRequest(_) => answer,
+                _ => pulls::pull(token, repository, answer.number).await?.unwrap_or(answer),
+            };
+            pull_status(token, repository, answer).await?
+        } else {
+            status_of(answer, Checks::None, Review::Required)
+        });
+    }
+    let pull = statuses.iter().find(|status| main == Some(status.number)).cloned();
 
     let (issue_state, title) = match (&target.kind, issue) {
         (TargetKind::Issue(_), Some(issue)) => (Some(issue.state), Some(issue.title)),
@@ -165,11 +206,45 @@ async fn asked(token: &Token, record: &BoxRecord) -> laravel::Result<BoxStatus> 
 
     Ok(BoxStatus {
         pull,
+        pulls: statuses,
         issue_state,
         title,
         stale: false,
         checked_at: Some(now()),
     })
+}
+
+/// The repository's newest pull requests, asked once for all of a person's Boxes of it.
+async fn recent_pulls(token: &Token, person: u64, repository: &Repository) -> laravel::Result<Vec<PullAnswer>> {
+    let store = cache::store(STORE)?;
+    let key = format!("recent-pulls:{person}:{}", repository.to_string().to_ascii_lowercase());
+    if let Some(known) = store.get(&key).await.unwrap_or(None) {
+        return Ok(known);
+    }
+    let recent = pulls::recent_pulls(token, repository).await?;
+    store.put(&key, &recent, RECENT_SECONDS.seconds()).await?;
+
+    Ok(recent)
+}
+
+/// Whether the pull request comes from a follow-up of `branch` in the repository itself:
+/// `issues/7-docs` follows up `issues/7`, `issues/71` does not.
+fn follows_up(answer: &PullAnswer, repository: &Repository, branch: &str) -> bool {
+    answer
+        .head
+        .label
+        .as_deref()
+        .and_then(|label| label.split_once(':'))
+        .is_some_and(|(owner, head)| {
+            owner.eq_ignore_ascii_case(repository.owner())
+                && head.strip_prefix(branch).is_some_and(|rest| rest.starts_with('-'))
+        })
+}
+
+fn newest_first(answers: impl Iterator<Item = PullAnswer>) -> Vec<PullAnswer> {
+    let by_number: BTreeMap<u64, PullAnswer> = answers.map(|answer| (answer.number, answer)).collect();
+
+    by_number.into_values().rev().collect()
 }
 
 /// One pull request's status. Its checks and review are asked again only when the pull request
@@ -195,7 +270,11 @@ async fn pull_status(token: &Token, repository: &Repository, answer: PullAnswer)
         }
     };
 
-    Ok(PullStatus {
+    Ok(status_of(answer, checks, review))
+}
+
+fn status_of(answer: PullAnswer, checks: Checks, review: Review) -> PullStatus {
+    PullStatus {
         state: state_of(&answer),
         mergeable: mergeable_of(answer.mergeable, answer.mergeable_state.as_deref()),
         checks,
@@ -205,7 +284,7 @@ async fn pull_status(token: &Token, repository: &Repository, answer: PullAnswer)
         title: answer.title,
         head_sha: answer.head.sha,
         updated_at: answer.updated_at,
-    })
+    }
 }
 
 fn now() -> Timestamp {
@@ -359,7 +438,10 @@ mod tests {
             merged_at: merged.then(|| "2026-12-01T00:00:00Z".to_owned()),
             mergeable: None,
             mergeable_state: None,
-            head: Head { sha: String::new() },
+            head: Head {
+                sha: String::new(),
+                label: None,
+            },
             updated_at: String::new(),
         }
     }
@@ -370,6 +452,21 @@ mod tests {
         assert_eq!(state_of(&answer("closed", false, true)), PullState::Closed);
         assert_eq!(state_of(&answer("open", false, true)), PullState::Draft);
         assert_eq!(state_of(&answer("open", false, false)), PullState::Open);
+    }
+
+    #[test]
+    fn a_follow_up_is_a_longer_branch_name_of_the_same_repository() {
+        let repository: Repository = "moyn-dev/kitchen".parse().unwrap();
+        let from = |label: &str| {
+            let mut answer = answer("open", false, false);
+            answer.head.label = Some(label.to_owned());
+            follows_up(&answer, &repository, "issues/7")
+        };
+        assert!(from("moyn-dev:issues/7-docs"));
+        assert!(!from("moyn-dev:issues/71"));
+        assert!(!from("moyn-dev:issues/71-docs"));
+        assert!(!from("somebody:issues/7-docs"));
+        assert!(!from("moyn-dev:fix/issues/7-docs"));
     }
 
     #[test]
