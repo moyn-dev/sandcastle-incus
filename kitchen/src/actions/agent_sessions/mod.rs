@@ -20,6 +20,8 @@ pub mod insights;
 pub mod metrics;
 pub mod native;
 pub mod pricing;
+pub mod runners;
+pub mod shell;
 pub mod t3;
 pub mod tools;
 
