@@ -190,7 +190,7 @@ const TOOLS: &[Tool] = &[
     ),
     tool(
         "attention",
-        "Find threads waiting for you across running Boxes you can reach, and in large_context the threads whose context is over 200,000 tokens, from the session index of the Box's last capture (as_of).",
+        "Find threads waiting for you across running Boxes you can reach, and in large_context the threads whose context is over 200,000 tokens, as of as_of. needs_a_look lists each waiting, looping or stalled thread with its health and the numbers behind it; direct ones are sessions run without T3.",
         &[],
         &[],
     ),

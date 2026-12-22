@@ -5,6 +5,50 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-22 — Live health of agent threads on the Dashboard
+
+The contract is `kitchen/docs/session-insights.md`. Decisions it did not settle, now written there where they are rules:
+
+- **A direct session waits when its own question tool is open.** `waiting` is T3's word, but T3 does not know a session
+  run in a terminal. Without this an open `AskUserQuestion` would read as stalled after ten minutes. Under T3 the
+  question tool changes nothing. The question's text is not sent.
+- **A loop is current while its last failure is among the newest 20 calls.** Otherwise a call the agent gave up on would
+  mark the thread looping until the next commit. Other calls may come between the failures: an edit does.
+- **The same error** is compared after removing durations, times, addresses, process numbers and a build tool's progress
+  lines, since `finished in 0.53s` differs each time. Numbers in general stay, so `got 404` and `got 500` differ.
+- **An old sample is judged at its own time.** With `now`, a sampler that stopped would make every working thread stalled.
+- **Stalled needs a turn under way in the session's own record.** A sample is up to a minute older than T3's state, and a
+  thread that was just prompted after a long rest would be stalled for that minute.
+- **The burn rate is what was spent in the last hour**, not an extrapolation, so a session five minutes old shows what it
+  cost. The tile says "in the last hour".
+- **A direct session is shown for 2 hours after its last record.** Nothing records that an agent was killed. Asking the
+  Box's process table was considered: matching a process to a session by its directory is a guess, and T3's own agents
+  run in the same directories.
+- **Direct sessions live in the sample's `threads` JSON** with `direct: true`, so no migration is needed. The Statistics
+  thread table leaves them out.
+- **Windows of models** come from T3 or Codex, else from a table of exact ids in `live.rs`; an unlisted model has none.
+- **`READ_SECONDS`**: the new cache version reads every transcript again. On a Box with gigabytes of them that can pass
+  the 20 seconds the Kitchen waits, and before this nothing would have been saved, so every run would fail. It now saves
+  how far it came, inside a file too, and fails until it caught up. Each run reads some of one file at least.
+- **A text is sent up to 4,000 characters** and cut to 300 only after its redaction. It was cut at 200 on the Box, so a
+  secret across that cut reached the database almost whole. 4,000 holds a key with its command. The worst case,
+  200 threads with three texts that long each, measured 2.6 MB in ASCII and more in other scripts; almost every command
+  is far shorter. Of a text that long the word the cut went through is dropped before the redaction, because a rule can
+  need what stood after it (a password in a URL needs its `@`), and then as many characters as the longest known value,
+  512 at least. A repository with a secret near 4,000 characters therefore shows nothing of its longest texts, which is
+  the safe side.
+- **Which sessions T3 runs**: T3 0.1.13 starts Claude Code with `CLAUDE_CODE_ENTRYPOINT=t3-code`, and that is in every
+  record. A `claude -p` that an agent under T3 starts inherits it and is therefore not shown. For codex the client name
+  T3 sends was not found, so an `originator` that starts with `t3` counts, and for every agent a session waits two
+  minutes before it is direct.
+- **Codex 0.174.0** was run against a stand-in model for its records: prompts are `item_completed` items and no longer
+  `user_message` events, a long command is answered early and ends in a `CommandExecution` item, and a fork has one
+  `session_meta` of its own with no copied history. A fork's running token total begins with the original's. What the
+  thread spent uses each call's own tokens; the token counters of the Box, older than this, still count that total.
+- **agy's own calls add nothing to usual times**: the step of a result carries the time its tool began. No agy
+  conversation is shown as direct while a T3 thread of agy names a conversation that is not found, or it could show twice.
+- **The prototype's thread filter and flat list are left out.** The user asked that each Box keeps its card and buttons.
+- **The Boxes running tile is gone**, as in the prototype; the number stays in the prop.
 ## 2026-12-22 — The Box's T3 moves from 0.1.13 to 0.1.17, alone
 
 **Decision.** Only `npm:t3` and its lock move. `image:box:update` would also move Claude Code, Codex and agy, and a

@@ -110,7 +110,61 @@ export interface T3Versions {
     update: string | null;
 }
 
+/** Why a thread has its health, with the numbers the rule rests on (`actions::health`). */
+export type Health =
+    | { state: 'waiting'; since: string | null }
+    | { state: 'looping'; since: string | null; times: number; tool: string; text: string | null }
+    | { state: 'stalled'; since: string }
+    | { state: 'slow'; since: string; usual_seconds: number; tool: string; text: string | null }
+    | { state: 'healthy' };
+
+export type Phase =
+    | { kind: 'waiting'; since: string | null }
+    | { kind: 'tool'; tool: string; text: string | null; since: string | null }
+    | { kind: 'background' }
+    | { kind: 'model'; since: string | null };
+
+/** What a thread does now, from the Box's newest activity sample (`actions::live`). `null` is not known, never zero. */
+export interface Live {
+    /** `null` for a settled thread. */
+    health: Health | null;
+    /** The Box did not answer lately: all of this is as it was last read. */
+    stale: boolean;
+    phase: Phase | null;
+    context: {
+        tokens: number;
+        /** `null` for a model whose window is not known. */
+        window: number | null;
+        /** Percent of the window. */
+        share: number | null;
+        /** Tokens a turn over the last ten turns. */
+        growth: number | null;
+        as_of: string;
+    } | null;
+    /** Estimates at list prices; `null` for a model without one. */
+    cost: { last_hour_usd: number | null; since_commit_usd: number | null } | null;
+    /** `null` for what has not happened yet. */
+    progress: {
+        edit_at: string | null;
+        test_at: string | null;
+        commit_at: string | null;
+        push_at: string | null;
+    } | null;
+    modes: {
+        model: string | null;
+        effort: string | null;
+        permission: string | null;
+        plan: boolean | null;
+        subagents: number;
+    } | null;
+}
+
 export interface DashboardThread {
+    /** Names the thread across polls. */
+    key: string;
+    /** A session run without T3. */
+    direct: boolean;
+    live: Live;
     /** Redacted. */
     title: string;
     state: ThreadState;
@@ -157,14 +211,24 @@ export interface ThreadDetail {
 /** The person's own Boxes at a glance: the Dashboard's `attention` prop. */
 export interface DashboardAttention {
     summary: {
+        /** Threads by health. */
         waiting: number;
+        looping: number;
+        stalled: number;
+        slow: number;
+        healthy: number;
+        /** Every thread that works, whatever its health. */
         working: number;
         boxes_running: number;
         tokens_last_hour: number;
         failing_pulls: number;
+        /** What the threads with a price spent in the last hour. */
+        cost_last_hour_usd: number;
+        /** Working threads without a price. */
+        unpriced: number;
     };
-    /** Oldest question first. */
-    waiting: WaitingThread[];
+    /** Waiting, looping and stalled threads, in that order, the longest first. */
+    needs_a_look: NeedsALookThread[];
     /** Threads whose context is over 200,000 tokens now, the largest first (#524). */
     large_context: LargeContextThread[];
 }
@@ -177,13 +241,16 @@ export interface LargeContextThread {
     can_reach: boolean;
 }
 
-export interface WaitingThread {
+export interface NeedsALookThread {
     box_id: string;
     machine: string;
+    key: string;
+    direct: boolean;
     thread_title: string;
     agent: string | null;
-    question: string;
-    asked_at: string | null;
+    /** What a waiting T3 thread asks. */
+    question: string | null;
+    live: Live;
     /** Whether the person may open the Box's T3 and its terminal. */
     can_reach: boolean;
 }
