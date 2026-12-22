@@ -13,7 +13,7 @@ use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
 use crate::actions::github::pulls::{self, CheckAnswer, PullAnswer, ReviewAnswer};
-use crate::actions::github::{self, IssueState, Repository};
+use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, IssueState, Repository};
 use crate::actions::launch::TargetKind;
 use crate::actions::visibility::Viewer;
 use crate::models::{BoxRecord, TargetState};
@@ -96,7 +96,7 @@ pub struct BoxStatus {
 }
 
 /// The Box's status for a person who sees the Box: GitHub's answer, asked with the person's
-/// token, or given again from the last 20 seconds. Without a token, or when GitHub fails, the
+/// token, or given again from the last 20 seconds. Without any token of theirs, or when GitHub fails, the
 /// last answer known, marked stale.
 pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<BoxStatus> {
     let store = cache::store(STORE)?;
@@ -111,11 +111,8 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
         return Ok(last.clone());
     }
 
-    let asked = match viewer.token().await {
-        Ok(token) => {
-            let token = token.clone();
-            asked(&token, viewer.user.id, record).await
-        }
+    let asked = match token(viewer).await {
+        Ok(token) => asked(&token, viewer.user.id, record).await,
         Err(error) => Err(error),
     };
     match asked {
@@ -127,6 +124,16 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
             tracing::info!(machine = %record.machine, %error, "a Box's pull request status is stale");
             Ok(stale(last, record))
         }
+    }
+}
+
+/// The person's token. A session keeps one for an hour at most and hands it to a launch, while the Dashboard stays
+/// open, so without it the one the MCP tools ask with is used: the newest sign-in's, or the person's grant.
+async fn token(viewer: &mut Viewer<'_>) -> laravel::Result<Token> {
+    match viewer.token().await {
+        Ok(token) => Ok(token.clone()),
+        Err(error) if error.is::<GitHubTokenNeeded>() => GitHubSource::Mcp.token(viewer.user).await,
+        Err(error) => Err(error),
     }
 }
 
