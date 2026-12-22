@@ -143,6 +143,7 @@ replay() { # replay <session> <fixture>: each line the meter adds, after the siz
 }
 told=$(replay run "$fixtures/claude.jsonl")
 exact "a session past 250k hears from the meter three times" "3" grep -c . <<<"$told"
+# shellcheck disable=SC2016 # awk expands it
 exact "nothing below 150k" "" awk -F: '$1 < 150000' <<<"$told"
 check "the first line comes at 150k: hand off at the next slice boundary" "Hand off at the next slice boundary (slice-handoff)." sed -n 1p <<<"$told"
 exact "with the size the transcript's newest usage gives" "1" sh -c "sed -n 1p | awk -F: '\$1 >= 150000 && \$1 < 200000' | grep -c 'holds 1[5-9][0-9]k tokens'" <<<"$told"
@@ -1028,6 +1029,7 @@ printf 'my own line\n%s\n' "$(cat "$lb/.claude/CLAUDE.md")" > "$lb/.claude/CLAUD
 # The context meter in Claude Code's settings; the user's own hook and setting go in before the second Launch.
 cs=$lb/.claude/settings.json
 meter_cmd="$lb/.kitchen-setup/box/bin/context-meter claude"
+# shellcheck disable=SC2016 # jq expands it
 for e in PostToolUse UserPromptSubmit; do
   check "the Launch installs the context meter as Claude Code's $e hook" "$meter_cmd" jq -r --arg e "$e" '.hooks[$e][0].hooks[0].command' "$cs"
 done

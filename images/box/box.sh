@@ -820,7 +820,7 @@ meter_step() {
   local claude_compact_window=''
   step "meter: box/bin/context-meter tells Claude Code from 150k tokens of context to hand off"
   wrote=''
-  # shellcheck source=context-meter.conf
+  # shellcheck disable=SC1091 # box/context-meter.conf, beside box.sh
   . "$home/box/context-meter.conf"
   window=${claude_compact_window:-null}
   was=$(cat "$given" 2>/dev/null) || was=''

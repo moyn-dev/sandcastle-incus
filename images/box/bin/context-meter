@@ -10,7 +10,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 start=150000 step=50000 now=250000
-# shellcheck source=../context-meter.conf
+# shellcheck disable=SC1090,SC1091 # box/context-meter.conf
 . "${KITCHEN_METER_CONF:-$here/context-meter.conf}" 2>/dev/null || true
 state=${KITCHEN_METER_STATE:-$HOME/.kitchen-setup/meter}
 
