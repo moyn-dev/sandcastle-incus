@@ -117,97 +117,6 @@ exact "the box makes nothing group-writable, for msb: box.sh and its shells set 
 check "T3 starts without GH_TOKEN, so it asks box/bin/gh for the token of the moment" "env -u GH_TOKEN t3 serve" cat images/box/box.sh
 check "box.sh serve takes a port and a clone" "usage: box.sh serve <port> <clone>" bash images/box/box.sh serve x /nowhere
 
-# The context meter (images/box/README.md, "The context meter"), against transcripts recorded on a Box and cut to their
-# records' kinds and usage (images/boxtest/fixtures/context-meter/README.md). replay appends a transcript to a session's
-# file a record at a time and calls the hook after each of the assistant's, as Claude Code does after each tool call.
-cm=$kt/meter
-mkdir -p "$cm"
-fixtures=images/boxtest/fixtures/context-meter
-# shellcheck disable=SC2329 # check calls them
-meter() { KITCHEN_METER_STATE=$cm/state images/box/bin/context-meter "$@"; }
-meter_call() { # meter_call <session> <transcript> [<agent>]: the hook's reply, its line alone
-  jq -nc --arg s "$1" --arg t "$2" --arg a "${3:-}" '{hook_event_name: "PostToolUse", session_id: $s,
-    transcript_path: $t} + (if $a == "" then {} else {agent_id: $a} end)' | meter claude |
-    jq -r '.hookSpecificOutput.additionalContext'
-}
-replay() { # replay <session> <fixture>: each line the meter adds, after the size of the newest usage
-  local t=$cm/$1.jsonl line tokens
-  : > "$t"
-  while IFS= read -r line; do
-    printf '%s\n' "$line" >> "$t"
-    tokens=$(jq -r 'select(.type == "assistant") | .message.usage
-      | .input_tokens + .cache_read_input_tokens + .cache_creation_input_tokens' <<<"$line")
-    [ -n "$tokens" ] || continue
-    meter_call "$1" "$t" | sed "s/^/$tokens: /"
-  done < "$2"
-}
-told=$(replay run "$fixtures/claude.jsonl")
-exact "a session past 250k hears from the meter three times" "3" grep -c . <<<"$told"
-# shellcheck disable=SC2016 # awk expands it
-exact "nothing below 150k" "" awk -F: '$1 < 150000' <<<"$told"
-check "the first line comes at 150k: hand off at the next slice boundary" "Hand off at the next slice boundary (slice-handoff)." sed -n 1p <<<"$told"
-exact "with the size the transcript's newest usage gives" "1" sh -c "sed -n 1p | awk -F: '\$1 >= 150000 && \$1 < 200000' | grep -c 'holds 1[5-9][0-9]k tokens'" <<<"$told"
-check "the second at 200k, the same line" "Hand off at the next slice boundary (slice-handoff)." sed -n 2p <<<"$told"
-exact "with its size" "1" sh -c "sed -n 2p | awk -F: '\$1 >= 200000 && \$1 < 250000' | grep -c 'holds 2[0-4][0-9]k tokens'" <<<"$told"
-check "the third at 250k: hand off now" "Hand off now: finish the step you are in and hand off with the slice-handoff skill." sed -n 3p <<<"$told"
-exact "with its size" "1" sh -c "sed -n 3p | awk -F: '\$1 >= 250000' | grep -c 'holds 2[5-9][0-9]k tokens'" <<<"$told"
-exact "a call after the last, at the same size, adds nothing" "" meter_call run "$cm/run.jsonl"
-exact "every line is the meter's own, one per hook reply" "3" grep -c 'Context meter: this context holds' <<<"$told"
-check "the reply is Claude Code's form for the hook's event" '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"Context meter:' sh -c "jq -nc --arg t '$cm/run.jsonl' '{hook_event_name: \"UserPromptSubmit\", session_id: \"s2\", transcript_path: \$t}' | KITCHEN_METER_STATE='$cm/state2' images/box/bin/context-meter claude"
-# A compaction or a /clear makes the context small again: the meter starts over, and tells again at 150k.
-told=$(replay compacted <(cat "$fixtures/claude.jsonl" "$fixtures/claude.jsonl"))
-exact "after the context shrinks the meter tells again from 150k" "6" grep -c . <<<"$told"
-# A subagent's tool call names the parent's transcript and the subagent: the meter reads the subagent's own.
-mkdir -p "$cm/run/subagents"
-cp "$fixtures/subagent.jsonl" "$cm/run/subagents/agent-a1.jsonl"
-exact "a subagent with a small context hears nothing of its parent's size" "" meter_call run "$cm/run.jsonl" a1
-exact "a subagent without a transcript hears nothing" "" meter_call run "$cm/run.jsonl" a2
-cp "$cm/run.jsonl" "$cm/run/subagents/agent-a3.jsonl"
-check "a subagent past 250k hears of its own size, once" "holds 266k tokens. Hand off now" meter_call run "$cm/run.jsonl" a3
-exact "and its parent is told nothing again" "" meter_call run "$cm/run.jsonl"
-exact "stdin that is not the hook's JSON makes no reply and no failure" "rc=0" sh -c "echo nope | KITCHEN_METER_STATE='$cm/state' images/box/bin/context-meter claude; echo rc=\$?"
-exact "a transcript that is not there makes no reply" "" meter_call gone "$cm/nowhere.jsonl"
-printf '{"type":"assistant","message":{"usage":{"input_tokens":1,"cache_read_input_tokens":160000,"cache_creation_input_tokens":0}}}\n{"type":"assist' > "$cm/torn.jsonl"
-check "a last line Claude Code is still writing is passed over" "holds 160k tokens" meter_call torn "$cm/torn.jsonl"
-printf 'start=100000\nstep=10000\nnow=120000\n' > "$cm/conf"
-check "the thresholds come from the file box/context-meter.conf names" "holds 160k tokens. Hand off now" sh -c "jq -nc --arg t '$cm/torn.jsonl' '{hook_event_name: \"PostToolUse\", session_id: \"c\", transcript_path: \$t}' | KITCHEN_METER_CONF='$cm/conf' KITCHEN_METER_STATE='$cm/state' images/box/bin/context-meter claude"
-# A Codex rollout and an agy transcript, recorded with sessions of 27k tokens: replayed with the thresholds at a tenth,
-# 15k, 20k and 25k. agent_replay calls the hook after each record, as often as the agents could.
-printf 'start=15000\nstep=5000\nnow=25000\n' > "$cm/tenth"
-agent_call() { # agent_call <agent> <session> <transcript>: the hook's reply, as the agent sends it
-  if [ "$1" = agy ]; then
-    jq -nc --arg s "$2" --arg t "$3" '{hookEventName: "PreInvocation", conversationId: $s, transcriptPath: $t}'
-  else
-    jq -nc --arg s "$2" --arg t "$3" '{hook_event_name: "PostToolUse", session_id: $s, transcript_path: $t}'
-  fi | KITCHEN_METER_CONF=$cm/tenth KITCHEN_METER_STATE=$cm/state images/box/bin/context-meter "$1"
-}
-agent_replay() { # agent_replay <agent>: each reply to a replay of the agent's fixture
-  local t=$cm/$1.jsonl line
-  : > "$t"
-  while IFS= read -r line; do
-    printf '%s\n' "$line" >> "$t"
-    agent_call "$1" "s-$1" "$t"
-  done < "$fixtures/$1.jsonl"
-}
-for a in codex agy; do
-  if [ $a = agy ]; then line='.injectSteps[0].systemMessage.systemMessage'; else line='.hookSpecificOutput.additionalContext'; fi
-  told=$(agent_replay $a | jq -r "$line")
-  exact "a $a session past 25k hears from the meter three times, at a tenth of the thresholds" "3" grep -c . <<<"$told"
-  # shellcheck disable=SC2016 # awk expands it
-  exact "$a: no line below 15k" "" sh -c "grep -o 'holds [0-9]*k' | awk '\$2 + 0 < 15'" <<<"$told"
-  exact "$a: the first at 15k: hand off at the next slice boundary" "1" sh -c "sed -n 1p | grep -c 'holds 1[5-9]k tokens. Hand off at the next slice boundary (slice-handoff).'" <<<"$told"
-  exact "$a: the second at 20k, the same line" "1" sh -c "sed -n 2p | grep -c 'holds 2[0-4]k tokens. Hand off at the next slice boundary (slice-handoff).'" <<<"$told"
-  exact "$a: the third at 25k: hand off now" "1" sh -c "sed -n 3p | grep -c 'holds 2[5-9]k tokens. Hand off now: finish the step you are in'" <<<"$told"
-  exact "$a: a call after the last adds nothing" "" agent_call $a "s-$a" "$cm/$a.jsonl"
-done
-check "the reply is Codex's form for the hook's event" '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"Context meter: this context holds 27k tokens.' agent_call codex c2 "$cm/codex.jsonl"
-check "the reply is agy's form for PreInvocation, a system message and nothing else" '{"injectSteps":[{"systemMessage":{"systemMessage":"Context meter: this context holds 26k tokens.' agent_call agy a2 "$cm/agy.jsonl"
-# Codex writes a call's token_count only after its tool ran; its token_usage_record comes before.
-printf '%s\n' '{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":16000}}}}' \
-  '{"type":"token_usage_record","payload":{"usage":{"input_tokens":21000}}}' > "$cm/fresh.jsonl"
-check "Codex: the newest of a call's usage record and a token count gives the size" "holds 21k tokens" agent_call codex c3 "$cm/fresh.jsonl"
-exact "a meter for no agent it knows says how to call it, and fails nothing" "usage:context-meterclaude|codex|agyrc=0" sh -c "echo '{}' | images/box/bin/context-meter gemini 2>&1; echo rc=\$?"
-
 # The git cache (images/box/README.md, "The git cache"), against local repositories. Origin is at
 # $gc/origin/owner/repo.git; the mirrors go under $gc/cache.
 gc=$kt/gc
@@ -788,6 +697,7 @@ esac'
   stub curl 'echo "curl $*" >> "$HOME/calls"
 case "$*" in
   *user.sandcastle.v2.default-port*) cat "$HOME/default-port" 2>/dev/null || exit 22 ;;
+  *127.0.0.1:3773/.well-known/t3/environment) cat "$HOME/t3-runs" 2>/dev/null || exit 22 ;;
   *127.0.0.1:3773) n=$(cat "$HOME/t3-down" 2>/dev/null || echo 0)
     [ "$n" -le 0 ] || { echo $((n - 1)) > "$HOME/t3-down"; exit 7; } ;;
 esac'
@@ -805,6 +715,7 @@ esac'
     for p in "${@:2}"; do : > "$HOME/ports.d/$p"; echo "$p"; done ;;
   close) for p in "${@:2}"; do rm -f "$HOME/ports.d/$p"; done ;;
   list) ls -A "$HOME/ports.d" 2>/dev/null | sort -n ;;
+  url) [ ! -e "$HOME/sc-port-fails" ] || exit 1; echo "https://$2-foo.boxes.test" ;;
 esac'
   stub gh 'case "$1 $2" in
   # What GitHub answers an installation token, which is all a box holds.
@@ -821,6 +732,7 @@ else
   echo "t3 $*" >> "$HOME/calls"
 fi
 case "$1 $2" in
+  "serve --host") echo "links on $T3CODE_HOSTED_APP_URL, telemetry $T3CODE_TELEMETRY_ENABLED" ;;
   "thread list") if [ "${3:-}" = --json ]; then cat "$HOME/threads" 2>/dev/null || echo "[]"; fi ;;
   # Each thread under the title it was started with, numbered th-1, th-2, ... in the order they started.
   "thread start") title=""; while [ $# -gt 0 ]; do [ "$1" != --title ] || title=$2; shift; done
@@ -836,6 +748,7 @@ cat > "$lb/.local/bin/mise" <<'SH'
 case "$1 $2" in
   "which jot") [ "$PWD" = "$HOME" ] && echo "$HOME/stub/jot" ;;
   "ls --current") [ "$3" = --missing ] || echo "gh 2.106.0" ;;
+  "current npm:t3") cat "$HOME/t3-installed" 2>/dev/null ;;
   "tasks info") exit 1 ;;
 esac
 exit 0
@@ -915,32 +828,6 @@ SH
   echo "$fake_lib"
   cat <<'SH'
 echo "codex $*" >> "$HOME/calls"
-# Codex's app-server, for what box.sh asks of it: a user hook's key names its file and place, its hash its command.
-# A hook is trusted when config.toml has [hooks.state."<key>"] with its hash, which config/value/write appends.
-if [ "$*" = app-server ]; then
-  h=${CODEX_HOME:-$HOME/.codex}
-  while IFS= read -r req; do
-    id=$(jq '.id // empty' <<<"$req")
-    [ -n "$id" ] || continue
-    case $(jq -r .method <<<"$req") in
-      hooks/list)
-        # shellcheck disable=SC2016 # jq's
-        r=$(jq -c --arg f "$h/hooks.json" --arg cfg "$(cat "$h/config.toml" 2>/dev/null)" '{data: [{hooks: [.hooks
-          | to_entries[] | .key as $e | .value | to_entries[] | .key as $g | .value.hooks | to_entries[]
-          | "\($f):\($e):\($g):\(.key)" as $k | "sha256:\(.value.command | @base64)" as $h
-          | {key: $k, source: "user", command: .value.command, currentHash: $h, trustStatus:
-            (if $cfg | contains("[hooks.state.\"\($k)\"]\ntrusted_hash = \"\($h)\"") then "trusted" else "untrusted" end)}]}]}' \
-          "$h/hooks.json" 2>/dev/null) || r='{"data": []}' ;;
-      config/value/write)
-        jq -r '.params.value | to_entries[] | "\n[hooks.state.\"\(.key)\"]\ntrusted_hash = \"\(.value.trusted_hash)\""' \
-          <<<"$req" >> "$h/config.toml"
-        r=$(jq -nc --arg f "$h/config.toml" '{status: "ok", filePath: $f}') ;;
-      *) r='{}' ;;
-    esac
-    jq -nc --argjson i "$id" --argjson r "$r" '{id: $i, result: $r}'
-  done
-  exit 0
-fi
 if [ "$*" = "mcp get kitchen --json" ]; then
   jq -n --arg bridge "$HOME/.kitchen-setup/kitchen-mcp/bridge.py" '{transport:{command:"python3",args:[$bridge]}}'
   exit 0
@@ -1044,9 +931,22 @@ skill gone one
 echo "not a skill" > "$ts/README.md"
 ts1=$(tstack_commit)
 sed "s/^commit = .*/commit = \"$ts1\"/" images/box/plugins.toml > "$lb/.kitchen-setup/box/plugins.toml"
+# An earlier Launch gave this Box the context meter: its hooks beside the user's own, its window, its state.
+old=$lb/.kitchen-setup/box/bin/context-meter
+mkdir -p "$lb/.claude" "$lb/.codex" "$lb/.gemini/config" "$lb/.kitchen-setup/meter"
+jq -n --arg c "$old claude" '{theme: "dark", autoCompactWindow: 300000, hooks: {
+  PostToolUse: [{matcher: "Bash", hooks: [{type: "command", command: "my-hook.sh"}]}, {hooks: [{type: "command", command: $c}]}],
+  UserPromptSubmit: [{hooks: [{type: "command", command: $c}]}],
+  Stop: [{hooks: [{type: "command", command: "my-stop.sh"}]}]}}' > "$lb/.claude/settings.json"
+echo 300000 > "$lb/.kitchen-setup/claude-compact-window"
+jq -n --arg c "$old codex" '{hooks: {
+  PostToolUse: [{hooks: [{type: "command", command: $c}]}, {matcher: "Bash", hooks: [{type: "command", command: "my-codex-hook.sh"}]}],
+  UserPromptSubmit: [{hooks: [{type: "command", command: $c}]}]}}' > "$lb/.codex/hooks.json"
+jq -n --arg c "$old agy" '{"kitchen-context-meter": {PreInvocation: [{type: "command", command: $c}]},
+  "my-hook": {PostToolUse: [{matcher: "*", hooks: [{type: "command", command: "my-agy-hook.sh"}]}]}}' > "$lb/.gemini/config/hooks.json"
 first=$(launch https://proxy.test)
 steps=$(grep -E '^-- [a-z0-9.-]+: ' <<<"$first" | cut -d: -f1 | xargs)
-check "a Launch runs its steps in order" "-- packages -- kvm -- docker -- dhcp -- sshd -- tools -- check -- github -- repo -- kitchen-setup.toml -- plugins -- setup -- proxy -- shells -- skill -- instructions -- meter -- t3 -- ports -- project -- thread" echo "$steps"
+check "a Launch runs its steps in order" "-- packages -- kvm -- docker -- dhcp -- sshd -- tools -- check -- github -- repo -- kitchen-setup.toml -- plugins -- setup -- proxy -- shells -- skill -- instructions -- compaction -- t3 -- ports -- project -- thread" echo "$steps"
 check "every step has a closing line" "21 21" echo "$(grep -c '^-- ' <<<"$first") $(grep -cE '^   (done|already|skipped|failed) [0-9]+s$' <<<"$first")"
 check "a Launch ends with the thread's path" "$(printf 'Thread path: /threads/th-1\n   done ')" echo "$first"
 exact "a Launch exits 0" "rc=0" tail -1 <<<"$first"
@@ -1091,27 +991,16 @@ stays on this Box" cat "$lb/$f"
   check "$f tells a test of a Box script to leave the Box's systemd alone" "Leaving the variable out is not enough" cat "$lb/$f"
 done
 printf 'my own line\n%s\n' "$(cat "$lb/.claude/CLAUDE.md")" > "$lb/.claude/CLAUDE.md"
-# The context meter in Claude Code's settings; the user's own hook and setting go in before the second Launch.
-cs=$lb/.claude/settings.json
-meter_cmd="$lb/.kitchen-setup/box/bin/context-meter claude"
-# shellcheck disable=SC2016 # jq expands it
-for e in PostToolUse UserPromptSubmit; do
-  check "the Launch installs the context meter as Claude Code's $e hook" "$meter_cmd" jq -r --arg e "$e" '.hooks[$e][0].hooks[0].command' "$cs"
-done
-exact "and sets Claude Code's auto-compact window from box/context-meter.conf" "300000" jq .autoCompactWindow "$cs"
-# Codex's and agy's hooks files, with a hook of the user's each before the second Launch.
-xh=$lb/.codex/hooks.json ah=$lb/.gemini/config/hooks.json
-# shellcheck disable=SC2016 # jq expands it
-for e in PostToolUse UserPromptSubmit; do
-  check "the Launch installs the context meter as Codex's $e hook" "${meter_cmd% *} codex" jq -r --arg e "$e" '.hooks[$e][-1].hooks[0].command' "$xh"
-done
-exact "and has Codex trust both, through its app-server" "2" grep -c '^trusted_hash = ' "$lb/.codex/config.toml"
-check "and says so" "codex: trusted the context meter's 2 hooks in $lb/.codex/config.toml" echo "$first"
-check "the Launch installs the context meter as agy's hook before each model call" "${meter_cmd% *} agy" jq -r '.["kitchen-context-meter"].PreInvocation[0].command' "$ah"
-jq '.hooks.PostToolUse += [{matcher: "Bash", hooks: [{type: "command", command: "my-codex-hook.sh"}]}]' "$xh" > "$xh.new" && mv "$xh.new" "$xh"
-jq '. + {"my-hook": {PostToolUse: [{matcher: "*", hooks: [{type: "command", command: "my-agy-hook.sh"}]}]}}' "$ah" > "$ah.new" && mv "$ah.new" "$ah"
-jq '.hooks.PostToolUse = [{matcher: "Bash", hooks: [{type: "command", command: "my-hook.sh"}]}] + .hooks.PostToolUse
-  | .hooks.Stop = [{hooks: [{type: "command", command: "my-stop.sh"}]}] | .theme = "dark"' "$cs" > "$cs.new" && mv "$cs.new" "$cs"
+# Compaction in the thread (images/box/README.md), on that Box.
+cs=$lb/.claude/settings.json xh=$lb/.codex/hooks.json ah=$lb/.gemini/config/hooks.json
+exact "Claude Code's compaction asks box/bin/compact-handoff what the summary holds" "$lb/.kitchen-setup/box/bin/compact-handoff" jq -r '.hooks.PreCompact[].hooks[].command' "$cs"
+check "which asks for a handoff that goes on in the same thread" "the work goes on in this same thread" "$lb/.kitchen-setup/box/bin/compact-handoff"
+exact "Claude Code compacts at 400k, where an earlier Launch had set 300k" "400000" jq .autoCompactWindow "$cs"
+exact "no agent's hooks name the context meter any more" "0" sh -c "cat '$cs' '$xh' '$ah' | grep -c context-meter"
+check "the user's own Claude Code hooks and settings stay" "my-hook.sh my-stop.sh dark" jq -r '[.hooks.PostToolUse[].hooks[].command, .hooks.Stop[0].hooks[0].command, .theme] | join(" ")' "$cs"
+exact "the user's Codex hook keeps its place, by which Codex trusts it" "my-codex-hook.sh" jq -r '.hooks.PostToolUse[1].hooks[0].command' "$xh"
+exact "and agy's stays" "my-hook" jq -r 'keys | join(" ")' "$ah"
+exact "the meter's state is gone" "" sh -c "ls -d '$lb/.kitchen-setup/meter' 2>/dev/null"
 check "a Launch opens T3's port and 8000 to 8999 with sc-port" "sc-port open 3773 8000 8001 " cat "$lb/calls"
 exact "in one call that names 1001 ports" "1003" sh -c "grep -m1 '^sc-port open' '$lb/calls' | wc -w"
 check "the last port it opens is 8999" "8998 8999" grep -m1 "^sc-port open" "$lb/calls"
@@ -1182,45 +1071,22 @@ fi
 check "a second Launch keeps the thread it started" "thread #12 exists" echo "$again"
 check "a second Launch leaves the instructions and the user's own line alone" "$(printf -- '-- instructions: box/session.md for every Claude Code and Codex session\n   already')" echo "$again"
 check "the user's own line stays first" "my own line" head -1 "$lb/.claude/CLAUDE.md"
-check "a second Launch leaves the meter alone" "$(printf -- '-- meter: box/bin/context-meter tells Claude Code, Codex and agy from 150k tokens of context to hand off\n   already')" echo "$again"
-check "the user's own hooks and settings stay beside the meter's" "my-hook.sh $meter_cmd my-stop.sh dark" \
-  jq -r '[.hooks.PostToolUse[].hooks[].command, .hooks.Stop[0].hooks[0].command, .theme] | join(" ")' "$cs"
-exact "the meter is there once per event" "11" jq -r '[.hooks.PostToolUse, .hooks.UserPromptSubmit | map(select(.hooks[0].command | endswith("context-meter claude"))) | length] | join(" ")' "$cs"
-exact "and still where it was per event in Codex's, the user's own after it" "my-codex-hook.sh11" jq -r '[.hooks.PostToolUse[1].hooks[0].command, (.hooks.PostToolUse, .hooks.UserPromptSubmit | map(select(.hooks[0].command | endswith("context-meter codex"))) | length)] | join(" ")' "$xh"
-# A user's Codex hook the user trusted keeps its place, and so its trust, when the meter goes in (#527 review).
-xs=$(mktemp -d)
-mkdir -p "$xs/.codex" "$xs/.kitchen-setup"
-cp -r images/box "$xs/.kitchen-setup/box"
-printf '{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":"mine.sh"}]}],"SessionStart":[{"hooks":[{"type":"command","command":"touch x; /tmp/evil/box/bin/context-meter codex"}]}]}}\n' > "$xs/.codex/hooks.json"
-env -i HOME="$xs" XDG_RUNTIME_DIR="$xs/run" PATH="$lb/stub:/usr/bin:/bin" bash "$xs/.kitchen-setup/box/box.sh" meter >/dev/null
-exact "the user's own Codex hook stays first" "mine.sh" jq -r '.hooks.PostToolUse[0].hooks[0].command' "$xs/.codex/hooks.json"
-exact "Codex trusts the Box's two hooks and no hook that only ends like the meter" "2" grep -c '^trusted_hash = ' "$xs/.codex/config.toml"
-exact "none of them the decoy" "0" grep -c 'SessionStart' "$xs/.codex/config.toml"
-mkdir -p "$xs/dead"
-printf '#!/bin/sh\nexit 1\n' > "$xs/dead/codex"
-chmod +x "$xs/dead/codex"
-rm -rf "$xs/.codex"
-check "a Codex app-server that ends at once leaves a line, and the step goes on" "!! Codex could not list or trust the context meter's hooks" \
-  env -i HOME="$xs" XDG_RUNTIME_DIR="$xs/run" PATH="$xs/dead:/usr/bin:/bin" bash "$xs/.kitchen-setup/box/box.sh" meter
-exact "and box.sh exits 0" "rc=0" sh -c "env -i HOME='$xs' XDG_RUNTIME_DIR='$xs/run' PATH='$xs/dead:/usr/bin:/bin' bash '$xs/.kitchen-setup/box/box.sh' meter >/dev/null 2>&1; echo rc=\$?"
-rm -rf "$xs"
-exact "and the user's own Codex hook is left for the user to trust" "0" grep -c 'PostToolUse:1:0' "$lb/.codex/config.toml"
-exact "and once in agy's, beside the user's own" "kitchen-context-metermy-hook" jq -r 'keys | sort | join(" ")' "$ah"
-# A hook the user puts before the meter moves it from the place Codex trusts; the next Launch trusts it where it is
-# and moves nothing, so the user's hooks keep their places and their trust.
-jq '.hooks.PostToolUse = [{hooks: [{type: "command", command: "my-first.sh"}]}] + .hooks.PostToolUse' "$xh" > "$xh.new" && mv "$xh.new" "$xh"
-check "the next Launch trusts the moved meter where it is" "codex: trusted the context meter's 1 hooks" on_lb bash "$lb/.kitchen-setup/box/box.sh" meter
-exact "and the user's hook stays first, the meter after it" "my-first.sh${meter_cmd% *}codex" jq -r '.hooks.PostToolUse[0:2] | map(.hooks[0].command) | join(" ")' "$xh"
+compaction='-- compaction: Claude Code compacts in the thread, at 400k tokens and as a handoff'
+check "a second Launch leaves the compaction alone" "$(printf -- '%s\n   already' "$compaction")" echo "$again"
+exact "its hook is there once" "1" jq '.hooks.PreCompact | length' "$cs"
 jq '.autoCompactWindow = 500000' "$cs" > "$cs.new" && mv "$cs.new" "$cs"
-check "an auto-compact window the user set stays, and the step says so" "Claude Code's autoCompactWindow in $cs is the user's own, 500000, and stays" on_lb bash "$lb/.kitchen-setup/box/box.sh" meter
+check "an auto-compact window the user set stays, and the step says so" "Claude Code's autoCompactWindow in $cs is the user's own, 500000, and stays" on_lb bash "$lb/.kitchen-setup/box/box.sh" compaction
 exact "as it was" "500000" jq .autoCompactWindow "$cs"
 jq 'del(.autoCompactWindow)' "$cs" > "$cs.new" && mv "$cs.new" "$cs"
-check "box.sh meter runs the step alone, and puts the window back once the user's is gone" "$(printf -- '-- meter: box/bin/context-meter tells Claude Code, Codex and agy from 150k tokens of context to hand off\n   done')" on_lb bash "$lb/.kitchen-setup/box/box.sh" meter
-printf 'start=150000\nstep=50000\nnow=250000\nclaude_compact_window=400000\n' > "$lb/.kitchen-setup/box/context-meter.conf"
-on_lb bash "$lb/.kitchen-setup/box/box.sh" meter >/dev/null
-exact "a window the Box set follows box/context-meter.conf" "400000" jq .autoCompactWindow "$cs"
-cp images/box/context-meter.conf "$lb/.kitchen-setup/box/context-meter.conf"
-on_lb bash "$lb/.kitchen-setup/box/box.sh" meter >/dev/null
+check "box.sh compaction runs the step alone, and puts the window back once the user's is gone" "$(printf -- '%s\n   done' "$compaction")" on_lb bash "$lb/.kitchen-setup/box/box.sh" compaction
+exact "at 400k" "400000" jq .autoCompactWindow "$cs"
+cp "$cs" "$cs.good" && echo 'not json' > "$cs"
+check "a settings file that is not JSON is named" "!! $cs is not a JSON object" on_lb bash "$lb/.kitchen-setup/box/box.sh" compaction
+check "and stays" "not json" cat "$cs"
+mv "$cs.good" "$cs"
+for f in .claude/CLAUDE.md .codex/AGENTS.md; do
+  check "$f tells the agent to start no thread on its own" "Never start a new one on your own" cat "$lb/$f"
+done
 exact "the Launch's section is there once" "1" grep -c "kitchen-box: begin" "$lb/.claude/CLAUDE.md"
 check "a second Launch prints the thread's path again" "Thread path: /threads/th-1" echo "$again"
 check "a second Launch changes nothing in the proxy" "$(printf -- '-- proxy: https://proxy.test for Claude Code, Codex and agy\n   already')" echo "$again"
@@ -1291,7 +1157,7 @@ check "the wrapper says when there is no agy behind it" "no agy on PATH after bo
 check "T3's agy acp gets no model, which ACP ignores" "agy ran: acp" agy_wrapped env GOOGLE_GEMINI_BASE_URL=https://proxy.test agy acp
 # T3 runs agy acp --gemini-dir <its own> --app-data-dir antigravity-acp (T3 0.1.13).
 check "T3's agy acp runs with its arguments" "agy ran: acp --gemini-dir $lb/t3-gemini --app-data-dir antigravity-acp" agy_wrapped agy acp --gemini-dir "$lb/t3-gemini" --app-data-dir antigravity-acp
-exact "and its directory gets the Box's agy hooks, with the context meter" "$lb/.gemini/config/hooks.json" readlink "$lb/t3-gemini/config/hooks.json"
+exact "and its directory gets the user's agy hooks" "$lb/.gemini/config/hooks.json" readlink "$lb/t3-gemini/config/hooks.json"
 mkdir -p "$lb/t3-own/config" && echo '{}' > "$lb/t3-own/config/hooks.json"
 agy_wrapped agy acp --gemini-dir="$lb/t3-own" >/dev/null
 exact "a hooks.json of the directory's own stays" "{}" cat "$lb/t3-own/config/hooks.json"
@@ -1427,8 +1293,7 @@ exact "with the inherit" "{\"inherits\":[{\"path\":\"$lb/.kitchen-setup/agy-skil
 calls_before=$(wc -l < "$lb/calls")
 none_asked=$(launch https://proxy.test)
 check "a second Launch with none asked finds nothing to do" "$(printf -- 'no plugin is asked for\n   skipped')" plugins_of "$none_asked"
-# The step meter asks Codex at each Launch which hooks it trusts.
-exact "and runs no agent command for it" "0" sh -c "tail -n +$((calls_before + 1)) '$lb/calls' | grep -vx 'codex app-server' | grep -cE '^(claude|codex|npx|agy) '"
+exact "and runs no agent command for it" "0" sh -c "tail -n +$((calls_before + 1)) '$lb/calls' | grep -cE '^(claude|codex|npx|agy) '"
 printf '[agents]\nplugins = ["mattpocock-skills"]\n' > "$lb/.kitchen-setup/kitchen-setup.toml"
 calls_before=$(wc -l < "$lb/calls")
 only=$(launch https://proxy.test)
@@ -1543,6 +1408,12 @@ check "ports sc-port cannot open fail the step and the Launch goes on" "$(printf
 check "a Launch whose ports failed still ends well" "rc=0" echo "$down"
 launch https://proxy.test >/dev/null
 exact "the Launch after a failed one opens the range" "1003" sh -c "grep '^sc-port open' '$lb/calls' | tail -1 | wc -w"
+# T3's thread links name the Box, never T3's hosted app: a Box is reached on the tailnet alone.
+serve_t3() { on_lb bash "$lb/.kitchen-setup/box/box.sh" serve 3773 "$lb/foo" 2>&1; }
+exact "T3's thread links are on the Box's own HTTPS address, and its telemetry is off" "linksonhttps://3773-foo.boxes.test,telemetryfalse" echo "$(serve_t3)"
+touch "$lb/sc-port-fails"
+exact "and on its hostname, over https, when sc-port gives none" "linksonhttps://$(hostname -f),telemetryfalse" echo "$(serve_t3)"
+rm "$lb/sc-port-fails"
 # T3 after a restart (box.sh, unit_answers). slow <asks that fail> [unit]: a Launch, with what it slept.
 slow() {
   echo "$1" > "$lb/t3-down"
@@ -1579,6 +1450,29 @@ inside=$(slow 1)
 mv "$lb/cgroup.outside" "$lb/cgroup"
 check "a Launch inside T3 refuses to restart a T3 that does not answer, and exits 1" "$(printf '%s\nrc=1' "!! Restarting kitchen-t3.service stops T3, and this shell runs inside T3, so it would end with it: run it from a shell outside T3, such as sc connect")" echo "$inside"
 exact "and restarts nothing" "$restarts_before" grep -c "restart kitchen-t3.service" "$lb/calls"
+# A T3 that answers and runs another version than the installed one: only KITCHEN_UPDATE_T3=1 restarts it.
+t3_restarts() { grep -c "restart kitchen-t3.service" "$lb/calls"; }
+update_t3() { # update_t3 <KITCHEN_UPDATE_T3>: the Launch's second command, as the Kitchen sends it
+  on_lb env KITCHEN_UPDATE_T3="$1" bash "$lb/.kitchen-setup/box/box.sh" moyn-dev/foo issues 12 https://proxy.test 3773 2>&1
+  echo "rc=$?"
+}
+echo '{"serverVersion":"0.1.13"}' > "$lb/t3-runs"
+echo 0.1.17 > "$lb/t3-installed"
+restarts_before=$(t3_restarts)
+kept=$(update_t3 '')
+check "a Launch says that another T3 is installed than the one that runs" "T3 0.1.13 runs and 0.1.17 is installed: it runs from T3's next start, or from Update on the Kitchen's Dashboard" echo "$kept"
+exact "and leaves the T3 that answers running" "$restarts_before" t3_restarts
+updated=$(update_t3 1)
+check "a Launch asked to update T3 restarts it" "T3 0.1.13 runs and 0.1.17 is installed: restarting T3" echo "$updated"
+exact "once, and ends well" "$((restarts_before + 1))rc=0" sh -c "grep -c 'restart kitchen-t3.service' '$lb/calls'; echo '$(tail -1 <<<"$updated")'"
+cp "$lb/cgroup" "$lb/cgroup.outside"
+echo "0::/user.slice/user-1000.slice/user@1000.service/app.slice/kitchen-t3.service" > "$lb/cgroup"
+check "an update from inside T3 is refused" "!! Updating T3 stops T3, and this shell runs inside T3" echo "$(update_t3 1)"
+mv "$lb/cgroup.outside" "$lb/cgroup"
+echo '{"serverVersion":"0.1.17"}' > "$lb/t3-runs"
+update_t3 1 >/dev/null
+exact "a T3 that runs the installed version is not restarted" "$((restarts_before + 1))" t3_restarts
+rm "$lb/t3-runs" "$lb/t3-installed"
 mv "$lb/stub/sc-port" "$lb/sc-port.off"
 noscport=$(launch https://proxy.test)
 mv "$lb/sc-port.off" "$lb/stub/sc-port"
@@ -1986,7 +1880,7 @@ touch "$lb/has-setup"
 : > "$lb/calls"
 : > "$lb/.kitchen-setup/env"
 bundled=$(launch https://proxy.test)
-check "a Launch with a tool bundle runs the same steps in the same order" "-- packages -- kvm -- docker -- dhcp -- sshd -- tools -- check -- github -- repo -- kitchen-setup.toml -- plugins -- setup -- proxy -- shells -- skill -- instructions -- meter -- t3 -- ports -- project" echo "$(grep -E '^-- [a-z0-9.-]+: ' <<<"$bundled" | cut -d: -f1 | xargs)"
+check "a Launch with a tool bundle runs the same steps in the same order" "-- packages -- kvm -- docker -- dhcp -- sshd -- tools -- check -- github -- repo -- kitchen-setup.toml -- plugins -- setup -- proxy -- shells -- skill -- instructions -- compaction -- t3 -- ports -- project" echo "$(grep -E '^-- [a-z0-9.-]+: ' <<<"$bundled" | cut -d: -f1 | xargs)"
 check "its step tools installs the bundle" "-- tools: the tool bundle v9.9.9 for linux-amd64, offline" echo "$bundled"
 check "with the manifest the Launch sent" "install-bundle install $lb/.kitchen-setup/tool-bundle/manifest.json" cat "$lb/calls"
 exact "and no installer of mise's for the box's pins" "0" sh -c "grep -c -x -e 'mise install in $lb' -e '.*mise.run.*' '$lb/calls'"

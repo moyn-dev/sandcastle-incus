@@ -15,10 +15,10 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 
+use super::calls::{self, CallCount};
 use super::insights::{self, Facts, Insight};
 use super::native::{Native, Store};
-use super::tools::{self, CallCount};
-use super::{Event, Parsed, TITLE_CHARS, What, agy, claude, codex, metrics, t3};
+use super::{Event, Parsed, TITLE_CHARS, What, agy, claude, codex, metrics, stored_text, t3};
 use crate::actions::archives;
 use crate::actions::pull_status::{BoxStatus, PullState};
 use crate::actions::redact::Redactor;
@@ -208,10 +208,14 @@ async fn redact_stored(archive: &Archive) -> laravel::Result<()> {
     .await
 }
 
-/// A session's stored title, prompts and insight, redacted again where they are.
+/// A session's stored title, prompts and insight, redacted again where they are. A title an older
+/// index stored was cut, as a very long prompt is, and can end in the start of a value.
 async fn redact_session(mut session: AgentSession, known: &Redactor) -> laravel::Result<()> {
     if let Some(title) = session.title.clone() {
-        let redacted = known.text(&title);
+        let mut redacted = known.text(&title);
+        if title.chars().count() == TITLE_CHARS {
+            redacted = known.without_cut_value(&redacted);
+        }
         if redacted != title {
             update!(session { title: Some(redacted) }).await?;
         }
@@ -221,7 +225,10 @@ async fn redact_session(mut session: AgentSession, known: &Redactor) -> laravel:
         .get()
         .await?
     {
-        let redacted = known.text(&prompt.text);
+        let mut redacted = known.text(&prompt.text);
+        if prompt.text.chars().count() == PROMPT_CHARS {
+            redacted = known.without_cut_value(&redacted);
+        }
         if redacted != prompt.text {
             update!(prompt { text: redacted }).await?;
         }
@@ -255,17 +262,17 @@ async fn redact_session(mut session: AgentSession, known: &Redactor) -> laravel:
             None => stored.delete().await?,
         }
     }
-    let calls = AgentSessionCall::query()
+    let counted = AgentSessionCall::query()
         .filter(AgentSessionCall::agent_session_id.eq(session.id))
         .get()
         .await?;
     // Two names can be one once they are redacted, and a name is there once.
-    if calls.iter().any(|call| known.text(&call.name) != call.name) {
+    if counted.iter().any(|call| known.text(&call.name) != call.name) {
         AgentSessionCall::query()
             .filter(AgentSessionCall::agent_session_id.eq(session.id))
             .delete()
             .await?;
-        for call in tools::merged(calls.into_iter().map(|call| CallCount {
+        for call in calls::merged(counted.into_iter().map(|call| CallCount {
             name: known.text(&call.name),
             calls: call.calls,
             failures: call.failures,
@@ -497,10 +504,7 @@ async fn write(archive: &Archive, found: &mut [Parsed], known: &Redactor, merged
                 true => Via::T3,
                 false => Via::Direct,
             };
-            let title = parsed
-                .title
-                .as_deref()
-                .map(|title| known.text(title).chars().take(TITLE_CHARS).collect::<String>());
+            let title = parsed.title.as_deref().map(|title| stored_text(known, title));
             let models = serde_json::to_string(&metrics.models)?;
             let pull_merged = metrics.pull_merged || (merged && (metrics.pull_opened || metrics.pushed_branch));
             let key = (parsed.agent.word().to_owned(), parsed.key.clone());
@@ -694,7 +698,7 @@ fn failing_calls(events: &[Event], known: &Redactor) -> Vec<CallCount> {
     for event in events {
         match &event.what {
             What::Tool { id, name, input, .. } => {
-                let name = known.text(&tools::call_name(name, input));
+                let name = known.text(&calls::call_name(name, input));
                 names.insert(id, name.clone());
                 counts.push(CallCount {
                     name,
@@ -716,7 +720,7 @@ fn failing_calls(events: &[Event], known: &Redactor) -> Vec<CallCount> {
         }
     }
 
-    tools::merged(counts)
+    calls::merged(counts)
         .into_iter()
         .filter(|call| call.failures > 0)
         .collect()

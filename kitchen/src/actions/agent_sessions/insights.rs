@@ -9,9 +9,11 @@ use std::collections::{HashMap, HashSet};
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use super::metrics::{Metrics, Outcome, outcomes};
-use super::tools::{ToolKind, chars};
-use super::{Event, Parsed, Signals, Turn, What, pricing};
+use super::commands::{Outcome, Tests, View};
+use super::edits::{self, Edited};
+use super::metrics::Metrics;
+use super::tools::{Output, ToolKind, chars};
+use super::{Event, Parsed, Signals, Turn, What, pricing, shown_text, stored_text};
 use crate::actions::redact::Redactor;
 use crate::models::{AgentSession, AgentSessionInsight, Tested, Via};
 
@@ -25,9 +27,9 @@ pub const REPEATED_READS: i64 = 5;
 pub const SERIES_POINTS: usize = 500;
 /// The most findings of one kind an insight keeps, the first ones. `loops` counts them all.
 const FINDINGS_OF_A_KIND: usize = 20;
-/// The most characters of a call or a file name a finding keeps, after redaction.
+/// The most characters of a call or a file name a page shows.
 pub const TEXT_CHARS: usize = 300;
-/// The most characters of an agent's word for a mode.
+/// A longer text is no word for a mode.
 const WORD_CHARS: usize = 60;
 /// About how many characters a token has.
 const CHARS_PER_TOKEN: i64 = 4;
@@ -175,7 +177,7 @@ pub fn of(parsed: &Parsed, metrics: &Metrics) -> (Facts, Insight) {
         .collect();
     let time = TimeSplit::of(&events, parsed.signals);
     let loops = loops(&events, &turns);
-    let (tested, finish) = tested(&events);
+    let (tested, finish) = tested(&events, parsed.directory.as_deref());
     let mut facts = Facts {
         model_seconds: time.as_ref().map(|time| time.model),
         tool_seconds: time.as_ref().map(|time| time.tool),
@@ -269,14 +271,21 @@ impl TimeSplit {
         let mut tools: HashSet<&str> = HashSet::new();
         let mut questions: HashSet<&str> = HashSet::new();
         let mut ended = false;
+        // Where each call ends: one that never does stops with the turn a prompt starts.
+        let ends: HashMap<&str, usize> = events
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (_, what))| match what {
+                What::Result { id, .. } => Some((id.as_str(), index)),
+                _ => None,
+            })
+            .collect();
         for (index, (at, what)) in events.iter().enumerate() {
             match what {
                 What::Prompt(_) => {
                     ended = false;
                     questions.clear();
-                    if !signals.turn_ends {
-                        tools.clear();
-                    }
+                    tools.retain(|id| ends.get(id).is_some_and(|end| *end > index));
                 }
                 What::Said { .. } => ended = false,
                 What::Tool { id, kind, .. } => {
@@ -358,27 +367,38 @@ struct Failures<'a> {
 
 /// Runs of the same call failing with the same error, no commit and no success of it between.
 fn loops(events: &[&Event], turns: &[(Option<Timestamp>, &Turn)]) -> Vec<Finding> {
-    let mut calls: HashMap<&str, (&str, &str, Option<Timestamp>)> = HashMap::new();
-    let mut failing: HashMap<(&str, &str), Failures> = HashMap::new();
+    let mut calls: HashMap<&str, &Event> = HashMap::new();
+    let mut failing: HashMap<u64, Failures> = HashMap::new();
     let mut found: Vec<Finding> = Vec::new();
     for event in events {
         match &event.what {
-            What::Tool { id, name, input, .. } => {
-                calls.insert(id, (name, input, event.at));
+            What::Tool { id, .. } => {
+                calls.insert(id, event);
             }
             What::Result { id, error, .. } => {
-                let Some(&(name, input, called_at)) = calls.get(id.as_str()) else {
+                let Some(Event {
+                    at: called_at,
+                    what:
+                        What::Tool {
+                            identity,
+                            name,
+                            input,
+                            outcomes,
+                            ..
+                        },
+                }) = calls.get(id.as_str())
+                else {
                     continue;
                 };
                 let Some(error) = error else {
-                    failing.remove(&(name, input));
-                    if outcomes(name, input).contains(&Outcome::Commit) {
+                    failing.remove(identity);
+                    if outcomes.contains(&Outcome::Commit) {
                         failing.clear();
                     }
                     continue;
                 };
                 let run = failing
-                    .entry((name, input))
+                    .entry(*identity)
                     .and_modify(|run| {
                         if run.error == error {
                             run.count += 1;
@@ -386,7 +406,7 @@ fn loops(events: &[&Event], turns: &[(Option<Timestamp>, &Turn)]) -> Vec<Finding
                             *run = Failures {
                                 error,
                                 count: 1,
-                                since: called_at,
+                                since: *called_at,
                                 found: None,
                             };
                         }
@@ -394,7 +414,7 @@ fn loops(events: &[&Event], turns: &[(Option<Timestamp>, &Turn)]) -> Vec<Finding
                     .or_insert(Failures {
                         error,
                         count: 1,
-                        since: called_at,
+                        since: *called_at,
                         found: None,
                     });
                 if run.count < LOOP_FAILURES {
@@ -470,7 +490,7 @@ fn repeated_reads(events: &[&Event]) -> Vec<Finding> {
         match &event.what {
             What::Tool {
                 id,
-                kind: ToolKind::Read(path),
+                kind: ToolKind::Read { file: path, .. },
                 ..
             } => {
                 paths.insert(id, path);
@@ -514,62 +534,138 @@ fn repeated_reads(events: &[&Event]) -> Vec<Finding> {
     found
 }
 
-/// The last test run after the last edit, and the finding it makes. `None` without an edit, and
-/// for a run whose end is not in the record: it was tested, with a result nobody knows.
-fn tested(events: &[&Event]) -> (Option<Tested>, Option<Finding>) {
-    struct Run<'a> {
-        id: &'a str,
-        at: Option<Timestamp>,
-        passed: Option<bool>,
+/// One run of the tests, as far as the record tells how it ended.
+pub(super) struct TestRun<'a> {
+    pub id: &'a str,
+    pub at: Option<Timestamp>,
+    /// `None` while nothing settles how it ended.
+    pub passed: Option<bool>,
+    /// The commands of its line that run tests, each with what is known of it.
+    tests: Vec<(&'a Tests, Option<bool>)>,
+    /// Something in it may have run tests too.
+    unsure: bool,
+    ended: bool,
+    /// The file the output of the whole line is in.
+    printed: Option<&'a str>,
+    /// The calls after it, which may show its output.
+    calls: HashMap<&'a str, &'a ToolKind>,
+}
+
+impl<'a> TestRun<'a> {
+    /// The run `event` starts, if it starts one or may.
+    pub fn started(event: &'a Event) -> Option<Self> {
+        match &event.what {
+            What::Tool {
+                id,
+                kind: ToolKind::Shell(line),
+                ..
+            } if line.maybe || !line.tests.is_empty() => Some(Self {
+                id,
+                at: event.at,
+                passed: None,
+                tests: line.tests.iter().map(|tests| (tests, None)).collect(),
+                unsure: line.maybe,
+                ended: false,
+                printed: None,
+                calls: HashMap::new(),
+            }),
+            _ => None,
+        }
     }
-    let failed_edits: HashSet<&str> = events
+
+    /// Notes what `what` says of how the run ended.
+    pub fn note(&mut self, what: &'a What) {
+        match what {
+            What::Tool { id, kind, .. } => {
+                self.calls.insert(id, kind);
+            }
+            What::Result { id, output, .. } | What::Finished { id, output } if id == self.id => {
+                self.printed = self.printed.or(output.file.as_deref());
+                if !output.running {
+                    self.ended = true;
+                    self.settle(|tests| tests.passed(output));
+                }
+            }
+            What::Result { id, output, .. } => {
+                let Some(&call) = self.calls.get(id.as_str()) else {
+                    return;
+                };
+                let (printed, ended) = (self.printed, self.ended);
+                self.settle(|tests| {
+                    let view = tests.view_through(|file| call.view_of(file), printed);
+                    // Read while the tests still run, it can say that one failed, not that all
+                    // passed.
+                    tests.said(output, if ended { view } else { view.min(View::Part) })
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn settle(&mut self, passed: impl Fn(&Tests) -> Option<bool>) {
+        for (tests, known) in &mut self.tests {
+            *known = known.or_else(|| passed(tests));
+        }
+        self.passed = if self.tests.iter().any(|(_, passed)| *passed == Some(false)) {
+            Some(false)
+        } else {
+            (!self.unsure && self.tests.iter().all(|(_, passed)| *passed == Some(true))).then_some(true)
+        };
+    }
+}
+
+/// The last test run after the last edit of code, and the finding it makes. `None` without such an
+/// edit, and when the record does not settle whether the tests ran or how they ended.
+fn tested(events: &[&Event], directory: Option<&str>) -> (Option<Tested>, Option<Finding>) {
+    let results: HashMap<&str, (bool, &Output)> = events
         .iter()
         .filter_map(|event| match &event.what {
-            What::Result { id, error: Some(_), .. } => Some(id.as_str()),
+            What::Result { id, error, output } => Some((id.as_str(), (error.is_some(), output))),
             _ => None,
         })
         .collect();
     let mut edited_at = None;
     let mut edits_since_test = 0;
-    let mut run: Option<Run> = None;
+    let mut run: Option<TestRun> = None;
+    // Code elsewhere changed after the run, which may have covered it.
+    let mut stale = false;
     for event in events {
-        match &event.what {
-            What::Tool {
-                id,
-                kind: ToolKind::Edit,
-                ..
-            } if !failed_edits.contains(id.as_str()) => {
-                edited_at = Some(event.at);
-                edits_since_test += 1;
-                run = None;
+        if let What::Tool { id, kind, files, .. } = &event.what {
+            let result = results.get(id.as_str());
+            if result.is_some_and(|(_, output)| output.refused) {
+                continue;
             }
-            What::Tool {
-                id,
-                kind: ToolKind::Shell { tests: true },
-                ..
-            } => {
-                edits_since_test = 0;
-                run = Some(Run {
-                    id,
-                    at: event.at,
-                    passed: None,
-                });
-            }
-            What::Result { id, error, output } => {
-                if let Some(run) = run.as_mut().filter(|run| run.id == id) {
-                    if error.is_some() || output.failed_tests {
-                        run.passed = Some(false);
-                    } else if !output.running {
-                        run.passed = Some(run.passed != Some(false));
+            let edits = match kind {
+                ToolKind::Edit => true,
+                ToolKind::Shell(line) => line.patches,
+                _ => false,
+            };
+            if edits && !result.is_some_and(|(failed, _)| *failed) {
+                match edits::edited(files, directory) {
+                    Edited::Code => {
+                        edited_at = Some(event.at);
+                        edits_since_test += 1;
+                        run = None;
                     }
+                    Edited::Elsewhere => stale = true,
+                    Edited::NoCode => {}
                 }
             }
-            What::Finished { id, error } => {
-                if let Some(run) = run.as_mut().filter(|run| run.id == id) {
-                    run.passed = Some(!error && run.passed != Some(false));
-                }
+        }
+        if let Some(started) = TestRun::started(event) {
+            // What may have been a test run and ended well leaves the run before it standing.
+            let ended_well = results
+                .get(started.id)
+                .is_some_and(|(_, output)| output.exit == Some(0));
+            if !started.tests.is_empty() || run.is_none() || !ended_well {
+                edits_since_test = 0;
+                stale = false;
+                run = Some(started);
+                continue;
             }
-            _ => {}
+        }
+        if let Some(run) = &mut run {
+            run.note(&event.what);
         }
     }
     let Some(edited_at) = edited_at else {
@@ -577,15 +673,12 @@ fn tested(events: &[&Event]) -> (Option<Tested>, Option<Finding>) {
     };
     let (tested, at) = match run {
         None => (Tested::NotRun, edited_at),
-        Some(Run {
-            passed: Some(true), at, ..
-        }) => (Tested::Passed, at),
-        Some(Run {
-            passed: Some(false),
+        Some(TestRun {
+            passed: Some(passed),
             at,
             ..
-        }) => (Tested::Failed, at),
-        Some(Run { passed: None, .. }) => return (None, None),
+        }) if !stale => (if passed { Tested::Passed } else { Tested::Failed }, at),
+        Some(_) => return (None, None),
     };
     let kind = match tested {
         Tested::Passed => FindingKind::TestedFinish,
@@ -671,8 +764,8 @@ fn added_tokens(events: &[&Event]) -> AddedTokens {
             }
             What::Result { id, output, .. } => {
                 *match kinds.get(id.as_str()) {
-                    Some(ToolKind::Shell { .. }) => &mut added.shell_output,
-                    Some(ToolKind::Read(_)) => &mut added.file_reads,
+                    Some(ToolKind::Shell(_)) => &mut added.shell_output,
+                    Some(ToolKind::Read { .. }) => &mut added.file_reads,
                     _ => &mut added.other_tools,
                 } += output.chars;
             }
@@ -694,9 +787,13 @@ fn tokens(chars: i64) -> i64 {
 }
 
 impl Facts {
-    /// The agent's own words are the Box's text like any other: redacted, and cut short.
+    /// The agent's own words are the Box's text like any other: redacted, and left out when they
+    /// are no word.
     pub fn redacted(self, known: &Redactor) -> Self {
-        let word = |word: Option<String>| word.map(|word| clipped(known, &word, WORD_CHARS));
+        let word = |word: Option<String>| {
+            word.map(|word| known.text(&word))
+                .filter(|word| word.chars().count() <= WORD_CHARS)
+        };
 
         Self {
             effort: word(self.effort),
@@ -708,16 +805,24 @@ impl Facts {
 }
 
 impl Insight {
-    /// Every text in it redacted, and only then cut: a value cut in two would hide from the
-    /// redactor.
-    pub fn redacted(mut self, known: &Redactor) -> Self {
+    /// As it is stored: every text redacted and none cut ([`stored_text`]).
+    pub fn redacted(self, known: &Redactor) -> Self {
+        self.with_texts(|text| stored_text(known, text))
+    }
+
+    /// As a page shows it: every text redacted again, then cut.
+    pub fn shown(self, known: &Redactor) -> Self {
+        self.with_texts(|text| shown_text(known, text, TEXT_CHARS))
+    }
+
+    fn with_texts(mut self, change: impl Fn(&str) -> String) -> Self {
         for finding in &mut self.findings {
             match &mut finding.kind {
                 FindingKind::Loop { tool, call, .. } => {
-                    *tool = clipped(known, tool, TEXT_CHARS);
-                    *call = clipped(known, call, TEXT_CHARS);
+                    *tool = change(tool);
+                    *call = change(call);
                 }
-                FindingKind::RepeatedRead { file, .. } => *file = clipped(known, file, TEXT_CHARS),
+                FindingKind::RepeatedRead { file, .. } => *file = change(file),
                 FindingKind::CacheRebuild { .. }
                 | FindingKind::UntestedFinish { .. }
                 | FindingKind::TestedFinish
@@ -738,10 +843,6 @@ impl Insight {
             Stored::V1(insight) => Some(insight),
         }
     }
-}
-
-fn clipped(known: &Redactor, text: &str, limit: usize) -> String {
-    known.text(text).chars().take(limit).collect()
 }
 
 /// A session's insight as its page shows it, `None` where the agent records nothing.
@@ -797,7 +898,7 @@ pub async fn shown(session: &AgentSession, known: &Redactor) -> laravel::Result<
         interruptions: session.interruptions,
         tested: session.tested,
         loops: session.loops.unwrap_or(0),
-        insight: insight.redacted(known),
+        insight: insight.shown(known),
     }))
 }
 
@@ -816,8 +917,11 @@ mod tests {
         let id = format!("{name}-{from}");
 
         [
-            Event::new(at(from), What::tool(&id, name, input.to_owned(), 0)),
-            Event::new(at(to), What::result(&id, failed, text)),
+            Event::new(
+                at(from),
+                What::tool(&id, name, input.to_owned(), &serde_json::Value::Null),
+            ),
+            Event::new(at(to), What::result(&id, failed, None, text)),
         ]
     }
 
@@ -831,6 +935,7 @@ mod tests {
             events,
             native_key: None,
             ran_on: Vec::new(),
+            directory: None,
             signals: Signals {
                 spans: true,
                 turn_ends: true,
@@ -886,23 +991,24 @@ mod tests {
 
     #[test]
     fn tested_is_the_last_test_run_after_the_last_edit() {
+        const OK: &str = "test result: ok. 2 passed; 0 failed";
         let edit = |second| call(second, second, "Edit", "/work/a.rs", false, "");
         let test = |second, failed, text| call(second, second + 1, "Bash", "cargo test | tail", failed, text);
         let tested = |calls: &[[Event; 2]]| known(calls.concat()).0.tested;
 
         assert_eq!(tested(&[test(0, false, "ok")]), None, "nothing was edited");
-        assert_eq!(tested(&[edit(0), test(5, false, "ok")]), Some(Tested::Passed));
-        assert_eq!(tested(&[edit(0), test(5, true, "")]), Some(Tested::Failed));
+        assert_eq!(tested(&[edit(0), test(5, false, OK)]), Some(Tested::Passed));
+        assert_eq!(tested(&[edit(0), test(5, false, "")]), None, "the exit code is tail's");
         assert_eq!(
             tested(&[edit(0), test(5, false, "test result: FAILED. 1 passed; 1 failed")]),
             Some(Tested::Failed),
             "the pipe hides the exit code, not the text"
         );
-        assert_eq!(tested(&[edit(0), test(5, false, "ok"), edit(9)]), Some(Tested::NotRun));
+        assert_eq!(tested(&[edit(0), test(5, false, OK), edit(9)]), Some(Tested::NotRun));
         assert_eq!(
             tested(&[
                 edit(0),
-                test(5, false, "ok"),
+                test(5, false, OK),
                 call(9, 9, "Edit", "/work/a.rs", true, "no match")
             ]),
             Some(Tested::Passed),
@@ -973,18 +1079,28 @@ mod tests {
     }
 
     #[test]
-    fn a_call_is_cut_only_after_it_is_redacted() {
+    fn a_call_is_cut_only_when_it_is_shown() {
         let secret = "s3cr3t-value-that-is-long";
         let input = format!("{}{secret}", "x".repeat(TEXT_CHARS - 5));
         let failing = |second| call(second, second, "Bash", &input, true, "no");
-        let insight = known([failing(0), failing(1), failing(2)].concat())
+        let stored = known([failing(0), failing(1), failing(2)].concat())
             .1
-            .redacted(&Redactor::knowing([secret.to_owned()]));
-
-        let FindingKind::Loop { call, .. } = &insight.findings[0].kind else {
-            panic!("not a loop");
+            .redacted(&Redactor::shapes());
+        let call = |insight: Insight| match insight.findings.into_iter().next() {
+            Some(Finding {
+                kind: FindingKind::Loop { call, .. },
+                ..
+            }) => call,
+            other => panic!("not a loop: {other:?}"),
         };
-        assert!(!call.contains("s3cr"), "{call}");
-        assert_eq!(call.chars().count(), TEXT_CHARS);
+
+        assert_eq!(
+            call(stored.clone()),
+            input,
+            "the whole call, so a value learned later is found"
+        );
+        let shown = call(stored.shown(&Redactor::knowing([secret.to_owned()])));
+        assert!(!shown.contains("s3cr"), "{shown}");
+        assert_eq!(shown.chars().count(), TEXT_CHARS);
     }
 }

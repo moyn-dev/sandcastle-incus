@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use laravel::time::{SignedDuration, Timestamp};
 use serde::Serialize;
 
+use crate::actions::agent_sessions::calls::{self, CallCount};
 use crate::actions::agent_sessions::counted::Counted;
-use crate::actions::agent_sessions::tools::{self, CallCount};
 use crate::actions::pull_status::PullState;
 use crate::actions::task_outcomes::belongs;
 use crate::models::{Agent, PullOutcome, Tested, Via};
@@ -646,7 +646,7 @@ pub fn top_calls(calls: impl IntoIterator<Item = (String, CallCount)>) -> Vec<Fa
     let mut found: Vec<FailingCall> = by_repository
         .into_iter()
         .flat_map(|(repository, calls)| {
-            tools::merged(calls).into_iter().map(move |call| FailingCall {
+            calls::merged(calls).into_iter().map(move |call| FailingCall {
                 repository: repository.clone(),
                 name: call.name,
                 calls: call.calls,

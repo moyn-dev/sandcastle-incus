@@ -21,9 +21,7 @@ The main thread **orchestrates**: it keeps the checklist, briefs subagents, read
   commit; the main thread keeps the report, not the file dumps or logs.
 - **Quiet waits.** Steps 4 and 7 wait by the `quiet-wait` skill: one blocking call or a waiting subagent, so the
   main thread wakes once, with the result.
-- **A slice handoff after the merge.** When step 6 is done and the main thread's context is past 150k tokens,
-  run the `slice-handoff` skill, so steps 7 and 8 run in a fresh thread. Its handoff file holds the checklist with
-  evidence, the PR and the merge commit.
+- **One thread to the end.** Steps 7 and 8 run in this thread too. A large context is compacted in place.
 
 ## Steps
 
@@ -53,8 +51,7 @@ The main thread **orchestrates**: it keeps the checklist, briefs subagents, read
    for merge conflicts. Merge with the method that the repository's recent merged PRs used
    (`gh pr list --state merged --limit 5`). A merge that branch protection or a required review blocks is a
    handoff.
-   Done when `gh pr view <PR> --json state` says `MERGED`, or the handoff is posted, and the main thread ran
-   `slice-handoff` if its context is past 150k tokens.
+   Done when `gh pr view <PR> --json state` says `MERGED`, or the handoff is posted.
 
 7. **Deploy.** Deploy the merged commit through the deploy path the repository documents (its agent
    instructions, README, `docs/`, `mise` tasks or `Makefile` targets named deploy or release), exactly as written.

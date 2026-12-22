@@ -22,6 +22,8 @@ pub struct LaunchForm {
     model: Option<String>,
     /// Whether to link the Box into the launcher's T3 hub (#445). Absent follows the hub.
     pub link_to_hub: Option<bool>,
+    /// The Dashboard's Update: restart T3 when the Launch installed another version of it.
+    pub update_t3: Option<bool>,
 }
 
 impl LaunchForm {
@@ -54,6 +56,7 @@ pub async fn store(
         form.page,
         thread,
         form.link_to_hub,
+        form.update_t3 == Some(true),
     )
     .await
 }
@@ -128,11 +131,12 @@ pub async fn launch(
     back: Option<ListPage>,
     thread: Option<FirstThread>,
     link_to_hub: Option<bool>,
+    update_t3: bool,
 ) -> laravel::Result<Response> {
     let Some(page) = back else {
-        return launch_from(user, session, target, None, thread, link_to_hub).await;
+        return launch_from(user, session, target, None, thread, link_to_hub, update_t3).await;
     };
-    match launch_from(user, session, target.clone(), back, thread, link_to_hub).await {
+    match launch_from(user, session, target.clone(), back, thread, link_to_hub, update_t3).await {
         Err(error) if error.is::<GitHubTokenNeeded>() => Ok(github_sign_in::reauthorize_to_list(session, page)),
         Err(error) if error.status() == StatusCode::NOT_FOUND => {
             Ok(page.back().with("status", not_found(&target)).into_response())
@@ -154,6 +158,7 @@ async fn launch_from(
     back: Option<ListPage>,
     thread: Option<FirstThread>,
     link_to_hub: Option<bool>,
+    update_t3: bool,
 ) -> laravel::Result<Response> {
     let token = github::token(session, user)?;
 
@@ -170,7 +175,7 @@ async fn launch_from(
         }
     };
 
-    let redirect = match launch::start(user, &token, &checked, thread, link_to_hub).await? {
+    let redirect = match launch::start(user, &token, &checked, thread, link_to_hub, update_t3).await? {
         Started::Launched(job) => {
             // The token is the Box's now. A refresh token works once, so a grant shared with the
             // session, or with a second Box, would break at the first renewal.

@@ -14,6 +14,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::Serialize;
 
+use super::shown_title;
 use crate::actions::box_list;
 use crate::actions::boxes::{self, Access};
 use crate::actions::github::GitHubSource;
@@ -452,7 +453,7 @@ pub async fn rebuilds(visible: &mut Visible, filters: &SessionFilters) -> larave
             session_id: session.id,
             href: format!("/stats/sessions/{}", session.id),
             agent: session.agent,
-            title: session.title.as_deref().map(|title| known.text(title)),
+            title: shown_title(session, known),
             box_id: session.box_id.map(BoxId),
             machine: session.machine.clone(),
             rebuild: rebuild.into(),
@@ -696,7 +697,7 @@ pub async fn rows(
             id: session.id,
             href: format!("/stats/sessions/{}", session.id),
             agent: session.agent,
-            title: session.title.as_deref().map(|title| known.text(title)),
+            title: shown_title(&session, known),
             box_id: session.box_id.map(BoxId),
             machine: session.machine.clone(),
             repository: format!("{}/{}", session.owner, session.repo),

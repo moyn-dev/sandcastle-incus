@@ -119,7 +119,7 @@ rm -rf "$box/.mise"
 check "an npm pin without its dependency lock is refused" "npm:t3 has no dependency lock" run "$bt" lock-check --box "$box"
 exact "the pins digest is stable" "$("$bt" pins-digest)" "$bt" pins-digest
 new_box
-echo '# moved' >> "$box/.mise/locks/npm-t3/0.1.13/package.json"
+echo '# moved' >> "$box/.mise/locks/npm-t3/0.1.17/package.json"
 check "an npm dependency lock is part of the pins digest" "sha256:" run "$bt" pins-digest --box "$box"
 if [ "$("$bt" pins-digest --box "$box")" != "$("$bt" pins-digest)" ]; then
   echo "ok   and changes it"
@@ -140,15 +140,15 @@ check "the manifest names the release and the architecture" "\"$rel\" \"$arch\""
 check "the manifest pins the box's pins" "$("$bt" pins-digest)" jq -r .pins_digest "$m"
 check "the manifest lists node at its locked version" "24.23.0" jq -r '.tools[] | select(.name == "node") | .version' "$m"
 check "the manifest lists the mise that built it" "2026.1.1" jq -r '.tools[] | select(.name == "mise") | .version' "$m"
-check "the manifest lists T3" "0.1.13" jq -r '.tools[] | select(.name == "npm:t3") | .version' "$m"
+check "the manifest lists T3" "0.1.17" jq -r '.tools[] | select(.name == "npm:t3") | .version' "$m"
 check "the manifest lists agy" "1.5.31" jq -r '.tools[] | select(.name == "github:google-antigravity/antigravity-cli") | .version' "$m"
 list=$(zstd -q -dc "$tmp/b1/$name.tar.zst" | tar -tv)
 exact "the payload holds no downloads" "0" grep -c '/downloads' <<<"$list"
 exact "the payload holds no shims" "0" grep -c '/shims' <<<"$list"
-check "the payload holds T3's runtime, which the npm launcher would download" "sandcastle-tools/t3/runtime/versions/0.1.13/.install-complete" echo "$list"
+check "the payload holds T3's runtime, which the npm launcher would download" "sandcastle-tools/t3/runtime/versions/0.1.17/.install-complete" echo "$list"
 exact "and none of T3's state" "0" grep -c 'state.sqlite' <<<"$list"
 check "the payload holds the mise that built it" "sandcastle-tools/bin/mise" echo "$list"
-check "the payload holds mise's config and locks" "sandcastle-tools/config/mise/.mise/locks/npm-t3/0.1.13/aube-lock.yaml" echo "$list"
+check "the payload holds mise's config and locks" "sandcastle-tools/config/mise/.mise/locks/npm-t3/0.1.17/aube-lock.yaml" echo "$list"
 check "the npm store is recorded relative to its node_modules" '"virtualStoreDir": ".mise"' sh -c "zstd -q -dc '$tmp/b1/$name.tar.zst' | tar -xO --wildcards '*/.modules.yaml'"
 check "the npm store's state records the mtime tar gives its lock" '"mtime_secs":0,"mtime_nanos":0' sh -c "zstd -q -dc '$tmp/b1/$name.tar.zst' | tar -xO --wildcards '*/.mise-state/state.json'"
 exact "the payload's files belong to nobody in particular" "0" sh -c "grep -vc ' 0/0 ' <<'EOF'
@@ -258,7 +258,7 @@ check "fetch copies the bundle out of the store" "fetch: $tmp/got/$name" run "$b
 check "the fetched bundle verifies" "verify: $name, signed" run "$bt" verify "$tmp/got" --allowed-signers "$tmp/signers" --release "$rel" --arch "$arch"
 check "fetch says what the store lacks" "has no sandcastle-tools-v9.9.9-linux-$arch.json" run "$bt" fetch --store "$store" --release v9.9.9 --arch "$arch" --out "$tmp/none"
 out=$(run "$bt" smoke "$tmp/got")
-check "smoke runs T3 offline at its version" "ok   t3 --version: t3 0.1.13" echo "$out"
+check "smoke runs T3 offline at its version" "ok   t3 --version: t3 0.1.17" echo "$out"
 check "smoke runs agy" "ok   agy --version: agy 1.5.31" echo "$out"
 check "smoke runs the box's sandcastle" "ok   sandcastle version" echo "$out"
 check "smoke runs the mise of the bundle" "ok   mise --version: 2026.1.1" echo "$out"

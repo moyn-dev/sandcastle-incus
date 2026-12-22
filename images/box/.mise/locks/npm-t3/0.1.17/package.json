@@ -2,6 +2,6 @@
   "name": "mise-npm-install",
   "private": true,
   "dependencies": {
-    "t3": "0.1.13"
+    "t3": "0.1.17"
   }
 }

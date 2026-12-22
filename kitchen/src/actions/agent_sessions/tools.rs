@@ -1,31 +1,36 @@
 //! What a tool call is and what its result says, for every agent in the names each one uses. The
-//! parsers ask this once per call, so nothing after them looks at a tool's name again.
+//! parsers ask this once per call, so nothing after them looks at a tool's name again. What a
+//! command line does is `commands`.
 
-use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::Value;
 
+use super::commands::{Line, Outcome, View, same_file};
+use super::runners::Report;
+
 /// What a tool call does, as far as an insight tells calls apart.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolKind {
-    /// A command line. `tests` when it runs a test suite or a project's own checks.
-    Shell {
-        tests: bool,
-    },
+    /// A command line.
+    Shell(Box<Line>),
     /// Changes a file.
     Edit,
-    /// Reads the file at this path.
-    Read(String),
+    /// Reads a file, and how much of it.
+    Read {
+        file: String,
+        view: View,
+    },
     /// Asks the person something and waits for the answer.
     Question,
     Other,
 }
 
 impl ToolKind {
-    /// The kind of a call of `name`, whose input is `input` as one line.
-    pub fn of(name: &str, input: &str) -> Self {
+    /// The kind of a call of `name`, whose input is `shown` as one line and `whole` in full.
+    pub fn of(name: &str, shown: &str, whole: &Value) -> Self {
         let lower = name.to_ascii_lowercase();
         // The tool's own name, without the server or namespace before it.
         let own = mcp_tool(&lower).map_or(lower.as_str(), |(_, tool)| tool);
@@ -45,25 +50,36 @@ impl ToolKind {
             | "multi_replace_file_content" => {
                 return Self::Edit;
             }
-            "read" | "read_file" | "view_file" if !input.trim().is_empty() => return Self::Read(input.to_owned()),
+            "read" | "read_file" | "view_file" if !shown.trim().is_empty() => {
+                return Self::Read {
+                    file: shown.to_owned(),
+                    view: match whole.get("limit") {
+                        Some(_) => View::Part,
+                        None => View::Whole,
+                    },
+                };
+            }
             _ => {}
         }
         if !is_shell(name) {
             return Self::Other;
         }
-        // Codex can send its patch through a shell.
-        if input.contains("*** Begin Patch") {
-            return Self::Edit;
-        }
 
-        Self::Shell {
-            tests: runs_tests(input),
+        Self::Shell(Box::new(Line::of(shown)))
+    }
+
+    /// How much this call shows of `file`.
+    pub fn view_of(&self, file: &str) -> View {
+        match self {
+            Self::Shell(line) => line.view_of(file),
+            Self::Read { file: read, view } if same_file(read, file) => *view,
+            _ => View::Nothing,
         }
     }
 }
 
 /// Whether a tool runs command lines.
-pub fn is_shell(name: &str) -> bool {
+pub(super) fn is_shell(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     ["bash", "shell", "exec", "command"]
         .iter()
@@ -72,7 +88,7 @@ pub fn is_shell(name: &str) -> bool {
 
 /// The server and the tool of an MCP call: `mcp__t3-code__pull_request_create` as Claude Code
 /// names it and Codex records it, `t3-code.pull_request_create` as T3 names a call of Codex.
-pub fn mcp_tool(name: &str) -> Option<(&str, &str)> {
+pub(super) fn mcp_tool(name: &str) -> Option<(&str, &str)> {
     match name.strip_prefix("mcp__") {
         Some(rest) => rest.rsplit_once("__"),
         None => name.rsplit_once('.'),
@@ -80,245 +96,93 @@ pub fn mcp_tool(name: &str) -> Option<(&str, &str)> {
     .filter(|(server, tool)| !server.is_empty() && !tool.is_empty())
 }
 
-/// How often a call was made and failed, under its [`call_name`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CallCount {
-    pub name: String,
-    pub calls: i64,
-    pub failures: i64,
-}
-
-/// The counts with one entry a name, by name.
-pub fn merged(counts: impl IntoIterator<Item = CallCount>) -> Vec<CallCount> {
-    let mut by_name: BTreeMap<String, (i64, i64)> = BTreeMap::new();
-    for count in counts {
-        let sum = by_name.entry(count.name).or_default();
-        sum.0 += count.calls;
-        sum.1 += count.failures;
-    }
-
-    by_name
-        .into_iter()
-        .map(|(name, (calls, failures))| CallCount { name, calls, failures })
-        .collect()
-}
-
-/// The longest name of a call.
-const CALL_NAME_CHARS: usize = 60;
-
-/// Programs whose first arguments say what they do, with how many of them a name keeps. The
-/// arguments of any other program can be anything, a path or a password, so its name is the
-/// program alone.
-const SUBCOMMANDS: &[(&str, usize)] = &[
-    ("apt-get", 1),
-    ("brew", 1),
-    ("bun", 1),
-    ("cargo", 1),
-    ("composer", 1),
-    ("deno", 1),
-    ("docker", 1),
-    ("dotnet", 1),
-    ("gh", 2),
-    ("git", 1),
-    ("go", 1),
-    ("incus", 1),
-    ("just", 1),
-    ("kubectl", 1),
-    ("laravel", 1),
-    ("make", 1),
-    ("mise", 1),
-    ("npm", 1),
-    ("php", 1),
-    ("pip", 1),
-    ("pnpm", 1),
-    ("poetry", 1),
-    ("sc", 1),
-    ("sc-adm", 1),
-    ("systemctl", 1),
-    ("terraform", 1),
-    ("uv", 1),
-    ("yarn", 1),
-];
-
-/// Words after which the next one says what runs: `npm run check`, `docker compose up`.
-const LEADING: [&str; 6] = ["run", "run-script", "exec", "compose", "artisan", "r"];
-
-/// Flags whose value is the next word.
-const VALUE_FLAGS: [&str; 8] = [
-    "-C",
-    "-c",
-    "-R",
-    "--repo",
-    "--prefix",
-    "--dir",
-    "--manifest-path",
-    "--project",
-];
-
-/// Commands that only prepare the one after them.
-const PREPARES: [&str; 8] = ["cd", "export", "set", "source", ".", "pushd", "mkdir", "echo"];
-
-/// A call's name for counting: its tool, or for a shell the program that runs and what it is told to
-/// do, such as `cargo test` or `gh pr create`. Never a whole command line. `cd kitchen && cargo
-/// test archive` is `cargo test`: what only prepares the command is left out.
-pub fn call_name(tool: &str, input: &str) -> String {
-    let name = if is_shell(tool) {
-        command_name(input)
-    } else {
-        match mcp_tool(tool) {
-            Some((server, own)) => format!("{server} {own}"),
-            None => tool.to_owned(),
+/// What a call does to the outcome: a command line by what it runs, and the pull request tools of
+/// T3 and GitHub by their names. A merge with `auto` is only armed.
+pub fn outcomes(name: &str, kind: &ToolKind, whole: &Value) -> Vec<Outcome> {
+    let lower = name.to_ascii_lowercase().replace('-', "_");
+    let found = match mcp_tool(&lower) {
+        Some(("t3_code", "pull_request_create")) => Outcome::PullCreate,
+        Some(("t3_code", "pull_request_merge")) => Outcome::PullMerge,
+        Some((server, "create_pull_request")) if server.contains("github") => Outcome::PullCreate,
+        Some((server, "merge_pull_request")) if server.contains("github") => Outcome::PullMerge,
+        _ => {
+            return match kind {
+                ToolKind::Shell(line) => line.outcomes.clone(),
+                _ => Vec::new(),
+            };
         }
     };
+    let armed = found == Outcome::PullMerge
+        && whole
+            .get("auto")
+            .is_some_and(|auto| *auto != Value::Bool(false) && !auto.is_null());
 
-    name.chars().take(CALL_NAME_CHARS).collect()
+    if armed { Vec::new() } else { vec![found] }
 }
 
-fn command_name(line: &str) -> String {
-    static SPLIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"&&|\|\||;|\n").unwrap());
-    static SHELL: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"^\s*(?:\S*/)?(?:ba|z|da)?sh\s+-l?c\s+["']?"#).unwrap());
-
-    let line = SHELL.replace(line, "");
-    let mut prepares = None;
-    for command in SPLIT.split(&line) {
-        match simple_command_name(command) {
-            Some(name) if PREPARES.contains(&name.as_str()) => prepares = prepares.or(Some(name)),
-            Some(name) => return name,
-            None => {}
-        }
+/// The identity of a call: its tool and its whole input, of which `shown` may be only a part. Of a
+/// command line it is the line: what the agent says about it differs from call to call.
+pub fn identity(name: &str, kind: &ToolKind, shown: &str, whole: &Value) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    name.hash(&mut hasher);
+    match kind {
+        ToolKind::Shell(_) => shown.hash(&mut hasher),
+        _ => whole.to_string().hash(&mut hasher),
     }
 
-    prepares.unwrap_or_else(|| "shell".to_owned())
+    hasher.finish()
 }
 
-/// `None` for an empty command, a comment, and one whose start is no program's name.
-fn simple_command_name(command: &str) -> Option<String> {
-    static PROGRAM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:[A-Za-z][A-Za-z0-9_+.-]{0,39}|\.)$").unwrap());
-    static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*=").unwrap());
-    static DURATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+[smhd]?$").unwrap());
-    static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9:_-]{0,30}$").unwrap());
-
-    let mut words = command.split_whitespace().peekable();
-    let mut wrapped = false;
-    let program = loop {
-        let word = words.next()?;
-        if word.starts_with('#') {
-            return None;
-        }
-        if ASSIGNMENT.is_match(word) {
-            // A quoted value can go on in the next word, and must not be taken for the program.
-            if word.matches(['"', '\'']).count() % 2 == 1 {
-                return None;
-            }
-            continue;
-        }
-        if matches!(
-            word,
-            "env" | "sudo" | "time" | "nice" | "timeout" | "exec" | "(" | "{" | "!"
-        ) {
-            wrapped = true;
-            continue;
-        }
-        if wrapped && (word.starts_with('-') || DURATION.is_match(word)) {
-            continue;
-        }
-        break word.trim_start_matches('(');
-    };
-    let program = program.rsplit('/').next().unwrap_or_default();
-    if !PROGRAM.is_match(program) {
-        return None;
-    }
-
-    let mut name = program.to_owned();
-    let mut wanted = SUBCOMMANDS
-        .iter()
-        .find(|(known, _)| *known == program)
-        .map_or(0, |(_, count)| *count);
-    while wanted > 0 {
-        let Some(word) = words.next() else { break };
-        if VALUE_FLAGS.contains(&word) {
-            words.next();
-            continue;
-        }
-        if word.starts_with(['-', '+']) {
-            continue;
-        }
-        let word = word.trim_end_matches(['"', '\'']);
-        if !WORD.is_match(word) {
-            break;
-        }
-        name.push(' ');
-        name.push_str(word);
-        if !LEADING.contains(&word) {
-            wanted -= 1;
-        }
-    }
-
-    Some(name)
-}
-
-/// A test runner or a project's own check, where a command starts: at the start of the line, after
-/// `&&`, `;`, `|` or `(`, or after a wrapper such as `env`, `timeout 60` or `bash -lc`.
-static TESTS: LazyLock<Regex> = LazyLock::new(|| {
-    let start = r#"(?m)(?:^|[;&|(]|\b(?:do|then|time|env|sudo|nice|exec)\s|\b(?:ba|da|z)?sh\s+-l?c\s+["']?|\btimeout\s+(?:-\S+\s+)*\S+\s)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"#;
-    let runners = [
-        r"cargo\s+(?:\+\S+\s+)?(?:nextest\s+run|test|t)\b",
-        r"go\s+test\b",
-        r"(?:npm|pnpm|yarn|bun)\s+(?:-\S+\s+)*(?:run\s+|run-script\s+)?[\w:.-]*(?:test|check|verify)[\w:.-]*",
-        r"(?:npx\s+|pnpm\s+(?:exec|dlx)\s+|bunx\s+)?(?:\S*/)?(?:vitest|jest|mocha|playwright\s+test|cypress\s+run)\b",
-        r"(?:uv\s+run\s+|poetry\s+run\s+)?(?:python3?\s+-m\s+)?(?:\S*/)?(?:pytest|unittest|tox|nox)\b",
-        r"(?:\S*/)?(?:phpunit|pest|rspec|ctest|bats)\b",
-        r"php\s+artisan\s+test\b",
-        r"composer\s+(?:run\s+)?[\w:.-]*test[\w:.-]*",
-        r"(?:bundle\s+exec\s+)?(?:bin/)?(?:rails|rake)\s+test\b",
-        r"(?:mix|dotnet|deno|swift|zig|laravel)\s+test\b",
-        r"(?:\./)?(?:mvnw?|gradlew?)\s+(?:\S+\s+)*?\S*(?:test|check|verify)\b",
-        r"(?:make|just)\s+(?:-\S+\s+)*[\w:.-]*(?:test|check|verify)[\w:.-]*",
-        r"mise\s+(?:run|r)\s+[\w:.-]*(?:test|check|verify)[\w:.-]*",
-    ]
-    .join("|");
-
-    Regex::new(&format!("{start}(?:{runners})")).expect("the test command pattern compiles")
+static EXIT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)\A(?:Error: )?(?:Exit code:?|Command exited with code) (-?\d+)|^Process exited with code (-?\d+)")
+        .unwrap()
 });
-
-/// A run that runs no test.
-static NO_RUN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s--(?:no-run|list|help|version)\b").unwrap());
-
-fn runs_tests(command: &str) -> bool {
-    TESTS.is_match(command) && !NO_RUN.is_match(command)
-}
-
-/// What a test runner prints when a test failed. A command such as `cargo test | tail` ends well
-/// whatever the tests did, so its exit code alone says nothing.
-static TESTS_FAILED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?m)^test result: FAILED|^error: test failed|^error: could not compile|^--- FAIL|^FAIL\b|^FAILED\b|\b[1-9]\d* (?:tests? )?failed\b",
-    )
-    .unwrap()
-});
+static PRINTED_TO: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:Output is being written to|Full output saved to): (\S+)").unwrap());
 
 /// What a result's text says, without the text.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Output {
     /// Characters the result put into the context.
     pub chars: i64,
     /// The command still runs: how it ends is not in this result.
     pub running: bool,
-    /// The text is a test run's in which a test failed.
-    pub failed_tests: bool,
+    /// The exit code of the whole command line. `None` when it is not known.
+    pub exit: Option<i64>,
+    /// The person did not let the call run.
+    pub refused: bool,
+    /// The agent was shown only a part of what the command printed.
+    pub cut: bool,
+    /// The file all of it is in.
+    pub file: Option<String>,
+    /// The test summaries in it.
+    pub report: Report,
 }
 
 impl Output {
-    pub fn of(text: &str) -> Self {
-        let head = text.get(..400).unwrap_or(text);
+    pub fn of(failed: bool, exit: Option<i64>, text: &str) -> Self {
+        let start: String = text.chars().take(1000).collect();
+        let running = start.starts_with("Command running in background with ID")
+            || start.contains("was moved to the background (ID:")
+            || start.contains("\nProcess running with session ID");
+        let told = || {
+            let found = EXIT.captures(&start)?;
+            found.get(1).or(found.get(2))?.as_str().parse().ok()
+        };
 
         Self {
             chars: chars(text),
-            running: head.starts_with("Command running in background with ID")
-                || head.contains("was moved to the background (ID:")
-                || head.contains("\nProcess running with session ID"),
-            failed_tests: TESTS_FAILED.is_match(text),
+            running,
+            exit: exit
+                .or_else(told)
+                .or((!failed && !running).then_some(0))
+                .filter(|_| !running),
+            refused: failed && start.starts_with("The user doesn't want to"),
+            cut: start.trim_start().starts_with("<persisted-output>"),
+            file: PRINTED_TO
+                .captures(&start)
+                .map(|found| found[1].trim_end_matches('.').to_owned()),
+            report: Report::of(text),
         }
     }
 }
@@ -395,94 +259,65 @@ mod tests {
 
     #[test]
     fn each_agents_tools_are_told_apart() {
-        let read = |path: &str| ToolKind::Read(path.to_owned());
-        for (name, input, kind) in [
-            ("Bash", "ls", ToolKind::Shell { tests: false }),
-            ("command_execution", "go test ./...", ToolKind::Shell { tests: true }),
-            ("run_command", "cat note.txt", ToolKind::Shell { tests: false }),
-            ("shell", "bash -lc cargo test", ToolKind::Shell { tests: true }),
-            ("exec_command", "apply_patch <<'E'\n*** Begin Patch\nE", ToolKind::Edit),
-            ("Edit", "/work/a.rs", ToolKind::Edit),
-            ("file_change", "a.rs", ToolKind::Edit),
-            ("apply_patch", "*** Begin Patch", ToolKind::Edit),
-            ("Read", "/work/a.rs", read("/work/a.rs")),
-            ("read_file", "a.rs", read("a.rs")),
-            ("AskUserQuestion", "{}", ToolKind::Question),
-            ("mcp__t3-code__request_secret", "PAT", ToolKind::Question),
-            ("Grep", "cargo test", ToolKind::Other),
+        let kind = |name: &str, input: &str| ToolKind::of(name, input, &Value::Null);
+        for (name, input, tests) in [
+            ("Bash", "ls", false),
+            ("command_execution", "go test ./...", true),
+            ("run_command", "cat note.txt", false),
+            ("shell", "bash -lc cargo test", true),
         ] {
-            assert_eq!(ToolKind::of(name, input), kind, "{name} {input}");
+            let ToolKind::Shell(line) = kind(name, input) else {
+                panic!("{name} is a shell");
+            };
+            assert_eq!(!line.tests.is_empty(), tests, "{name} {input}");
         }
+        let ToolKind::Shell(line) = kind("exec_command", "apply_patch <<'E'\n*** Begin Patch\nE\ncargo test") else {
+            panic!("a shell");
+        };
+        assert!(line.patches && line.tests.len() == 1);
+        for (name, input) in [
+            ("Edit", "/work/a.rs"),
+            ("file_change", "a.rs"),
+            ("apply_patch", "*** Begin Patch"),
+        ] {
+            assert_eq!(kind(name, input), ToolKind::Edit, "{name}");
+        }
+        for name in ["Read", "read_file"] {
+            assert_eq!(kind(name, "/work/a.rs").view_of("a.rs"), View::Whole, "{name}");
+        }
+        for name in ["AskUserQuestion", "mcp__t3-code__request_secret"] {
+            assert_eq!(kind(name, "{}"), ToolKind::Question, "{name}");
+        }
+        assert_eq!(kind("Grep", "cargo test"), ToolKind::Other);
     }
 
     #[test]
-    fn a_call_is_named_by_its_tool_or_its_commands_first_words() {
-        for (tool, input, name) in [
-            ("Edit", "/work/a.rs", "Edit"),
-            ("mcp__t3-code__pull_request_create", "{}", "t3-code pull_request_create"),
-            ("Bash", "cargo test archive -- --nocapture", "cargo test"),
-            (
-                "Bash",
-                "cd kitchen && cargo +nightly test archive 2>&1 | tail",
-                "cargo test",
-            ),
-            ("Bash", "export A=1\ncargo clippy", "cargo clippy"),
-            (
-                "Bash",
-                "TOKEN=hunter2 timeout 60 npm --prefix kitchen run check",
-                "npm run check",
-            ),
-            ("Bash", "gh pr create --title 'Hide the secret'", "gh pr create"),
-            ("Bash", "git -C /work commit -m secret", "git commit"),
-            ("Bash", "docker compose up -d", "docker compose up"),
-            ("shell", "bash -lc 'go test ./...'", "go test"),
-            ("Bash", "mysql -phunter2 -u root", "mysql"),
-            ("Bash", "grep -rn hunter2 .", "grep"),
-            ("Bash", "/work/bin/deploy production", "deploy"),
-            ("Bash", "cd /work", "cd"),
-            ("Bash", "PASSWORD='two words' ls", "shell"),
-            ("Bash", "$(secret)", "shell"),
-        ] {
-            assert_eq!(call_name(tool, input), name, "{tool} {input}");
-        }
-    }
+    fn an_output_says_how_its_command_ended() {
+        let of = |failed, text: &str| Output::of(failed, None, text);
 
-    #[test]
-    fn a_test_run_is_known_by_the_command_not_by_its_mention() {
-        for command in [
-            "cargo test",
-            "cd kitchen && cargo test session 2>&1 | tail -5",
-            "RUST_LOG=debug cargo nextest run",
-            "timeout 60 go test ./...",
-            "npm run types:check",
-            "npx vitest run",
-            "python3 -m pytest -q",
-            "mise run kitchen:test",
-            "make test",
-            "bash -c 'npm test'",
-        ] {
-            assert!(runs_tests(command), "{command}");
-        }
-        for command in [
-            "git commit -m 'cargo test passes'",
-            "grep -rn 'cargo test' docs",
-            "grep -c 'cargo test' docs/e2e.md",
-            "cargo test --no-run",
-            "cargo build",
-            "ls tests",
-            "cat package.json",
-        ] {
-            assert!(!runs_tests(command), "{command}");
-        }
-    }
-
-    #[test]
-    fn an_output_says_whether_it_still_runs_and_whether_a_test_failed() {
-        assert!(Output::of("running 2 tests\ntest result: FAILED. 1 passed; 1 failed").failed_tests);
-        assert!(!Output::of("test result: ok. 10 passed; 0 failed; 0 ignored").failed_tests);
-        assert!(Output::of("Command running in background with ID: b1. Output is").running);
-        assert!(Output::of("Chunk ID: a\nWall time: 0.2 seconds\nProcess running with session ID 5\n").running);
-        assert!(!Output::of("done").running);
+        assert_eq!(of(false, "done").exit, Some(0));
+        assert_eq!(of(true, "Exit code 101\nno").exit, Some(101));
+        assert_eq!(of(true, "Error: Exit code 2").exit, Some(2));
+        assert_eq!(of(true, "Command timed out").exit, None);
+        assert_eq!(
+            of(true, "Chunk ID: a\nProcess exited with code 3\nOutput:").exit,
+            Some(3)
+        );
+        assert!(
+            of(
+                false,
+                "Chunk ID: a\nWall time: 0.2 seconds\nProcess running with session ID 5\n"
+            )
+            .running
+        );
+        let started = of(
+            false,
+            "Command running in background with ID: b1. Output is being written to: /tmp/b1.output. You",
+        );
+        assert_eq!(
+            (started.running, started.exit, started.file.as_deref()),
+            (true, None, Some("/tmp/b1.output"))
+        );
     }
 
     #[test]

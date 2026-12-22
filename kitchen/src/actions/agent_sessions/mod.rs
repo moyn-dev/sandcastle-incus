@@ -8,11 +8,14 @@
 //! Codex or T3 session is built here as the same [`Entry`](crate::actions::transcript::Entry).
 
 pub mod agy;
+pub mod calls;
 pub mod claude;
 pub mod codex;
+pub mod commands;
 pub mod context;
 pub mod counted;
 pub mod detail;
+pub mod edits;
 pub mod evaluation;
 pub mod explorer;
 pub mod index;
@@ -20,13 +23,17 @@ pub mod insights;
 pub mod metrics;
 pub mod native;
 pub mod pricing;
+pub mod runners;
+pub mod shell;
 pub mod t3;
 pub mod tools;
 
 use laravel::time::Timestamp;
 use serde_json::Value;
 
-use crate::models::Agent;
+use crate::actions::redact::Redactor;
+use crate::models::{Agent, AgentSession};
+use commands::Outcome;
 use tools::{Output, ToolKind};
 
 /// One session as its agent wrote it, reduced to what the index keeps.
@@ -45,6 +52,8 @@ pub struct Parsed {
     pub native_key: Option<String>,
     /// For a T3 thread: every session it ran on, the active one among them.
     pub ran_on: Vec<String>,
+    /// The directory the agent started in, when its record says so.
+    pub directory: Option<String>,
     pub signals: Signals,
 }
 
@@ -82,6 +91,12 @@ pub enum What {
         kind: ToolKind,
         /// Characters of the whole input, which `input` may show only a part of.
         chars: i64,
+        /// Two calls with one identity are the same call again ([`tools::identity`]).
+        identity: u64,
+        /// What the call does once it succeeded.
+        outcomes: Vec<Outcome>,
+        /// The files an edit names.
+        files: Vec<String>,
     },
     /// The end of the tool call or question `id`.
     Result {
@@ -94,7 +109,7 @@ pub enum What {
     /// The end of a command whose [`Result`](Self::Result) came while it still ran.
     Finished {
         id: String,
-        error: bool,
+        output: Output,
     },
     /// The agent waits for a person's answer, which is the `Result` of this id. A tool that asks
     /// is a `Tool` of [`ToolKind::Question`] instead.
@@ -159,23 +174,32 @@ impl Event {
 }
 
 impl What {
-    /// A tool call. `chars` is the size of its whole input.
-    pub fn tool(id: &str, name: &str, input: String, chars: i64) -> Self {
+    /// A tool call, with its input as one line and in full.
+    pub fn tool(id: &str, name: &str, shown: String, whole: &Value) -> Self {
+        let kind = ToolKind::of(name, &shown, whole);
+
         Self::Tool {
             id: id.to_owned(),
             name: name.to_owned(),
-            kind: ToolKind::of(name, &input),
-            chars,
-            input,
+            chars: tools::chars(&tools::json_text(whole)),
+            identity: tools::identity(name, &kind, &shown, whole),
+            outcomes: tools::outcomes(name, &kind, whole),
+            files: match &kind {
+                ToolKind::Edit => edits::files(whole),
+                ToolKind::Shell(line) if line.patches => edits::files(&Value::String(shown.clone())),
+                _ => Vec::new(),
+            },
+            kind,
+            input: shown,
         }
     }
 
-    /// The end of a call, from the text it gave.
-    pub fn result(id: &str, failed: bool, text: &str) -> Self {
+    /// The end of a call, from the text it gave and the exit code its record has beside it.
+    pub fn result(id: &str, failed: bool, exit: Option<i64>, text: &str) -> Self {
         Self::Result {
             id: id.to_owned(),
             error: failed.then(|| tools::failure(text)),
-            output: Output::of(text),
+            output: Output::of(failed, exit, text),
         }
     }
 }
@@ -231,12 +255,40 @@ pub fn tool_input(input: Option<&Value>) -> String {
     Value::Object(fields.clone()).to_string()
 }
 
-/// The first line of a text with something on it, at most `limit` characters.
-pub fn first_line(text: &str, limit: usize) -> Option<String> {
-    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
-
-    Some(line.chars().take(limit).collect())
+/// The first line of a text with something on it, whole: a cut one is not redacted safely.
+pub fn first_line(text: &str) -> Option<String> {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned)
 }
 
-/// How long a title may be.
+/// How much of a title is shown.
 pub const TITLE_CHARS: usize = 200;
+
+/// The most characters a stored text of an insight or a title has.
+const STORED_CHARS: usize = 100_000;
+
+/// `text` as it is stored: redacted and never cut. A value the Kitchen learns later is found in a
+/// stored text only when all of it is there, so what is too long is left out as a whole, and a
+/// text is cut only when it is shown ([`shown_text`]).
+pub fn stored_text(known: &Redactor, text: &str) -> String {
+    let text = known.text(text);
+    match text.chars().count() {
+        count if count > STORED_CHARS => format!("[{count} characters]"),
+        _ => text,
+    }
+}
+
+/// A stored text as a page shows it: redacted again, then cut.
+pub fn shown_text(known: &Redactor, text: &str, limit: usize) -> String {
+    known.text(text).chars().take(limit).collect()
+}
+
+/// A session's title as it is shown.
+pub fn shown_title(session: &AgentSession, known: &Redactor) -> Option<String> {
+    session
+        .title
+        .as_deref()
+        .map(|title| shown_text(known, title, TITLE_CHARS))
+}

@@ -12,10 +12,10 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::Serialize;
 
+use crate::actions::agent_sessions::calls::CallCount;
 use crate::actions::agent_sessions::counted::{Counted, counted};
 use crate::actions::agent_sessions::explorer::{self, Source, Visible};
-use crate::actions::agent_sessions::index;
-use crate::actions::agent_sessions::tools::CallCount;
+use crate::actions::agent_sessions::{index, shown_title};
 use crate::actions::archives;
 use crate::actions::task_outcomes;
 use crate::actions::task_stats::{
@@ -366,7 +366,7 @@ async fn reading(visible: &mut Visible, shown: &[(&Task, &Counted)]) -> laravel:
         readings.push(Reading {
             id: row.id,
             href: format!("/stats/sessions/{}", row.id),
-            title: session.title().map(|title| known.text(title)),
+            title: shown_title(session.titled(), known),
             agent: row.agent,
             repository: format!("{}/{}", row.owner, row.repo),
             target_kind: row.target_kind.clone(),

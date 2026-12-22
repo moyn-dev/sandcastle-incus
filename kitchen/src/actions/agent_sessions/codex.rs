@@ -3,13 +3,14 @@
 //! the token counts and errors, and `response_item` the replies, the reasoning and the tool calls
 //! with their outputs. `src/actions/activity.py` reads the same records on a Box.
 
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::Value;
 
-use super::tools::chars;
-use super::{Event, Parsed, Signals, TITLE_CHARS, Turn, What, changed, first_line, time, tool_input};
+use super::tools::{Output, chars, json_text};
+use super::{Event, Parsed, Signals, Turn, What, changed, first_line, time, tool_input};
 use crate::actions::transcript::{Entry, EntryKind};
 use crate::models::Agent;
 
@@ -45,6 +46,8 @@ pub struct Reader {
     told_prompt: bool,
     effort: Option<String>,
     permission: Option<String>,
+    /// The calls whose item says they failed: the output of an MCP call does not say it.
+    failed: HashSet<String>,
 }
 
 impl Reader {
@@ -64,6 +67,7 @@ impl Reader {
                 events: Vec::new(),
                 native_key: None,
                 ran_on: Vec::new(),
+                directory: None,
                 signals: Signals {
                     spans: true,
                     ..Signals::default()
@@ -75,6 +79,7 @@ impl Reader {
             told_prompt: false,
             effort: None,
             permission: None,
+            failed: HashSet::new(),
         })
     }
 
@@ -87,6 +92,7 @@ impl Reader {
         let field = |name: &str| payload.get(name).and_then(Value::as_str).unwrap_or_default();
         let model = &mut self.model;
         let signals = &mut self.parsed.signals;
+        let directory = &mut self.parsed.directory;
         let events = &mut self.parsed.events;
         let mut push = |what| events.push(Event::new(at, what));
 
@@ -94,6 +100,9 @@ impl Reader {
             Some("session_meta") => {
                 if let Some(id) = payload.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()) {
                     self.parsed.key = id.to_owned();
+                }
+                if !field("cwd").is_empty() {
+                    *directory = Some(field("cwd").to_owned());
                 }
                 if !field("cli_version").is_empty() {
                     push(What::Version(field("cli_version").to_owned()));
@@ -144,18 +153,20 @@ impl Reader {
                     });
                 }
                 "context_compacted" => push(What::Compaction),
-                // A command that outlives its call ends here; the call's own output only says that
-                // it still runs. A negative code is a command Codex stopped.
                 "item_completed" => {
-                    let item = |path: &str| payload.pointer(path);
-                    if item("/item/type").and_then(Value::as_str) == Some("CommandExecution")
-                        && let Some(id) = item("/item/id").and_then(Value::as_str)
-                        && let Some(code) = item("/item/exit_code").and_then(Value::as_i64)
-                        && code >= 0
+                    let item = |name: &str| payload.pointer(&format!("/item/{name}"));
+                    let text = |name: &str| item(name).and_then(Value::as_str).unwrap_or_default();
+                    if matches!(text("status"), "failed" | "declined") {
+                        self.failed.insert(text("id").to_owned());
+                    }
+                    // A command that outlives its call ends here; the call's own output only says
+                    // that it still runs. A negative code is a command Codex stopped.
+                    if text("type") == "CommandExecution"
+                        && let Some(code) = item("exit_code").and_then(Value::as_i64).filter(|code| *code >= 0)
                     {
                         push(What::Finished {
-                            id: id.to_owned(),
-                            error: code != 0,
+                            id: text("id").to_owned(),
+                            output: Output::of(code != 0, Some(code), text("aggregated_output")),
                         });
                     }
                 }
@@ -200,7 +211,9 @@ impl Reader {
                 "message" if field("role") == "assistant" => push(What::Said {
                     chars: chars(&said_text(&payload)),
                 }),
-                "message" | "reasoning" => push(What::Said { chars: 0 }),
+                "reasoning" => push(What::Said { chars: 0 }),
+                // What Codex tells the model, as a developer, is nobody's work.
+                "message" => {}
                 "function_call" | "custom_tool_call" | "local_shell_call" => {
                     let (name, input) = call(&payload);
                     // An MCP tool's server is beside its name.
@@ -208,16 +221,19 @@ impl Reader {
                         "" => name,
                         namespace => format!("{namespace}__{name}"),
                     };
-                    let size = chars(field("arguments")) + chars(field("input"));
-                    push(What::tool(field("call_id"), &name, input, size));
+                    push(What::tool(field("call_id"), &name, input, &whole(&payload)));
                     if field("type") == "local_shell_call" && !field("status").is_empty() {
-                        push(What::result(field("call_id"), field("status") == "failed", ""));
+                        push(What::result(field("call_id"), field("status") == "failed", None, ""));
                     }
                 }
                 "function_call_output" | "custom_tool_call_output" => push(What::result(
                     field("call_id"),
                     failed(payload.get("output")),
-                    &output_text(payload.get("output")),
+                    exit_code(payload.get("output")),
+                    &match payload.get("output") {
+                        Some(parts @ Value::Array(_)) => json_text(parts),
+                        output => output_text(output),
+                    },
                 )),
                 _ => {}
             },
@@ -233,8 +249,16 @@ impl Reader {
         if self.parsed.events.is_empty() {
             return None;
         }
+        for event in &mut self.parsed.events {
+            if let What::Result { id, error, output } = &mut event.what
+                && !output.running
+                && self.failed.contains(id)
+            {
+                error.get_or_insert_default();
+            }
+        }
         self.parsed.title = self.parsed.events.iter().find_map(|event| match &event.what {
-            What::Prompt(text) => first_line(text, TITLE_CHARS),
+            What::Prompt(text) => first_line(text),
             _ => None,
         });
 
@@ -339,8 +363,32 @@ fn call(payload: &Value) -> (String, String) {
     (field("name").to_owned(), input)
 }
 
-/// Whether a tool's output says it failed: a nonzero exit code in its metadata or its text, or a
-/// `success: false`.
+/// All that the agent sent a tool.
+fn whole(payload: &Value) -> Value {
+    match ["arguments", "input", "action"]
+        .iter()
+        .find_map(|name| payload.get(*name))
+    {
+        Some(Value::String(text)) => serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.clone())),
+        Some(other) => other.clone(),
+        None => Value::Null,
+    }
+}
+
+/// The exit code beside a tool's output, as older versions of Codex wrote it.
+fn exit_code(output: Option<&Value>) -> Option<i64> {
+    let parsed: Value = serde_json::from_str(output?.as_str()?).ok()?;
+    parsed.pointer("/metadata/exit_code").and_then(Value::as_i64)
+}
+
+/// How Codex answers a call it did not carry out: there is no exit code and no failed item.
+static NOT_DONE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\A(?:unsupported call: |unable to locate image |\w+ (?:verification )?failed\b[^\n]*:|\w+ is unavailable in )")
+        .unwrap()
+});
+
+/// Whether a tool's output says it failed: a nonzero exit code in its metadata or its text, a
+/// `success: false`, or Codex's own refusal.
 fn failed(output: Option<&Value>) -> bool {
     let parsed = match output {
         Some(Value::String(text)) => {
@@ -360,9 +408,11 @@ fn failed(output: Option<&Value>) -> bool {
         other => other.get("output").and_then(Value::as_str).unwrap_or_default(),
     };
 
-    EXIT.captures(text)
-        .and_then(|found| found[1].parse::<i64>().ok())
-        .is_some_and(|code| code != 0)
+    NOT_DONE.is_match(text)
+        || EXIT
+            .captures(text)
+            .and_then(|found| found[1].parse::<i64>().ok())
+            .is_some_and(|code| code != 0)
 }
 
 fn output_text(output: Option<&Value>) -> String {

@@ -431,10 +431,12 @@ pub async fn launch(
     };
 
     let with_thread = thread.is_some();
-    Ok(match launch::start(user, &github, &checked, thread, None).await? {
-        Started::Launched(job) => under_way(&job, checked.name, checked.target),
-        Started::Busy(job) => keeping_threads(under_way(&job, checked.name, checked.target), with_thread),
-    })
+    Ok(
+        match launch::start(user, &github, &checked, thread, None, false).await? {
+            Started::Launched(job) => under_way(&job, checked.name, checked.target),
+            Started::Busy(job) => keeping_threads(under_way(&job, checked.name, checked.target), with_thread),
+        },
+    )
 }
 
 /// A Box that is ready or launching already would not get the launcher's first thread.
