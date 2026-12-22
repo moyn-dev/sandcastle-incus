@@ -13823,3 +13823,26 @@ migration) or a walk of the disk on a page load. Left as a known gap in the ADR'
 **Measurement.** No copy of B-55's archive on the Box, so `tests/archive_reads.rs` synthesizes one of the same
 compressed size (152 MB raw, 21 MB compressed). The Box had no Rust toolchain; rustup installed 1.100.1 per
 `kitchen/rust-toolchain.toml` in the user's home.
+
+## 2026-12-22 — Turns, context and cache rebuilds in the session index (#524, workstream A)
+
+**A price prefix ends before a digit.** The design says "longest prefix wins". Taken literally,
+`claude-fable-5-20260101` (a dated id) would match `claude-fable-5-2` and get 5.2's price. `pricing::of`
+takes a prefix only when the next character of the id is not a digit, so a dated id falls back to its family
+and `claude-opus-50` matches nothing. Alternative: a table of exact ids, which a new dated id would miss.
+
+**A Codex turn is a `token_count` whose total grew.** Codex repeats `token_count` with the same totals; each
+repeat carries the same `last_token_usage`. The reader pushes a `Turn` only where it pushes a `Usage` (the
+total grew), so a repeat is not a second turn. The fixture `codex.jsonl` gained `last_token_usage` and one
+repeated count; its totals are unchanged.
+
+**The T3 provider threads are added in the test, not the shared fixture.** `t3.sql` stays the shape of an
+older T3 (no `orchestration_v2_projection_provider_threads`), which proves that a database without the table
+reads as before (`native_key` `NULL`); `tests/session_turns.rs` adds the table with `t3_database_then`.
+
+**Turn tests in their own file.** `tests/session_turns.rs` beside `tests/session_index.rs` (600 lines already),
+with the fixture `claude-turns.jsonl` built in the recorded shape of a real Claude Code transcript
+(per-block records sharing `message.id`, `cache_creation.ephemeral_1h_input_tokens`).
+
+**Toolchain.** This Box had no Rust; `mise exec rust@1.100.1` installed it through rustup, matching
+`kitchen/rust-toolchain.toml`. `kitchen/node_modules` was installed with `npm ci` for `kitchen:check`.
