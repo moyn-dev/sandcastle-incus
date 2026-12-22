@@ -406,7 +406,8 @@ fn clip(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::actions::agent_sessions::metrics;
+    use crate::actions::agent_sessions::{insights, metrics};
+    use crate::models::Tested;
 
     const ROLLOUT: &str = include_str!("../../../tests/fixtures/sessions/codex.jsonl");
     const PATH: &str = ".codex/sessions/2026/12/16/rollout-2026-12-16T19-35-36-01a2805a.jsonl";
@@ -514,6 +515,45 @@ mod tests {
             .map(|entry| entry.error)
             .collect();
         assert_eq!(failed, [true, false, false, true]);
+    }
+
+    /// The records of Codex 0.174, as `codex exec` writes them.
+    #[test]
+    fn a_rollout_tells_its_modes_its_turns_and_how_a_long_command_ended() {
+        let rollout = r#"{"timestamp":"2026-12-22T19:00:00Z","type":"session_meta","payload":{"id":"c-1","cli_version":"0.174.0"}}
+{"timestamp":"2026-12-22T19:00:00Z","type":"event_msg","payload":{"type":"task_started","collaboration_mode_kind":"plan"}}
+{"timestamp":"2026-12-22T19:00:00Z","type":"turn_context","payload":{"model":"gpt-5.5","effort":"high","approval_policy":"on-request","sandbox_policy":{"type":"workspace-write","network_access":false}}}
+{"timestamp":"2026-12-22T19:00:00Z","type":"event_msg","payload":{"type":"user_message","message":"Fix it"}}
+{"timestamp":"2026-12-22T19:00:05Z","type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","input":"*** Begin Patch","call_id":"c1"}}
+{"timestamp":"2026-12-22T19:00:06Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c1","output":"Exit code: 0\nOutput:\nSuccess."}}
+{"timestamp":"2026-12-22T19:00:08Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"cargo test\"}","call_id":"c2"}}
+{"timestamp":"2026-12-22T19:00:18Z","type":"response_item","payload":{"type":"function_call_output","call_id":"c2","output":"Chunk ID: 6463eb\nWall time: 10 seconds\nProcess running with session ID 54416\nOutput:\n"}}
+{"timestamp":"2026-12-22T19:00:30Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"c2","status":"failed","exit_code":101}}}
+{"timestamp":"2026-12-22T19:00:31Z","type":"response_item","payload":{"type":"function_call","namespace":"mcp__github","name":"create_pull_request","arguments":"{}","call_id":"c3"}}
+{"timestamp":"2026-12-22T19:00:32Z","type":"response_item","payload":{"type":"function_call_output","call_id":"c3","output":"{}"}}
+{"timestamp":"2026-12-22T19:00:33Z","type":"event_msg","payload":{"type":"task_complete"}}
+{"timestamp":"2026-12-22T19:01:33Z","type":"event_msg","payload":{"type":"user_message","message":"Go on"}}
+{"timestamp":"2026-12-22T19:01:40Z","type":"event_msg","payload":{"type":"turn_aborted","reason":"interrupted"}}"#;
+        let parsed = parse(PATH, rollout.lines().map(str::to_owned)).expect("a session");
+        let metrics = metrics::of(&parsed.events);
+        let (facts, _) = insights::of(&parsed, &metrics);
+
+        assert_eq!(
+            facts,
+            insights::Facts {
+                effort: Some("high".into()),
+                permission_mode: Some("workspace-write".into()),
+                plan_mode: Some(true),
+                cli_version: Some("0.174.0".into()),
+                model_seconds: Some(5 + 2 + 13 + 1 + 7),
+                tool_seconds: Some(1 + 10 + 1),
+                waiting_seconds: Some(60),
+                interruptions: Some(1),
+                tested: Some(Tested::Failed),
+                loops: 0,
+            }
+        );
+        assert!(metrics.pull_opened);
     }
 
     #[test]

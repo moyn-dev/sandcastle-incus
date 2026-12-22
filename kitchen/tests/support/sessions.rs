@@ -20,6 +20,11 @@ pub const T3_PATH: &str = ".t3/userdata/statev2.sqlite";
 pub const TURNS: &str = include_str!("../fixtures/sessions/claude-turns.jsonl");
 pub const TURNS_PATH: &str = ".claude/projects/-home-lena-kitchen/s-turns.jsonl";
 
+/// A Claude Code session that loops on a failing test, waits for a person, and tests in the
+/// background before it ends.
+pub const INSIGHTS: &str = include_str!("../fixtures/sessions/claude-insights.jsonl");
+pub const INSIGHTS_PATH: &str = ".claude/projects/-home-lena-kitchen/s-insights.jsonl";
+
 /// T3's two threads with the provider threads they ran on: `thr-a` names its active one, which is
 /// not its newest; `thr-sub` names none, so its newest counts.
 pub const PROVIDER_THREADS: &str = r#"
