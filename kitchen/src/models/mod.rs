@@ -17,7 +17,8 @@ mod t3_hub;
 mod user;
 
 pub use agent_session::{
-    Agent, AgentSession, AgentSessionInsight, AgentSessionPrompt, AgentSessionRebuild, Tested, Verdict, Via,
+    Agent, AgentSession, AgentSessionCall, AgentSessionInsight, AgentSessionPrompt, AgentSessionRebuild, Tested,
+    Verdict, Via,
 };
 pub use archive::Archive;
 pub use box_activity_sample::{BoxActivitySample, BoxActivitySampleRow};
