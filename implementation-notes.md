@@ -49,6 +49,25 @@ The contract is `kitchen/docs/session-insights.md`. Decisions it did not settle,
   conversation is shown as direct while a T3 thread of agy names a conversation that is not found, or it could show twice.
 - **The prototype's thread filter and flat list are left out.** The user asked that each Box keeps its card and buttons.
 - **The Boxes running tile is gone**, as in the prototype; the number stays in the prop.
+## 2026-12-22 — The Box's T3 moves from 0.1.13 to 0.1.17, alone
+
+**Decision.** Only `npm:t3` and its lock move. `image:box:update` would also move Claude Code, Codex and agy, and a
+fault could then come from any of them.
+
+**Thread links name the Box.** The user wants nothing on `app.t3.codes`: everything is on the tailnet. T3 only wrote
+that host into links, which the Kitchen's `handoff_thread` handed on; the Kitchen's own pages use the path alone. The
+variable goes to T3's service, not to every shell, because the server builds the links. T3's telemetry to
+`ingest.t3.codes` is off too, at the user's request, for every Box and without a setting to turn it on.
+
+**There is no way back for a Box that ran it.** T3 0.1.17 moves the Box's database from migration 119 to 164, and
+T3 0.1.13 then answers only 503. Reverting the pin helps new Boxes; an updated Box needs a newer T3 or a new launch
+after a delete.
+
+**Checked in a scratch home, beside the live T3.** An empty home and a copy of a Box's real database: `t3.sh`,
+`activity.py`, `auth`, `pair`, `project add`, `thread start` and `thread list` answer as before, and T3 0.1.13 and
+0.1.17 link to each other in both directions. T3 starts agy with the same `acp --gemini-dir --app-data-dir`, read in
+its source; a real agy turn in T3 0.1.17 was not run.
+
 ## 2026-12-22 — Update T3 on the Dashboard is a Launch that may restart T3
 
 **Decision.** A Box's card shows the T3 that runs, the installed one when it differs, and the one this Kitchen pins.

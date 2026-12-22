@@ -715,6 +715,7 @@ esac'
     for p in "${@:2}"; do : > "$HOME/ports.d/$p"; echo "$p"; done ;;
   close) for p in "${@:2}"; do rm -f "$HOME/ports.d/$p"; done ;;
   list) ls -A "$HOME/ports.d" 2>/dev/null | sort -n ;;
+  url) [ ! -e "$HOME/sc-port-fails" ] || exit 1; echo "https://$2-foo.boxes.test" ;;
 esac'
   stub gh 'case "$1 $2" in
   # What GitHub answers an installation token, which is all a box holds.
@@ -731,6 +732,7 @@ else
   echo "t3 $*" >> "$HOME/calls"
 fi
 case "$1 $2" in
+  "serve --host") echo "links on $T3CODE_HOSTED_APP_URL, telemetry $T3CODE_TELEMETRY_ENABLED" ;;
   "thread list") if [ "${3:-}" = --json ]; then cat "$HOME/threads" 2>/dev/null || echo "[]"; fi ;;
   # Each thread under the title it was started with, numbered th-1, th-2, ... in the order they started.
   "thread start") title=""; while [ $# -gt 0 ]; do [ "$1" != --title ] || title=$2; shift; done
@@ -1406,6 +1408,12 @@ check "ports sc-port cannot open fail the step and the Launch goes on" "$(printf
 check "a Launch whose ports failed still ends well" "rc=0" echo "$down"
 launch https://proxy.test >/dev/null
 exact "the Launch after a failed one opens the range" "1003" sh -c "grep '^sc-port open' '$lb/calls' | tail -1 | wc -w"
+# T3's thread links name the Box, never T3's hosted app: a Box is reached on the tailnet alone.
+serve_t3() { on_lb bash "$lb/.kitchen-setup/box/box.sh" serve 3773 "$lb/foo" 2>&1; }
+exact "T3's thread links are on the Box's own HTTPS address, and its telemetry is off" "linksonhttps://3773-foo.boxes.test,telemetryfalse" echo "$(serve_t3)"
+touch "$lb/sc-port-fails"
+exact "and on its hostname, over https, when sc-port gives none" "linksonhttps://$(hostname -f),telemetryfalse" echo "$(serve_t3)"
+rm "$lb/sc-port-fails"
 # T3 after a restart (box.sh, unit_answers). slow <asks that fail> [unit]: a Launch, with what it slept.
 slow() {
   echo "$1" > "$lb/t3-down"

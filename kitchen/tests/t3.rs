@@ -123,7 +123,7 @@ async fn wait_stops_after_two_minutes_and_a_stopped_box_never_connects(app: Appl
 }
 
 /// The script's answer in a live handoff on T3 0.1.13 (#524).
-const HANDOFF: &str = r#"{"thread":"73b56c44-deb2-4759-844c-d1d2cb1949a6","from":"mcp:0e4961e5-f326-459a-945d-437cdf59d2ac","link":"https://app.t3.codes/threads/e510fa94-e867-494b-9be4-27d7a3995722/73b56c44-deb2-4759-844c-d1d2cb1949a6"}"#;
+const HANDOFF: &str = r#"{"thread":"73b56c44-deb2-4759-844c-d1d2cb1949a6","from":"mcp:0e4961e5-f326-459a-945d-437cdf59d2ac","link":"https://3773-box.example.dev/threads/e510fa94-e867-494b-9be4-27d7a3995722/73b56c44-deb2-4759-844c-d1d2cb1949a6"}"#;
 
 #[laravel::test(app = simulated_app)]
 async fn handoff_thread_hands_the_box_its_script_with_the_thread_and_note(app: Application) -> laravel::Result<()> {
