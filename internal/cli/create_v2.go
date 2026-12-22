@@ -585,7 +585,8 @@ func runSSHSession(ctx context.Context, config commandConfig, dialed dialedV2Mac
 	// ssh joins its trailing arguments with spaces into ONE remote command
 	// string that the remote shell re-splits, so argv must be shell-quoted here
 	// or `sh -c 'echo hi'` arrives as `sh -c echo hi`.
-	if line := remoteCommandLine(command); line != "" {
+	line := remoteCommandLine(command)
+	if line != "" {
 		sshArgs = append(sshArgs, line)
 	}
 	target := dialed.loginUser + "@" + dialed.privateIP
@@ -593,8 +594,11 @@ func runSSHSession(ctx context.Context, config commandConfig, dialed dialedV2Mac
 		target = alias
 	}
 	fmt.Fprintf(config.stderr, "Connecting to %s: ssh %s\n", currentMachinePath(config, dialed.project, dialed.machine), target)
-	logSSHCommand(config, sshArgs)
 	sshCmd := exec.CommandContext(ctx, "ssh", sshArgs...)
+	if line == "" && isTerminalInput(config) {
+		sshCmd.Env = append(os.Environ(), "TERM="+sessionTerm(ctx, config, sshArgs))
+	}
+	logSSHCommand(config, sshArgs)
 	sshCmd.Stdin = osStdinFor(config)
 	sshCmd.Stdout = config.stdout
 	var refusal tailBuffer
