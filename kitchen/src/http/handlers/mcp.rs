@@ -32,6 +32,10 @@ const EXPORT_FIELDS: &[&str] = &[
     "errors",
     "rating",
     "verdict",
+    "via",
+    "effort",
+    "tested",
+    "loops",
     "q",
     "sort",
     "dir",
@@ -58,6 +62,10 @@ const SEARCH_FIELDS: &[&str] = &[
     "errors",
     "rating",
     "verdict",
+    "via",
+    "effort",
+    "tested",
+    "loops",
     "q",
     "sort",
     "dir",
@@ -152,7 +160,7 @@ const TOOLS: &[Tool] = &[
     ),
     tool(
         "search_sessions",
-        "Search every agent session you may see, of running Boxes and archived sessions of deleted Boxes, with the Statistics page's filters and full-text search over prompts (q); 50 a page. Each row has the session's metrics (turns: model calls; context_tokens: the last turn's context, peak_context_tokens the largest; cache_read_tokens, cache_write_tokens; rebuilds: turns that wrote most of an unshrunk context to the cache again; turn_cost_usd and last_turn_cost_usd at list prices; over_200k_share: the share of the cost spent on turns over 200,000 tokens) and read, the box, session and agent that read_session and session_prompts take.",
+        "Search every agent session you may see, of running Boxes and archived sessions of deleted Boxes, with the Statistics page's filters and full-text search over prompts (q); 50 a page. Each row has the session's metrics (turns: model calls; context_tokens: the last turn's context, peak_context_tokens the largest; cache_read_tokens, cache_write_tokens; rebuilds: turns that wrote most of an unshrunk context to the cache again; turn_cost_usd and last_turn_cost_usd at list prices; over_200k_share: the share of the cost spent on turns over 200,000 tokens; via, effort, permission_mode, plan_mode, tested, loops, and model_seconds, tool_seconds and waiting_seconds, each null when its agent does not record it) and read, the box, session and agent that read_session and session_prompts take.",
         &[],
         SEARCH_FIELDS,
     ),
@@ -242,6 +250,18 @@ impl Tool {
             }
             "rating" => json!({"type":"string","enum":["1","2","3","4","5","rated","unrated"]}),
             "verdict" => json!({"type":"string","enum":["yes","partly","no","evaluated","unevaluated"]}),
+            "via" => {
+                json!({"type":"string","enum":["t3","direct"],"description":"Ran in T3, or in the agent's own CLI."})
+            }
+            "effort" => {
+                json!({"type":"string","minLength":1,"description":"The effort the agent recorded last, in its own word such as high, or unknown."})
+            }
+            "tested" => {
+                json!({"type":"string","enum":["passed","failed","not_run","unknown"],"description":"The last test run after the session's last edit; unknown without an edit, or when the record does not tell."})
+            }
+            "loops" => {
+                json!({"type":"string","enum":["yes","no"],"description":"Sessions in which one call failed 3 times or more with the same error (yes), or in which none did (no)."})
+            }
             "sort" => {
                 json!({"type":"string","enum":["started","duration","tokens","cost","prompts","tool_calls","errors","rating","box","peak_context","over_200k_share"]})
             }

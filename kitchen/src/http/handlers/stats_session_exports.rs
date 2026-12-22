@@ -97,7 +97,22 @@ pub async fn csv(
         "turn_cost_usd",
         "over_200k_share",
     ];
-    let mut csv = COLUMNS.join(",") + ",prompt_texts," + &TURN_COLUMNS.join(",") + "\n";
+    // Behind those, for the same reason.
+    const INSIGHT_COLUMNS: [&str; 11] = [
+        "via",
+        "effort",
+        "permission_mode",
+        "plan_mode",
+        "cli_version",
+        "model_seconds",
+        "tool_seconds",
+        "waiting_seconds",
+        "interruptions",
+        "tested",
+        "loops",
+    ];
+    let mut csv =
+        COLUMNS.join(",") + ",prompt_texts," + &TURN_COLUMNS.join(",") + "," + &INSIGHT_COLUMNS.join(",") + "\n";
     for Exported {
         row, prompts, notes, ..
     } in exported(GitHubSource::Session(&session), &user, &filters).await?
@@ -119,7 +134,7 @@ pub async fn csv(
         let mut cells: Vec<String> = COLUMNS.iter().map(value).collect();
         let texts: Vec<String> = prompts.into_iter().map(|prompt| prompt.text).collect();
         cells.push(cell(&texts.join("\n\n---\n\n")));
-        cells.extend(TURN_COLUMNS.iter().map(value));
+        cells.extend(TURN_COLUMNS.iter().chain(&INSIGHT_COLUMNS).map(value));
         csv.push_str(&cells.join(","));
         csv.push('\n');
     }
