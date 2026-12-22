@@ -81,7 +81,11 @@ function Tiles({ numbers: n }: { numbers: TaskNumbers }) {
             <Tile
                 value={n.tested_known === 0 ? null : share(n.tested, n.tested_known)}
                 label="tested after the last edit"
-                note={`${n.tested === 0 ? '' : `In ${n.tests_failed === 0 ? 'none' : n.tests_failed} of them the tests failed.`}${over(n.tested_known)}`}
+                note={
+                    n.tested_known === 0
+                        ? 'No task says so.'
+                        : `${n.tested} of the ${count(n.tested_known, 'task')} that say so${n.tests_failed > 0 ? `, ${n.tests_failed} with a failed test` : ''}. ${n.tasks === n.tested_known ? '' : `Not known for ${n.tasks - n.tested_known}.`}`
+                }
             />
             <Tile
                 value={n.working_seconds_per_merged === null ? null : duration(n.working_seconds_per_merged)}
@@ -282,10 +286,23 @@ function Comparison({ view, choose }: { view: TaskView; choose: (name: Choice, v
                                     {group.few && <div className="text-xs">too few to compare</div>}
                                 </td>
                                 <td className="text-right">{group.tasks}</td>
-                                <td className="text-right">{share(group.merged, group.tasks)}</td>
                                 <td className="text-right">
-                                    {share(group.tested, group.tested_known)}
-                                    {known(group.tested_known, group.tasks)}
+                                    {share(group.merged, group.tasks)}
+                                    <span className="block text-xs text-muted">
+                                        {group.merged} of {group.tasks}
+                                    </span>
+                                </td>
+                                <td className="text-right">
+                                    {group.tested_known === 0 ? (
+                                        '–'
+                                    ) : (
+                                        <span className={group.tested_known < view.few_tasks ? 'text-muted' : ''}>
+                                            {share(group.tested, group.tested_known)}
+                                            <span className="block text-xs text-muted">
+                                                {group.tested} of {group.tested_known} known
+                                            </span>
+                                        </span>
+                                    )}
                                 </td>
                                 <td className="text-right">
                                     {group.working_seconds_per_merged === null
@@ -307,9 +324,10 @@ function Comparison({ view, choose }: { view: TaskView; choose: (name: Choice, v
                 </table>
             </div>
             <p className="mb-0 text-xs text-muted">
-                A group with fewer than {view.few_tasks} tasks is marked. A task whose sessions differ is “mixed”. Time
-                and cost include the tasks that were not merged. Costs are estimates from list prices, over the tasks
-                with a price.
+                A group with fewer than {view.few_tasks} tasks is marked, and a share of fewer is grey. A small line
+                under a number says how many tasks it is from, when not all of them know it. A task whose sessions
+                differ is “mixed”. Time and cost include the tasks that were not merged. Costs are estimates from list
+                prices, over the tasks with a price.
             </p>
         </section>
     );

@@ -108,7 +108,7 @@ pub fn same_file(a: &str, b: &str) -> bool {
 }
 
 /// Codex's `["bash", "-lc", "line"]` as one line has lost the quotes around its last word.
-pub(super) fn unquoted_script(text: &str) -> &str {
+fn unquoted_script(text: &str) -> &str {
     let Some((shell, rest)) = text.split_once(' ') else {
         return text;
     };

@@ -5,8 +5,6 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::commands::unquoted_script;
-use super::runners::{Class, class, unwrapped};
 use super::shell::{self, Node};
 use super::tools::{is_shell, mcp_tool};
 
@@ -200,7 +198,7 @@ pub fn call_name(tool: &str, input: &str) -> String {
 
 fn command_name(line: &str) -> String {
     let mut names = Vec::new();
-    named(unquoted_script(line), 0, &mut names);
+    named(line, 0, &mut names);
     let prepares = |name: &String| holds(PREPARES, name);
 
     names
@@ -228,10 +226,11 @@ fn named(line: &str, depth: usize, names: &mut Vec<String>) {
 fn node_names(node: &Node, depth: usize, names: &mut Vec<String>) {
     match node {
         Node::Simple(simple) => {
-            if let Class::Script(line) = class(simple) {
+            let words = unwrapped(&simple.words);
+            if let Some(line) = script(words) {
                 return named(&line, depth + 1, names);
             }
-            match simple_name(unwrapped(&simple.words)) {
+            match simple_name(words) {
                 Some(name) => names.push(name),
                 // Only assignments: what runs is in their substitutions.
                 None => simple.inner.iter().for_each(|node| node_names(node, depth, names)),
@@ -245,10 +244,81 @@ fn node_names(node: &Node, depth: usize, names: &mut Vec<String>) {
     }
 }
 
+/// Programs that run the command after them, with their flags that take a value and how many words
+/// they take before it.
+const WRAPPERS: &[(&str, &[&str], usize)] = &[
+    ("bunx", &["-p", "--package"], 0),
+    ("command", &[], 0),
+    ("doas", &["-u"], 0),
+    ("env", &["-u", "--unset", "-C", "--chdir"], 0),
+    ("exec", &["-a"], 0),
+    ("nice", &["-n", "--adjustment"], 0),
+    ("nohup", &[], 0),
+    ("npx", &["-p", "--package"], 0),
+    ("setsid", &[], 0),
+    ("stdbuf", &["-i", "-o", "-e"], 0),
+    ("sudo", &["-u", "-g", "-h", "-p", "-C", "-D", "--user", "--group"], 0),
+    ("time", &[], 0),
+    ("timeout", &["-s", "-k", "--signal", "--kill-after"], 1),
+    ("uvx", &["--with", "--from", "--python", "-p"], 0),
+    ("xvfb-run", &["-n", "-s", "--server-args"], 0),
+];
+
+/// `words` without the assignments and wrappers before the command. A flag it does not know may
+/// leave a flag's value where the command was: that is `other`, like any word no table has.
+fn unwrapped(mut words: &[String]) -> &[String] {
+    static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[A-Za-z_][A-Za-z0-9_]*\+?=").unwrap());
+
+    loop {
+        let start = words
+            .iter()
+            .position(|word| !ASSIGNMENT.is_match(word))
+            .unwrap_or(words.len());
+        words = &words[start..];
+        let Some((first, mut rest)) = words.split_first() else {
+            return words;
+        };
+        let Some((_, valued, taken)) = WRAPPERS.iter().find(|(known, ..)| *known == base_name(first)) else {
+            return words;
+        };
+        while let Some(flag) = rest.first().filter(|word| word.starts_with('-')) {
+            let skip = if valued.contains(&flag.as_str()) { 2 } else { 1 };
+            rest = rest.get(skip..).unwrap_or_default();
+        }
+        words = rest.get(*taken..).unwrap_or_default();
+    }
+}
+
+fn base_name(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or_default()
+}
+
+/// The line that `eval`, or a shell with `-c`, runs.
+fn script(words: &[String]) -> Option<String> {
+    let (first, rest) = words.split_first()?;
+    match base_name(first) {
+        "eval" => Some(rest.join(" ")),
+        "bash" | "dash" | "sh" | "zsh" => {
+            let flag = rest
+                .iter()
+                .take_while(|word| word.starts_with('-'))
+                .position(|word| !word.starts_with("--") && word.ends_with('c'))?;
+            let line = &rest[flag + 1..];
+            // Codex's `["bash", "-lc", "cargo test"]` as one line has lost the quotes of its last
+            // word; a quoted line is one word with blanks in it, and what follows are its arguments.
+            match line.first()?.contains(char::is_whitespace) {
+                true => line.first().cloned(),
+                false => Some(line.join(" ")),
+            }
+        }
+        _ => None,
+    }
+}
+
 /// `None` without a command.
 fn simple_name(words: &[String]) -> Option<String> {
     let (first, mut rest) = words.split_first()?;
-    let program = first.rsplit('/').next().unwrap_or_default();
+    let program = base_name(first);
     let Some((program, valued, subcommands)) = COMMANDS.iter().find(|(known, ..)| *known == program) else {
         return Some(
             known(PROGRAMS, program)
@@ -345,6 +415,10 @@ mod tests {
             ("Bash", "gh pr create --title 'Hide the secret'", "gh pr create"),
             ("Bash", "git -C /work commit -m secret", "git commit"),
             ("Bash", "docker compose up -d", "docker compose up"),
+            ("shell", "bash -lc cargo test archive", "cargo test"),
+            ("shell", "/bin/bash -c 'cd kitchen && timeout -k 5 60 npm ci'", "npm ci"),
+            ("Bash", "sudo -u postgres env A=1 nice -n 5 psql", "psql"),
+            ("Bash", "npx vitest run", "vitest"),
             ("shell", "bash -lc 'go test ./...'", "go test"),
             ("Bash", "mysql -phunter2 -u root", "mysql"),
             ("Bash", "grep -rn hunter2 .", "grep"),
@@ -397,6 +471,10 @@ mod tests {
             "for hunter2 in hunter2; do hunter2; done",
             "cd /hunter2 # hunter2\nhunter2",
             "docker exec hunter2 hunter2",
+            "bash -lc PASSWORD=hunter2 hunter2",
+            "timeout --unknown hunter2 60 cargo test",
+            "timeout hunter2 hunter2",
+            "env -i hunter2=1 hunter2 test",
             "cargo --config hunter2 test",
         ]
         .map(str::to_owned)
