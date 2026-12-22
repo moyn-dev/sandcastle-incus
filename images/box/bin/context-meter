@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# context-meter claude   a hook of Claude Code, which box.sh installs (images/box/README.md, "The context meter").
+# Reads the hook's JSON on stdin, takes the context size from the newest usage in the agent's transcript, and at
+# box/context-meter.conf's thresholds prints a hook reply that adds one line to the agent's context: once per step
+# from start on, hand off at the next slice boundary, and from now on, hand off now. A subagent's call reads the
+# subagent's own transcript. Prints nothing below start, nothing twice per step, and nothing when anything fails: a
+# hook must never stop the agent.
+#   KITCHEN_METER_CONF   the thresholds, default box/context-meter.conf beside this script
+#   KITCHEN_METER_STATE  where the last step each session was told goes, default ~/.kitchen-setup/meter
+set -uo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+start=150000 step=50000 now=250000
+# shellcheck source=../context-meter.conf
+. "${KITCHEN_METER_CONF:-$here/context-meter.conf}" 2>/dev/null || true
+state=${KITCHEN_METER_STATE:-$HOME/.kitchen-setup/meter}
+
+[ "${1:-}" = claude ] || { echo "usage: context-meter claude" >&2; exit 0; }
+input=$(cat)
+IFS=$'\t' read -r event session transcript agent < <(jq -r '[.hook_event_name // "", .session_id // "",
+  .transcript_path // "", .agent_id // ""] | @tsv' <<<"$input" 2>/dev/null) || exit 0
+[ -n "$session" ] && [ -n "$transcript" ] || exit 0
+key=claude-$session
+if [ -n "$agent" ]; then
+  transcript=${transcript%.jsonl}/subagents/agent-$agent.jsonl
+  key=$key-$agent
+fi
+[ -r "$transcript" ] || exit 0
+# The newest usage is the context the model last read: its input, read from the cache or written to it. jq stops at
+# the first match from the end. The newline after the file ends a last line the agent is still writing, which tac
+# would otherwise join to the line before it.
+tokens=$(cat "$transcript" <(echo) | tac | jq -nR 'first(inputs | fromjson? | select(type == "object" and .type == "assistant"
+  and .message.usage != null) | .message.usage
+  | (.input_tokens // 0) + (.cache_read_input_tokens // 0) + (.cache_creation_input_tokens // 0))' 2>/dev/null)
+[[ $tokens =~ ^[0-9]+$ ]] || exit 0
+
+# The step a size falls in: -1 below start, 0 from start, 1 a step later. A size below the step last told, after a
+# compaction or a /clear, starts over from its own step.
+level=-1
+[ "$tokens" -lt "$start" ] || level=$(((tokens - start) / step))
+key=${key//[^A-Za-z0-9_-]/_}
+mkdir -p "$state" 2>/dev/null || exit 0
+told=$(cat "$state/$key" 2>/dev/null) || told=-1
+[[ $told =~ ^-?[0-9]+$ ]] || told=-1
+[ "$level" -ne "$told" ] || exit 0
+echo "$level" > "$state/$key" 2>/dev/null || exit 0
+[ "$level" -gt "$told" ] || exit 0
+
+size="$((tokens / 1000))k tokens"
+if [ "$tokens" -ge "$now" ]; then
+  line="Context meter: this context holds $size. Hand off now: finish the step you are in and hand off with the slice-handoff skill."
+else
+  line="Context meter: this context holds $size. Hand off at the next slice boundary (slice-handoff)."
+fi
+jq -nc --arg e "$event" --arg l "$line" '{hookSpecificOutput: {hookEventName: $e, additionalContext: $l}}'

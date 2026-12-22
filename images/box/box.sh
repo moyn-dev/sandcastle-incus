@@ -18,6 +18,7 @@
 #   box.sh kitchen                                        what ~/.kitchen-setup/kitchen-setup.toml asks for, see
 #                                                         kitchen()
 #   box.sh pair                                           print a T3 pairing link
+#   box.sh meter                                          only the context meter's step meter, see meter_step()
 #   box.sh generalize                                     take out what the Launch left (its secrets, the launcher's
 #                                                         git name, T3's state, the agents' sessions, histories,
 #                                                         credentials, the journal) before the Box is saved as a
@@ -809,6 +810,45 @@ proxy_out() {
   fi
 }
 
+# The context meter (README.md, "The context meter"): box/bin/context-meter as a hook of Claude Code, after each
+# tool call and each prompt, in the user's settings beside the user's own hooks. A hook whose command ends in
+# box/bin/context-meter claude is the Box's: it is replaced, every other hook stays. Claude Code's autoCompactWindow
+# is set to box/context-meter.conf's, unless it holds a value the Box did not write, recorded in
+# ~/.kitchen-setup/claude-compact-window.
+meter_step() {
+  local settings=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json given=$home/claude-compact-window was window new
+  local claude_compact_window=''
+  step "meter: box/bin/context-meter tells Claude Code from 150k tokens of context to hand off"
+  wrote=''
+  # shellcheck source=context-meter.conf
+  . "$home/box/context-meter.conf"
+  window=${claude_compact_window:-null}
+  was=$(cat "$given" 2>/dev/null) || was=''
+  [[ $was =~ ^[0-9]+$ ]] || was=null
+  mkdir -p "${settings%/*}"
+  new=$(mktemp)
+  # shellcheck disable=SC2016 # $c, $w and $was are jq's
+  if { cat "$settings" 2>/dev/null || true; } | jq -s --arg c "$home/box/bin/context-meter claude" \
+    --argjson w "$window" --argjson was "$was" '(.[0] // {})
+    | reduce ("PostToolUse", "UserPromptSubmit") as $e (.;
+        .hooks[$e] = [(.hooks[$e] // [])[]
+          | .hooks |= map(select((.command // "") | endswith("/box/bin/context-meter claude") | not))
+          | select(.hooks != [])] + [{hooks: [{type: "command", command: $c}]}])
+    | if $w != null and (.autoCompactWindow == null or .autoCompactWindow == $was) then .autoCompactWindow = $w
+      else . end' > "$new" 2>/dev/null; then
+    put "$settings" < "$new"
+    if [ "$(jq '.autoCompactWindow // null' "$settings")" = "$window" ]; then
+      [ "$was" = "$window" ] || echo "$window" > "$given"
+    else
+      echo "Claude Code's autoCompactWindow in $settings is the user's own, $(jq '.autoCompactWindow' "$settings"), and stays"
+    fi
+  else
+    echo "!! $settings is not a JSON object, so it is left alone and Claude Code runs without the context meter"
+  fi
+  rm -f "$new"
+  [ -n "$wrote" ] || already
+}
+
 # A Repository image is the saved disk of a Box a Launch set up (docs/spec/box-caches.md, part B), and every Box made
 # from it is someone else's. generalize takes out what that Launch left: its secrets and records, the launcher's git
 # name, T3's state, the agents' sessions and sign-ins, the shells' histories, cached credentials, and the journal, which
@@ -880,7 +920,7 @@ generalize() {
   gone "$HOME"/.claude/{projects,sessions,session-env,history.jsonl,todos,shell-snapshots,statsig,file-history} \
     "$HOME"/.claude/{paste-cache,debug,plans,backups,.credentials.json} "$HOME/.claude.json" "$HOME"/.claude.json.backup* \
     "$HOME"/.codex/{sessions,archived_sessions,history.jsonl,log,auth.json,shell_snapshots} \
-    "$HOME"/.codex/{state,logs,memories,goals,queue}_*.sqlite*
+    "$HOME"/.codex/{state,logs,memories,goals,queue}_*.sqlite* "$home/meter"
   wrote=''
   proxy_out
   [ -n "$removed$wrote" ] || already
@@ -929,6 +969,14 @@ if [ "${1:-}" = generalize ]; then
   one_stream
   # Not in an if: there set -e would let a step's failing command go on.
   generalize
+  exit 0
+fi
+
+# The step meter alone, as a Launch runs it.
+if [ "${1:-}" = meter ]; then
+  one_stream
+  meter_step
+  end
   exit 0
 fi
 
@@ -1410,6 +1458,8 @@ for f in "$HOME/.claude/CLAUDE.md" "$HOME/.codex/AGENTS.md"; do
   [ -f "$f" ] && [ "$want" = "$(cat "$f")" ] || { printf '%s\n' "$want" > "$f"; wrote=1; }
 done
 [ -n "$wrote" ] || already
+
+meter_step
 
 # A user unit, so T3 comes back when the box starts again, stopped by the cleanup or by hand. Linger starts the
 # user's systemd at boot, without a login. A T3 that answers is left running, also one an older box.sh started

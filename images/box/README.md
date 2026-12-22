@@ -28,6 +28,7 @@ This file is the contract a Launch is built against; `images/boxtest/tools.sh` c
 | `read-only-patch.md` | The patch or bundle, which ends every read-only section |
 | `mise.toml`, `mise.lock`, `.mise/` | The pinned tools: Claude Code, Codex, Antigravity (`agy`), `gh`, jot, msb, Node and T3, locked for linux-x64 and macos-arm64 |
 | `tool-commands.tsv` | The command that proves each pin and prints its exact version, one TAB-separated line per pin. `scripts/box-tools.sh` and `install-bundle.sh` both read it |
+| `bin/context-meter`, `context-meter.conf` | The context meter: a hook that tells an agent from 150k tokens of context to hand off, and the thresholds it reads. See "The context meter" |
 | `install-bundle.sh` | Receives a tool bundle the Kitchen streams, checks it and installs it for the login user, offline. See "The tool bundle on a Box" |
 
 ## The image
@@ -554,7 +555,7 @@ caller's `2>&1` does the same for `secrets` and `pair`. Lines a caller parses:
 
 A step that stops the script has no closing line. The steps of the main form, in order: `packages`, `kvm`,
 `docker`, `dhcp`, `sshd`, `tools`, `check`, `github`, `repo`, `kitchen-setup.toml`, `plugins`, `setup`, `proxy`, `shells`, `skill`,
-`instructions`, `t3`, `ports`, `project`, `thread`. `box.sh tools` prints the first seven and then `plugins`. kitchen-setup closed phase 4 as `already` when no step printed
+`instructions`, `meter`, `t3`, `ports`, `project`, `thread`. `box.sh tools` prints the first seven and then `plugins`. kitchen-setup closed phase 4 as `already` when no step printed
 `   done <n>s` or `   failed <n>s`.
 
 Everything T3 prints after `== 5. pairing` can hold a pairing token, as words or as a QR code. Keep none of it in a
@@ -721,6 +722,42 @@ every other key and leaves a file that already has the flag alone, so a second L
 removes `~/.t3/userdata`, and the next Launch writes the flag again. A settings file that is not a JSON object is left
 alone, with the line `!! <file> is not a JSON object, so it is left alone and T3 takes no T3 hub link until it is
 fixed`, and the Launch goes on.
+
+## The context meter
+
+Claude Code compacts on its own only near the end of its context window, and with a 1M-token window that point is
+rarely reached: on five Boxes, 61 % of the spend went to calls that carried more than 200k tokens of context (#523).
+The context meter tells an agent how large its context is, so it hands off with the `slice-handoff` skill.
+
+`bin/context-meter` runs after each tool call and each prompt. It reads the newest `usage` in the agent's transcript,
+`input_tokens + cache_read_input_tokens + cache_creation_input_tokens`, and adds at most one line to the agent's
+context:
+
+| Context | Line |
+|---|---|
+| below 150k | none |
+| from 150k, and again at each 50k step below 250k | `Context meter: this context holds <n>k tokens. Hand off at the next slice boundary (slice-handoff).` |
+| from 250k, once per 50k step | `Context meter: this context holds <n>k tokens. Hand off now: finish the step you are in and hand off with the slice-handoff skill.` |
+
+The thresholds are `start`, `step` and `now` in `context-meter.conf`, which the meter reads at every call. The step
+each session was last told goes to `~/.kitchen-setup/meter/<session>`; a context that shrinks, after a compaction or
+a `/clear`, starts over. A subagent's call reads the subagent's own transcript and is told of its own size. The meter
+fails silent: a transcript it cannot read or a reply it cannot write adds nothing and never stops the agent.
+`box.sh generalize` removes `~/.kitchen-setup/meter`.
+
+The step `meter` (also `box.sh meter` alone) installs it:
+
+- **Claude Code.** `bin/context-meter claude` as a `PostToolUse` and a `UserPromptSubmit` hook in
+  `${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json`. The user's own hooks and settings stay; a hook whose command ends in
+  `box/bin/context-meter claude` is the Box's and is replaced, so a second Launch is `already`. A settings file that is
+  not JSON stays as it is, with a `!!` line, and Claude Code then runs without the meter.
+- **The compaction point.** Claude Code 2.1.336 has the setting `autoCompactWindow` (tokens, at least 100000) and the
+  variable `CLAUDE_CODE_AUTO_COMPACT_WINDOW`; it compacts 33k below the window. The step sets `autoCompactWindow` to
+  `claude_compact_window` of `context-meter.conf`, 300000, so a session compacts at about 267k: past the meter's line
+  at 250k, as a floor when no handoff came. Measured on a Box: `/context` shows `15.2k / 1m` without it and
+  `15.2k / 300k` with it, and a session that read files to 266k compacted to 47k. A window the user set stays, with
+  the line `Claude Code's autoCompactWindow in <file> is the user's own, <n>, and stays`; the window the Box last set
+  is kept in `~/.kitchen-setup/claude-compact-window`, so a change in `context-meter.conf` reaches it.
 
 ## The sandcastle skill
 

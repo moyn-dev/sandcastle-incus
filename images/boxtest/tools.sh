@@ -117,6 +117,60 @@ exact "the box makes nothing group-writable, for msb: box.sh and its shells set 
 check "T3 starts without GH_TOKEN, so it asks box/bin/gh for the token of the moment" "env -u GH_TOKEN t3 serve" cat images/box/box.sh
 check "box.sh serve takes a port and a clone" "usage: box.sh serve <port> <clone>" bash images/box/box.sh serve x /nowhere
 
+# The context meter (images/box/README.md, "The context meter"), against transcripts recorded on a Box and cut to their
+# records' kinds and usage (images/boxtest/fixtures/context-meter/README.md). replay appends a transcript to a session's
+# file a record at a time and calls the hook after each of the assistant's, as Claude Code does after each tool call.
+cm=$kt/meter
+mkdir -p "$cm"
+fixtures=images/boxtest/fixtures/context-meter
+# shellcheck disable=SC2329 # check calls them
+meter() { KITCHEN_METER_STATE=$cm/state images/box/bin/context-meter "$@"; }
+meter_call() { # meter_call <session> <transcript> [<agent>]: the hook's reply, its line alone
+  jq -nc --arg s "$1" --arg t "$2" --arg a "${3:-}" '{hook_event_name: "PostToolUse", session_id: $s,
+    transcript_path: $t} + (if $a == "" then {} else {agent_id: $a} end)' | meter claude |
+    jq -r '.hookSpecificOutput.additionalContext'
+}
+replay() { # replay <session> <fixture>: each line the meter adds, after the size of the newest usage
+  local t=$cm/$1.jsonl line tokens
+  : > "$t"
+  while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$t"
+    tokens=$(jq -r 'select(.type == "assistant") | .message.usage
+      | .input_tokens + .cache_read_input_tokens + .cache_creation_input_tokens' <<<"$line")
+    [ -n "$tokens" ] || continue
+    meter_call "$1" "$t" | sed "s/^/$tokens: /"
+  done < "$2"
+}
+told=$(replay run "$fixtures/claude.jsonl")
+exact "a session past 250k hears from the meter three times" "3" grep -c . <<<"$told"
+exact "nothing below 150k" "" awk -F: '$1 < 150000' <<<"$told"
+check "the first line comes at 150k: hand off at the next slice boundary" "Hand off at the next slice boundary (slice-handoff)." sed -n 1p <<<"$told"
+exact "with the size the transcript's newest usage gives" "1" sh -c "sed -n 1p | awk -F: '\$1 >= 150000 && \$1 < 200000' | grep -c 'holds 1[5-9][0-9]k tokens'" <<<"$told"
+check "the second at 200k, the same line" "Hand off at the next slice boundary (slice-handoff)." sed -n 2p <<<"$told"
+exact "with its size" "1" sh -c "sed -n 2p | awk -F: '\$1 >= 200000 && \$1 < 250000' | grep -c 'holds 2[0-4][0-9]k tokens'" <<<"$told"
+check "the third at 250k: hand off now" "Hand off now: finish the step you are in and hand off with the slice-handoff skill." sed -n 3p <<<"$told"
+exact "with its size" "1" sh -c "sed -n 3p | awk -F: '\$1 >= 250000' | grep -c 'holds 2[5-9][0-9]k tokens'" <<<"$told"
+exact "a call after the last, at the same size, adds nothing" "" meter_call run "$cm/run.jsonl"
+exact "every line is the meter's own, one per hook reply" "3" grep -c 'Context meter: this context holds' <<<"$told"
+check "the reply is Claude Code's form for the hook's event" '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"Context meter:' sh -c "jq -nc --arg t '$cm/run.jsonl' '{hook_event_name: \"UserPromptSubmit\", session_id: \"s2\", transcript_path: \$t}' | KITCHEN_METER_STATE='$cm/state2' images/box/bin/context-meter claude"
+# A compaction or a /clear makes the context small again: the meter starts over, and tells again at 150k.
+told=$(replay compacted <(cat "$fixtures/claude.jsonl" "$fixtures/claude.jsonl"))
+exact "after the context shrinks the meter tells again from 150k" "6" grep -c . <<<"$told"
+# A subagent's tool call names the parent's transcript and the subagent: the meter reads the subagent's own.
+mkdir -p "$cm/run/subagents"
+cp "$fixtures/subagent.jsonl" "$cm/run/subagents/agent-a1.jsonl"
+exact "a subagent with a small context hears nothing of its parent's size" "" meter_call run "$cm/run.jsonl" a1
+exact "a subagent without a transcript hears nothing" "" meter_call run "$cm/run.jsonl" a2
+cp "$cm/run.jsonl" "$cm/run/subagents/agent-a3.jsonl"
+check "a subagent past 250k hears of its own size, once" "holds 266k tokens. Hand off now" meter_call run "$cm/run.jsonl" a3
+exact "and its parent is told nothing again" "" meter_call run "$cm/run.jsonl"
+exact "stdin that is not the hook's JSON makes no reply and no failure" "rc=0" sh -c "echo nope | KITCHEN_METER_STATE='$cm/state' images/box/bin/context-meter claude; echo rc=\$?"
+exact "a transcript that is not there makes no reply" "" meter_call gone "$cm/nowhere.jsonl"
+printf '{"type":"assistant","message":{"usage":{"input_tokens":1,"cache_read_input_tokens":160000,"cache_creation_input_tokens":0}}}\n{"type":"assist' > "$cm/torn.jsonl"
+check "a last line Claude Code is still writing is passed over" "holds 160k tokens" meter_call torn "$cm/torn.jsonl"
+printf 'start=100000\nstep=10000\nnow=120000\n' > "$cm/conf"
+check "the thresholds come from the file box/context-meter.conf names" "holds 160k tokens. Hand off now" sh -c "jq -nc --arg t '$cm/torn.jsonl' '{hook_event_name: \"PostToolUse\", session_id: \"c\", transcript_path: \$t}' | KITCHEN_METER_CONF='$cm/conf' KITCHEN_METER_STATE='$cm/state' images/box/bin/context-meter claude"
+
 # The git cache (images/box/README.md, "The git cache"), against local repositories. Origin is at
 # $gc/origin/owner/repo.git; the mirrors go under $gc/cache.
 gc=$kt/gc
@@ -929,8 +983,8 @@ ts1=$(tstack_commit)
 sed "s/^commit = .*/commit = \"$ts1\"/" images/box/plugins.toml > "$lb/.kitchen-setup/box/plugins.toml"
 first=$(launch https://proxy.test)
 steps=$(grep -E '^-- [a-z0-9.-]+: ' <<<"$first" | cut -d: -f1 | xargs)
-check "a Launch runs its steps in order" "-- packages -- kvm -- docker -- dhcp -- sshd -- tools -- check -- github -- repo -- kitchen-setup.toml -- plugins -- setup -- proxy -- shells -- skill -- instructions -- t3 -- ports -- project -- thread" echo "$steps"
-check "every step has a closing line" "20 20" echo "$(grep -c '^-- ' <<<"$first") $(grep -cE '^   (done|already|skipped|failed) [0-9]+s$' <<<"$first")"
+check "a Launch runs its steps in order" "-- packages -- kvm -- docker -- dhcp -- sshd -- tools -- check -- github -- repo -- kitchen-setup.toml -- plugins -- setup -- proxy -- shells -- skill -- instructions -- meter -- t3 -- ports -- project -- thread" echo "$steps"
+check "every step has a closing line" "21 21" echo "$(grep -c '^-- ' <<<"$first") $(grep -cE '^   (done|already|skipped|failed) [0-9]+s$' <<<"$first")"
 check "a Launch ends with the thread's path" "$(printf 'Thread path: /threads/th-1\n   done ')" echo "$first"
 exact "a Launch exits 0" "rc=0" tail -1 <<<"$first"
 check "the thread asks the agent to read the issue" "t3 thread start . please read issue 12 --title #12 --provider claudeAgent --model claude-opus-5-5" cat "$lb/calls"
@@ -971,6 +1025,15 @@ for f in .claude/CLAUDE.md .codex/AGENTS.md; do
   check "$f tells a test of a Box script to leave the Box's systemd alone" "Leaving the variable out is not enough" cat "$lb/$f"
 done
 printf 'my own line\n%s\n' "$(cat "$lb/.claude/CLAUDE.md")" > "$lb/.claude/CLAUDE.md"
+# The context meter in Claude Code's settings; the user's own hook and setting go in before the second Launch.
+cs=$lb/.claude/settings.json
+meter_cmd="$lb/.kitchen-setup/box/bin/context-meter claude"
+for e in PostToolUse UserPromptSubmit; do
+  check "the Launch installs the context meter as Claude Code's $e hook" "$meter_cmd" jq -r --arg e "$e" '.hooks[$e][0].hooks[0].command' "$cs"
+done
+exact "and sets Claude Code's auto-compact window from box/context-meter.conf" "300000" jq .autoCompactWindow "$cs"
+jq '.hooks.PostToolUse = [{matcher: "Bash", hooks: [{type: "command", command: "my-hook.sh"}]}] + .hooks.PostToolUse
+  | .hooks.Stop = [{hooks: [{type: "command", command: "my-stop.sh"}]}] | .theme = "dark"' "$cs" > "$cs.new" && mv "$cs.new" "$cs"
 check "a Launch opens T3's port and 8000 to 8999 with sc-port" "sc-port open 3773 8000 8001 " cat "$lb/calls"
 exact "in one call that names 1001 ports" "1003" sh -c "grep -m1 '^sc-port open' '$lb/calls' | wc -w"
 check "the last port it opens is 8999" "8998 8999" grep -m1 "^sc-port open" "$lb/calls"
@@ -1036,6 +1099,20 @@ fi
 check "a second Launch keeps the thread it started" "thread #12 exists" echo "$again"
 check "a second Launch leaves the instructions and the user's own line alone" "$(printf -- '-- instructions: box/session.md for every Claude Code and Codex session\n   already')" echo "$again"
 check "the user's own line stays first" "my own line" head -1 "$lb/.claude/CLAUDE.md"
+check "a second Launch leaves the meter alone" "$(printf -- '-- meter: box/bin/context-meter tells Claude Code from 150k tokens of context to hand off\n   already')" echo "$again"
+check "the user's own hooks and settings stay beside the meter's" "my-hook.sh $meter_cmd my-stop.sh dark" \
+  jq -r '[.hooks.PostToolUse[].hooks[].command, .hooks.Stop[0].hooks[0].command, .theme] | join(" ")' "$cs"
+exact "the meter is there once per event" "11" jq -r '[.hooks.PostToolUse, .hooks.UserPromptSubmit | map(select(.hooks[0].command | endswith("context-meter claude"))) | length] | join(" ")' "$cs"
+jq '.autoCompactWindow = 500000' "$cs" > "$cs.new" && mv "$cs.new" "$cs"
+check "an auto-compact window the user set stays, and the step says so" "Claude Code's autoCompactWindow in $cs is the user's own, 500000, and stays" on_lb bash "$lb/.kitchen-setup/box/box.sh" meter
+exact "as it was" "500000" jq .autoCompactWindow "$cs"
+jq 'del(.autoCompactWindow)' "$cs" > "$cs.new" && mv "$cs.new" "$cs"
+check "box.sh meter runs the step alone, and puts the window back once the user's is gone" "$(printf -- '-- meter: box/bin/context-meter tells Claude Code from 150k tokens of context to hand off\n   done')" on_lb bash "$lb/.kitchen-setup/box/box.sh" meter
+printf 'start=150000\nstep=50000\nnow=250000\nclaude_compact_window=400000\n' > "$lb/.kitchen-setup/box/context-meter.conf"
+on_lb bash "$lb/.kitchen-setup/box/box.sh" meter >/dev/null
+exact "a window the Box set follows box/context-meter.conf" "400000" jq .autoCompactWindow "$cs"
+cp images/box/context-meter.conf "$lb/.kitchen-setup/box/context-meter.conf"
+on_lb bash "$lb/.kitchen-setup/box/box.sh" meter >/dev/null
 exact "the Launch's section is there once" "1" grep -c "kitchen-box: begin" "$lb/.claude/CLAUDE.md"
 check "a second Launch prints the thread's path again" "Thread path: /threads/th-1" echo "$again"
 check "a second Launch changes nothing in the proxy" "$(printf -- '-- proxy: https://proxy.test for Claude Code, Codex and agy\n   already')" echo "$again"
@@ -1783,7 +1860,7 @@ touch "$lb/has-setup"
 : > "$lb/calls"
 : > "$lb/.kitchen-setup/env"
 bundled=$(launch https://proxy.test)
-check "a Launch with a tool bundle runs the same steps in the same order" "-- packages -- kvm -- docker -- dhcp -- sshd -- tools -- check -- github -- repo -- kitchen-setup.toml -- plugins -- setup -- proxy -- shells -- skill -- instructions -- t3 -- ports -- project" echo "$(grep -E '^-- [a-z0-9.-]+: ' <<<"$bundled" | cut -d: -f1 | xargs)"
+check "a Launch with a tool bundle runs the same steps in the same order" "-- packages -- kvm -- docker -- dhcp -- sshd -- tools -- check -- github -- repo -- kitchen-setup.toml -- plugins -- setup -- proxy -- shells -- skill -- instructions -- meter -- t3 -- ports -- project" echo "$(grep -E '^-- [a-z0-9.-]+: ' <<<"$bundled" | cut -d: -f1 | xargs)"
 check "its step tools installs the bundle" "-- tools: the tool bundle v9.9.9 for linux-amd64, offline" echo "$bundled"
 check "with the manifest the Launch sent" "install-bundle install $lb/.kitchen-setup/tool-bundle/manifest.json" cat "$lb/calls"
 exact "and no installer of mise's for the box's pins" "0" sh -c "grep -c -x -e 'mise install in $lb' -e '.*mise.run.*' '$lb/calls'"
