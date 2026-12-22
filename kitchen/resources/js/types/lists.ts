@@ -98,6 +98,16 @@ export interface BoxThreads {
     /** The last read is too old or the latest failed: `threads` are as of `observed_at`, not live. */
     stale: boolean;
     threads: DashboardThread[];
+    /** Which T3 the Box runs and has installed; `null` with no read since the Launch. */
+    t3: T3Versions | null;
+}
+
+export interface T3Versions {
+    running: string | null;
+    /** Newer than `running` after a Launch, which leaves a T3 that answers running. */
+    installed: string | null;
+    /** The version an update brings the Box to; `null` when it runs that one or a newer. */
+    update: string | null;
 }
 
 export interface DashboardThread {

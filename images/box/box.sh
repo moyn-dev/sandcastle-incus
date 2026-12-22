@@ -1612,7 +1612,24 @@ systemctl --user -q is-enabled "$keep" 2>/dev/null || { systemctl --user -q enab
 if ! jq -e '.linkedEnvironmentsEnabled == true' "$t3_settings" >/dev/null 2>&1; then
   t3_settings_write '.linkedEnvironmentsEnabled = true' "T3 takes no T3 hub link"
 fi
-if ! curl -fs -o /dev/null -m 3 "http://127.0.0.1:$port"; then
+# A T3 that answers keeps its version after the step tools installed another. KITCHEN_UPDATE_T3=1, which the Kitchen
+# sets when the launcher asked for the update, restarts it: that ends every agent session on the Box.
+update=''
+t3_runs=$(curl -fs -m 3 "http://127.0.0.1:$port/.well-known/t3/environment" | jq -r '.serverVersion // empty' 2>/dev/null || true)
+t3_installed=$(cd && mise current npm:t3 2>/dev/null || true)
+if [ -n "$t3_runs" ] && [ -n "$t3_installed" ] && [ "$t3_runs" != "$t3_installed" ]; then
+  # An older box.sh's T3 runs outside the unit and holds the port, so a restart of the unit could not replace it.
+  if [ "${KITCHEN_UPDATE_T3:-}" = 1 ] && systemctl --user -q is-active "$unit" 2>/dev/null; then
+    t3_guard "Updating T3"
+    # The npm package is a launcher that downloads T3's runtime on its first run: here, while the old T3 still serves.
+    (cd && t3 --version >/dev/null)
+    echo "T3 $t3_runs runs and $t3_installed is installed: restarting T3"
+    update=1
+  else
+    echo "T3 $t3_runs runs and $t3_installed is installed: it runs from T3's next start, or from Update on the Kitchen's Dashboard"
+  fi
+fi
+if [ -n "$update" ] || ! curl -fs -o /dev/null -m 3 "http://127.0.0.1:$port"; then
   # Restarted, not started: a T3 that runs and does not answer is repaired too.
   t3_guard "Restarting $unit"
   systemctl --user restart "$unit"

@@ -148,6 +148,29 @@ fn enterprise_app() -> Application {
         .create()
 }
 
+#[laravel::test(app = simulated_app)]
+async fn only_a_launch_asked_to_update_t3_lets_the_box_restart_it(app: Application) -> laravel::Result<()> {
+    let machines = Machines::default();
+    for (form, updates) in [
+        (vec![], 0),
+        (vec![("update_t3", "true")], 1),
+        (vec![("update_t3", "false")], 0),
+    ] {
+        // A Launch takes the session's GitHub token with it.
+        let signed_in = sign_in_as_bob(&app).await;
+        let processes = sc(&machines, box_output());
+        app.post("/moyn-dev/kitchen/issues/7")
+            .form(form)
+            .with_cookies_from(&signed_in)
+            .await
+            .assert_redirect();
+        assert_eq!(ran(&processes, "box.sh secrets").len(), 1);
+        assert_eq!(ran(&processes, "KITCHEN_UPDATE_T3=1 bash").len(), updates);
+    }
+
+    Ok(())
+}
+
 #[laravel::test(app = enterprise_app)]
 async fn a_box_is_told_the_host_of_a_github_that_is_not_github_com(app: Application) -> laravel::Result<()> {
     let machines = Machines::default();
@@ -763,6 +786,7 @@ async fn a_launch_that_was_interrupted_converges_when_it_runs_again(app: Applica
         token: token.clone(),
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .attempt(2)
     .await
@@ -784,6 +808,7 @@ async fn a_launch_that_was_interrupted_converges_when_it_runs_again(app: Applica
         token,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .attempt(3)
     .await
@@ -838,6 +863,7 @@ async fn what_the_repository_requires_decides_how_the_machine_is_created(app: Ap
         token: github_token()?,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .await
     .assert_succeeded();
@@ -888,6 +914,7 @@ async fn a_required_feature_the_host_lacks_stops_the_launch(app: Application) ->
         token: github_token()?,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .await
     .assert_succeeded();
@@ -920,6 +947,7 @@ async fn a_kitchen_setup_toml_the_kitchen_cannot_read_stops_before_the_machine(
         token: github_token()?,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .await
     .assert_succeeded();
@@ -945,6 +973,7 @@ async fn a_kitchen_setup_toml_in_toml_1_1_stops_before_the_machine(app: Applicat
         token: github_token()?,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .await
     .assert_succeeded();
@@ -1012,6 +1041,7 @@ async fn a_job_that_was_given_up_as_lost_does_not_run_when_the_queue_delivers_it
         token: github_token()?,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .await
     .assert_succeeded();
@@ -1447,6 +1477,7 @@ async fn a_box_gets_the_apps_token_for_its_repository_and_no_persons_token(app: 
         token: github_token()?,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .await
     .assert_succeeded();
@@ -1511,6 +1542,7 @@ async fn a_launch_stops_when_the_apps_secrets_cannot_be_read(app: Application) -
         token: github_token()?,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .await
     .assert_succeeded();
@@ -1543,6 +1575,7 @@ async fn a_permission_the_app_lacks_stops_the_launch_with_what_to_accept(app: Ap
         token: github_token()?,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .await
     .assert_succeeded();
@@ -1618,6 +1651,7 @@ async fn a_launcher_who_can_only_read_gets_a_box_whose_token_only_reads(app: App
         token: github_token()?,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .await
     .assert_succeeded();
@@ -1662,6 +1696,7 @@ async fn a_box_takes_githubs_long_token_whole(app: Application) -> laravel::Resu
         token: github_token()?,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .await
     .assert_succeeded();
@@ -1866,6 +1901,7 @@ async fn the_second_attempt_of_a_launch_sends_the_secret_the_first_attempt_sent(
         token,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .attempt(2)
     .await
@@ -1962,6 +1998,7 @@ async fn a_box_token_also_reaches_the_siblings_its_launcher_may_write_to_and_no_
         token: github_token()?,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .await
     .assert_succeeded();
@@ -2049,6 +2086,7 @@ async fn a_reader_of_the_boxs_repository_gets_a_read_token_that_reaches_the_sibl
         token: github_token()?,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .await
     .assert_succeeded();
@@ -2092,6 +2130,7 @@ async fn a_launch_without_siblings_asks_github_and_logs_what_it_did_before_sibli
         token: github_token()?,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .await
     .assert_succeeded();
@@ -2163,6 +2202,7 @@ async fn a_sibling_github_fails_to_answer_about_stops_the_launch_before_the_mach
         token: github_token()?,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .await
     .assert_failed();
@@ -2200,6 +2240,7 @@ async fn a_launch_stops_when_github_gives_no_token_for_the_siblings_together(app
         token: github_token()?,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .await
     .assert_succeeded();
@@ -2269,6 +2310,7 @@ async fn a_token_github_minted_for_other_repositories_than_asked_reaches_no_box(
             token: github_token()?,
             thread: None,
             link_to_hub: None,
+            update_t3: None,
         })
         .attempt(attempt as u32 + 1)
         .await
@@ -2382,6 +2424,7 @@ async fn a_shared_box_that_has_a_machine_gets_no_token_for_siblings(app: Applica
         token: github_token()?,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .await
     .assert_succeeded();
@@ -2437,6 +2480,7 @@ async fn a_shared_box_that_ever_held_a_renewal_secret_gets_no_token_for_siblings
             token: github_token()?,
             thread: None,
             link_to_hub: None,
+            update_t3: None,
         })
         .await
         .assert_succeeded();
@@ -2478,6 +2522,7 @@ async fn a_box_that_is_its_launchers_alone_is_launched_again_with_its_siblings(
         token: github_token()?,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .await
     .assert_succeeded();
@@ -2555,6 +2600,7 @@ async fn a_sibling_only_the_launched_branch_names_is_not_asked_for(app: Applicat
         token: github_token()?,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .await
     .assert_succeeded();
@@ -2602,6 +2648,7 @@ async fn siblings_the_default_branch_does_not_name_leave_the_box_shared(app: App
             token: github_token()?,
             thread: None,
             link_to_hub: None,
+            update_t3: None,
         })
         .await
         .assert_succeeded();
@@ -2650,6 +2697,7 @@ async fn a_branch_whose_file_names_no_sibling_reads_the_default_file_once(app: A
         token: github_token()?,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .await
     .assert_succeeded();
@@ -2719,6 +2767,7 @@ async fn a_launch_of_the_default_branch_reads_the_file_once(app: Application) ->
         token: github_token()?,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .await;
 
@@ -2759,6 +2808,7 @@ async fn two_names_for_one_sibling_put_it_into_the_token_once(app: Application) 
         token: github_token()?,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .await
     .assert_succeeded();
@@ -2822,6 +2872,7 @@ async fn a_sibling_renamed_between_the_check_and_the_mint_stops_the_launch(app: 
             token: github_token()?,
             thread: None,
             link_to_hub: None,
+            update_t3: None,
         })
         .await;
 
@@ -2857,6 +2908,7 @@ async fn the_boxs_own_repository_named_as_a_sibling_in_another_case_is_in_the_to
         token: github_token()?,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .await
     .assert_succeeded();
@@ -2918,6 +2970,7 @@ async fn a_file_that_asks_for_packages_stops_the_launch_where_the_app_has_not_gr
         token: github_token()?,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .await
     .assert_succeeded();
@@ -2950,6 +3003,7 @@ async fn a_file_that_says_no_packages_gets_a_token_without_them(app: Application
         token: github_token()?,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .await
     .assert_succeeded();
@@ -2981,6 +3035,7 @@ async fn without_a_word_a_box_gets_packages_where_granted_and_the_log_says_when_
         token: github_token()?,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
     .await
     .assert_succeeded();

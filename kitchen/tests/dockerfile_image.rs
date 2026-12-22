@@ -435,6 +435,7 @@ fn launch_box(job: &Job) -> laravel::Result<LaunchBox> {
         token: encrypted_token()?,
         thread: None,
         link_to_hub: None,
+        update_t3: None,
     })
 }
 

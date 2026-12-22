@@ -788,6 +788,7 @@ esac'
   stub curl 'echo "curl $*" >> "$HOME/calls"
 case "$*" in
   *user.sandcastle.v2.default-port*) cat "$HOME/default-port" 2>/dev/null || exit 22 ;;
+  *127.0.0.1:3773/.well-known/t3/environment) cat "$HOME/t3-runs" 2>/dev/null || exit 22 ;;
   *127.0.0.1:3773) n=$(cat "$HOME/t3-down" 2>/dev/null || echo 0)
     [ "$n" -le 0 ] || { echo $((n - 1)) > "$HOME/t3-down"; exit 7; } ;;
 esac'
@@ -836,6 +837,7 @@ cat > "$lb/.local/bin/mise" <<'SH'
 case "$1 $2" in
   "which jot") [ "$PWD" = "$HOME" ] && echo "$HOME/stub/jot" ;;
   "ls --current") [ "$3" = --missing ] || echo "gh 2.106.0" ;;
+  "current npm:t3") cat "$HOME/t3-installed" 2>/dev/null ;;
   "tasks info") exit 1 ;;
 esac
 exit 0
@@ -1579,6 +1581,29 @@ inside=$(slow 1)
 mv "$lb/cgroup.outside" "$lb/cgroup"
 check "a Launch inside T3 refuses to restart a T3 that does not answer, and exits 1" "$(printf '%s\nrc=1' "!! Restarting kitchen-t3.service stops T3, and this shell runs inside T3, so it would end with it: run it from a shell outside T3, such as sc connect")" echo "$inside"
 exact "and restarts nothing" "$restarts_before" grep -c "restart kitchen-t3.service" "$lb/calls"
+# A T3 that answers and runs another version than the installed one: only KITCHEN_UPDATE_T3=1 restarts it.
+t3_restarts() { grep -c "restart kitchen-t3.service" "$lb/calls"; }
+update_t3() { # update_t3 <KITCHEN_UPDATE_T3>: the Launch's second command, as the Kitchen sends it
+  on_lb env KITCHEN_UPDATE_T3="$1" bash "$lb/.kitchen-setup/box/box.sh" moyn-dev/foo issues 12 https://proxy.test 3773 2>&1
+  echo "rc=$?"
+}
+echo '{"serverVersion":"0.1.13"}' > "$lb/t3-runs"
+echo 0.1.17 > "$lb/t3-installed"
+restarts_before=$(t3_restarts)
+kept=$(update_t3 '')
+check "a Launch says that another T3 is installed than the one that runs" "T3 0.1.13 runs and 0.1.17 is installed: it runs from T3's next start, or from Update on the Kitchen's Dashboard" echo "$kept"
+exact "and leaves the T3 that answers running" "$restarts_before" t3_restarts
+updated=$(update_t3 1)
+check "a Launch asked to update T3 restarts it" "T3 0.1.13 runs and 0.1.17 is installed: restarting T3" echo "$updated"
+exact "once, and ends well" "$((restarts_before + 1))rc=0" sh -c "grep -c 'restart kitchen-t3.service' '$lb/calls'; echo '$(tail -1 <<<"$updated")'"
+cp "$lb/cgroup" "$lb/cgroup.outside"
+echo "0::/user.slice/user-1000.slice/user@1000.service/app.slice/kitchen-t3.service" > "$lb/cgroup"
+check "an update from inside T3 is refused" "!! Updating T3 stops T3, and this shell runs inside T3" echo "$(update_t3 1)"
+mv "$lb/cgroup.outside" "$lb/cgroup"
+echo '{"serverVersion":"0.1.17"}' > "$lb/t3-runs"
+update_t3 1 >/dev/null
+exact "a T3 that runs the installed version is not restarted" "$((restarts_before + 1))" t3_restarts
+rm "$lb/t3-runs" "$lb/t3-installed"
 mv "$lb/stub/sc-port" "$lb/sc-port.off"
 noscport=$(launch https://proxy.test)
 mv "$lb/sc-port.off" "$lb/stub/sc-port"

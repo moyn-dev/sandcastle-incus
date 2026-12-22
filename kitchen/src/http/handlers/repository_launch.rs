@@ -29,6 +29,7 @@ pub async fn store(
         form.page,
         thread,
         form.link_to_hub,
+        form.update_t3 == Some(true),
     )
     .await
 }
