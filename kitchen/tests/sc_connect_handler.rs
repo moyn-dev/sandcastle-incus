@@ -89,6 +89,26 @@ fn a_failed_connect_keeps_the_terminal_open_to_read_why() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("no such machine"));
 }
 
+/// `xdg-open` outside GNOME and KDE takes the first word of `Exec` as it stands, quotes included, and passes over an
+/// entry whose first word is no program.
+#[test]
+fn the_installed_entry_names_a_program_xdg_open_finds() {
+    let home = home("installs", "exit 0");
+    fs::remove_file(home.0.join(".local/bin/sc-connect")).unwrap();
+    stand_in(&home.0.join(".local/bin"), "xdg-mime", "exit 0");
+    let output = Command::new("bash")
+        .args([SCRIPT, "install"])
+        .env("HOME", &home.0)
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    let entry = fs::read_to_string(home.0.join(".local/share/applications/sc-connect.desktop")).unwrap();
+    let exec = entry.lines().find_map(|line| line.strip_prefix("Exec=")).unwrap();
+    assert!(Path::new(exec.split(' ').next().unwrap()).is_file(), "{exec}");
+}
+
 #[laravel::test]
 async fn the_kitchen_serves_the_handler(app: Application) -> laravel::Result<()> {
     app.get("/sc-connect")
