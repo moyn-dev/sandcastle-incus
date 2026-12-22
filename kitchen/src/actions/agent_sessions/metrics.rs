@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use laravel::time::Timestamp;
 
 use super::commands::Outcome;
+use super::tools::{self, ToolKind};
 use super::{Event, Turn, What, pricing};
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -72,11 +73,14 @@ impl Metrics {
     }
 }
 
-/// The session's numbers. A commit, push or pull request counts when its tool call did not fail;
-/// a call that did not end by itself, or whose end is not in the transcript, did nothing.
+/// A call's identity, what it is, its outcomes and its time.
+type Call<'a> = (u64, &'a ToolKind, &'a [Outcome], Option<Timestamp>);
+
+/// The session's numbers. A commit, push or pull request counts when the end of its call proves
+/// it ([`tools::done`]).
 pub fn of(events: &[Event]) -> Metrics {
     let mut metrics = Metrics::default();
-    let mut calls: HashMap<&str, (u64, &[Outcome], Option<Timestamp>)> = HashMap::new();
+    let mut calls: HashMap<&str, Call> = HashMap::new();
     let mut failed: HashSet<u64> = HashSet::new();
     // Calls whose outcomes are counted.
     let mut settled: HashSet<&str> = HashSet::new();
@@ -86,11 +90,14 @@ pub fn of(events: &[Event]) -> Metrics {
     for event in events {
         // The end of a command that outlived its call, or a second record of the same end.
         if let What::Finished { id, output } = &event.what
-            && let Some(&(_, outcomes, _)) = calls.get(id.as_str())
-            && output.succeeded()
-            && settled.insert(id.as_str())
+            && let Some(&(_, kind, outcomes, _)) = calls.get(id.as_str())
+            && !settled.contains(id.as_str())
         {
-            done.extend(outcomes.iter().map(|outcome| (*outcome, event.at)));
+            let proved = tools::done(kind, outcomes, output);
+            if !proved.is_empty() {
+                settled.insert(id.as_str());
+            }
+            done.extend(proved.into_iter().map(|outcome| (outcome, event.at)));
         }
         // What only the insight reads, and no work of the session: its time is not the session's.
         if matches!(
@@ -111,23 +118,33 @@ pub fn of(events: &[Event]) -> Metrics {
         match &event.what {
             What::Prompt(_) => metrics.prompts += 1,
             What::Tool {
-                id, identity, outcomes, ..
+                id,
+                identity,
+                kind,
+                outcomes,
+                ..
             } => {
                 metrics.tool_calls += 1;
                 if failed.remove(identity) {
                     metrics.retries += 1;
                 }
-                calls.insert(id.as_str(), (*identity, outcomes, event.at));
+                calls.insert(id.as_str(), (*identity, kind, outcomes, event.at));
             }
             What::Result { id, error, output } => {
-                let Some(&(identity, outcomes, at)) = calls.get(id.as_str()) else {
+                let Some(&(identity, kind, outcomes, at)) = calls.get(id.as_str()) else {
                     continue;
                 };
                 if error.is_some() {
                     metrics.tool_errors += 1;
                     failed.insert(identity);
-                } else if output.succeeded() && settled.insert(id.as_str()) {
-                    done.extend(outcomes.iter().map(|outcome| (*outcome, event.at.or(at))));
+                }
+                // Another tool's failure is in `error`; what a command did before it failed, git says.
+                if (error.is_none() || matches!(kind, ToolKind::Shell(_))) && !settled.contains(id.as_str()) {
+                    let proved = tools::done(kind, outcomes, output);
+                    if !proved.is_empty() {
+                        settled.insert(id.as_str());
+                    }
+                    done.extend(proved.into_iter().map(|outcome| (outcome, event.at.or(at))));
                 }
             }
             What::Usage { input, output } => {
@@ -245,7 +262,7 @@ mod tests {
     }
 
     fn result(second: i64, id: &str, error: bool) -> Event {
-        Event::new(at(second), What::result(id, error, None, ""))
+        Event::new(at(second), What::result(id, error, (!error).then_some(0), ""))
     }
 
     #[test]

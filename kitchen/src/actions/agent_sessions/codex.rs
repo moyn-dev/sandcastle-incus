@@ -10,7 +10,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::tools::{Output, chars, failure, json_text};
-use super::{Event, Parsed, Signals, Turn, What, changed, first_line, time, tool_input};
+use super::{Event, Parsed, Signals, Turn, What, changed, edits, first_line, time, tool_input};
 use crate::actions::transcript::{Entry, EntryKind};
 use crate::models::Agent;
 
@@ -49,6 +49,8 @@ pub struct Reader {
     /// The calls whose item says they failed, with the error in it: the output of an MCP call does
     /// not say that it is one.
     failed: HashMap<String, String>,
+    /// Where the turn works, when it says so.
+    turn_directory: Option<String>,
 }
 
 impl Reader {
@@ -81,6 +83,7 @@ impl Reader {
             effort: None,
             permission: None,
             failed: HashMap::new(),
+            turn_directory: None,
         })
     }
 
@@ -110,6 +113,9 @@ impl Reader {
                 }
             }
             Some("turn_context") => {
+                if !field("cwd").is_empty() {
+                    self.turn_directory = Some(field("cwd").to_owned());
+                }
                 if !field("model").is_empty() {
                     *model = Some(field("model").to_owned());
                     push(What::Model(field("model").to_owned()));
@@ -224,7 +230,13 @@ impl Reader {
                         "" => name,
                         namespace => format!("{namespace}__{name}"),
                     };
-                    push(What::tool(field("call_id"), &name, input, &whole(&payload)));
+                    let whole = whole(&payload);
+                    let named = ["workdir", "working_directory", "cwd"]
+                        .iter()
+                        .find_map(|name| whole.get(*name)?.as_str());
+                    let from = self.turn_directory.as_deref().or(directory.as_deref());
+                    let made_in = named.map(|named| edits::resolved(named, from));
+                    push(What::tool(field("call_id"), &name, input, &whole).made_in(made_in.as_deref().or(from)));
                     if field("type") == "local_shell_call" && !field("status").is_empty() {
                         push(match field("status") {
                             "incomplete" => What::stopped(field("call_id"), ""),

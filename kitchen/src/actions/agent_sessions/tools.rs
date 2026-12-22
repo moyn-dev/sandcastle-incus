@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::Value;
 
-use super::commands::{Line, Outcome};
+use super::commands::{Line, Outcome, Said};
 use super::runners::Report;
 
 /// What a tool call does, as far as an insight tells calls apart.
@@ -160,6 +160,16 @@ pub fn outcomes(name: &str, kind: &ToolKind, whole: &Value) -> Vec<Outcome> {
     if armed { Vec::new() } else { vec![found] }
 }
 
+/// The outcomes that the end of a call proves: a command line's by [`Line::done`], another tool's when
+/// the call succeeded.
+pub fn done(kind: &ToolKind, outcomes: &[Outcome], output: &Output) -> Vec<Outcome> {
+    match kind {
+        ToolKind::Shell(line) => line.done(output),
+        _ if output.succeeded() => outcomes.to_vec(),
+        _ => Vec::new(),
+    }
+}
+
 /// The identity of a call: its tool and its whole input, of which `shown` may be only a part. Of a
 /// command line it is the line: what the agent says about it differs from call to call.
 pub fn identity(name: &str, kind: &ToolKind, shown: &str, whole: &Value) -> u64 {
@@ -210,6 +220,8 @@ pub struct Output {
     pub file: Option<String>,
     /// The test summaries in it.
     pub report: Report,
+    /// What git and gh say in it.
+    pub said: Said,
 }
 
 impl Output {
@@ -239,6 +251,7 @@ impl Output {
                 .captures(&start)
                 .map(|found| found[1].trim_end_matches('.').to_owned()),
             report: Report::of(text),
+            said: Said::of(text),
         }
     }
 

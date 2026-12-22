@@ -661,14 +661,15 @@ impl<'a> Testing<'a> {
     }
 
     /// What a command line likely wrote.
-    fn wrote(&mut self, writes: &Writes, directory: Option<&str>) {
+    fn wrote(&mut self, writes: &Writes, from: Option<&str>, directory: Option<&str>) {
         if writes.anything {
             self.forget_runs();
         }
         if writes.files.is_empty() {
             return;
         }
-        match edits::edited(&writes.files, directory) {
+        let files: Vec<String> = writes.files.iter().map(|file| edits::resolved(file, from)).collect();
+        match edits::edited(&files, directory) {
             Edited::Code => {
                 self.forget_runs();
                 self.edited = true;
@@ -711,6 +712,8 @@ fn tested(events: &[&Event], directory: Option<&str>) -> (Option<Tested>, Option
         })
         .collect();
     let mut testing = Testing::default();
+    // An agent whose record does not say where a call is made may have left its directory.
+    let mut left = false;
     for event in events {
         if let Some(run) = &mut testing.run {
             run.note(&event.what);
@@ -742,14 +745,21 @@ fn tested(events: &[&Event], directory: Option<&str>) -> (Option<Tested>, Option
                 testing.forget_runs();
             }
         }
-        testing.wrote(&line.before, directory);
+        let from = line.directory.as_deref().or(directory);
+        testing.wrote(&line.before, from, directory);
         if line.test.is_some() || line.may_test {
-            let here = |test: &&Test| test.places.iter().all(|place| edits::is_inside(place, directory));
+            let here = |test: &&Test| {
+                test.is_inside(from, directory) && (!left || line.directory.is_some() || test.goes_by_itself())
+            };
             testing.tests(TestRun::new(id, event.at, line.test.as_ref().filter(here)));
-            testing.wrote(&line.after, directory);
+            testing.wrote(&line.after, from, directory);
         } else if !line.patches {
             // The words of a patch are no command's.
             testing.doubt |= !line.no_test || result.is_some_and(|(_, output)| output.report.is_of_tests());
+        }
+        if let Some(place) = &line.leaves {
+            let inside = edits::is_inside(&edits::resolved(place, from), directory);
+            left = !inside || (left && !place.starts_with(['/', '~']));
         }
     }
     let Some((tested, at)) = testing.answer() else {
@@ -997,7 +1007,7 @@ mod tests {
                 at(from),
                 What::tool(&id, name, input.to_owned(), &serde_json::Value::Null),
             ),
-            Event::new(at(to), What::result(&id, failed, None, text)),
+            Event::new(at(to), What::result(&id, failed, (!failed).then_some(0), text)),
         ]
     }
 
@@ -1074,7 +1084,11 @@ mod tests {
 
         assert_eq!(tested(&[test(0, false, "ok")]), None, "nothing was edited");
         assert_eq!(tested(&[edit(0), test(5, false, OK)]), Some(Tested::Passed));
-        assert_eq!(tested(&[edit(0), test(5, false, "")]), None, "the exit code is tail's");
+        assert_eq!(
+            tested(&[edit(0), test(5, false, "")]),
+            Some(Tested::Ran),
+            "the exit code is tail's"
+        );
         assert_eq!(
             tested(&[edit(0), test(5, false, "test result: FAILED. 1 passed; 1 failed")]),
             Some(Tested::Failed),

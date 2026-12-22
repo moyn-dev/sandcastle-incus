@@ -193,6 +193,20 @@ impl What {
         }
     }
 
+    /// The call as one made in `directory`, which its record names beside it.
+    pub fn made_in(mut self, directory: Option<&str>) -> Self {
+        if let Self::Tool { kind, files, .. } = &mut self {
+            for file in files {
+                *file = edits::resolved(file, directory);
+            }
+            if let ToolKind::Shell(line) = kind {
+                line.directory = directory.map(str::to_owned);
+            }
+        }
+
+        self
+    }
+
     /// The end of a call that did not end by itself: interrupted or cancelled. It neither failed nor
     /// succeeded.
     pub fn stopped(id: &str, text: &str) -> Self {

@@ -14205,3 +14205,16 @@ the operator authorized that change. Decisions not in the request:
 - **`.log` is prose now:** a build's output written into the project is nothing to test.
 - **Real sessions of this Box:** one session answers `ran`, rightly. Most sessions that ran tests did so in another checkout
   than the one they started in, and those stay unknown.
+
+## 2026-12-22: an answer needs its own proof (third review)
+
+- **Exit code 0 proves no test.** Every runner can end well without one, and each says so in other words. So `passed` asks for
+  a count of passed tests, and no list of "nothing to do" texts has to be complete.
+- **Playwright, ctest, bats, Deno, .NET, Maven and Gradle never answer `passed`.** Their passing line can stand beside a failure
+  that `tail` cut off, so the table has none. They are `ran`.
+- **A command before the runner that prints something makes a pass `ran`,** also at exit code 0: `cat old.log; cargo test x` can
+  show an old summary and run nothing.
+- **Outcomes need proof, and quiet commits have none.** On this Box agents write `git commit -q ..; git log -1`. None of
+  their commits is proved by the exit code or by git's words, so the commit count of the real sessions fell to 0. That is
+  the price of never counting a commit that a hook refused. Pull requests are all found.
+- **`git push` that says `Everything up-to-date` is no push,** though it exits with 0. The brief did not name it.

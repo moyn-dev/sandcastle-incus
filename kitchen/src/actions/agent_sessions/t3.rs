@@ -790,7 +790,7 @@ mod tests {
                     "command_execution",
                     "completed",
                     "2026-12-16T19:00:06Z",
-                    json!({"input": "git commit -am fix && gh pr create --fill"}),
+                    json!({"input": "git commit -am fix && gh pr create --fill", "exitCode": 0}),
                 ),
                 item(
                     "i6",
@@ -861,7 +861,7 @@ mod tests {
         assert_eq!(tested("completed", test(ok)), Some(Tested::Passed));
         assert_eq!(
             tested("completed", json!({"input": "cargo test", "exitCode": 0})),
-            Some(Tested::Passed)
+            Some(Tested::Ran)
         );
         for (status, pushed) in [
             ("completed", true),
@@ -874,7 +874,7 @@ mod tests {
                 "command_execution",
                 status,
                 "2026-12-16T19:00:05Z",
-                json!({"input": "git push"}),
+                json!({"input": "git push", "exitCode": 0}),
             )];
             let parsed = parse(&Thread::default(), &push).expect("a session");
             assert_eq!(metrics::of(&parsed.events).pushed_branch, pushed, "{status}");

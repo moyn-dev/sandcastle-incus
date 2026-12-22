@@ -153,20 +153,35 @@ fn from_home(file: &str, directory: Option<&str>) -> String {
     }
 }
 
-/// Whether a run at `place` is one of the code in `directory`: `place` is where a line went to, or a
-/// path it gave the runner.
+/// `file` as a whole path, when it is one of a call made in `from`.
+pub fn resolved(file: &str, from: Option<&str>) -> String {
+    let whole = from_home(file, from);
+    let whole = match from {
+        Some(from) if !whole.is_empty() && !whole.starts_with(['/', '$']) => format!("{from}/{whole}"),
+        _ => whole,
+    };
+    if !whole.starts_with('/') || !whole.contains("/.") {
+        return whole;
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for part in whole.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => drop(parts.pop()),
+            part => parts.push(part),
+        }
+    }
+
+    format!("/{}", parts.join("/"))
+}
+
+/// Whether `place`, a resolved path, is certainly in `directory`.
 pub fn is_inside(place: &str, directory: Option<&str>) -> bool {
     let Some(directory) = directory else { return true };
-    let place = from_home(place, Some(directory));
-    let parts: Vec<&str> = place.split('/').filter(|part| !matches!(*part, "" | ".")).collect();
-    // Up is out, unless it only goes up: a line of a session that started in a part of its project.
-    if parts.contains(&"..") && (place.starts_with('/') || parts.iter().any(|part| *part != "..")) {
-        return false;
-    }
-    match place.strip_prefix(directory.trim_end_matches('/')) {
-        Some(rest) if place.starts_with('/') => rest.is_empty() || rest.starts_with('/'),
-        _ => !place.starts_with(['/', '~', '$']),
-    }
+
+    place
+        .strip_prefix(directory.trim_end_matches('/'))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// Where the commands of a line run, as far as its own `cd`s say. `None` is where it started.
@@ -261,8 +276,9 @@ fn written_in(script: &str) -> Vec<String> {
     files
 }
 
-/// What `commands`, which are some of `line`'s, write. `place` is where the first one runs.
-pub fn writes(line: &Line, commands: &[Command], place: &mut Place) -> Writes {
+/// What `commands`, which are some of `line`'s, write. `place` is where the first one runs. A script
+/// is read only when `searched`.
+pub fn writes(line: &Line, commands: &[Command], place: &mut Place, searched: bool) -> Writes {
     let mut writes = Writes::default();
     for command in commands {
         let mut add = |file: &str| writes.files.push(place.of(file));
@@ -319,6 +335,10 @@ pub fn writes(line: &Line, commands: &[Command], place: &mut Place) -> Writes {
                     .filter_map(|text| line.texts.get(*text))
                     .chain(rest.iter().filter(|_| inline));
                 for script in scripts {
+                    if !searched {
+                        writes.anything = true;
+                        break;
+                    }
                     written_in(script).iter().for_each(|file| add(file));
                     writes.anything |= is_shell || RUNS.is_match(script);
                 }
