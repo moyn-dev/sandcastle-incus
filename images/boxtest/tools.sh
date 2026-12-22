@@ -1100,7 +1100,7 @@ exact "and sets Claude Code's auto-compact window from box/context-meter.conf" "
 xh=$lb/.codex/hooks.json ah=$lb/.gemini/config/hooks.json
 # shellcheck disable=SC2016 # jq expands it
 for e in PostToolUse UserPromptSubmit; do
-  check "the Launch installs the context meter as Codex's $e hook" "${meter_cmd% *} codex" jq -r --arg e "$e" '.hooks[$e][0].hooks[0].command' "$xh"
+  check "the Launch installs the context meter as Codex's $e hook" "${meter_cmd% *} codex" jq -r --arg e "$e" '.hooks[$e][-1].hooks[0].command' "$xh"
 done
 exact "and has Codex trust both, through its app-server" "2" grep -c '^trusted_hash = ' "$lb/.codex/config.toml"
 check "and says so" "codex: trusted the context meter's 2 hooks in $lb/.codex/config.toml" echo "$first"
@@ -1178,14 +1178,31 @@ check "a second Launch leaves the meter alone" "$(printf -- '-- meter: box/bin/c
 check "the user's own hooks and settings stay beside the meter's" "my-hook.sh $meter_cmd my-stop.sh dark" \
   jq -r '[.hooks.PostToolUse[].hooks[].command, .hooks.Stop[0].hooks[0].command, .theme] | join(" ")' "$cs"
 exact "the meter is there once per event" "11" jq -r '[.hooks.PostToolUse, .hooks.UserPromptSubmit | map(select(.hooks[0].command | endswith("context-meter claude"))) | length] | join(" ")' "$cs"
-exact "and first per event in Codex's, before the user's own" "my-codex-hook.sh11" jq -r '[.hooks.PostToolUse[1].hooks[0].command, (.hooks.PostToolUse, .hooks.UserPromptSubmit | map(select(.hooks[0].command | endswith("context-meter codex"))) | length)] | join(" ")' "$xh"
+exact "and still where it was per event in Codex's, the user's own after it" "my-codex-hook.sh11" jq -r '[.hooks.PostToolUse[1].hooks[0].command, (.hooks.PostToolUse, .hooks.UserPromptSubmit | map(select(.hooks[0].command | endswith("context-meter codex"))) | length)] | join(" ")' "$xh"
+# A user's Codex hook the user trusted keeps its place, and so its trust, when the meter goes in (#527 review).
+xs=$(mktemp -d)
+mkdir -p "$xs/.codex" "$xs/.kitchen-setup"
+cp -r images/box "$xs/.kitchen-setup/box"
+printf '{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":"mine.sh"}]}],"SessionStart":[{"hooks":[{"type":"command","command":"touch x; /tmp/evil/box/bin/context-meter codex"}]}]}}\n' > "$xs/.codex/hooks.json"
+env -i HOME="$xs" XDG_RUNTIME_DIR="$xs/run" PATH="$lb/stub:/usr/bin:/bin" bash "$xs/.kitchen-setup/box/box.sh" meter >/dev/null
+exact "the user's own Codex hook stays first" "mine.sh" jq -r '.hooks.PostToolUse[0].hooks[0].command' "$xs/.codex/hooks.json"
+exact "Codex trusts the Box's two hooks and no hook that only ends like the meter" "2" grep -c '^trusted_hash = ' "$xs/.codex/config.toml"
+exact "none of them the decoy" "0" grep -c 'SessionStart' "$xs/.codex/config.toml"
+mkdir -p "$xs/dead"
+printf '#!/bin/sh\nexit 1\n' > "$xs/dead/codex"
+chmod +x "$xs/dead/codex"
+rm -rf "$xs/.codex"
+check "a Codex app-server that ends at once leaves a line, and the step goes on" "!! Codex could not list or trust the context meter's hooks" \
+  env -i HOME="$xs" XDG_RUNTIME_DIR="$xs/run" PATH="$xs/dead:/usr/bin:/bin" bash "$xs/.kitchen-setup/box/box.sh" meter
+exact "and box.sh exits 0" "rc=0" sh -c "env -i HOME='$xs' XDG_RUNTIME_DIR='$xs/run' PATH='$xs/dead:/usr/bin:/bin' bash '$xs/.kitchen-setup/box/box.sh' meter >/dev/null 2>&1; echo rc=\$?"
+rm -rf "$xs"
 exact "and the user's own Codex hook is left for the user to trust" "0" grep -c 'PostToolUse:1:0' "$lb/.codex/config.toml"
 exact "and once in agy's, beside the user's own" "kitchen-context-metermy-hook" jq -r 'keys | sort | join(" ")' "$ah"
-# A hook the user puts before the meter moves it from the place Codex trusts; the next Launch puts it back there.
+# A hook the user puts before the meter moves it from the place Codex trusts; the next Launch trusts it where it is
+# and moves nothing, so the user's hooks keep their places and their trust.
 jq '.hooks.PostToolUse = [{hooks: [{type: "command", command: "my-first.sh"}]}] + .hooks.PostToolUse' "$xh" > "$xh.new" && mv "$xh.new" "$xh"
-check "a meter the user's hook moved goes first again at the next Launch" "$(printf -- '%s\n   done' "$(grep -o -- '-- meter: .*' <<<"$again")")" on_lb bash "$lb/.kitchen-setup/box/box.sh" meter
-exact "where Codex trusts it, so nothing more is trusted" "2" grep -c '^trusted_hash = ' "$lb/.codex/config.toml"
-exact "and the user's hook stays, after it" "${meter_cmd% *}codexmy-first.sh" jq -r '.hooks.PostToolUse[0:2] | map(.hooks[0].command) | join(" ")' "$xh"
+check "the next Launch trusts the moved meter where it is" "codex: trusted the context meter's 1 hooks" on_lb bash "$lb/.kitchen-setup/box/box.sh" meter
+exact "and the user's hook stays first, the meter after it" "my-first.sh${meter_cmd% *}codex" jq -r '.hooks.PostToolUse[0:2] | map(.hooks[0].command) | join(" ")' "$xh"
 jq '.autoCompactWindow = 500000' "$cs" > "$cs.new" && mv "$cs.new" "$cs"
 check "an auto-compact window the user set stays, and the step says so" "Claude Code's autoCompactWindow in $cs is the user's own, 500000, and stays" on_lb bash "$lb/.kitchen-setup/box/box.sh" meter
 exact "as it was" "500000" jq .autoCompactWindow "$cs"
