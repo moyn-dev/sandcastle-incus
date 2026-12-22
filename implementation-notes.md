@@ -14022,6 +14022,11 @@ quality by context size was found for these models.
 **Codex and agy keep their own compaction.** Codex's built-in prompt already asks for a handoff summary. For agy no
 setting was found.
 
+**The hook names the sections it replaces.** Claude Code appends the hook's text to its own prompt, which asks for nine
+sections. Told only what to hold, Opus wrote the handoff, Sonnet in one of two automatic compactions and Haiku in none of
+two; the facts were there each time. Told that the six sections replace the others, Sonnet, Haiku and Opus wrote them in
+four of four runs of `/compact` each (Claude Code 2.1.336).
+
 **An empty group in Codex's `hooks.json`.** Codex trusts a hook by its place, so taking the meter out from before a user's
 hook would lose that hook's trust.
 
