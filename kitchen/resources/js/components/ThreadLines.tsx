@@ -121,6 +121,7 @@ function LastProgress({ progress }: { progress: Live['progress'] }) {
 function Details({ thread }: { thread: DashboardThread }) {
     const { live, context } = thread;
     const { progress, phase } = live;
+    const tool = thread.detail?.last_tool;
     const since = phaseSince(phase);
     const growth = live.context?.growth;
     const modes = modeWords(live);
@@ -146,6 +147,19 @@ function Details({ thread }: { thread: DashboardThread }) {
                             <span className="block font-normal text-muted">
                                 for <Age at={since} />
                             </span>
+                        )}
+                    </Fact>
+                    <Fact name="Newest tool">
+                        {tool ? (
+                            <>
+                                <code className="wrap-anywhere">{toolLine(tool)}</code>
+                                {tool.failed && <span className="text-bad"> failed</span>}
+                                <span className="block font-normal text-muted">
+                                    <Age at={tool.at} /> ago
+                                </span>
+                            </>
+                        ) : (
+                            <span className="font-normal text-muted">none yet</span>
                         )}
                     </Fact>
                     <Fact name="Context">
