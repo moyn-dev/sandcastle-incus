@@ -1,5 +1,6 @@
 use app::actions::github_app;
-use app::models::{AccountType, BoxRecord, GitHubInstallation, TargetState, User};
+use app::actions::pull_status::PullState;
+use app::models::{AccountType, BoxRecord, GitHubInstallation, PullOutcome, TargetState, User};
 use laravel::model::create;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -367,6 +368,88 @@ async fn an_installation_that_goes_from_all_repositories_to_selected_ones_is_rea
         .unwrap();
     assert!(installation.covers("moyn-dev", "kitchen"));
     assert!(!installation.covers("moyn-dev", "other"));
+
+    Ok(())
+}
+
+fn pull_event(number: u64, branch: &str, updated_at: &str, change: Value) -> Value {
+    let mut pull = json!({
+        "number": number, "title": "A pull request", "state": "open", "draft": false, "merged": false, "merged_at": null,
+        "updated_at": updated_at, "additions": 30, "deletions": 12,
+        "head": { "ref": branch, "sha": "one", "repo": { "full_name": "Moyn-Dev/Kitchen" } },
+    });
+    for (name, value) in change.as_object().unwrap() {
+        pull[name] = value.clone();
+    }
+
+    json!({ "action": "edited", "pull_request": pull, "repository": { "full_name": "Moyn-Dev/Kitchen" } })
+}
+
+/// What an event says of a task's pull request is kept, twice and in any order the same, and it
+/// says nothing of the checks (`actions::task_outcomes`).
+#[laravel::test(app = fresh_kitchen)]
+async fn a_pull_request_event_keeps_the_outcome_of_a_task(app: Application) -> laravel::Result<()> {
+    stored_app().await?;
+    let alice = person("alice").await?;
+    box_for(&alice, "alice-kitchen-7", "issues", 7).await?;
+    let open = pull_event(15, "issues/7-docs", "2026-12-20T10:00:00Z", json!({}));
+    let merged = pull_event(
+        15,
+        "issues/7-docs",
+        "2026-12-20T12:00:00Z",
+        json!({ "state": "closed", "merged": true, "merged_at": "2026-12-20T12:00:00Z" }),
+    );
+    let fork = json!({ "head": { "ref": "issues/7", "sha": "x", "repo": { "full_name": "someone/kitchen" } } });
+    let gone = json!({ "head": { "ref": "issues/7", "sha": "x", "repo": null } });
+
+    for event in [
+        &open,
+        &merged,
+        &merged,
+        &open,
+        &pull_event(16, "issues/71", "2026-12-20T10:00:00Z", json!({})),
+        &pull_event(17, "issues/7", "2026-12-20T10:00:00Z", fork),
+        &pull_event(18, "issues/7", "2026-12-20T10:00:00Z", gone),
+    ] {
+        deliver(&app, "pull_request", event).await.assert_ok();
+    }
+
+    let kept = PullOutcome::query().get().await?;
+    assert_eq!(kept.len(), 1, "the others are no task's");
+    let pull = &kept[0];
+    assert_eq!((pull.number, pull.state), (15, PullState::Merged));
+    assert_eq!((pull.changed_lines, pull.checks_green), (Some(42), None));
+    assert_eq!(pull.merged_at, Some("2026-12-20T12:00:00Z".parse().unwrap()));
+
+    Ok(())
+}
+
+#[laravel::test(app = fresh_kitchen)]
+async fn a_new_commit_makes_the_checks_unknown_again(app: Application) -> laravel::Result<()> {
+    stored_app().await?;
+    let alice = person("alice").await?;
+    box_for(&alice, "alice-kitchen-15", "pull", 15).await?;
+    deliver(
+        &app,
+        "pull_request",
+        &pull_event(15, "fix", "2026-12-20T10:00:00Z", json!({})),
+    )
+    .await
+    .assert_ok();
+    laravel::db::query!("UPDATE pull_outcomes SET checks_green = 1")
+        .update()
+        .await?;
+
+    for (sha, green) in [("one", Some(true)), ("two", None)] {
+        let mut event = pull_event(15, "fix", "2026-12-20T11:00:00Z", json!({}));
+        event["pull_request"]["head"]["sha"] = json!(sha);
+        deliver(&app, "pull_request", &event).await.assert_ok();
+        assert_eq!(
+            PullOutcome::query().first().await?.unwrap().checks_green,
+            green,
+            "{sha}"
+        );
+    }
 
     Ok(())
 }
