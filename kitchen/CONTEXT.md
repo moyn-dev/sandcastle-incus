@@ -236,6 +236,11 @@ models have no price, so it has no cost per turn. An agy conversation and a T3
 thread have no turns; a T3 thread names the Claude Code or Codex session it
 runs on, which has them.
 
+A running Box's thread whose context is large is listed as **large context**
+beside the threads that wait for the person, on the Dashboard and in MCP's
+`attention`: every turn sends all of it again, so a fresh thread would cost
+less. Its numbers are those of the Box's last capture the index read.
+
 _Avoid_: request, message (a turn has many), cache miss.
 
 ## Launcher access
