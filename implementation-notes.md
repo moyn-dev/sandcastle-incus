@@ -13824,6 +13824,38 @@ migration) or a walk of the disk on a page load. Left as a known gap in the ADR'
 compressed size (152 MB raw, 21 MB compressed). The Box had no Rust toolchain; rustup installed 1.100.1 per
 `kitchen/rust-toolchain.toml` in the user's home.
 
+## 2026-12-22 — #523: the context meter for Codex and agy
+
+**Codex's trust through `codex app-server`.** Codex skips a user hook until its definition is trusted, and records
+trust as `[hooks.state."<file>:<event>:<group>:<hook>"] trusted_hash` in `config.toml`. The step `meter` asks
+`codex app-server` for `hooks/list` (each hook's key and current hash) and writes only the Box's untrusted hooks
+with `config/value/write`. Alternatives: compute the hash in box.sh (Codex's hash format is not documented, and
+would drift), managed hooks in `/etc/codex/requirements.toml` (root, and every user of the machine), or
+`--dangerously-bypass-hook-trust` (a flag on each run, which T3 does not pass). The app-server is marked
+experimental; a Launch whose app-server does not answer gets a `!!` line and Codex runs without the meter.
+
+**The Box's Codex hook goes last in each event and then stays where it is.** Trust is tied to the hook's place in
+the file. A first draft put it first; review of #527 showed that shifted the user's trusted hooks to new, untrusted
+places. Last, and never moved once there, keeps every user hook's place; when the user puts a hook before it, the next
+Launch trusts the meter at its new place. Trust matches the exact command, not a suffix, so no other hook is trusted.
+
+**The proxy step replaces its Codex table where it stands.** It writes the rest and then `[model_providers.proxy]`,
+so a table Codex appends (the meter's trust) would move behind the proxy's at the next Launch. A draft reordered the
+file (top-level keys, the proxy table, the other tables), which split a top-level multi-line string with a line that
+starts with `[`. Now a file that has the table gets it replaced in place; a file without it is written as before.
+
+**Codex's size from the newest `token_usage_record` or `token_count`.** Codex writes a call's `token_count` only
+after its tool ran, so a `PostToolUse` hook that read `token_count` alone was one call late (seen live: 16k told
+after the 22k call). `input_tokens`, not `total_tokens`: the context read, as for the others.
+
+**agy in T3 through `bin/agy`.** T3 0.1.13 starts `agy acp --gemini-dir <profile>`, and agy then reads hooks from
+`<profile>/config/hooks.json` only (shown with a probe hook: none ran from `~/.gemini`, one ran through the link).
+T3 resolves `agy` on `PATH`, where `box/bin` comes first, so the wrapper links the user's `hooks.json` into the
+profile. Alternative: link from the step `meter` into existing profiles, which misses a profile T3 makes after the
+Launch.
+
+**Fixtures at a tenth.** Real Codex and agy sessions were run to 27k tokens, not 270k, and the tests replay them with
+`start=15000 step=5000 now=25000`. The thresholds are read from the conf, so the logic is the same.
 ## 2026-12-22 — slice-handoff, quiet-wait, and every Box skill for agy (#522)
 
 **Decision.** Two new Box skills: `slice-handoff` writes a handoff of at most 20k tokens (checked as at most 80000
