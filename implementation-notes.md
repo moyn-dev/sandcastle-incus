@@ -5,6 +5,36 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-22 — Live health of agent threads on the Dashboard
+
+The contract is `kitchen/docs/session-insights.md`. Decisions it did not settle, now written there where they are rules:
+
+- **A direct session waits when its own question tool is open.** `waiting` is T3's word, but T3 does not know a session
+  run in a terminal. Without this an open `AskUserQuestion` would read as stalled after ten minutes. Under T3 the
+  question tool changes nothing. The question's text is not sent.
+- **A loop is current while its last failure is among the newest 20 calls.** Otherwise a call the agent gave up on would
+  mark the thread looping until the next commit. Other calls may come between the failures: an edit does.
+- **The same error** is compared after removing durations, times, addresses, process numbers and a build tool's progress
+  lines, since `finished in 0.53s` differs each time. Numbers in general stay, so `got 404` and `got 500` differ.
+- **An old sample is judged at its own time.** With `now`, a sampler that stopped would make every working thread stalled.
+- **Stalled needs a turn under way in the session's own record.** A sample is up to a minute older than T3's state, and a
+  thread that was just prompted after a long rest would be stalled for that minute.
+- **The burn rate is what was spent in the last hour**, not an extrapolation, so a session five minutes old shows what it
+  cost. The tile says "in the last hour".
+- **A direct session is shown for 2 hours after its last record.** Nothing records that an agent was killed. Asking the
+  Box's process table was considered: matching a process to a session by its directory is a guess, and T3's own agents
+  run in the same directories.
+- **Direct sessions live in the sample's `threads` JSON** with `direct: true`, so no migration is needed. The Statistics
+  thread table leaves them out.
+- **Windows of models** come from T3 or Codex, else from a table of exact ids in `live.rs`; an unlisted model has none.
+- **`READ_SECONDS`**: the new cache version reads every transcript again. On a Box with gigabytes of them that can pass
+  the 20 seconds the Kitchen waits, and before this nothing would have been saved, so every run would fail. It now saves
+  what it read and fails until it caught up.
+- **agy's own calls add nothing to usual times**: the step of a result carries the time its tool began. No agy
+  conversation is shown as direct while a T3 thread of agy names a conversation that is not found, or it could show twice.
+- **The prototype's thread filter and flat list are left out.** The user asked that each Box keeps its card and buttons.
+- **The Boxes running tile is gone**, as in the prototype; the number stays in the prop.
+
 ## 2026-12-22 — A card shows its issue's progress and every pull request
 
 **Decision.** A Box's card shows a track (Issue, PR, Review, Merged), one line that says what happens next, and every

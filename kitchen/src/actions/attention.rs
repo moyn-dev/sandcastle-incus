@@ -8,7 +8,8 @@ use laravel::time::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::actions::agent_sessions::context::{self, Context};
+use crate::actions::agent_sessions::context::Context;
+use crate::actions::dashboard::{self, HealthCounts, Row};
 use crate::actions::github::GitHubSource;
 use crate::actions::redact::Redactor;
 use crate::actions::t3::{self, ThreadState, WaitsOn};
@@ -167,52 +168,74 @@ pub async fn waiting(user: &User) -> laravel::Result<Value> {
     answers.sort_by(|a, b| a.0.machine.cmp(&b.0.machine));
     let mut waiting = Vec::new();
     let mut large_context = Vec::new();
+    let mut needs_a_look = Vec::new();
     let mut unknown = Vec::new();
     for (record, state) in answers {
+        let rows = dashboard::rows(&record, &state).await?;
+        let listed = |Row { thread, .. }: &Row| {
+            thread.state == ThreadState::Waiting
+                || thread.context.as_ref().is_some_and(Context::is_large)
+                || dashboard::needs(&thread.live)
+        };
+        if !rows.iter().any(listed) {
+            if let State::Unknown(_) = state {
+                unknown.push(record.machine);
+            }
+            continue;
+        }
+        let known = Redactor::of_box(&record).await?;
+        needs_a_look.extend(needs(&record, &rows, &known));
         match state {
-            State::Running(snapshot) => {
-                let mut contexts = context::of_threads(&record).await?;
-                let large: Vec<_> = snapshot
-                    .threads
-                    .iter()
-                    .filter_map(|thread| Some((thread, contexts.remove(&thread.id).filter(Context::is_large)?)))
-                    .collect();
-                let asking: Vec<_> = snapshot
-                    .threads
-                    .iter()
-                    .filter(|thread| thread.state == ThreadState::Waiting)
-                    .collect();
-                if asking.is_empty() && large.is_empty() {
-                    continue;
-                }
-                let known = Redactor::of_box(&record).await?;
-                for thread in asking {
-                    waiting.push(json!({
-                        "thread": known.text(&thread.id),
-                        "title": thread.title,
-                        "asks": thread.asks.as_deref().unwrap_or(UNANSWERED),
-                        "since": thread.since,
-                        "box": record.machine,
-                    }));
-                }
-                for (thread, context) in large {
-                    large_context.push(json!({
-                        "thread": known.text(&thread.id),
-                        "title": thread.title,
-                        "box": record.machine,
-                        "context_tokens": context.context_tokens,
-                        "peak_context_tokens": context.peak_context_tokens,
-                        "turn_cost_usd": context.turn_cost_usd,
-                        "last_turn_cost_usd": context.last_turn_cost_usd,
-                        "as_of": context.as_of,
-                    }));
+            State::Running(_) => {
+                for Row { id, thread } in &rows {
+                    if thread.state == ThreadState::Waiting && !thread.direct {
+                        waiting.push(json!({
+                            "thread": known.text(id),
+                            "title": thread.title,
+                            "asks": thread.question.as_deref().unwrap_or(UNANSWERED),
+                            "since": thread.asked_at,
+                            "box": record.machine,
+                        }));
+                    }
+                    if let Some(context) = thread.context.as_ref().filter(|context| Context::is_large(context)) {
+                        large_context.push(json!({
+                            "thread": known.text(id),
+                            "title": thread.title,
+                            "box": record.machine,
+                            "context_tokens": context.context_tokens,
+                            "peak_context_tokens": context.peak_context_tokens,
+                            "turn_cost_usd": context.turn_cost_usd,
+                            "last_turn_cost_usd": context.last_turn_cost_usd,
+                            "as_of": context.as_of,
+                        }));
+                    }
                 }
             }
             State::Unknown(_) => unknown.push(record.machine),
             State::Stopped => {}
         }
     }
-    Ok(json!({"waiting":waiting,"large_context":large_context,"unknown":unknown}))
+    Ok(json!({"waiting":waiting,"large_context":large_context,"unknown":unknown,"needs_a_look":needs_a_look}))
+}
+
+/// The Box's waiting, looping and stalled threads, for MCP. `direct` ones run without T3, so
+/// `show_thread` and `send` do not know them.
+fn needs(record: &BoxRecord, rows: &[Row], known: &Redactor) -> Vec<Value> {
+    rows.iter()
+        .filter(|row| dashboard::needs(&row.thread.live))
+        .map(|Row { id, thread }| {
+            json!({
+                "thread": known.text(id),
+                "title": thread.title,
+                "box": record.machine,
+                "agent": thread.detail.as_ref().and_then(|detail| detail.agent.as_deref()),
+                "direct": thread.direct,
+                "health": thread.live.health,
+                "phase": thread.live.phase,
+                "since_commit_usd": thread.live.cost.as_ref().and_then(|cost| cost.since_commit_usd),
+            })
+        })
+        .collect()
 }
 
 pub async fn summary(user: &User, machine: &str, state: &Value) -> laravel::Result<Value> {
@@ -228,11 +251,19 @@ pub async fn summary(user: &User, machine: &str, state: &Value) -> laravel::Resu
             state
         }
     };
+    let rows = dashboard::rows(&record, &state).await?;
+    let mut health = HealthCounts::default();
+    rows.iter().for_each(|row| health.add(&row.thread.live));
+    let needs_a_look = if rows.iter().any(|row| dashboard::needs(&row.thread.live)) {
+        needs(&record, &rows, &Redactor::of_box(&record).await?)
+    } else {
+        Vec::new()
+    };
     Ok(match state {
         State::Running(snapshot) => json!({"state":"running","waiting":snapshot.count(ThreadState::Waiting),
             "working":snapshot.count(ThreadState::Working),"settled":snapshot.count(ThreadState::Settled),
-            "linked_devices":snapshot.linked_devices}),
-        _ => json!({"state":"unknown"}),
+            "linked_devices":snapshot.linked_devices,"health":health,"needs_a_look":needs_a_look}),
+        _ => json!({"state":"unknown","health":health,"needs_a_look":needs_a_look}),
     })
 }
 

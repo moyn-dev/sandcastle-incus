@@ -226,6 +226,23 @@ thread that waits for a person is a waiting thread instead, whatever else it
 holds pending. The Dashboard, `box_status`, `attention` and Cleanup's check
 for a Box in use all count a working thread as work.
 
+## Health
+
+What a running thread's state says to the person: **waiting**, **looping**,
+**stalled**, **slow** or **healthy**, the first that applies. The rules and
+their limits are in `docs/session-insights.md`. A settled thread has none. A
+thread whose Box did not answer keeps its last health as **stale**, and counts
+nowhere. A waiting, looping or stalled thread **needs a look**: the Dashboard
+lists those above the Boxes, and MCP's `attention` in `needs_a_look`.
+
+_Avoid_: status (a Box's or a pull request's), stuck, error.
+
+## Direct session
+
+A Claude Code, Codex or agy session run in a terminal of the Box, which no T3
+thread runs. The Dashboard shows it as a thread marked `direct`, with its
+health, while it is in use. A session under a T3 thread is that thread.
+
 ## Turn
 
 One model call of a session: one API request. Claude Code writes one record
@@ -249,7 +266,8 @@ runs on, which has them.
 A running Box's thread whose context is large is listed as **large context**
 beside the threads that wait for the person, on the Dashboard and in MCP's
 `attention`: every turn sends all of it again, so a fresh thread would cost
-less. Its numbers are those of the Box's last capture the index read.
+less. Its context is the newer of the Box's last capture the index read and
+its newest activity sample; its cost per turn is the capture's.
 
 _Avoid_: request, message (a turn has many), cache miss.
 
