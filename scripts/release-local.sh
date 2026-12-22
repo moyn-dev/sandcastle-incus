@@ -33,6 +33,7 @@ prefix="${RELEASE_LOCAL_CACHE_PREFIX:-release-local}"
 # Every file release.yml ships beside checksums.txt, and those a build makes without --all-platforms.
 all_assets=(kitchen-linux-{amd64,arm64}.tar.gz sandcastle-{darwin,linux}-{amd64,arm64}.tar.gz)
 default_assets=(kitchen-linux-amd64.tar.gz sandcastle-darwin-arm64.tar.gz sandcastle-linux-amd64.tar.gz)
+all_targets=({darwin,linux}_{amd64,arm64})
 default_targets=(darwin_arm64 linux_amd64)
 macos_vars=(MACOS_SIGN_P12 MACOS_SIGN_PASSWORD MACOS_NOTARY_ISSUER_ID MACOS_NOTARY_KEY_ID MACOS_NOTARY_KEY)
 run_id="$prefix-$$"
@@ -137,6 +138,7 @@ finish() {
   trap - EXIT
   [ "$code" = 0 ] || status=failed
   report total "$(since "$started_at")" "$status"
+  jobs -p | xargs -r kill 2>/dev/null || true
   docker ps -aq --filter "label=release-local.run=$run_id" | xargs -r docker rm -f >/dev/null 2>&1 || true
   rm -rf "$work"
   exit "$code"
@@ -199,7 +201,8 @@ crates_compiled() {
 
 # release_build GORELEASER_ARGS -- [docker run option...]
 release_build() {
-  local args=() assets=("${all_assets[@]}")
+  local args=() assets=("${all_assets[@]}") targets=("${all_targets[@]}") compiling
+  [ -n "$all_platforms" ] || { assets=("${default_assets[@]}"); targets=("${default_targets[@]}"); }
   while [ "$1" != -- ]; do args+=("$1"); shift; done
   shift
   prepare src
@@ -207,14 +210,19 @@ release_build() {
     phase clean-kitchen drop_kitchen_output
     phase clean-go docker volume rm -f "$prefix-go-build"
   fi
+  # Go compiles beside the Kitchen, so that GoReleaser finds the packages in Go's cache and mostly links.
+  # shellcheck disable=SC2016 # the container's bash expands it
+  phase go-compile toolchain "$work/src" -e CGO_ENABLED=0 -- bash -euc \
+    'for target; do GOOS="${target%_*}" GOARCH="${target#*_}" go build -o /dev/null ./cmd/sandcastle; done' _ "${targets[@]}" &
+  compiling=$!
   kitchen
+  wait "$compiling"
   mkdir -p "$work/src/kitchen/dist"
   cp "$work"/kitchen/*.tar.gz "$work/src/kitchen/dist/"
   if [ -z "$all_platforms" ]; then
     # Outside the checkout: GoReleaser refuses to release from a changed tree.
-    assets=("${default_assets[@]}")
     toolchain "$work/src" -v "$here/goreleaser-config.py:/opt/goreleaser-config.py:ro" -- \
-      python3 /opt/goreleaser-config.py "${default_targets[@]}" >"$work/goreleaser.yaml"
+      python3 /opt/goreleaser-config.py "${targets[@]}" >"$work/goreleaser.yaml"
     args+=(--config /opt/goreleaser.yaml)
     set -- "$@" -v "$work/goreleaser.yaml:/opt/goreleaser.yaml:ro"
   fi
