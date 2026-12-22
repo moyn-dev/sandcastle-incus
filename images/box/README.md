@@ -166,6 +166,11 @@ since the wait began (`Restart=on-failure` brings a crashed unit back every 5 se
 wait after about 15). A T3 that does not answer stops the Launch with exit 1. The wait fits in the 25 minutes the Kitchen gives this
 connection (`kitchen/src/actions/launch/run.rs`): three minutes, plus one last ask.
 
+A T3 that answers keeps running after the step `tools` installed another version, since a restart ends every agent
+session on the Box. The step `t3` then says so: `T3 <x> runs and <y> is installed: ...`. With `KITCHEN_UPDATE_T3=1` in
+its environment, which the Kitchen sets for the Dashboard's **Update T3**, it downloads the installed T3's runtime while the old one
+still serves, and restarts the unit. A T3 that an older `box.sh` started outside the unit is left running.
+
 The step `t3` also writes, enables and starts the keeper `kitchen-t3-keep.target`, whose `Upholds=kitchen-t3.service`
 makes systemd start T3 again whenever it stops (#488). `Restart=on-failure` never applies after `systemctl stop`,
 so without the keeper a plain `systemctl --user stop kitchen-t3.service` leaves T3 down, and every agent session on

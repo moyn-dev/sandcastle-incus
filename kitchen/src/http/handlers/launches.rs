@@ -31,7 +31,7 @@ pub async fn store(
         &owners::default_owner(),
     ) {
         Ok(target) if owners::admits(target.repository.owner()) => {
-            launch::launch(&user, &session, target, Some(form.page), None, None).await
+            launch::launch(&user, &session, target, Some(form.page), None, None, false).await
         }
         Ok(target) => Ok(form
             .page

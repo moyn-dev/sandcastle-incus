@@ -15,6 +15,7 @@ use crate::actions::box_list::{self, View};
 use crate::actions::box_stats;
 use crate::actions::pull_status::{self, Checks, PullState};
 use crate::actions::t3::{ThreadState, WaitsOn};
+use crate::actions::t3_version;
 use crate::actions::visibility::Viewer;
 use crate::models::{BoxId, BoxRecord};
 
@@ -26,6 +27,8 @@ pub struct BoxThreads {
     pub observed_at: Option<Timestamp>,
     pub stale: bool,
     pub threads: Vec<DashboardThread>,
+    /// `None` with no read since the Launch.
+    pub t3: Option<t3_version::Shown>,
 }
 
 #[derive(Debug, Serialize)]
@@ -135,6 +138,7 @@ pub async fn threads(record: &BoxRecord) -> laravel::Result<Option<BoxThreads>> 
                 observed_at: None,
                 stale: true,
                 threads: Vec::new(),
+                t3: None,
             }));
         }
         Some(State::Unknown(Some(snapshot))) => (snapshot, true),
@@ -144,6 +148,7 @@ pub async fn threads(record: &BoxRecord) -> laravel::Result<Option<BoxThreads>> 
         }
     };
     let observed_at = Some(snapshot.observed_at);
+    let t3 = Some(snapshot.versions.into());
     let mut details = box_activity::threads(record.id).await?;
     let mut contexts = context::of_threads(record).await?;
     let threads = snapshot
@@ -164,6 +169,7 @@ pub async fn threads(record: &BoxRecord) -> laravel::Result<Option<BoxThreads>> 
         observed_at,
         stale,
         threads,
+        t3,
     }))
 }
 

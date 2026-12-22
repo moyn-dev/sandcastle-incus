@@ -5,6 +5,20 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-22 — Update T3 on the Dashboard is a Launch that may restart T3
+
+**Decision.** A Box's card shows the T3 that runs, the installed one when it differs, and the one this Kitchen pins.
+**Update T3**, for the launcher, launches the Box again with `KITCHEN_UPDATE_T3=1`, and `box.sh` restarts T3 when the
+running and the installed version differ. The browser asks first and names the threads at work, since the restart
+ends every agent session on the Box. A plain **Launch again** still leaves a T3 that answers running.
+
+**Alternatives.** A job of its own that installs T3 alone would need its own lock, log and recovery, and would leave
+the Box on a mix of two releases' pins. npm's latest version is not offered: the Kitchen installs only what it pins
+and locks.
+
+**When it is offered.** Only when the running version is older than the pin, compared as numbers. A Box with a newer T3
+is never moved back, and one whose version cannot be read is offered nothing.
+
 ## 2026-12-22 — A card shows its issue's progress and every pull request
 
 **Decision.** A Box's card shows a track (Issue, PR, Review, Merged), one line that says what happens next, and every

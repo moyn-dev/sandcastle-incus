@@ -18,7 +18,7 @@ mod toml_1_0;
 mod tool_bundle;
 
 pub use self::bake::bake;
-pub use self::box_files::{PINS_DIGEST, archive as box_files_archive};
+pub use self::box_files::{PINS_DIGEST, archive as box_files_archive, box_file};
 pub use self::dockerfile_image::{BuildKey, KeyInputs, build_key};
 pub use self::dockerfile_rebuild::{rebuild as rebuild_dockerfile_image, rebuild_machine, start_rebuild};
 pub use self::first_thread::FirstThread;

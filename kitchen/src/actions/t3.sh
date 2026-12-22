@@ -14,6 +14,9 @@ set -eo pipefail
   devices_job=$!
   t3 auth session issue --scope orchestration:read --ttl 5m --label 'Kitchen T3' --token-only >"$out/token" &
   token_job=$!
+  # T3 keeps running its version after a Launch installs another, so both are read. Neither ends the read.
+  running=$(curl -fs -m 3 "$origin/.well-known/t3/environment" | jq -r '.serverVersion // empty') || running=''
+  installed=$(cd && mise current npm:t3) || installed=''
   wait "$pairings_job"
   wait "$devices_job"
   wait "$token_job"
@@ -38,4 +41,5 @@ set -eo pipefail
       pendingBackgroundTasks: [.pendingBackgroundTasks[]? | select(.taskId // "" | startswith("pull-request-watch:") | not) | {kind}]
     })}')
   printf 'Pairings: %s\nDevices: %s\nThreads: %s\n' "$pairings" "$devices" "$threads"
+  printf 'Versions: %s\n' "$(jq -nc --arg running "$running" --arg installed "$installed" '{running: $running, installed: $installed}')"
 } </dev/null 2>/dev/null

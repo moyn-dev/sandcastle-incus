@@ -226,6 +226,7 @@ pub async fn start(
     checked: &Checked,
     thread: Option<FirstThread>,
     link_to_hub: Option<bool>,
+    update_t3: bool,
 ) -> laravel::Result<Started> {
     let repository = &checked.target.repository;
     let mut job = match jobs::start(
@@ -253,6 +254,7 @@ pub async fn start(
             token: crypt::encrypt(token)?,
             thread,
             link_to_hub,
+            update_t3: Some(update_t3),
         }
         .dispatch()
         .await?;
