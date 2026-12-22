@@ -18,6 +18,7 @@
 #   box.sh kitchen                                        what ~/.kitchen-setup/kitchen-setup.toml asks for, see
 #                                                         kitchen()
 #   box.sh pair                                           print a T3 pairing link
+#   box.sh meter                                          only the context meter's step meter, see meter_step()
 #   box.sh generalize                                     take out what the Launch left (its secrets, the launcher's
 #                                                         git name, T3's state, the agents' sessions, histories,
 #                                                         credentials, the journal) before the Box is saved as a
@@ -809,6 +810,126 @@ proxy_out() {
   fi
 }
 
+# The context meter (README.md, "The context meter"): box/bin/context-meter as a hook of each agent on the Box, in
+# the user's hooks file beside the user's own hooks: Claude Code's and Codex's after each tool call and each prompt,
+# agy's before each model call. A hook whose command ends in box/bin/context-meter <agent> is the Box's: it is
+# replaced, every other hook stays. Claude Code's autoCompactWindow is set to box/context-meter.conf's, unless it holds
+# a value the Box did not write, recorded in ~/.kitchen-setup/claude-compact-window.
+# meter_hooks <agent> <keep>   jq: the input's Claude-style .hooks with the Box's hook $c for <agent> once per event,
+# last. With <keep> true, an event that has $c already stays as it is.
+meter_hooks() {
+  # shellcheck disable=SC2016 # $c and $e are jq's
+  printf '(.[0] // {}) | reduce ("PostToolUse", "UserPromptSubmit") as $e (.;
+    if %s and any((.hooks[$e] // [])[].hooks[]?; .command == $c) then . else
+    .hooks[$e] = [(.hooks[$e] // [])[] | .hooks |= map(select((.command // "") | endswith("/box/bin/context-meter %s") | not))
+      | select(.hooks != [])] + [{hooks: [{type: "command", command: $c}]}] end)' "$2" "$1"
+}
+meter_step() {
+  local settings=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json given=$home/claude-compact-window was window new
+  local claude_compact_window='' codex_hooks=${CODEX_HOME:-$HOME/.codex}/hooks.json agy_hooks=$HOME/.gemini/config/hooks.json
+  step "meter: box/bin/context-meter tells Claude Code, Codex and agy from 150k tokens of context to hand off"
+  wrote=''
+  # shellcheck disable=SC1091 # box/context-meter.conf, beside box.sh
+  . "$home/box/context-meter.conf"
+  window=${claude_compact_window:-null}
+  was=$(cat "$given" 2>/dev/null) || was=''
+  [[ $was =~ ^[0-9]+$ ]] || was=null
+  mkdir -p "${settings%/*}"
+  new=$(mktemp)
+  # shellcheck disable=SC2016 # $w and $was are jq's
+  if { cat "$settings" 2>/dev/null || true; } | jq -s --arg c "$home/box/bin/context-meter claude" \
+    --argjson w "$window" --argjson was "$was" "$(meter_hooks claude false)"'
+    | if $w != null and (.autoCompactWindow == null or .autoCompactWindow == $was) then .autoCompactWindow = $w
+      else . end' > "$new" 2>/dev/null; then
+    put "$settings" < "$new"
+    if [ "$(jq '.autoCompactWindow // null' "$settings")" = "$window" ]; then
+      [ "$was" = "$window" ] || echo "$window" > "$given"
+    else
+      echo "Claude Code's autoCompactWindow in $settings is the user's own, $(jq '.autoCompactWindow' "$settings"), and stays"
+    fi
+  else
+    echo "!! $settings is not a JSON object, so it is left alone and Claude Code runs without the context meter"
+  fi
+  # Codex runs a user's hook only once it is trusted, see codex_trust. Trust holds for the hook's place in the file,
+  # so the Box's goes last and then stays where it is: the user's hooks keep their places and their trust.
+  if command -v codex >/dev/null; then
+    mkdir -p "${codex_hooks%/*}"
+    if { cat "$codex_hooks" 2>/dev/null || true; } | jq -s --arg c "$home/box/bin/context-meter codex" \
+      "$(meter_hooks codex true)" > "$new" 2>/dev/null; then
+      put "$codex_hooks" < "$new"
+      codex_trust "$home/box/bin/context-meter codex" ||
+        echo "!! Codex could not list or trust the context meter's hooks, so Codex runs without the context meter"
+    else
+      echo "!! $codex_hooks is not a JSON object, so it is left alone and Codex runs without the context meter"
+    fi
+  fi
+  # agy names each hook: the Box's is kitchen-context-meter, before each model call. agy in T3 finds the file through
+  # box/bin/agy.
+  if command -v agy >/dev/null; then
+    mkdir -p "${agy_hooks%/*}"
+    # shellcheck disable=SC2016 # $c is jq's
+    if { cat "$agy_hooks" 2>/dev/null || true; } | jq -s --arg c "$home/box/bin/context-meter agy" \
+      '(.[0] // {}) + {"kitchen-context-meter": {PreInvocation: [{type: "command", command: $c}]}}' > "$new" 2>/dev/null
+    then
+      put "$agy_hooks" < "$new"
+    else
+      echo "!! $agy_hooks is not a JSON object, so it is left alone and agy runs without the context meter"
+    fi
+  fi
+  rm -f "$new"
+  [ -n "$wrote" ] || already
+}
+# codex_rpc <id> <method> <params>   a request to codex_trust's codex app-server; its result goes to got. Not in a
+# command substitution: the coprocess's pipes are not there.
+codex_rpc() {
+  local line
+  [ -n "$to_codex" ] && { printf '%s\n' "$(jq -nc --argjson i "$1" --arg m "$2" --argjson p "$3" \
+    '{id: $i, method: $m, params: $p}')" >&"$to_codex"; } 2>/dev/null || return 1
+  while IFS= read -r -t 30 line <&"$from_codex"; do
+    got=$(jq -c --argjson i "$1" 'select(.id == $i) | .result // empty' <<<"$line" 2>/dev/null) || return 1
+    [ -z "$got" ] || return 0
+  done
+  return 1
+}
+# codex_trust <command>   trusts the user's Codex hooks whose command is <command>. Codex runs a hook that is not
+# managed only once its definition is trusted: config.toml's [hooks.state."<key>"] holds the trusted_hash, where key
+# names the file and the hook's place in it. codex app-server lists each hook with its key and current hash
+# (hooks/list) and writes config.toml (config/value/write), so the hashes are Codex's own. Trusts nothing else, and
+# writes nothing when the hooks are trusted. Names what it trusted, and sets wrote.
+# An app-server that ended early makes every request fail: a write to it would end box.sh with SIGPIPE, so the
+# signal is ignored here, and bash may have closed its pipes and unset codex already.
+codex_trust() {
+  local list state to_codex from_codex
+  got=''
+  trap '' PIPE
+  coproc codex { exec codex app-server 2>/dev/null; }
+  to_codex=${codex[1]:-} from_codex=${codex[0]:-}
+  if codex_rpc 1 initialize '{"clientInfo": {"name": "box.sh", "version": "1"}}' &&
+    { printf '{"method": "initialized"}\n' >&"$to_codex"; } 2>/dev/null &&
+    codex_rpc 2 hooks/list "$(jq -nc --arg d "$HOME" '{cwds: [$d]}')"; then
+    list=$got
+    state=$(jq -c --arg s "$1" '[.data[].hooks[] | select(.source == "user" and .command == $s
+      and .trustStatus != "trusted") | {key, value: {trusted_hash: .currentHash}}] | from_entries' <<<"$list") || state=''
+    if [ "$state" = '{}' ] || [ -z "$state" ]; then
+      :
+    elif codex_rpc 3 config/value/write "$(jq -nc --argjson v "$state" \
+      '{keyPath: "hooks.state", mergeStrategy: "upsert", value: $v}')"; then
+      echo "codex: trusted the context meter's $(jq length <<<"$state") hooks in $(jq -r .filePath <<<"$got")"
+      wrote=1
+    else
+      state=''
+    fi
+  else
+    state=''
+  fi
+  if [ -n "${codex_PID:-}" ]; then
+    kill "$codex_PID" 2>/dev/null || true
+    wait "$codex_PID" 2>/dev/null || true
+  fi
+  trap - PIPE
+  [ -n "$state" ]
+}
+
 # A Repository image is the saved disk of a Box a Launch set up (docs/spec/box-caches.md, part B), and every Box made
 # from it is someone else's. generalize takes out what that Launch left: its secrets and records, the launcher's git
 # name, T3's state, the agents' sessions and sign-ins, the shells' histories, cached credentials, and the journal, which
@@ -880,7 +1001,7 @@ generalize() {
   gone "$HOME"/.claude/{projects,sessions,session-env,history.jsonl,todos,shell-snapshots,statsig,file-history} \
     "$HOME"/.claude/{paste-cache,debug,plans,backups,.credentials.json} "$HOME/.claude.json" "$HOME"/.claude.json.backup* \
     "$HOME"/.codex/{sessions,archived_sessions,history.jsonl,log,auth.json,shell_snapshots} \
-    "$HOME"/.codex/{state,logs,memories,goals,queue}_*.sqlite*
+    "$HOME"/.codex/{state,logs,memories,goals,queue}_*.sqlite* "$home/meter"
   wrote=''
   proxy_out
   [ -n "$removed$wrote" ] || already
@@ -929,6 +1050,14 @@ if [ "${1:-}" = generalize ]; then
   one_stream
   # Not in an if: there set -e would let a step's failing command go on.
   generalize
+  exit 0
+fi
+
+# The step meter alone, as a Launch runs it.
+if [ "${1:-}" = meter ]; then
+  one_stream
+  meter_step
+  end
   exit 0
 fi
 
@@ -1262,7 +1391,7 @@ t3_settings_write() {
 }
 # A proxy-url of - is an install without a model proxy: the agents sign in on their own, and agent.env stays empty.
 proxy_step() {
-  local rest
+  local rest table
   wrote=''
   if [ "$proxy" = - ]; then
     step "proxy: none, Claude Code, Codex and agy sign in on their own"
@@ -1285,11 +1414,7 @@ GEMINI_API_KEY=$PROXY_API_KEY
 GOOGLE_GEMINI_BASE_URL=$proxy
 ENV
   mkdir -p "$HOME/.codex" "${agy_settings%/*}"
-  rest=$(codex_rest)
-  {
-    printf 'model_provider = "proxy"\n\n'
-    [ -z "$rest" ] || printf '%s\n\n' "$rest"
-    cat <<TOML
+  table=$(cat <<TOML
 [model_providers.proxy]
 name = "model proxy"
 base_url = "$proxy/v1"
@@ -1297,6 +1422,21 @@ wire_api = "responses"
 requires_openai_auth = false
 env_key = "PROXY_API_KEY"
 TOML
+)
+  # A table the Launch wrote before is replaced where it stands, so what Codex added after it, as the context meter's
+  # trust, stays in place. Else it goes after the rest.
+  rest=$(codex_rest)
+  {
+    printf 'model_provider = "proxy"\n\n'
+    if grep -qxF '[model_providers.proxy]' "$HOME/.codex/config.toml" 2>/dev/null; then
+      awk -v table="$table" '/^\[/ { top = 0; if (drop) print ""; drop = 0 }
+        $0 == "[model_providers.proxy]" { print table; drop = 1; next }
+        BEGIN { top = 1 }
+        !drop && !(top && /^[ \t]*model_provider[ \t]*=/) { print }' "$HOME/.codex/config.toml" | sed '/./,$!d'
+    else
+      [ -z "$rest" ] || printf '%s\n\n' "$rest"
+      printf '%s\n' "$table"
+    fi
   } | put "$HOME/.codex/config.toml"
   # A settings file that is not JSON stays as it is: the Launch goes on, and agy keeps its own provider.
   rest=$(mktemp)
@@ -1342,18 +1482,23 @@ fi
 # The platform payload's publish-port tells an agent how to publish a port (ADR-0037); a box outside Sandcastle has
 # no payload. The sandcastle skill (docs/agents/skills/sandcastle, sent in box/skills) goes where
 # `sc skill install` puts it, with the same marker, so an sc on the Box later sees a managed copy. A copy without the
-# marker is someone's own and stays.
-step "skill: publish-port, sandcastle, github-access and deliver-issue for Claude Code, sandcastle, github-access and deliver-issue for Codex"
+# marker is someone's own and stays. The Box skills go whole to Claude Code, Codex and agy, whose user skills are in
+# ~/.gemini/config/skills, for agy alone and agy in T3.
+step "skill: publish-port and sandcastle for Claude Code, sandcastle for Codex, github-access, deliver-issue, slice-handoff and quiet-wait for Claude Code, Codex and agy"
 wrote=''
 skill=/.sc/platform/share/skills/publish-port/SKILL.md
 if [ -r "$skill" ]; then
   mkdir -p "$HOME/.claude/skills/publish-port"
   copy "$skill" "$HOME/.claude/skills/publish-port/SKILL.md"
 fi
-for name in github-access deliver-issue; do
-  for dir in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/$name" "${CODEX_HOME:-$HOME/.codex}/skills/$name"; do
-    mkdir -p "$dir"
-    copy "$home/box/skills/$name/SKILL.md" "$dir/SKILL.md"
+for name in github-access deliver-issue slice-handoff quiet-wait; do
+  for dir in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/$name" "${CODEX_HOME:-$HOME/.codex}/skills/$name" \
+    "$HOME/.gemini/config/skills/$name"; do
+    while IFS= read -r -d '' file; do
+      file=${file#"$home/box/skills/$name/"}
+      mkdir -p "$(dirname "$dir/$file")"
+      copy "$home/box/skills/$name/$file" "$dir/$file"
+    done < <(find "$home/box/skills/$name" -type f -print0)
   done
 done
 skill=$home/box/skills/sandcastle
@@ -1410,6 +1555,8 @@ for f in "$HOME/.claude/CLAUDE.md" "$HOME/.codex/AGENTS.md"; do
   [ -f "$f" ] && [ "$want" = "$(cat "$f")" ] || { printf '%s\n' "$want" > "$f"; wrote=1; }
 done
 [ -n "$wrote" ] || already
+
+meter_step
 
 # A user unit, so T3 comes back when the box starts again, stopped by the cleanup or by hand. Linger starts the
 # user's systemd at boot, without a login. A T3 that answers is left running, also one an older box.sh started

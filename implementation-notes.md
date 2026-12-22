@@ -13882,3 +13882,50 @@ sessions the explorer's filters match among those `Visible::of` admits, so it ha
 
 **`min_over_200k_share` has a maximum.** MCP's schema checker read only `minimum` for numbers; it now also reads
 `maximum`, so `2` is refused like a negative cost.
+## 2026-12-22 — #523: the context meter for Codex and agy
+
+**Codex's trust through `codex app-server`.** Codex skips a user hook until its definition is trusted, and records
+trust as `[hooks.state."<file>:<event>:<group>:<hook>"] trusted_hash` in `config.toml`. The step `meter` asks
+`codex app-server` for `hooks/list` (each hook's key and current hash) and writes only the Box's untrusted hooks
+with `config/value/write`. Alternatives: compute the hash in box.sh (Codex's hash format is not documented, and
+would drift), managed hooks in `/etc/codex/requirements.toml` (root, and every user of the machine), or
+`--dangerously-bypass-hook-trust` (a flag on each run, which T3 does not pass). The app-server is marked
+experimental; a Launch whose app-server does not answer gets a `!!` line and Codex runs without the meter.
+
+**The Box's Codex hook goes last in each event and then stays where it is.** Trust is tied to the hook's place in
+the file. A first draft put it first; review of #527 showed that shifted the user's trusted hooks to new, untrusted
+places. Last, and never moved once there, keeps every user hook's place; when the user puts a hook before it, the next
+Launch trusts the meter at its new place. Trust matches the exact command, not a suffix, so no other hook is trusted.
+
+**The proxy step replaces its Codex table where it stands.** It writes the rest and then `[model_providers.proxy]`,
+so a table Codex appends (the meter's trust) would move behind the proxy's at the next Launch. A draft reordered the
+file (top-level keys, the proxy table, the other tables), which split a top-level multi-line string with a line that
+starts with `[`. Now a file that has the table gets it replaced in place; a file without it is written as before.
+
+**Codex's size from the newest `token_usage_record` or `token_count`.** Codex writes a call's `token_count` only
+after its tool ran, so a `PostToolUse` hook that read `token_count` alone was one call late (seen live: 16k told
+after the 22k call). `input_tokens`, not `total_tokens`: the context read, as for the others.
+
+**agy in T3 through `bin/agy`.** T3 0.1.13 starts `agy acp --gemini-dir <profile>`, and agy then reads hooks from
+`<profile>/config/hooks.json` only (shown with a probe hook: none ran from `~/.gemini`, one ran through the link).
+T3 resolves `agy` on `PATH`, where `box/bin` comes first, so the wrapper links the user's `hooks.json` into the
+profile. Alternative: link from the step `meter` into existing profiles, which misses a profile T3 makes after the
+Launch.
+
+**Fixtures at a tenth.** Real Codex and agy sessions were run to 27k tokens, not 270k, and the tests replay them with
+`start=15000 step=5000 now=25000`. The thresholds are read from the conf, so the logic is the same.
+## 2026-12-22 — slice-handoff, quiet-wait, and every Box skill for agy (#522)
+
+**Decision.** Two new Box skills: `slice-handoff` writes a handoff of at most 20k tokens (checked as at most 80000
+bytes with `wc -c`, since no tokenizer is on every Box) to `~/.kitchen-setup/handoffs/<issue>-<n>.md` and starts
+the next thread with T3's `t3_thread_launch`, the handoff as its message. `quiet-wait` names the blocking waits.
+`deliver-issue` gains a section on a small main thread. The step `skill` copies each Box skill's whole directory,
+file by file, to Claude Code, Codex and agy (`~/.gemini/config/skills/<name>`).
+
+**Alternatives.** T3's `t3_thread_transfer` `fork` copies the whole thread, which keeps the large context the skill
+exists to drop; T3's "full_thread_summary" handoff is not exposed as an MCP tool to agents. A marker
+(`.kitchen-skill`) on Box skills like tstack's would let a Launch leave a user's edited copy alone, but the Box
+skills were always overwritten in place; that behaviour stays, and a user's extra files beside them stay.
+
+**Why.** `t3_thread_launch` with a file's content is the one tool every agent in T3 reaches, and the file outside
+the checkout survives the old thread. Copying whole directories lets a Box skill gain reference files later.
