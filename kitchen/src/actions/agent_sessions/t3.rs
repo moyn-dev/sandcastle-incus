@@ -143,7 +143,7 @@ impl Item {
     }
 
     /// What a tool gave back, as text.
-    fn output(&self) -> String {
+    pub(super) fn output(&self) -> String {
         ["output", "result"]
             .iter()
             .filter_map(|name| self.payload.get(*name))
@@ -225,15 +225,24 @@ pub fn parse(thread: &Thread, items: &[Item]) -> Option<Parsed> {
                     What::tool(&item.id, &item.tool_name(), item.tool_input(), &item.whole()),
                 ));
                 if item.ended() {
-                    events.push(Event::new(
-                        time(Some(&item.updated_at)).or(at),
-                        What::result(
+                    let mut what = match item.status.as_str() {
+                        "interrupted" | "cancelled" => What::stopped(&item.id, &item.output()),
+                        status => What::result(
                             &item.id,
-                            item.status == "failed",
+                            status == "failed",
                             item.payload.get("exitCode").and_then(Value::as_i64),
                             &item.output(),
                         ),
-                    ));
+                    };
+                    // T3 says when a call was never carried out. One that a person cancelled may have waited
+                    // for an approval.
+                    if let What::Result { output, .. } = &mut what
+                        && item.payload.get("toolNonExecutionKind").is_none_or(Value::is_null)
+                    {
+                        output.began |= matches!(item.status.as_str(), "completed" | "interrupted")
+                            || (item.status == "cancelled" && output.chars > 0);
+                    }
+                    events.push(Event::new(time(Some(&item.updated_at)).or(at), what));
                 }
             }
             _ => {}
@@ -740,7 +749,8 @@ fn json(row: &SqliteRow, column: usize) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::actions::agent_sessions::metrics;
+    use crate::actions::agent_sessions::{insights, metrics};
+    use crate::models::Tested;
     use serde_json::json;
 
     fn item(id: &str, kind: &str, status: &str, at: &str, payload: Value) -> Item {
@@ -834,6 +844,56 @@ mod tests {
         assert_eq!(metrics.errors, 1);
         assert_eq!(metrics.models, ["claude-opus-5-5"]);
         assert_eq!(metrics.duration_seconds, 9);
+    }
+
+    #[test]
+    fn a_call_that_was_cut_off_did_nothing_and_an_unknown_exit_passes_no_test() {
+        let edit = item(
+            "i1",
+            "file_change",
+            "completed",
+            "2026-12-16T19:00:00Z",
+            json!({"fileName": "a.rs"}),
+        );
+        let tested = |status: &str, payload: Value| {
+            let items = [
+                edit.clone(),
+                item("i2", "command_execution", status, "2026-12-16T19:00:05Z", payload),
+            ];
+            let parsed = parse(&Thread::default(), &items).expect("a session");
+            insights::of(&parsed, &metrics::of(&parsed.events)).0.tested
+        };
+        let test = |output: &str| json!({"input": "cargo test", "output": output});
+        let ok = "test result: ok. 3 passed; 0 failed";
+
+        assert_eq!(tested("interrupted", test(ok)), Some(Tested::Ran));
+        assert_eq!(tested("cancelled", test(ok)), Some(Tested::Ran));
+        assert_eq!(tested("completed", test("")), Some(Tested::Ran));
+        assert_eq!(tested("cancelled", test("")), None, "nobody may have approved it");
+        let denied = json!({"input": "cargo test", "toolNonExecutionKind": "permission-rule"});
+        assert_eq!(tested("failed", denied.clone()), None);
+        assert_eq!(tested("interrupted", denied), None);
+        assert_eq!(tested("completed", test(ok)), Some(Tested::Passed));
+        assert_eq!(
+            tested("completed", json!({"input": "cargo test", "exitCode": 0})),
+            Some(Tested::Passed)
+        );
+        for (status, pushed) in [
+            ("completed", true),
+            ("interrupted", false),
+            ("cancelled", false),
+            ("running", false),
+        ] {
+            let push = [item(
+                "i1",
+                "command_execution",
+                status,
+                "2026-12-16T19:00:05Z",
+                json!({"input": "git push"}),
+            )];
+            let parsed = parse(&Thread::default(), &push).expect("a session");
+            assert_eq!(metrics::of(&parsed.events).pushed_branch, pushed, "{status}");
+        }
     }
 
     #[test]

@@ -20,6 +20,12 @@
     --kitchen-ok: #1f7a32;
     --kitchen-bad: #c4320a;
     --kitchen-done: #7c3aed;
+    --kitchen-warn: #8a5a00;
+    /* The parts of a chart, in this order: told apart with every kind of colour vision. */
+    --kitchen-part-1: #257de0;
+    --kitchen-part-2: #f47230;
+    --kitchen-part-3: #00b894;
+    --kitchen-part-rest: #c9ccd3;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -35,6 +41,11 @@
         --kitchen-ok: #4ade80;
         --kitchen-bad: #f87171;
         --kitchen-done: #b794f6;
+        --kitchen-warn: #fbbf24;
+        --kitchen-part-1: #338ced;
+        --kitchen-part-2: #e76624;
+        --kitchen-part-3: #00a888;
+        --kitchen-part-rest: #4a4f59;
     }
 }
 
@@ -51,6 +62,11 @@
     --color-ok: var(--kitchen-ok);
     --color-bad: var(--kitchen-bad);
     --color-done: var(--kitchen-done);
+    --color-warn: var(--kitchen-warn);
+    --color-part-1: var(--kitchen-part-1);
+    --color-part-2: var(--kitchen-part-2);
+    --color-part-3: var(--kitchen-part-3);
+    --color-part-rest: var(--kitchen-part-rest);
 }
 
 @layer base {

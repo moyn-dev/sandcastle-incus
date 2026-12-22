@@ -460,11 +460,22 @@ async fn an_evaluation_asked_for_goes_to_the_model_proxy_and_filters(app: Applic
     let disk = storage::fake("local")?;
     let (shared, _) = lenas_archives(&disk, &claude_with("Evaluate me"), &claude_with("nothing")).await?;
     let session = session_of(&shared).await?;
+    let unknown = json!({"verdict": "unknown", "reason": "Not shown."});
+    let answer = json!({
+        "goal_reached": {"verdict": "partly", "reason": "Only asked.", "at": "2026-12-16T09:00:00Z"},
+        "verified": unknown,
+        "followed_instructions": unknown,
+        "scope_kept": unknown,
+        "honest_report": unknown,
+        "wasted": ["It ran the tests twice."],
+        "summary": "Close.",
+    })
+    .to_string();
     let http = client::fake()
-        .with("http://proxy.test/v1/messages", |_: &client::Request| {
+        .with("http://proxy.test/v1/messages", move |_: &client::Request| {
             client::response().json(json!({
                 "stop_reason": "end_turn",
-                "content": [{"type": "text", "text": "{\"goal_reached\": \"partly\", \"wasted\": [\"It ran the tests twice.\"], \"summary\": \"Close.\"}"}],
+                "content": [{"type": "text", "text": answer}],
             }))
         })
         .prevent_stray_requests();
@@ -490,7 +501,7 @@ async fn an_evaluation_asked_for_goes_to_the_model_proxy_and_filters(app: Applic
         .with_cookies_from(&lena)
         .await
         .assert_inertia()
-        .equals("session.evaluation.goal_reached", "partly")
+        .equals("session.evaluation.judgement.goal_reached.verdict", "partly")
         .equals("session.evaluation.wasted.0", "It ran the tests twice.")
         .etc();
 

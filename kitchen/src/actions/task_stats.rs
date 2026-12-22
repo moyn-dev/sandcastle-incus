@@ -474,6 +474,8 @@ pub struct Numbers {
     /// Of `tested_known`: a test ran after the last edit, and of those, it failed.
     pub tested: usize,
     pub tests_failed: usize,
+    /// Of `tested`: the record does not show how the test run ended.
+    pub tests_unproven: usize,
     pub tested_known: usize,
     /// All working time over the merged tasks, the time of the tasks that were not merged included.
     pub working_seconds_per_merged: Option<i64>,
@@ -509,6 +511,7 @@ impl Numbers {
             merged: tasks.iter().filter(|task| task.stage == Stage::Merged).count(),
             tested: tested.iter().filter(|tested| **tested != Tested::NotRun).count(),
             tests_failed: tested.iter().filter(|tested| **tested == Tested::Failed).count(),
+            tests_unproven: tested.iter().filter(|tested| **tested == Tested::Ran).count(),
             tested_known: tested.len(),
             working_seconds_per_merged: ratio(working_seconds, merged(&working)),
             working_known: working.len(),
@@ -698,7 +701,7 @@ pub fn flags(session: &Counted) -> Vec<Flag> {
         session.loops().and_then(times).map(|times| Flag::Loop { times }),
         session
             .tested()
-            .filter(|tested| *tested != Tested::Passed)
+            .filter(|tested| matches!(tested, Tested::Failed | Tested::NotRun))
             .map(|tested| Flag::UntestedFinish { tested }),
         times(session.session.rebuilds).map(|times| Flag::CacheRebuild { times }),
     ]
@@ -1092,7 +1095,7 @@ mod tests {
             row.tested = tested;
             row
         };
-        let numbers = numbers(&tasks_of(
+        let said = numbers(&tasks_of(
             vec![
                 with(1, "a", 7, 1, Some(Tested::NotRun)),
                 with(1, "b", 7, 2, Some(Tested::Passed)),
@@ -1104,7 +1107,14 @@ mod tests {
             &[],
         ));
 
-        assert_eq!((numbers.tested, numbers.tests_failed, numbers.tested_known), (2, 1, 3));
+        assert_eq!((said.tested, said.tests_failed, said.tested_known), (2, 1, 3));
+        assert_eq!(said.tests_unproven, 0);
+
+        let ran = with(5, "a", 11, 1, Some(Tested::Ran));
+        let said = numbers(&tasks_of(vec![ran.clone()], &[]));
+        assert_eq!((said.tested, said.tests_failed, said.tests_unproven), (1, 0, 1));
+        let session = counted(vec![ran]).remove(0);
+        assert_eq!(flags(&session), [], "a run without a known end is no reason to read it");
     }
 
     #[test]

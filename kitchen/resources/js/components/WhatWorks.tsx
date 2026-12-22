@@ -80,11 +80,11 @@ function Tiles({ numbers: n }: { numbers: TaskNumbers }) {
             />
             <Tile
                 value={n.tested_known === 0 ? null : share(n.tested, n.tested_known)}
-                label="tested after the last edit"
+                label="ran tests or checks after the last edit"
                 note={
                     n.tested_known === 0
                         ? 'No task says so.'
-                        : `${n.tested} of the ${count(n.tested_known, 'task')} that say so${n.tests_failed > 0 ? `, ${n.tests_failed} with a failed test` : ''}. ${n.tasks === n.tested_known ? '' : `Not known for ${n.tasks - n.tested_known}.`}`
+                        : `${n.tested} of the ${count(n.tested_known, 'task')} that say so${n.tests_failed > 0 ? `, ${n.tests_failed} with a failed test` : ''}${n.tests_unproven > 0 ? `, ${n.tests_unproven} with an unknown result` : ''}. ${n.tasks === n.tested_known ? '' : `Not known for ${n.tasks - n.tested_known}.`}`
                 }
             />
             <Tile

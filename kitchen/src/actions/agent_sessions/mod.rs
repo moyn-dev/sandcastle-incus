@@ -17,11 +17,13 @@ pub mod counted;
 pub mod detail;
 pub mod edits;
 pub mod evaluation;
+pub mod evidence;
 pub mod explorer;
 pub mod index;
 pub mod insights;
 pub mod metrics;
 pub mod native;
+pub mod page;
 pub mod pricing;
 pub mod runners;
 pub mod shell;
@@ -176,7 +178,7 @@ impl Event {
 impl What {
     /// A tool call, with its input as one line and in full.
     pub fn tool(id: &str, name: &str, shown: String, whole: &Value) -> Self {
-        let kind = ToolKind::of(name, &shown, whole);
+        let kind = ToolKind::of(name, &shown);
 
         Self::Tool {
             id: id.to_owned(),
@@ -191,6 +193,19 @@ impl What {
             },
             kind,
             input: shown,
+        }
+    }
+
+    /// The end of a call that did not end by itself: interrupted or cancelled. It neither failed nor
+    /// succeeded.
+    pub fn stopped(id: &str, text: &str) -> Self {
+        Self::Result {
+            id: id.to_owned(),
+            error: None,
+            output: Output {
+                stopped: true,
+                ..Output::of(false, None, text)
+            },
         }
     }
 

@@ -83,7 +83,7 @@ pub struct SessionFilters {
     pub via: Option<String>,
     /// The agent's own word, such as `high`, or `unknown`.
     pub effort: Option<String>,
-    /// `passed`, `failed`, `not_run` or `unknown`.
+    /// `passed`, `failed`, `ran`, `not_run` or `unknown`.
     pub tested: Option<String>,
     /// `yes` or `no`.
     pub loops: Option<String>,
@@ -614,6 +614,7 @@ async fn matching(visible: &Visible, filters: &SessionFilters) -> laravel::Resul
     query = match text(&filters.tested) {
         Some("passed") => query.filter(AgentSession::tested.eq(Tested::Passed)),
         Some("failed") => query.filter(AgentSession::tested.eq(Tested::Failed)),
+        Some("ran") => query.filter(AgentSession::tested.eq(Tested::Ran)),
         Some("not_run") => query.filter(AgentSession::tested.eq(Tested::NotRun)),
         Some("unknown") => query.filter(AgentSession::tested.is_null()),
         _ => query,

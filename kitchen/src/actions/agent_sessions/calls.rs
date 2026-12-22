@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::shell::{self, Node};
+use super::shell;
 use super::tools::{is_shell, mcp_tool};
 
 /// How often a call was made and failed, under its [`call_name`].
@@ -212,35 +212,31 @@ fn command_name(line: &str) -> String {
 /// Lines inside lines, such as `bash -c "bash -c .."`, are read this deep.
 const DEPTH: usize = 8;
 
-/// The names of a line's commands, in their order.
+/// The names of a line's commands, in their order. What a substitution runs is a part of its command
+/// and has no name of its own, unless there is no command but an assignment: `out=$(cargo test)`.
 fn named(line: &str, depth: usize, names: &mut Vec<String>) {
-    let tree = shell::parse(line);
+    let read = shell::read(line);
     // Where a line that cannot be read has its commands is not known.
-    if tree.broken || depth > DEPTH {
+    if depth > DEPTH || (read.commands.is_empty() && !line.trim().is_empty()) {
         names.push(OTHER.to_owned());
         return;
     }
-    tree.root.iter().for_each(|node| node_names(node, depth, names));
-}
-
-fn node_names(node: &Node, depth: usize, names: &mut Vec<String>) {
-    match node {
-        Node::Simple(simple) => {
-            let words = unwrapped(&simple.words);
-            if let Some(line) = script(words) {
-                return named(&line, depth + 1, names);
-            }
-            match simple_name(words) {
-                Some(name) => names.push(name),
-                // Only assignments: what runs is in their substitutions.
-                None => simple.inner.iter().for_each(|node| node_names(node, depth, names)),
-            }
+    let mut inside = Vec::new();
+    for command in &read.commands {
+        let words = unwrapped(&command.words);
+        let mut own = Vec::new();
+        match script(words) {
+            Some(line) => named(&line, depth + 1, &mut own),
+            None => own.extend(simple_name(words)),
         }
-        Node::Pipe(nodes) | Node::And(nodes) | Node::Or(nodes) | Node::Group(nodes, _) => {
-            nodes.iter().for_each(|node| node_names(node, depth, names));
+        if command.inside {
+            inside.append(&mut own);
+        } else if own.is_empty() {
+            names.append(&mut inside);
+        } else {
+            inside.clear();
+            names.append(&mut own);
         }
-        Node::Not(node) | Node::Background(node) => node_names(node, depth, names),
-        Node::Block { body, .. } => body.iter().for_each(|node| node_names(node, depth, names)),
     }
 }
 

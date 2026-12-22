@@ -16,6 +16,8 @@ export interface TaskNumbers {
     /** Of `tested_known`: a test ran after the last edit, `tests_failed` of them failed. */
     tested: number;
     tests_failed: number;
+    /** Of `tested`: the record does not show how the run ended. */
+    tests_unproven: number;
     tested_known: number;
     /** The time of the tasks that were not merged included. */
     working_seconds_per_merged: number | null;
@@ -51,7 +53,7 @@ export interface Reading {
     started_at: string | null;
     flags: (
         | { rule: 'loop'; times: number }
-        | { rule: 'untested_finish'; tested: Exclude<Tested, 'passed'> }
+        | { rule: 'untested_finish'; tested: Exclude<Tested, 'passed' | 'ran'> }
         | { rule: 'cache_rebuild'; times: number }
     )[];
 }

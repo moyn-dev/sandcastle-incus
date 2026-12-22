@@ -4,8 +4,11 @@ use laravel::inertia::{self, props};
 use laravel::prelude::*;
 use serde_json::{Value, json};
 
+use crate::actions::agent_sessions::counted::{self, Counted};
+use crate::actions::agent_sessions::detail::{self, Place, Span};
+use crate::actions::agent_sessions::evaluation::{self, Evaluation};
 use crate::actions::agent_sessions::explorer::{self, Source};
-use crate::actions::agent_sessions::{detail, evaluation, insights, shown_title};
+use crate::actions::agent_sessions::{insights, page, shown_title};
 use crate::actions::github::GitHubSource;
 use crate::actions::redact::Redactor;
 use crate::http::handlers::box_sessions::{is_inertia, needs_token};
@@ -15,10 +18,28 @@ use crate::models::{Agent, AgentSession, Archive, BoxId, User};
 pub struct Part {
     /// Where the transcript goes on from. Without it, its start.
     pub from: Option<u64>,
+    /// Where a part the page already shows starts: the part read ends there.
+    pub until: Option<u64>,
+    /// A time: the part from `from` on in which it lies, instead of the part at `from`. One that
+    /// does not parse is left out.
+    pub at: Option<String>,
 }
 
-/// One session of the sessions explorer (#436): its numbers, every prompt, and its whole
-/// transcript a part at a time, for whoever may open its Box's sessions or its archive.
+impl Part {
+    fn place(&self) -> Place {
+        let span = Span {
+            from: self.from.unwrap_or(0),
+            until: self.until,
+        };
+        match self.at.as_deref().and_then(|at| at.parse().ok()) {
+            Some(at) => Place::At(at, span),
+            None => Place::Start(span),
+        }
+    }
+}
+
+/// One session of the sessions explorer (#436): what happened in it, its numbers, every prompt, and
+/// its whole transcript a part at a time, for whoever may open its Box's sessions or its archive.
 pub async fn show(
     Authenticated(user): Authenticated<User>,
     session: Session,
@@ -34,7 +55,17 @@ pub async fn show(
     };
     let archive = Archive::find(agent_session.archive_id).await?.or_abort(404)?;
     let known = explorer::redactor_of(&source).await?;
-    let chunk = detail::chunk(&agent_session, &archive, Some(part.from.unwrap_or(0)), &known).await?;
+    let chunk = detail::part(&agent_session, &archive, part.place(), &known).await?;
+    let counted = counted::of(&agent_session).await?;
+    let pull = page::pull(&source, &counted).await?.map(|(pull, checked_at)| {
+        json!({
+            "number": pull.number,
+            "url": pull.url,
+            "state": pull.state,
+            "checks": pull.checks,
+            "checked_at": checked_at,
+        })
+    });
     let prompts = explorer::prompts(&agent_session, &known).await?;
 
     head::merge(Head::new().title(format!("Session {}", agent_session.id)));
@@ -42,8 +73,11 @@ pub async fn show(
     Ok(inertia::render(
         "Stats/Session",
         props! {
-            session => shown(&agent_session, &source, &archive, &known).await?,
-            insight => insights::shown(&agent_session, &known).await?,
+            session => shown(&agent_session, &counted, &source, &archive, &known).await?,
+            other => other(&agent_session, &counted),
+            pull => pull,
+            subagents => page::subagents(&counted).await?,
+            insight => insights::shown(&counted, &known).await?,
             prompts => prompts,
             chunk => chunk,
             parent => related(&agent_session, Related::Parent, &known).await?,
@@ -54,30 +88,38 @@ pub async fn show(
     .into_response())
 }
 
-/// The session as its page shows it: the list's row, with what a person wrote about it and how to
-/// reach its Box or archive.
-async fn shown(session: &AgentSession, source: &Source, archive: &Archive, known: &Redactor) -> laravel::Result<Value> {
-    let launcher = User::find(session.user_id).await?.map(|user| user.login);
-    let rated_by = match session.rated_by {
+/// The session as its page shows it: the row that was opened, with what a person wrote about it and
+/// how to reach its Box or archive. Its numbers are those of the session it counts as: for a T3
+/// thread, the native session it runs on.
+async fn shown(
+    opened: &AgentSession,
+    counted: &Counted,
+    source: &Source,
+    archive: &Archive,
+    known: &Redactor,
+) -> laravel::Result<Value> {
+    let session = &counted.session;
+    let launcher = User::find(opened.user_id).await?.map(|user| user.login);
+    let rated_by = match opened.rated_by {
         Some(id) => User::find(id).await?.map(|user| user.login),
         None => None,
     };
     let live = matches!(source, Source::Live(_));
     let tokens = session.input_tokens + session.output_tokens;
-    let evaluation: Option<Value> = session
+    let evaluation = opened
         .evaluation
         .as_deref()
-        .and_then(|stored| serde_json::from_str(&known.text(stored)).ok());
+        .and_then(|stored| Evaluation::shown(stored, known));
 
     Ok(json!({
-        "id": session.id,
-        "agent": session.agent,
-        "session_key": known.text(&session.session_key),
-        "title": shown_title(session, known),
-        "box_id": session.box_id.map(BoxId),
-        "machine": session.machine,
-        "repository": format!("{}/{}", session.owner, session.repo),
-        "target": session.target().ok().map(|target| target.to_string()),
+        "id": opened.id,
+        "agent": opened.agent,
+        "session_key": known.text(&opened.session_key),
+        "title": shown_title(counted.titled(), known),
+        "box_id": opened.box_id.map(BoxId),
+        "machine": opened.machine,
+        "repository": format!("{}/{}", opened.owner, opened.repo),
+        "target": opened.target().ok().map(|target| target.to_string()),
         "launcher": launcher,
         "models": session.model_names(),
         "started_at": session.started_at,
@@ -99,17 +141,28 @@ async fn shown(session: &AgentSession, source: &Source, archive: &Archive, known
         "pull_merged": session.pull_merged,
         "first_commit_seconds": session.first_commit_seconds,
         "pull_seconds": session.pull_seconds,
-        "rating": session.rating,
-        "notes": session.notes.as_deref().map(|notes| known.text(notes)),
+        "rating": opened.rating,
+        "notes": opened.notes.as_deref().map(|notes| known.text(notes)),
         "rated_by": rated_by,
-        "rated_at": session.rated_at,
+        "rated_at": opened.rated_at,
+        "rating_disagrees": evaluation
+            .as_ref()
+            .is_some_and(|evaluation| evaluation.disagrees_with(opened.rating)),
         "evaluation": evaluation,
-        "evaluated_at": session.evaluated_at,
+        "evaluated_at": opened.evaluated_at,
         "live": live,
-        "live_href": live_href(session, live),
+        "live_href": live_href(opened, live),
         "archive_href": archive.deleted_at.is_some().then(|| format!("/archives/{}", archive.id)),
-        "list_href": session.box_id.map(|id| format!("/stats?box={}", BoxId(id))),
+        "list_href": opened.box_id.map(|id| format!("/stats?box={}", BoxId(id))),
     }))
+}
+
+/// The other row of a T3 thread and the session it runs on: its page has the other transcript.
+fn other(opened: &AgentSession, counted: &Counted) -> Option<Value> {
+    std::iter::once(&counted.session)
+        .chain(&counted.thread)
+        .find(|row| row.id != opened.id)
+        .map(|row| json!({ "agent": row.agent, "href": format!("/stats/sessions/{}", row.id) }))
 }
 
 /// The live session's page of a running Box, for an agent whose index key is the session's file

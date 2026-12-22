@@ -3,13 +3,13 @@
 //! the token counts and errors, and `response_item` the replies, the reasoning and the tool calls
 //! with their outputs. `src/actions/activity.py` reads the same records on a Box.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::Value;
 
-use super::tools::{Output, chars, json_text};
+use super::tools::{Output, chars, failure, json_text};
 use super::{Event, Parsed, Signals, Turn, What, changed, first_line, time, tool_input};
 use crate::actions::transcript::{Entry, EntryKind};
 use crate::models::Agent;
@@ -46,8 +46,9 @@ pub struct Reader {
     told_prompt: bool,
     effort: Option<String>,
     permission: Option<String>,
-    /// The calls whose item says they failed: the output of an MCP call does not say it.
-    failed: HashSet<String>,
+    /// The calls whose item says they failed, with the error in it: the output of an MCP call does
+    /// not say that it is one.
+    failed: HashMap<String, String>,
 }
 
 impl Reader {
@@ -79,7 +80,7 @@ impl Reader {
             told_prompt: false,
             effort: None,
             permission: None,
-            failed: HashSet::new(),
+            failed: HashMap::new(),
         })
     }
 
@@ -157,7 +158,9 @@ impl Reader {
                     let item = |name: &str| payload.pointer(&format!("/item/{name}"));
                     let text = |name: &str| item(name).and_then(Value::as_str).unwrap_or_default();
                     if matches!(text("status"), "failed" | "declined") {
-                        self.failed.insert(text("id").to_owned());
+                        let error = ["error", "result"].iter().find_map(|name| item(name));
+                        self.failed
+                            .insert(text("id").to_owned(), error.map(json_text).unwrap_or_default());
                     }
                     // A command that outlives its call ends here; the call's own output only says
                     // that it still runs. A negative code is a command Codex stopped.
@@ -223,12 +226,15 @@ impl Reader {
                     };
                     push(What::tool(field("call_id"), &name, input, &whole(&payload)));
                     if field("type") == "local_shell_call" && !field("status").is_empty() {
-                        push(What::result(field("call_id"), field("status") == "failed", None, ""));
+                        push(match field("status") {
+                            "incomplete" => What::stopped(field("call_id"), ""),
+                            status => What::result(field("call_id"), status == "failed", None, ""),
+                        });
                     }
                 }
                 "function_call_output" | "custom_tool_call_output" => push(What::result(
                     field("call_id"),
-                    failed(payload.get("output")),
+                    failed(payload.get("output")) || self.failed.contains_key(field("call_id")),
                     exit_code(payload.get("output")),
                     &match payload.get("output") {
                         Some(parts @ Value::Array(_)) => json_text(parts),
@@ -252,9 +258,9 @@ impl Reader {
         for event in &mut self.parsed.events {
             if let What::Result { id, error, output } = &mut event.what
                 && !output.running
-                && self.failed.contains(id)
+                && let Some(told) = self.failed.get(id)
             {
-                error.get_or_insert_default();
+                error.get_or_insert_with(|| failure(told));
             }
         }
         self.parsed.title = self.parsed.events.iter().find_map(|event| match &event.what {
@@ -415,7 +421,7 @@ fn failed(output: Option<&Value>) -> bool {
             .is_some_and(|code| code != 0)
 }
 
-fn output_text(output: Option<&Value>) -> String {
+pub(super) fn output_text(output: Option<&Value>) -> String {
     match output {
         Some(Value::String(text)) => match serde_json::from_str::<Value>(text) {
             Ok(Value::Object(fields)) => fields
@@ -578,7 +584,7 @@ mod tests {
 {"timestamp":"2026-12-22T19:00:06Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c1","output":"Exit code: 0\nOutput:\nSuccess."}}
 {"timestamp":"2026-12-22T19:00:08Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"cargo test\"}","call_id":"c2"}}
 {"timestamp":"2026-12-22T19:00:18Z","type":"response_item","payload":{"type":"function_call_output","call_id":"c2","output":"Chunk ID: 6463eb\nWall time: 10 seconds\nProcess running with session ID 54416\nOutput:\n"}}
-{"timestamp":"2026-12-22T19:00:30Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"c2","status":"failed","exit_code":101}}}
+{"timestamp":"2026-12-22T19:00:30Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"c2","status":"failed","exit_code":101,"aggregated_output":"running 1 test\n"}}}
 {"timestamp":"2026-12-22T19:00:31Z","type":"response_item","payload":{"type":"function_call","namespace":"mcp__github","name":"create_pull_request","arguments":"{}","call_id":"c3"}}
 {"timestamp":"2026-12-22T19:00:32Z","type":"response_item","payload":{"type":"function_call_output","call_id":"c3","output":"{}"}}
 {"timestamp":"2026-12-22T19:00:33Z","type":"event_msg","payload":{"type":"task_complete"}}

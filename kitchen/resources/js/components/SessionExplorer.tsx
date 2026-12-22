@@ -10,7 +10,12 @@ type Filters = Partial<Record<SessionFilterName, string>>;
 
 export const AGENT_LABELS: Record<Agent, string> = { claude: 'Claude Code', codex: 'Codex', t3: 'T3', agy: 'agy' };
 
-const TESTED: Record<Tested, string> = { passed: 'tested', failed: 'last test failed', not_run: 'not tested' };
+const TESTED: Record<Tested, string> = {
+    passed: 'tested',
+    failed: 'last test failed',
+    ran: 'tested, result unknown',
+    not_run: 'not tested',
+};
 
 const SORTS: { key: string; label: string }[] = [
     { key: 'started', label: 'Started' },
@@ -291,6 +296,7 @@ export default function SessionExplorer({
                         options={[
                             ['passed', 'passed'],
                             ['failed', 'failed'],
+                            ['ran', 'ran, result unknown'],
                             ['not_run', 'not run'],
                             ['unknown', 'not available'],
                         ]}

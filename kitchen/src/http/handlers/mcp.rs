@@ -257,7 +257,7 @@ impl Tool {
                 json!({"type":"string","minLength":1,"description":"The effort the agent recorded last, in its own word such as high, or unknown."})
             }
             "tested" => {
-                json!({"type":"string","enum":["passed","failed","not_run","unknown"],"description":"The last test run after the session's last edit; unknown without an edit, or when the record does not tell."})
+                json!({"type":"string","enum":["passed","failed","ran","not_run","unknown"],"description":"The last test run after the session's last edit of code. ran: tests or checks ran, and the record does not show how they ended. unknown: no such edit, or the record does not settle whether any ran."})
             }
             "loops" => {
                 json!({"type":"string","enum":["yes","no"],"description":"Sessions in which one call failed 3 times or more with the same error (yes), or in which none did (no)."})

@@ -1,23 +1,31 @@
-import { Link, router, useForm } from '@inertiajs/react';
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react';
+import { Link, useForm } from '@inertiajs/react';
+import { type FormEvent, type ReactNode, useState } from 'react';
 
 import { cost, duration } from '@/components/SessionExplorer';
+import {
+    Card,
+    ContextByTurn,
+    Facts,
+    ModeTags,
+    type SessionNumbers,
+    StandsOut,
+    TimeAndContext,
+} from '@/components/SessionInsights';
+import SessionJudgement from '@/components/SessionJudgement';
+import SessionTranscript from '@/components/SessionTranscript';
 import { compact } from '@/components/statsFormat';
-import Transcript from '@/components/Transcript';
 import When from '@/components/When';
-import usePollWhile from '@/hooks/usePollWhile';
+import useTranscript from '@/hooks/useTranscript';
 import AppLayout from '@/layouts/AppLayout';
-import type { TranscriptEntry } from '@/types/sessions';
-import type { Agent, Verdict } from '@/types/stats';
+import type { Evaluation, PullOutcome, SessionInsight, Subagents } from '@/types/insights';
+import type { Moment, TranscriptPart } from '@/types/sessions';
+import type { Agent } from '@/types/stats';
 
 const AGENT_LABELS: Record<Agent, string> = { claude: 'Claude Code', codex: 'Codex', t3: 'T3', agy: 'agy' };
 
-type Evaluation =
-    | { state: 'pending' }
-    | { state: 'failed'; error: string }
-    | { state: 'done'; goal_reached: Verdict; wasted: string[]; summary: string };
-
-interface ShownSession {
+/** The row that was opened, with the numbers of the session it counts as: for a T3 thread, the native
+ * session it runs on. */
+interface ShownSession extends SessionNumbers {
     id: number;
     agent: Agent;
     session_key: string;
@@ -27,11 +35,7 @@ interface ShownSession {
     repository: string;
     target: string | null;
     launcher: string | null;
-    models: string[];
-    started_at: string | null;
     ended_at: string | null;
-    duration_seconds: number;
-    prompts: number;
     tool_calls: number;
     tool_errors: number;
     retries: number;
@@ -39,18 +43,13 @@ interface ShownSession {
     output_tokens: number;
     tokens_per_prompt: number | null;
     tool_error_rate: number | null;
-    cost_usd: number | null;
     errors: number;
-    commits: number;
-    pushed_branch: boolean;
-    pull_opened: boolean;
-    pull_merged: boolean;
-    first_commit_seconds: number | null;
-    pull_seconds: number | null;
     rating: number | null;
     notes: string | null;
     rated_by: string | null;
     rated_at: string | null;
+    /** The rating and the model's goal reached say the opposite of each other. */
+    rating_disagrees: boolean;
     evaluation: Evaluation | null;
     evaluated_at: string | null;
     live: boolean;
@@ -68,20 +67,16 @@ interface Related {
     tool_calls: number;
 }
 
-/** One part of the transcript: bytes of the file for Claude Code and Codex, turn items for T3. */
-interface Part {
-    from: number;
-    to: number;
-    size: number;
-    entries: TranscriptEntry[];
-    passed_over: number;
-    done: boolean;
-}
-
 interface Props {
     session: ShownSession;
     prompts: { at: string | null; text: string }[];
-    chunk: Part;
+    /** The transcript's first part; later ones come with a partial reload (`useTranscript`). */
+    chunk: TranscriptPart;
+    insight: SessionInsight | null;
+    pull: PullOutcome | null;
+    subagents: Subagents;
+    /** Of a T3 thread and the session it runs on, the one that is not this page's. */
+    other: { agent: Agent; href: string } | null;
     parent: Related[];
     children: Related[];
     can_evaluate: boolean;
@@ -160,121 +155,24 @@ function Rating({ session }: { session: ShownSession }) {
     );
 }
 
-function EvaluationBlock({ session, canEvaluate }: { session: ShownSession; canEvaluate: boolean }) {
-    const evaluation = session.evaluation;
-    const pending = evaluation?.state === 'pending';
-    usePollWhile(pending, ['session']);
-    if (!canEvaluate && !evaluation) {
-        return null;
-    }
-    return (
-        <section>
-            <h2>Evaluation</h2>
-            {evaluation?.state === 'done' && (
-                <div>
-                    <p>
-                        <strong>
-                            {evaluation.goal_reached === 'yes'
-                                ? 'The session reached its goal.'
-                                : evaluation.goal_reached === 'partly'
-                                  ? 'The session reached its goal in part.'
-                                  : 'The session did not reach its goal.'}
-                        </strong>{' '}
-                        {evaluation.summary}
-                    </p>
-                    {evaluation.wasted.length > 0 && (
-                        <>
-                            <p className="text-muted">Where it wasted time:</p>
-                            <ul>
-                                {evaluation.wasted.map((waste, n) => (
-                                    <li key={n}>{waste}</li>
-                                ))}
-                            </ul>
-                        </>
-                    )}
-                    {session.evaluated_at && (
-                        <p className="text-sm text-muted">
-                            Evaluated <When at={session.evaluated_at} />.
-                        </p>
-                    )}
-                </div>
-            )}
-            {evaluation?.state === 'failed' && <p className="text-bad">{evaluation.error}</p>}
-            {pending && <p className="text-muted">The model is evaluating the session.</p>}
-            {canEvaluate && !pending && (
-                <button
-                    type="button"
-                    onClick={() =>
-                        router.post(`/stats/sessions/${session.id}/evaluation`, {}, { preserveScroll: true })
-                    }
-                >
-                    {evaluation ? 'Evaluate again' : 'Evaluate with the model'}
-                </button>
-            )}
-        </section>
-    );
-}
-
-/** The transcript, a part at a time: the first part comes with the page, each further one when asked for. */
-function WholeTranscript({ chunk }: { chunk: Part }) {
-    const [entries, setEntries] = useState<TranscriptEntry[]>(chunk.entries);
-    const [part, setPart] = useState<Part>(chunk);
-    const [passedOver, setPassedOver] = useState(chunk.passed_over);
-    const [loading, setLoading] = useState(false);
-    const handled = useRef(chunk);
-
-    useEffect(() => {
-        if (chunk === handled.current) {
-            return;
-        }
-        handled.current = chunk;
-        if (chunk.from === part.to && chunk.from !== 0) {
-            setEntries((current) => [...current, ...chunk.entries]);
-            setPassedOver((current) => current + chunk.passed_over);
-            setPart(chunk);
-        } else if (chunk.from === 0) {
-            setEntries(chunk.entries);
-            setPassedOver(chunk.passed_over);
-            setPart(chunk);
-        }
-    }, [chunk, part.to]);
-
-    const more = () => {
-        setLoading(true);
-        router.reload({
-            only: ['chunk'],
-            data: { from: part.to },
-            preserveUrl: true,
-            onFinish: () => setLoading(false),
-        });
-    };
-
-    return (
-        <section>
-            <Transcript entries={entries} />
-            {passedOver > 0 && (
-                <p className="text-muted">
-                    {passedOver} {passedOver === 1 ? 'record was' : 'records were'} too long to show.
-                </p>
-            )}
-            {part.done ? (
-                <p className="text-muted">The end of the session.</p>
-            ) : (
-                <p className="flex items-center gap-3">
-                    <button type="button" onClick={more} disabled={loading}>
-                        {loading ? 'Loading' : 'Show more'}
-                    </button>
-                    <span className="text-sm text-muted">
-                        {Math.round((100 * part.to) / Math.max(1, part.size))}% shown
-                    </span>
-                </p>
-            )}
-        </section>
-    );
-}
-
-export default function Session({ session, prompts, chunk, parent, children, can_evaluate }: Props) {
+export default function Session({
+    session,
+    prompts,
+    chunk,
+    insight,
+    pull,
+    subagents,
+    other,
+    parent,
+    children,
+    can_evaluate,
+}: Props) {
     const [view, setView] = useState<'prompts' | 'transcript'>('prompts');
+    const transcript = useTranscript(chunk);
+    const jump = (moment: Moment) => {
+        setView('transcript');
+        transcript.jump(moment);
+    };
     const tokens = session.input_tokens + session.output_tokens;
     const allPrompts = prompts.map((prompt, n) => `--- ${n + 1} ---\n${prompt.text}`).join('\n\n');
 
@@ -289,13 +187,20 @@ export default function Session({ session, prompts, chunk, parent, children, can
                 </span>
                 {session.target && <> &middot; {session.target}</>}
                 {session.launcher && <> &middot; launched by {session.launcher}</>}
-                {session.models.length > 0 && <> &middot; {session.models.join(', ')}</>}
             </p>
+            <ModeTags agent={AGENT_LABELS[session.agent]} models={session.models} insight={insight} />
             <p className="flex flex-wrap gap-3 text-sm">
                 {session.live_href && <Link href={session.live_href}>Follow it live</Link>}
                 {session.archive_href && <Link href={session.archive_href}>Its archive</Link>}
                 {session.list_href && <Link href={session.list_href}>All sessions of this Box</Link>}
                 <Link href="/stats">All sessions</Link>
+                {other && (
+                    <Link href={other.href}>
+                        {other.agent === 't3'
+                            ? 'The T3 thread it ran in'
+                            : `The ${AGENT_LABELS[other.agent]} session it ran on`}
+                    </Link>
+                )}
                 {!session.live && <span className="text-muted">The Box is deleted.</span>}
             </p>
             {parent.length > 0 && (
@@ -319,6 +224,35 @@ export default function Session({ session, prompts, chunk, parent, children, can
                 </div>
             )}
 
+            <Facts numbers={session} insight={insight} subagents={subagents} pull={pull} />
+
+            <div className="grid gap-4 lg:grid-cols-2">
+                <StandsOut insight={insight} onJump={jump} />
+                <TimeAndContext insight={insight} total={session.duration_seconds} />
+            </div>
+            <div className="my-4">
+                <ContextByTurn insight={insight} numbers={session} onJump={jump} />
+            </div>
+
+            <div className="grid gap-4 lg:grid-cols-2">
+                <SessionJudgement
+                    id={session.id}
+                    evaluation={session.evaluation}
+                    evaluatedAt={session.evaluated_at}
+                    canEvaluate={can_evaluate}
+                    onJump={jump}
+                />
+                <Card title="Rating" note="A person’s own judgement, to check the model’s against">
+                    {session.rating_disagrees && (
+                        <p className="font-semibold text-warn">
+                            The model and the rating disagree on whether the session reached its goal.
+                        </p>
+                    )}
+                    <Rating session={session} />
+                </Card>
+            </div>
+
+            <h2>Numbers</h2>
             <dl className="my-4 grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-6">
                 <Metric label="Started">{session.started_at ? <When at={session.started_at} /> : '–'}</Metric>
                 <Metric label="Duration">{duration(session.duration_seconds)}</Metric>
@@ -336,7 +270,7 @@ export default function Session({ session, prompts, chunk, parent, children, can
                 <Metric label="Tokens per prompt">
                     {session.tokens_per_prompt === null ? '–' : compact(session.tokens_per_prompt)}
                 </Metric>
-                <Metric label="Cost">{cost(session.cost_usd)}</Metric>
+                <Metric label="Cost, as the agent said">{cost(session.cost_usd)}</Metric>
                 <Metric label="First commit after">
                     {session.first_commit_seconds === null ? '–' : duration(session.first_commit_seconds)}
                 </Metric>
@@ -354,14 +288,6 @@ export default function Session({ session, prompts, chunk, parent, children, can
                 </Metric>
                 <Metric label="Tokens">{compact(tokens)}</Metric>
             </dl>
-
-            <div className="grid gap-6 lg:grid-cols-2">
-                <section>
-                    <h2>Rating</h2>
-                    <Rating session={session} />
-                </section>
-                <EvaluationBlock session={session} canEvaluate={can_evaluate} />
-            </div>
 
             <nav aria-label="View" className="mt-6 flex gap-3">
                 {(['prompts', 'transcript'] as const).map((which) =>
@@ -401,7 +327,7 @@ export default function Session({ session, prompts, chunk, parent, children, can
                     )}
                 </section>
             ) : (
-                <WholeTranscript chunk={chunk} />
+                <SessionTranscript transcript={transcript} />
             )}
         </AppLayout>
     );

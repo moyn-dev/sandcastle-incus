@@ -14172,6 +14172,27 @@ the operator authorized that change. Decisions not in the request:
 - **An archive with a value learned since is left out of "What fails most"** until the index redacted it again, as in the
   search. The names shown are redacted once more with the newest archive of their repository, not with each archive's.
 - **A Kitchen admin who filters by a repository they cannot read gets no task**, so the filter tells them nothing.
+## 2026-12-22: session insights, the session page and its judge
+
+`kitchen/docs/session-insights.md` is the contract. Decisions it did not settle:
+
+- **Cost shown first is the estimate, not what the agent said.** Findings and the cost strip use list prices, and the
+  figures must add up. What Claude Code said (`cost-state`) stays under Numbers, and leads only without an estimate.
+- **A thread's wait is used for its session only when it fits** in that session's duration: a thread can have run on
+  another session before.
+- **A jump reads one part.** For files it is a binary search by the records' times, 64 KiB a step, because a transcript
+  can be over 9 MB. An index of offsets would be faster, but needs a table and a new read of every archive. T3 and agy
+  are databases that are read whole for any part already, so there the nearest entry is looked up in memory.
+- **Parts between two loaded ones stay a visible gap** with its own button. Filling it at once would load the transcript.
+- **The judge reads the transcript again when asked.** The index keeps no replies and no outputs, and storing them for a
+  question few people ask would copy session text into the database.
+- **Of too many items the first and the newest stay**: the first prompt is the task, and the end says most of the result.
+- **Two JSON objects in an answer are no answer.** Taking the first or the last would let quoted text choose.
+- **The model can still be talked into a wrong yes** by a session's text, if it names a real item. The page shows that
+  item, so a person can check it. The schema and the delimiting do not prevent it.
+- **Waiting is green, not the prototype's yellow.** Yellow beside the orange of tools failed the colour vision check in
+  both themes (`validate_palette.js`: 3.5 of the 8 needed, dark).
+- **Pull request state comes from the Box list's cache only.** The page asks GitHub nothing, so a deleted Box has none.
 ## 2026-12-22: session insights after review
 
 - **A small shell parser instead of patterns** (`shell.rs`). Every false answer came from a pattern over a whole line. A
@@ -14206,3 +14227,56 @@ Known and left for an issue of its own:
 - The App has no `checks` permission.
 - "What fails most" says "3 of 12 calls", where 12 has only the calls of sessions in which that call failed at least once:
   the index stores no others. The share that failed looks higher than it is.
+
+## 2026-12-22: a command line is not interpreted, it is proved or unknown
+
+- **Why the premise changed.** Two reviews in a row broke the classification with ordinary commands, and each fix added
+  cases. All of them rested on one premise: that any shell line can be interpreted. It cannot: `set +e`, `$(false) &&`,
+  `| tail` after a killed runner and `ssh host '..'` each need another rule, and the next review finds the next one. Now one
+  shape of a line can prove `passed` or `failed`, a list of harmless programs can prove `not_run`, and the rest is
+  unknown. An unusual construct is noticed, not understood.
+- **The syntax tree is gone.** `shell.rs` is one loop with its own stack over the bytes, so no line can overflow the
+  worker's stack or take quadratic time. A line with more than 1,000 commands, 256 KB or 64 open brackets has no commands and is
+  doubtful.
+- **`"$(cat <<'EOF' .. EOF)"` is a text, not a substitution.** Claude Code writes nearly every commit message so. Without
+  this exception each commit after a test run would look like a possible test run.
+- **What may be a test run needs a test word and an unknown program.** For `not_run` either one is enough to say unknown.
+  After a test run both are needed, else `npm run build` or a commit message about tests would take every answer away.
+- **Options are listed by what is plain, not by what runs nothing.** `--list`, `--fixtures`, `--clearCache` and `-l` came one
+  by one. An option outside the list now needs the runner's own summary as proof.
+- **`a && cargo test && git commit` is unknown**, although exit code 0 proves the tests there. The rule takes the runner's
+  exit code only at the end of a chain, and was not widened here.
+- **A compile error is unknown, not failed:** no test ran.
+- **What the real sessions of one Box showed.** None of about 120 command lines that ran tests has the proving shape. All of
+  them join commands with `;` or a new line (`export PATH=..; cargo test > log 2>&1; grep .. log`), and most look at the
+  result through `grep`. So `tested` is mostly unknown for agents that work so. Taking `;` before a runner would be sound
+  for its exit code; that is a change of the rule, for the owner of the contract.
+- **An edit through the shell is still not seen** (`sed -i`, `python3 - <<EOF`), so a "passed" can be older than such an
+  edit. Agents on this Box edit mostly that way.
+
+## 2026-12-22: `ran`, and edits through the shell
+
+- **"Was it tested?" and "did it pass?" are two questions.** The strict rule answered neither for real sessions. `ran` answers
+  the first without guessing the second, and makes no finding.
+- **What stops a line decides what `ran` needs.** A line that timed out or still runs may be stuck before its runner, so then
+  only commands that end at once may stand before it. The same holds for exit codes from 124 on (`pkill` can end its own
+  shell). A `cd` that failed is seen by what it prints; where that is not in the record, the answer is unknown.
+- **A call must be shown to have been carried out.** A denied call and one that nobody approved have no exit code. Claude Code
+  writes both as a failed result. `Output::began` holds it; T3's `toolNonExecutionKind` clears it.
+- **A runner in another directory is no run of this session's code.** The brief did not ask for it. With lines after `;`
+  counting now, a session that works from one checkout and tests a second one would otherwise answer for the first.
+- **`npm run check; cargo test` stays `ran`,** although the exit code 0 is cargo's: the check before it may have failed.
+- **Scripts that lie in `/tmp` end a run's validity, but are no edit.** Agents write `/tmp/fix.py` and run it. Counting it as an
+  edit would make reviewers' read-only sessions edited ones.
+- **`.log` is prose now:** a build's output written into the project is nothing to test.
+- **Real sessions of this Box:** one session answers `ran`, rightly. Most sessions that ran tests did so in another checkout
+  than the one they started in, and those stay unknown.
+
+## 2026-12-23: joining the session facts, the session page and Statistics
+
+- **`shell::Command::inside`** marks a command in a substitution. The parser lists it before the command it is a part of,
+  and a failed call is named after the outer one: `git commit -m "$(date)"` is `git commit`.
+- **`ran` counts as tested** in the share "ran tests or checks after the last edit", with the number of unknown results beside
+  it. It is no reason to list a session under "Sessions worth reading".
+- **The judge's test runs are found in one pass.** Each run looked at the whole rest of the session before, which took over
+  30 seconds for a 13 MB transcript in a debug build.

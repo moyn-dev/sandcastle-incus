@@ -6,6 +6,9 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::Value;
 
+use super::runners::after_assignments;
+use super::shell::{Command, Line};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Edited {
     /// Prose, or a scratch file: no test covers it.
@@ -16,8 +19,8 @@ pub enum Edited {
     Code,
 }
 
-const PROSE: [&str; 9] = [
-    "md", "mdx", "markdown", "txt", "rst", "adoc", "asciidoc", "textile", "org",
+const PROSE: [&str; 10] = [
+    "log", "md", "mdx", "markdown", "txt", "rst", "adoc", "asciidoc", "textile", "org",
 ];
 /// Files that are prose by their name, without an extension or with one of [`PROSE`].
 const PROSE_NAMES: [&str; 16] = [
@@ -56,6 +59,7 @@ pub fn edited(files: &[String], directory: Option<&str>) -> Edited {
 }
 
 fn one(file: &str, directory: Option<&str>) -> Edited {
+    let file = &from_home(file, directory);
     let lower = file.to_lowercase();
     let mut folders: Vec<&str> = lower.split('/').collect();
     let name = folders.pop().unwrap_or_default();
@@ -131,6 +135,202 @@ pub fn files(input: &Value) -> Vec<String> {
     }
 
     files
+}
+
+/// `~/a` as a whole path. `directory` may say where the home is; else it is somewhere outside.
+fn from_home(file: &str, directory: Option<&str>) -> String {
+    let home = || {
+        let mut parts = directory?.split('/').skip(1);
+        let (root, name) = (parts.next()?, parts.next()?);
+        matches!(root, "home" | "Users").then(|| format!("/{root}/{name}"))
+    };
+    match file
+        .strip_prefix('~')
+        .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+    {
+        Some(rest) => home().unwrap_or_else(|| "/home/~".to_owned()) + rest,
+        None => file.to_owned(),
+    }
+}
+
+/// Whether a run at `place` is one of the code in `directory`: `place` is where a line went to, or a
+/// path it gave the runner.
+pub fn is_inside(place: &str, directory: Option<&str>) -> bool {
+    let Some(directory) = directory else { return true };
+    let place = from_home(place, Some(directory));
+    let parts: Vec<&str> = place.split('/').filter(|part| !matches!(*part, "" | ".")).collect();
+    // Up is out, unless it only goes up: a line of a session that started in a part of its project.
+    if parts.contains(&"..") && (place.starts_with('/') || parts.iter().any(|part| *part != "..")) {
+        return false;
+    }
+    match place.strip_prefix(directory.trim_end_matches('/')) {
+        Some(rest) if place.starts_with('/') => rest.is_empty() || rest.starts_with('/'),
+        _ => !place.starts_with(['/', '~', '$']),
+    }
+}
+
+/// Where the commands of a line run, as far as its own `cd`s say. `None` is where it started.
+#[derive(Default)]
+pub struct Place(pub Option<String>);
+
+impl Place {
+    pub fn follow(&mut self, command: &Command) {
+        let words = after_assignments(&command.words);
+        match words.first().map(String::as_str) {
+            Some("cd" | "pushd") => {
+                let to = words[1..].iter().find(|word| !word.starts_with('-') || *word == "-");
+                self.0 = match to.map(String::as_str) {
+                    None => Some("~".to_owned()),
+                    Some("-") => Some("$OLDPWD".to_owned()),
+                    Some(to) => Some(self.of(to)),
+                };
+            }
+            Some("popd") => self.0 = Some("$OLDPWD".to_owned()),
+            _ => {}
+        }
+    }
+
+    fn of(&self, file: &str) -> String {
+        match &self.0 {
+            // A name can be as long as the line, and so can what the `cd`s before it add up to.
+            Some(place) if place.len() < 4096 && !file.is_empty() && !file.starts_with(['/', '~', '$']) => {
+                format!("{}/{file}", place.trim_end_matches('/'))
+            }
+            _ => file.to_owned(),
+        }
+    }
+}
+
+/// The file a redirection writes, and whether it only adds to it.
+pub fn written_by(redirect: &str) -> Option<(&str, bool)> {
+    let redirect = redirect.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&');
+    let file = redirect.strip_prefix('>')?;
+    let (file, adds) = match file.strip_prefix('>') {
+        Some(file) => (file, true),
+        None => (file.trim_start_matches('|'), false),
+    };
+    let copies = |file: &str| file == "-" || file.chars().all(|c| c.is_ascii_digit());
+    let file = match file.strip_prefix('&') {
+        Some(file) if copies(file) => return None,
+        Some(file) => file,
+        None => file,
+    };
+
+    (!file.starts_with("/dev/")).then_some((file, adds))
+}
+
+/// What the commands of a line likely write. A file whose name is not known is `""`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Writes {
+    pub files: Vec<String>,
+    /// It may have changed anything: a script elsewhere, or a line that cannot be read.
+    pub anything: bool,
+}
+
+const INTERPRETERS: &str = " bash sh zsh node ruby perl php python python3 ";
+
+static WRITTEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?x)
+        \bopen\(\s*(?:[frbu]*["']([^"'\n]+)["']|[^,"'\n]*)\s*,\s*(?:mode\s*=\s*)?["'][rbt]*[wax+]
+        |(?:\bPath\(\s*[frbu]*["']([^"'\n]+)["']\s*\)\s*)?\.write_(?:text|bytes)\(
+        |\b(?:writeFile|appendFile)(?:Sync)?\(\s*(?:["'`]([^"'`\n]+)["'`])?
+        |\b(?:File\.write|file_put_contents)\(\s*(?:["']([^"'\n]+)["'])?"#,
+    )
+    .unwrap()
+});
+static WRITE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\bstd(?:out|err)\.)?\bwrite\(").unwrap());
+/// A script that runs commands, which may write.
+static RUNS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\bsubprocess\b|\bos\.system\b|\bexec(?:File)?Sync\b|child_process|\bspawnSync\b").unwrap()
+});
+
+/// The files a script writes, by the calls in its text.
+fn written_in(script: &str) -> Vec<String> {
+    let mut files: Vec<String> = WRITTEN
+        .captures_iter(script)
+        .map(|found| {
+            let name = found.iter().skip(1).flatten().next();
+            name.map_or_else(String::new, |name| name.as_str().to_owned())
+        })
+        .collect();
+    if files.is_empty() && WRITE.captures_iter(script).any(|found| found.get(1).is_none()) {
+        files.push(String::new());
+    }
+
+    files
+}
+
+/// What `commands`, which are some of `line`'s, write. `place` is where the first one runs.
+pub fn writes(line: &Line, commands: &[Command], place: &mut Place) -> Writes {
+    let mut writes = Writes::default();
+    for command in commands {
+        let mut add = |file: &str| writes.files.push(place.of(file));
+        command
+            .redirects
+            .iter()
+            .filter_map(|redirect| written_by(redirect))
+            .for_each(|(file, _)| add(file));
+        let mut words = after_assignments(&command.words);
+        if words
+            .first()
+            .is_some_and(|word| matches!(word.as_str(), "sudo" | "xargs" | "find" | "env" | "time" | "command"))
+        {
+            let inner = words
+                .iter()
+                .position(|word| matches!(word.as_str(), "sed" | "perl" | "patch" | "tee" | "cp" | "mv"));
+            words = inner.map_or(&[], |at| &words[at..]);
+        }
+        let Some((first, rest)) = words.split_first() else {
+            continue;
+        };
+        let name = first.rsplit('/').next().unwrap_or(first);
+        let has = |flags: &[&str]| rest.iter().any(|word| flags.contains(&word.as_str()));
+        let short = |letter: char| {
+            rest.iter().any(|word| {
+                word.starts_with('-') && !word.starts_with("--") && word.len() < 12 && word.contains(letter)
+            })
+        };
+        let operands: Vec<&String> = rest.iter().filter(|word| !word.starts_with('-')).collect();
+        match name {
+            "sed" | "perl" if short('i') || rest.iter().any(|word| word.starts_with("--in-place")) => {
+                // The first operand is the program, also after `-e`.
+                match operands.get(1..).filter(|files| !files.is_empty()) {
+                    Some(files) => files.iter().for_each(|file| add(file)),
+                    None => add(""),
+                }
+            }
+            "tee" => operands.iter().for_each(|file| add(file)),
+            "cp" => add(operands.last().map_or("", |file| file.as_str())),
+            "mv" => operands.iter().for_each(|file| add(file)),
+            "patch" if !has(&["--dry-run"]) => add(""),
+            "git" if has(&["apply"]) && !has(&["--check", "--stat", "--numstat", "--summary"]) => add(""),
+            _ if name.len() < 24
+                && INTERPRETERS.contains(&format!(
+                    " {} ",
+                    name.trim_end_matches(|c: char| c == '.' || c.is_ascii_digit())
+                )) =>
+            {
+                let is_shell = matches!(name, "bash" | "sh" | "zsh");
+                let inline = short('c') || short('e');
+                let scripts = command
+                    .texts
+                    .iter()
+                    .filter_map(|text| line.texts.get(*text))
+                    .chain(rest.iter().filter(|_| inline));
+                for script in scripts {
+                    written_in(script).iter().for_each(|file| add(file));
+                    writes.anything |= is_shell || RUNS.is_match(script);
+                }
+                let elsewhere = operands.first().is_some_and(|file| file.starts_with(['/', '~', '$']));
+                writes.anything |= elsewhere && !inline && command.texts.is_empty();
+            }
+            _ => {}
+        }
+        place.follow(command);
+    }
+
+    writes
 }
 
 #[cfg(test)]

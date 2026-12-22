@@ -1,39 +1,31 @@
-//! Which commands run tests, from a table of known runners, and what each runner prints when it is
-//! done. A command that may run tests and is not known to is [`Class::Maybe`]: saying nothing of
-//! it is better than saying something wrong.
+//! The tables of what a command is: the test runners and what each prints when it is done, the
+//! programs that certainly run no test, and the wrappers that leave a command as it is. What no
+//! table knows is not guessed: saying nothing of it is better than saying something wrong.
 
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::shell::Simple;
-
 /// A test runner, by the summaries it can end with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Runner(u32);
 
-/// What a command is, once what stands around it (`env`, `timeout 60`, `npx`) is taken off.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Class {
-    Tests(Runner),
-    Maybe,
-    /// Another shell runs this line.
-    Script(String),
-    Other,
-}
-
-/// How each runner says that tests failed, and that they passed. A runner whose passing line can
-/// stand while an earlier part failed has no passing line here.
-const SUMMARIES: [(&str, &str, Option<&str>); 20] = [
+/// How each runner says that tests failed, and that all of them passed. One whose passing line does
+/// not come last, or can stand beside a failure, has none here.
+const SUMMARIES: [(&str, &str, Option<&str>); 18] = [
     (
         "cargo",
-        r"^test result: FAILED|^error: (?:test|doctest) failed|^error: \d+ targets? failed|^error: could not compile|^\s*Summary \[.*\b[1-9]\d* (?:failed|timed out)",
-        Some(r"^test result: ok\.|^\s*Summary \[.*\b\d+ passed"),
+        r"^test result: FAILED|^error: (?:test|doctest) failed|^error: \d+ targets? failed|^\s*Summary \[.*\b[1-9]\d* (?:failed|timed out)",
+        Some(r"^test result: ok\. [1-9]|^\s*Summary \[.*\b[1-9]\d* passed"),
     ),
-    ("go", r"^\s*--- FAIL|^FAIL\b", Some(r"^ok\s+\S+\s|^PASS$")),
+    (
+        "go",
+        r"^\s*--- FAIL|^FAIL\s+\S+\s+[\d.]+s",
+        Some(r"^ok\s+\S+\s+(?:[\d.]+s|\(cached\))(?:\s+coverage: .*)?$"),
+    ),
     (
         "vitest",
-        r"^\s*(?:Test Files|Tests)\s+[1-9]\d* failed|^\s*Errors\s+[1-9]\d* error",
+        r"^\s*(?:Test Files|Tests)\s+[1-9]\d* failed|^\s*(?:Type )?Errors\s+[1-9]\d* error",
         Some(r"^\s*Test Files\s+\d+ passed"),
     ),
     (
@@ -41,58 +33,60 @@ const SUMMARIES: [(&str, &str, Option<&str>); 20] = [
         r"^\s*(?:Test Suites|Tests):\s+[1-9]\d* failed",
         Some(r"^Test Suites:\s+(?:\d+ skipped, )?\d+ passed"),
     ),
-    ("mocha", r"^\s*[1-9]\d* failing\b", Some(r"^\s*\d+ passing\b")),
+    ("mocha", r"^\s*[1-9]\d* failing\b", Some(r"^\s*[1-9]\d* passing\b")),
     (
         "node",
         r"^\s*(?:#|ℹ) (?:fail|cancelled) [1-9]",
-        Some(r"^\s*(?:#|ℹ) fail 0$"),
+        Some(r"^\s*(?:#|ℹ) pass [1-9]\d*\n(?s:.{0,60}?)^\s*(?:#|ℹ) fail 0$"),
     ),
-    ("bun", r"^\s*[1-9]\d* fail$", Some(r"^\s*0 fail$")),
-    ("playwright", r"^\s*[1-9]\d* (?:failed|interrupted)$", None),
-    ("cypress", r"\b[1-9]\d* of \d+ failed\b", Some(r"All specs passed!")),
     (
-        "tsc",
-        r"\berror TS\d+:|\bFound [1-9]\d* errors?\b",
-        Some(r"\bFound 0 errors\b"),
+        "bun",
+        r"^\s*[1-9]\d* fail$",
+        Some(r"^\s*[1-9]\d* pass\n(?s:.{0,60}?)^\s*0 fail$"),
     ),
+    ("playwright", r"^\s*[1-9]\d* (?:failed|interrupted)$", None),
+    ("tsc", r"\berror TS\d+:", None),
     (
         "pytest",
-        r"^=*\s*(?:\d+ [a-z]+, )*[1-9]\d* (?:failed|errors?)\b.* in \d",
-        Some(r"^=*\s*(?:\d+ [a-z]+, )*\d+ passed\b.* in \d"),
+        r"^=*\s*(?:\d+ [a-z]+, )*[1-9]\d* failed\b.* in \d|^=*\s*\d+ passed, .*\b[1-9]\d* errors?\b.* in \d",
+        Some(r"^=*\s*(?:\d+ [a-z]+, )*[1-9]\d* passed\b.* in \d"),
     ),
-    ("unittest", r"^FAILED \(", Some(r"^OK(?: \(.*\))?$")),
+    (
+        "unittest",
+        r"^FAILED \((?:failures|errors)=",
+        Some(r"^Ran [1-9]\d* tests? in [\d.]+s\n\nOK\b"),
+    ),
     (
         "phpunit",
-        r"^(?:FAILURES|ERRORS)!|^(?:Tests: \d+, .*)?\b(?:Failures|Errors): [1-9]",
-        Some(r"^OK \(\d+ tests?, \d+ assertions?\)"),
+        r"^(?:FAILURES|ERRORS)!$|^Tests: \d+, .*\b(?:Failures|Errors): [1-9]",
+        Some(r"^OK \([1-9]\d* tests?, \d+ assertions?\)"),
     ),
     (
         "pest",
         r"^\s*Tests:\s+[1-9]\d* failed",
-        Some(r"^\s*Tests:\s+(?:\d+ [a-z]+, )*\d+ passed \(\d+ assertions?\)"),
+        Some(r"^\s*Tests:\s+(?:\d+ [a-z]+, )*[1-9]\d* passed \(\d+ assertions?\)"),
     ),
     (
         "rspec",
-        r"^\d+ examples?, (?:[1-9]\d* failures?|.*\b[1-9]\d* errors? occurred)",
-        Some(r"^\d+ examples?, 0 failures(?:, \d+ pending)?$"),
+        r"^\d+ examples?, [1-9]\d* failures?",
+        Some(r"^[1-9]\d* examples?, 0 failures(?:, \d+ pending)?$"),
     ),
     (
         "minitest",
         r"^\d+ (?:runs|tests), \d+ assertions, (?:[1-9]\d* failures|\d+ failures, [1-9]\d* errors)",
-        Some(r"^\d+ (?:runs|tests), \d+ assertions, 0 failures, 0 errors"),
+        Some(r"^[1-9]\d* (?:runs|tests), \d+ assertions, 0 failures, 0 errors"),
     ),
     (
         "counts",
-        r"^(?:\d+ doctests?, )?\d+ tests?, [1-9]\d* failures?\b|^not ok \d|^\d+% tests passed, [1-9]\d* tests? failed|^FAILED \| \d+ passed",
-        Some(r"^(?:\d+ doctests?, )?\d+ tests?, 0 failures\b|^100% tests passed|^ok \| \d+ passed"),
+        r"^(?:\d+ doctests?, )?\d+ tests?, [1-9]\d* failures?\b|^\d+% tests passed, [1-9]\d* tests? failed|^FAILED \| \d+ passed",
+        None,
     ),
     ("dotnet", r"^\s*Failed!\s+- Failed:|^Test Run Failed", None),
     (
         "java",
-        r"BUILD FAIL(?:URE|ED)\b|^\[ERROR\].*There are test failures",
-        Some(r"BUILD SUCCESS(?:FUL)?\b"),
+        r"^\[ERROR\].*There are test failures|There were failing tests",
+        None,
     ),
-    ("swift", r"\bExecuted \d+ tests?, with [1-9]\d* failures?", None),
 ];
 
 static READ: LazyLock<Vec<(Regex, Option<Regex>)>> = LazyLock::new(|| {
@@ -104,33 +98,45 @@ static READ: LazyLock<Vec<(Regex, Option<Regex>)>> = LazyLock::new(|| {
 });
 
 static NOISE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*[A-Za-z]|\r|(?m)^ *\d+(?:\t|→)").unwrap());
-
-/// The runner did not start, whatever the exit code says.
-static NEVER_RAN: LazyLock<Regex> = LazyLock::new(|| {
+/// Tests started, whatever came of them.
+static BEGAN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^running [1-9]\d* tests?$|^=== RUN|^collected [1-9]\d* items?|^Ran [1-9]\d* tests?").unwrap()
+});
+/// A runner ended well without a test to run.
+static NOTHING: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?m)\bcommand not found\b|^(?:\S*sh: |\S+: line \d+: ).*(?:not found|No such file or directory|Permission denied)|(?i)missing script|No rule to make target|no such command|no tasks? .*found",
+        r"(?mi)^running 0 tests$|\bno tests? (?:files? )?(?:ran|found|to run|executed|collected)\b|no projects matched|\[no test files\]|nothing to be done|is up to date|^test result: ok\. 0 passed",
     )
     .unwrap()
 });
+/// A runner did not start, or found nothing it could test.
+static NEVER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?mi)\b(?:command )?not found\b|^\S*sh: |No module named|could not find `Cargo.toml`|is not running|No such container|Failed to spawn|missing script|No rule to make target|no such command|cannot find module|could not (?:determine|compile|read)|cannot connect to|no such file or directory|permission denied|^usage: |unbound variable|did not run",
+    )
+    .unwrap()
+});
+static FAILED_TESTS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\Aerror: (?:(?:doc)?test|\d+ targets?) failed").unwrap());
+/// The line did not go where it was sent, or is none.
+static LOST: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)\b(?:cd|pushd|mkdir|export)(?::\d+)?: |syntax error|unexpected (?:EOF|end of file)").unwrap()
+});
+/// A runner, or the `make` or `npm` above it, stopped on something else than a test.
+static ERROR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^\s*(?:error|Error|ERROR)\b|\*\*\*.*\b(?:Error|Stop)\b|^npm (?:ERR!|error)|ELIFECYCLE|coverage threshold|^(?:Killed|Terminated|Aborted)\b|^FAIL\b")
+        .unwrap()
+});
 
 impl Runner {
-    /// Runs what the project says, so any runner's summary may be in its output.
-    pub const PROJECT: Self = Self(u32::MAX);
+    /// Runs what the project says: its exit code counts, never a summary inside it.
+    const PROJECT: Self = Self(u32::MAX);
 
-    /// The runner of one or more of [`SUMMARIES`].
-    fn of(names: &[&str]) -> Self {
-        Self(
-            SUMMARIES
-                .iter()
-                .enumerate()
-                .filter(|(_, (name, ..))| names.contains(name))
-                .map(|(index, _)| 1 << index)
-                .sum(),
-        )
-    }
-
-    pub fn shares(self, other: Self) -> bool {
-        self.0 & other.0 != 0
+    fn of(name: &str) -> Self {
+        SUMMARIES
+            .iter()
+            .position(|(known, ..)| *known == name)
+            .map_or(Self::PROJECT, |index| Self(1 << index))
     }
 
     pub fn is_project(self) -> bool {
@@ -138,25 +144,38 @@ impl Runner {
     }
 }
 
-/// Which runners' summaries stand in a text.
+/// What a text says of tests, without the text.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Report {
     failed: u32,
     passed: u32,
-    pub never_ran: bool,
+    began: bool,
+    /// No test ran, or something may have kept one from running.
+    doubted: bool,
+    pub lost: bool,
+    pub nothing_ran: bool,
+    pub error: bool,
 }
 
 impl Report {
     pub fn of(text: &str) -> Self {
         let text = NOISE.replace_all(text, "");
         let mut report = Self {
-            never_ran: NEVER_RAN.is_match(&text),
+            began: BEGAN.is_match(&text),
+            doubted: NEVER.is_match(&text)
+                || ERROR.find_iter(&text).any(|error| {
+                    // How cargo ends after tests that ran and failed.
+                    !FAILED_TESTS.is_match(text[error.start()..].trim_start())
+                }),
+            lost: LOST.is_match(&text),
+            error: ERROR.is_match(&text),
             ..Self::default()
         };
         for (index, (failed, passed)) in READ.iter().enumerate() {
             report.failed |= u32::from(failed.is_match(&text)) << index;
             report.passed |= u32::from(passed.as_ref().is_some_and(|passed| passed.is_match(&text))) << index;
         }
+        report.nothing_ran = !report.is_of_tests() && NOTHING.is_match(&text);
 
         report
     }
@@ -169,739 +188,395 @@ impl Report {
 
         (self.passed & runner.0 != 0).then_some(true)
     }
+
+    /// Whether any runner's summary is in the text.
+    pub fn is_of_tests(&self) -> bool {
+        self.failed | self.passed != 0
+    }
+
+    /// Whether something in it says that no test ran, or may have kept one from running.
+    pub fn doubts_a_run(&self) -> bool {
+        self.doubted || self.lost || self.nothing_ran
+    }
+
+    /// Whether tests of `runner` ran at all.
+    pub fn ran(&self, runner: Runner) -> bool {
+        self.began || self.says(runner).is_some()
+    }
 }
 
-/// The words of a name: `kitchen:test`, `run-tests.sh`, `checkAll`.
-fn parts(name: &str) -> Vec<String> {
-    let mut parts = vec![String::new()];
+/// What starts each runner. The first words that match count; global options may stand before them.
+const RUNNERS: [(&str, &[&str], &str); 38] = [
+    ("cargo", &["test"], "cargo"),
+    ("cargo", &["t"], "cargo"),
+    ("cargo", &["nextest", "run"], "cargo"),
+    ("go", &["test"], "go"),
+    ("vitest", &["run"], "vitest"),
+    ("vitest", &["--run"], "vitest"),
+    ("jest", &[], "jest"),
+    ("mocha", &[], "mocha"),
+    ("node", &["--test"], "node"),
+    ("bun", &["test"], "bun"),
+    ("playwright", &["test"], "playwright"),
+    ("tsc", &[], "tsc"),
+    ("vue-tsc", &[], "tsc"),
+    ("svelte-check", &[], "project"),
+    ("pytest", &[], "pytest"),
+    ("py.test", &[], "pytest"),
+    ("python", &["-m", "pytest"], "pytest"),
+    ("python3", &["-m", "pytest"], "pytest"),
+    ("python", &["-m", "unittest"], "unittest"),
+    ("python3", &["-m", "unittest"], "unittest"),
+    ("python", &["manage.py", "test"], "unittest"),
+    ("python3", &["manage.py", "test"], "unittest"),
+    ("phpunit", &[], "phpunit"),
+    ("pest", &[], "pest"),
+    ("php", &["artisan", "test"], "pest"),
+    ("php", &["vendor/bin/phpunit"], "phpunit"),
+    ("php", &["vendor/bin/pest"], "pest"),
+    ("rspec", &[], "rspec"),
+    ("rails", &["test"], "minitest"),
+    ("rake", &["test"], "minitest"),
+    ("ctest", &[], "counts"),
+    ("bats", &[], "counts"),
+    ("mix", &["test"], "counts"),
+    ("deno", &["test"], "counts"),
+    ("dotnet", &["test"], "dotnet"),
+    ("mvn", &["test"], "java"),
+    ("gradle", &["test"], "java"),
+    ("gradlew", &["test"], "java"),
+];
+
+/// Options with which a runner still runs its tests. With any other one it is only known to have
+/// run them when it says so: `--no-run`, `--list` and `--fixtures` end well too.
+const PLAIN: &str = " --all --all-features --all-targets --bail --benches --bin --bins --build --ci --color --config \
+    --coverage --doc --exact --example --examples --exclude --exitfirst --fail-fast --features --filter \
+    --frozen --ignored --include-ignored --jobs --lib --locked --manifest-path --maxfail --no-capture --no-coverage \
+    --no-default-features --no-fail-fast --nocapture --noEmit --offline --package --parallel --pretty --profile \
+    --project --quiet --release --reporter --run --runInBand --silent --skip --stop-on-failure --target --tb --test \
+    --test-threads --tests --verbose --workspace -count -cover -m -p -q -race -run -short -timeout -b ";
+
+/// Programs that run no other program and no test.
+const HARMLESS: &str = " [ apply_patch base64 basename bat cat cd chmod chown cksum cmp column comm cp curl cut date df \
+    diff dig dirname dpkg du echo egrep export false fgrep file find fold free gawk getent gh git grep gunzip gzip head \
+    hexdump host hostname id jq kill killall ln ls lsof md5sum mkdir mktemp mv nl nslookup od paste pgrep ping pkill \
+    popd printf ps pushd pwd read readlink realpath rev rg rm rmdir rsync scp sed seq set sha256sum sleep sort split \
+    sqlite3 ss stat strings tac tail tar tee test touch tr tree true type umask uname uniq unset unzip wait wc wget \
+    which whoami xxd yq zcat zip zstd awk : ";
+
+/// Subcommands of programs that can run tests, which do not.
+const HARMLESS_SUBS: [(&str, &str); 8] = [
+    (
+        "cargo",
+        " add b build c check clean clippy doc fetch fmt generate-lockfile metadata remove search tree update version ",
+    ),
+    ("go", " build env fmt get list mod version vet "),
+    ("npm", " ci i install list ls outdated view "),
+    ("pnpm", " add i install list ls outdated why "),
+    ("yarn", " add install list why "),
+    ("bun", " add install "),
+    ("docker", " images inspect logs ps "),
+    ("mise", " install ls trust use where which "),
+];
+
+/// Whether a word is in a list of words between blanks.
+fn is_in(list: &str, word: &str) -> bool {
+    // No listed word is longer, and a word can be as long as the line.
+    word.len() < 24 && !word.contains(' ') && list.contains(&format!(" {word} "))
+}
+
+/// Whether a command certainly ran no test, as far as its program says.
+pub fn is_harmless(words: &[String]) -> bool {
+    let words = after_assignments(words);
+    let Some((first, rest)) = words.split_first() else {
+        return true;
+    };
+    let name = first
+        .strip_prefix("/usr/bin/")
+        .or_else(|| first.strip_prefix("/bin/"))
+        .unwrap_or(first);
+    let sub = rest.iter().find(|word| !word.starts_with(['-', '+']));
+
+    is_in(HARMLESS, name)
+        || (name == "command" && rest.first().is_some_and(|word| word == "-v"))
+        || HARMLESS_SUBS
+            .iter()
+            .any(|(program, subs)| *program == name && sub.is_some_and(|sub| is_in(subs, sub)))
+}
+
+const TESTS: [&str; 6] = ["test", "tests", "check", "checks", "verify", "typecheck"];
+/// Other words that a test, or a way to run one, is named by.
+const HINTS: &str = " bats ci coverage ctest cypress e2e exec execdir insta integration jasmine jest minitest miri mocha \
+    nox pest phpunit playwright qa rspec smoke spec specs system tarpaulin tox tsc validate verification vitest xargs ";
+/// A task so named does something else with the tests, or looks at something else than the code.
+const NO_RUN: &str = " build clean compile db deploy docker down fixtures gen generate health install list prepare \
+    release seed setup start status stop up update updates version watch ";
+
+/// Calls `each` with the words of a text: `kitchen:test`, `run-tests.sh` and `checkAll` have two or
+/// three.
+fn any_part(text: &str, mut each: impl FnMut(&str) -> bool) -> bool {
+    let mut part = String::new();
     let mut lower = false;
-    for c in name.chars() {
+    for c in text.chars().chain([' ']) {
         if !c.is_ascii_alphanumeric() || (c.is_ascii_uppercase() && lower) {
-            parts.push(String::new());
+            if !part.is_empty() && each(&part) {
+                return true;
+            }
+            part.clear();
         }
         lower = c.is_ascii_lowercase();
         if c.is_ascii_alphanumeric() {
-            parts.last_mut().expect("one part").push(c.to_ascii_lowercase());
+            part.push(c.to_ascii_lowercase());
         }
     }
 
-    parts
+    false
 }
 
-const TESTS: [&str; 10] = [
-    "test",
-    "tests",
-    "check",
-    "checks",
-    "verify",
-    "typecheck",
-    "unittest",
-    "unittests",
-    "doctest",
-    "selftest",
-];
-const LIKE_TESTS: [&str; 9] = [
-    "e2e",
-    "smoke",
-    "ci",
-    "validate",
-    "spec",
-    "specs",
-    "integration",
-    "qa",
-    "testing",
-];
-
-/// Whether a script or task named so runs tests, by the project's own words.
-fn names_tests(name: &str) -> bool {
-    parts(name).iter().any(|part| TESTS.contains(&part.as_str()))
-}
-
-fn hints_tests(name: &str) -> bool {
-    parts(name)
-        .iter()
-        .any(|part| TESTS.contains(&part.as_str()) || LIKE_TESTS.contains(&part.as_str()))
-}
-
-/// Whether an argument names tests: an option or a text with blanks in it does not.
-fn argues_tests(word: &str) -> bool {
-    !is_flag(word) && !word.contains(char::is_whitespace) && !word.contains("://") && hints_tests(word)
-}
-
-/// Whether a line that could not be read mentions a test at all.
-pub fn mentions_tests(line: &str) -> bool {
-    hints_tests(line)
-}
-
-/// A name's own class: a project's task, one that only sounds like tests, or neither.
-fn task(name: &str) -> Class {
-    // `deploy:check` looks at a deployment.
-    let checks_another = parts(name)
-        .iter()
-        .any(|part| ["deploy", "release", "update", "updates", "version", "health", "status"].contains(&part.as_str()));
-    if names_tests(name) && !checks_another {
-        Class::Tests(Runner::PROJECT)
-    } else if hints_tests(name) {
-        Class::Maybe
-    } else {
-        Class::Other
-    }
-}
-
-/// Options with which a runner runs nothing.
-const RUNS_NOTHING: [&str; 13] = [
-    "--no-run",
-    "--list",
-    "--list-tests",
-    "--listTests",
-    "--help",
-    "--version",
-    "--dry-run",
-    "--just-print",
-    "--collect-only",
-    "--co",
-    "--showConfig",
-    "--init",
-    "-h",
-];
-
-/// Programs that read, move or print things, or that check style and types without being a test by
-/// this Kitchen's definition. What their arguments mention is no test run.
-const NO_TESTS: &str = " grep rg egrep fgrep ag cat bat ls ll tree echo printf git gh glab sed awk gawk perl head tail find fd cp mv rm mkdir rmdir touch chmod chown ln wc sort uniq cut tr diff cmp comm cd pushd popd pwd export unset set shopt alias source . true false : test [ [[ (( read sleep date which type hash curl wget jq yq tee less more stat file du df ps kill pkill pgrep killall tar zip unzip gzip gunzip zstd openssl sqlite3 psql mysql redis-cli systemctl journalctl apt apt-get dpkg brew pip pip3 pipx dig host nslookup ping ss netstat lsof strings od xxd base64 md5sum sha256sum readlink realpath basename dirname id whoami uname hostname wait jobs exit return break continue local declare readonly trap shift umask ulimit code vim vi nano open xdg-open codex claude agy rustc rustfmt gofmt prettier eslint stylelint biome oxlint ruff black isort flake8 mypy pyright shellcheck shfmt actionlint hadolint getent free seq column fold nl paste split join mktemp rsync scp patch apply_patch goreleaser op sc-port ";
-
-fn is_flag(word: &str) -> bool {
-    word.starts_with('-') && word.len() > 1
-}
-
-/// `words` after its leading options, of which those in `valued` take the next word.
-fn after_flags<'a>(mut words: &'a [String], valued: &[&str]) -> &'a [String] {
-    while let Some(word) = words.first().filter(|word| is_flag(word)) {
-        let skip = if word == "--" {
-            return &words[1..];
-        } else if valued.contains(&word.as_str()) {
-            2
-        } else {
-            1
-        };
-        words = words.get(skip..).unwrap_or_default();
-    }
-
-    words
-}
-
-fn is_assignment(word: &str) -> bool {
-    word.split_once('=').is_some_and(|(name, _)| {
-        let name = name.trim_end_matches('+');
-        !name.is_empty()
-            && !name.starts_with(|c: char| c.is_ascii_digit())
-            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+/// Whether a text has a word that a test, a check or a runner is named by.
+pub fn mentions_tests(text: &str) -> bool {
+    any_part(text, |part| {
+        TESTS.contains(&part)
+            || part.starts_with("test")
+            || part.ends_with("tests")
+            || (part.ends_with("test") && part != "latest")
+            || is_in(HINTS, part)
     })
 }
 
-fn program(word: &str) -> &str {
-    word.rsplit('/').next().unwrap_or(word)
+/// Whether a project's script or task named so runs tests, by the project's own words.
+fn names_tests(name: &str) -> bool {
+    !name.contains('$') && any_part(name, |part| TESTS.contains(&part)) && !any_part(name, |part| is_in(NO_RUN, part))
 }
 
-/// The command another program runs, as far as it is one: `timeout 60 npx --yes vitest run` is
-/// `vitest run`.
-pub fn unwrapped(words: &[String]) -> &[String] {
-    let mut words = words;
-    for _ in 0..12 {
-        let Some(at) = words.iter().position(|word| !is_assignment(word)) else {
-            return &[];
+/// `words` without the assignments before the command.
+pub fn after_assignments(words: &[String]) -> &[String] {
+    let is_assignment = |word: &String| {
+        word.split_once('=').is_some_and(|(name, _)| {
+            name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+    };
+
+    &words[words
+        .iter()
+        .position(|word| !is_assignment(word))
+        .unwrap_or(words.len())..]
+}
+
+/// `words` after the options before them: `valued` ones take the next word, `bare` ones none.
+/// `None` when there is another, which may change what the command does.
+fn after_options<'a>(words: &'a [String], valued: &[&str], bare: &[&str]) -> Option<&'a [String]> {
+    let mut at = 0;
+    while let Some(word) = words.get(at).filter(|word| word.starts_with('-')) {
+        if word == "--" {
+            return Some(&words[at + 1..]);
+        }
+        let joined = |option: &&str| {
+            word.strip_prefix(*option)
+                .is_some_and(|value| value.starts_with('=') || !option.starts_with("--"))
         };
-        words = &words[at..];
-        let rest = &words[1..];
-        let sub = rest.first().map(String::as_str).unwrap_or_default();
-        let inner = match program(&words[0]) {
-            "env" => after_flags(rest, &["-u", "--unset", "-C", "--chdir"]),
-            "sudo" | "doas" => after_flags(rest, &["-u", "-g", "-h", "-p", "-C", "-D", "--user", "--group"]),
-            "time" | "nohup" | "exec" | "builtin" | "setsid" | "chronic" | "unbuffer" => after_flags(rest, &["-a"]),
-            "command" if !matches!(sub, "-v" | "-V") => after_flags(rest, &[]),
-            "nice" => after_flags(rest, &["-n", "--adjustment"]),
-            "ionice" => after_flags(rest, &["-c", "-n"]),
-            "stdbuf" => after_flags(rest, &["-i", "-o", "-e"]),
-            "xvfb-run" => after_flags(rest, &["-n", "-s", "--server-args"]),
-            "timeout" | "gtimeout" => after_flags(rest, &["-s", "-k", "--signal", "--kill-after"])
-                .get(1..)
-                .unwrap_or_default(),
-            "mise" | "rtx" if matches!(sub, "exec" | "x") => match rest.iter().position(|word| word == "--") {
-                Some(at) => &rest[at + 1..],
-                None => return words,
-            },
-            "npx" | "bunx" | "pnpx" => after_flags(rest, &["-p", "--package"]),
-            "npm" | "pnpm" | "yarn" | "bun" => {
-                let rest = after_flags(rest, PACKAGE_FLAGS);
-                match rest.first().map(String::as_str) {
-                    Some("exec" | "x" | "dlx") => after_flags(&rest[1..], &["-p", "--package"]),
-                    Some("workspace") if program(&words[0]) == "yarn" => return words,
-                    _ => return words,
-                }
+        at += if valued.contains(&word.as_str()) {
+            2
+        } else if bare.contains(&word.as_str()) || valued.iter().any(joined) {
+            1
+        } else {
+            return None;
+        };
+    }
+
+    words.get(at..)
+}
+
+/// The command that a transparent wrapper runs: its exit code and output are the wrapper's.
+pub struct Unwrapped<'a> {
+    pub words: &'a [String],
+    /// `timeout` may have ended it.
+    pub timed: bool,
+}
+
+/// Takes the listed wrappers off a command. `None` when one has an option the list does not know.
+pub fn unwrapped(words: &[String]) -> Option<Unwrapped<'_>> {
+    // Options in the environment can make a runner do anything.
+    let steers = |word: &String| {
+        word.split_once('=')
+            .is_some_and(|(name, value)| value.starts_with('-') && !name.starts_with("RUST") && name != "NODE_OPTIONS")
+            || word.starts_with("MAKEFLAGS=")
+    };
+    let mut words = words;
+    let mut timed = false;
+    loop {
+        let command = after_assignments(words);
+        if words[..words.len() - command.len()].iter().any(steers) {
+            return None;
+        }
+        words = command;
+        let Some((first, rest)) = words.split_first() else {
+            return Some(Unwrapped { words, timed });
+        };
+        let after = |subs: &[&str]| rest.split_first().filter(|(sub, _)| subs.contains(&sub.as_str()));
+        words = match (first.as_str(), after(&["run", "exec", "x", "compose"])) {
+            ("env", _) => after_options(rest, &["-u"], &[])?,
+            ("time" | "nohup", _) => after_options(rest, &[], &["-p"])?,
+            ("command", _) => after_options(rest, &[], &[])?,
+            ("nice", _) => after_options(rest, &["-n"], &[])?,
+            ("stdbuf", _) => after_options(rest, &["-i", "-o", "-e"], &[])?,
+            ("sudo", _) => after_options(rest, &["-u"], &["-E", "-H", "-n"])?,
+            ("timeout", _) => {
+                timed = true;
+                after_options(rest, &["-k", "-s"], &["--foreground"])?.get(1..)?
             }
-            "uv" | "poetry" | "pipenv" | "pdm" | "rye" | "hatch" if sub == "run" => after_flags(
-                &rest[1..],
+            ("npx" | "bunx", _) => after_options(rest, &[], &["-y", "--yes", "--no-install"])?,
+            ("npm" | "pnpm" | "yarn", Some((sub, rest))) if sub == "exec" => after_options(rest, &[], &[])?,
+            ("uv" | "poetry" | "pipenv" | "pdm", Some((sub, rest))) if sub == "run" => after_options(
+                rest,
                 &[
                     "--with",
-                    "--with-editable",
-                    "--with-requirements",
                     "--extra",
                     "--group",
-                    "--only-group",
-                    "--no-group",
                     "--python",
-                    "-p",
                     "--directory",
                     "--project",
                     "--package",
-                    "--env-file",
-                    "--index",
-                    "--index-url",
-                    "-P",
                 ],
-            ),
-            "uvx" => after_flags(rest, &["--with", "--from", "--python", "-p"]),
-            "bundle" if sub == "exec" => after_flags(&rest[1..], &[]),
-            "docker" | "podman" | "nerdctl" | "docker-compose" => match in_container(&words[0], rest) {
-                Some(inner) => inner,
-                None => return words,
-            },
-            _ => return words,
+                &["--frozen", "--locked", "--no-sync", "--all-extras", "-q", "--quiet"],
+            )?,
+            ("bundle", Some((sub, rest))) if sub == "exec" => rest,
+            ("mise", Some((sub, rest))) if sub == "exec" || sub == "x" => {
+                let at = rest.iter().position(|word| word.starts_with('-'))?;
+                rest[at..].strip_prefix(&["--".to_owned()])?
+            }
+            ("docker" | "podman" | "docker-compose", Some((sub, rest))) => {
+                let rest = if sub == "compose" {
+                    let rest = after_options(rest, &["-f", "-p", "--profile", "--env-file"], &[])?;
+                    rest.split_first().filter(|(sub, _)| *sub == "exec" || *sub == "run")?.1
+                } else {
+                    rest
+                };
+                after_options(
+                    rest,
+                    &["-u", "--user", "-e", "--env", "-w", "--workdir", "-v", "--name"],
+                    &["-i", "-t", "-it", "-T", "--rm"],
+                )?
+                .get(1..)?
+            }
+            _ => return Some(Unwrapped { words, timed }),
         };
-        words = inner;
     }
-
-    words
 }
 
-const PACKAGE_FLAGS: &[&str] = &["--prefix", "-C", "--dir", "--cwd", "--filter", "-F", "--workspace"];
-
-/// The command `docker exec` or `docker compose run` runs in a container.
-fn in_container<'a>(name: &str, rest: &'a [String]) -> Option<&'a [String]> {
-    const GLOBAL: [&str; 10] = [
-        "-f",
-        "--file",
-        "-p",
-        "--project-name",
-        "--profile",
-        "--env-file",
-        "--project-directory",
-        "-H",
-        "--context",
-        "--ansi",
-    ];
-    const RUN: [&str; 28] = [
-        "-u",
-        "--user",
-        "-e",
-        "--env",
-        "--env-file",
-        "-w",
-        "--workdir",
-        "-v",
-        "--volume",
-        "--name",
-        "--network",
-        "--entrypoint",
-        "-p",
-        "--publish",
-        "--mount",
-        "--platform",
-        "-m",
-        "--memory",
-        "--cpus",
-        "--index",
-        "-l",
-        "--label",
-        "--add-host",
-        "--tmpfs",
-        "--pull",
-        "--gpus",
-        "--shm-size",
-        "-h",
-    ];
-    let mut rest = after_flags(rest, &GLOBAL);
-    if name != "docker-compose" && rest.first().is_some_and(|word| word == "compose") {
-        rest = after_flags(&rest[1..], &GLOBAL);
-    }
-    if !matches!(rest.first()?.as_str(), "exec" | "run") {
-        return None;
-    }
-
-    after_flags(&rest[1..], &RUN).get(1..).filter(|inner| !inner.is_empty())
-}
-
-/// What one simple command is.
-pub fn class(simple: &Simple) -> Class {
-    let words = unwrapped(&simple.words);
-    let Some(first) = words.first() else {
-        return Class::Other;
+/// The runner a command starts, and whether its options leave no doubt that it runs tests.
+pub fn runner(words: &[String]) -> Option<(Runner, bool)> {
+    let (first, rest) = words.split_first()?;
+    let name = first.rsplit('/').next().unwrap_or(first);
+    let toolchain = usize::from(name == "cargo" && rest.first().is_some_and(|word| word.starts_with('+')));
+    let rest = &rest[toolchain..];
+    let global = || {
+        after_options(
+            rest,
+            &["-C", "--manifest-path", "--config", "--color"],
+            &["--locked", "--offline", "--frozen", "-q", "-B"],
+        )
     };
-    let text = simple.redirects.text.as_deref();
-    let rest = &words[1..];
-    let name = program(first);
-    let runs_nothing = rest
-        .iter()
-        .any(|word| RUNS_NOTHING.contains(&word.split('=').next().unwrap_or(word)));
-    let found = match name {
-        "bash" | "sh" | "zsh" | "dash" => shell(rest, text),
-        "eval" => return Class::Script(rest.join(" ")),
-        "mise" | "rtx" if rest.first().is_some_and(|word| word == "exec" || word == "x") => {
-            match rest.iter().position(|word| word == "-c" || word == "--command") {
-                Some(at) => Class::Script(rest.get(at + 1).cloned().unwrap_or_default()),
-                None => Class::Other,
-            }
-        }
-        _ => known(first, name, rest, text),
-    };
-
-    match found {
-        Class::Tests(_) | Class::Maybe if runs_nothing => Class::Other,
-        found => found,
-    }
-}
-
-/// `bash -lc "line"`, `bash script.sh`, or `bash` with its line in a heredoc.
-fn shell(rest: &[String], text: Option<&str>) -> Class {
-    let mut words = rest;
-    while let Some(word) = words.first().filter(|word| is_flag(word) || word.starts_with('+')) {
-        let line = !word.starts_with("--") && word.contains('c');
-        words = &words[1..];
-        if line {
-            let script = after_flags(words, &["-o"]);
-            return Class::Script(script.first().cloned().unwrap_or_default());
-        }
-        if word == "-o" {
-            words = words.get(1..).unwrap_or_default();
-        }
-    }
-    match (words.first(), text) {
-        (Some(file), _) => script(file, &words[1..]),
-        (None, Some(text)) => Class::Script(text.to_owned()),
-        (None, None) => Class::Other,
-    }
-}
-
-/// A script by its path. One outside the project is not the project's own, whatever its name.
-fn script(file: &str, rest: &[String]) -> Class {
-    if file.contains("/target/") && file.contains("/deps/") || file.starts_with("target/") && file.contains("/deps/") {
-        return Class::Tests(Runner::of(&["cargo"]));
-    }
-    let own = !file.starts_with("/tmp/") && !file.starts_with("/var/") && !file.starts_with('$');
-    if own && names_tests(program(file)) {
-        return Class::Tests(Runner::PROJECT);
-    }
-    let said = rest.iter().take_while(|word| *word != "--").take(4);
-    // A directory such as `boxtest/`.
-    let in_tests = parts(file).iter().any(|part| {
-        (part.ends_with("test") || part.ends_with("tests")) && !["latest", "contest", "attest"].contains(&part.as_str())
-    });
-    if in_tests || hints_tests(file) || said.into_iter().any(|word| argues_tests(word)) {
-        return Class::Maybe;
-    }
-
-    Class::Other
-}
-
-/// The class of a program by the table.
-fn known(path: &str, name: &str, rest: &[String], text: Option<&str>) -> Class {
-    let tests = |names: &[&str]| Class::Tests(Runner::of(names));
-    let when = |condition: bool, class: Class| if condition { class } else { Class::Other };
-    let has = |word: &str| rest.iter().any(|other| other == word);
-    let bare = after_flags(rest, &[]);
-    let sub = bare.first().map(String::as_str).unwrap_or_default();
-    // `vitest@latest`, as `npx` takes it.
-    let name = name
-        .split_once('@')
-        .map_or(name, |(name, _)| if name.is_empty() { path } else { name });
-
-    match name {
-        "cargo" => {
-            let rest = after_flags(rest, &["--manifest-path", "-C", "--config", "--color", "-Z"]);
-            let rest = match rest.first() {
-                Some(word) if word.starts_with('+') => after_flags(&rest[1..], &["--manifest-path", "-C", "--config"]),
-                _ => rest,
-            };
-            match rest.first().map(String::as_str) {
-                Some("test" | "t" | "llvm-cov" | "tarpaulin" | "miri") => tests(&["cargo"]),
-                Some("nextest") => {
-                    let sub = after_flags(&rest[1..], &["--config-file", "--manifest-path"]).first();
-                    when(sub.is_some_and(|sub| sub == "run" || sub == "r"), tests(&["cargo"]))
-                }
-                Some("run" | "r" | "watch" | "xtask" | "make" | "hack") => {
-                    when(rest[1..].iter().any(|word| argues_tests(word)), Class::Maybe)
-                }
-                _ => Class::Other,
-            }
-        }
-        "go" => {
-            let rest = after_flags(rest, &["-C"]);
-            match rest.first().map(String::as_str) {
-                Some("test") => when(
-                    !rest
-                        .iter()
-                        .any(|word| word == "-c" || word == "-n" || word.starts_with("-list")),
-                    tests(&["go"]),
-                ),
-                Some("run") => when(rest[1..].iter().any(|word| argues_tests(word)), Class::Maybe),
-                _ => Class::Other,
-            }
-        }
-        "gotestsum" => tests(&["go"]),
-        "npm" | "pnpm" | "yarn" | "bun" => package(name, after_flags(rest, PACKAGE_FLAGS)),
-        "deno" => match sub {
-            "test" => tests(&["counts"]),
-            "task" => bare.get(1).map_or(Class::Other, |name| task(name)),
-            _ => Class::Other,
-        },
-        "node" | "tsx" | "ts-node" => match rest.iter().find(|word| !is_flag(word)) {
-            _ if has("--test") => tests(&["node"]),
-            _ if has("-e") || has("-p") || has("--eval") || text.is_some() => embedded(rest, text),
-            Some(file) => script(file, &[]),
-            None => Class::Other,
-        },
-        "tsc" | "vue-tsc" => when(!has("--watch") && !has("-w") && !has("-v"), tests(&["tsc"])),
-        "svelte-check" => Class::Tests(Runner::PROJECT),
-        "vitest" => when(!matches!(sub, "list" | "bench" | "init"), tests(&["vitest"])),
-        "jest" => tests(&["jest"]),
-        "mocha" => tests(&["mocha"]),
-        "ava" | "tap" | "jasmine" | "tox" | "nox" | "cucumber-js" => Class::Tests(Runner::PROJECT),
-        "playwright" => when(sub == "test", tests(&["playwright"])),
-        "cypress" => when(sub == "run", tests(&["cypress"])),
-        "pytest" | "py.test" => tests(&["pytest"]),
-        "coverage" => when(sub == "run", python(&bare[1.min(bare.len())..], text)),
-        "python" | "python2" | "python3" => python(rest, text),
-        "ruby" => match rest.iter().find(|word| !is_flag(word)) {
-            Some(file) if !has("-e") => script(file, &[]),
-            _ => embedded(rest, text),
-        },
-        "phpunit" | "paratest" => tests(&["phpunit"]),
-        "pest" => tests(&["pest", "phpunit"]),
-        "php" => match bare.first() {
-            Some(file) if program(file) == "artisan" => when(
-                bare.get(1).is_some_and(|word| word == "test"),
-                tests(&["pest", "phpunit"]),
-            ),
-            Some(file) if matches!(program(file), "phpunit" | "pest" | "paratest") => tests(&["pest", "phpunit"]),
-            Some(file) => script(file, &[]),
-            None => Class::Other,
-        },
-        "artisan" | "sail" => when(
-            has("test") || has("phpunit") || has("pest"),
-            tests(&["pest", "phpunit"]),
-        ),
-        "composer" => match sub {
-            "run" | "run-script" => after_flags(&bare[1..], &[])
-                .first()
-                .map_or(Class::Other, |name| task(name)),
-            "exec" => when(rest.iter().any(|word| argues_tests(word)), Class::Maybe),
-            "validate" | "check-platform-reqs" => Class::Other,
-            name => task(name),
-        },
-        "rspec" => tests(&["rspec"]),
-        "rails" | "rake" => {
-            if sub == "test" || sub.starts_with("test:") {
-                tests(&["minitest"])
-            } else {
-                when(hints_tests(sub), Class::Maybe)
-            }
-        }
-        // `exec` and `run` are taken off before this, unless they could not be read.
-        "docker" | "podman" | "nerdctl" | "docker-compose" => when(
-            (has("exec") || has("run")) && rest.iter().any(|word| argues_tests(word)),
-            Class::Maybe,
-        ),
-        "ctest" => when(!has("-N"), tests(&["counts"])),
-        "bats" => tests(&["counts"]),
-        "mix" => when(sub == "test", tests(&["counts"])),
-        "dotnet" => when(sub == "test", tests(&["dotnet"])),
-        "swift" => when(sub == "test", tests(&["swift"])),
-        "zig" => when(
-            sub == "test" || (sub == "build" && has("test")),
-            Class::Tests(Runner::PROJECT),
-        ),
-        "flutter" | "dart" | "bazel" | "turbo" | "nx" | "moon" | "laravel" | "vp" | "sbt" | "lein" | "gleam"
-        | "stack" | "cabal" | "crystal" => match sub {
-            "test" | "check" => Class::Tests(Runner::PROJECT),
-            "run" => bare.get(1).map_or(Class::Other, |name| task(name)),
-            _ => when(rest.iter().any(|word| argues_tests(word)), Class::Maybe),
-        },
-        "mvn" | "mvnw" => {
-            if rest
-                .iter()
-                .any(|word| word.starts_with("-DskipTests") || word == "-Dmaven.test.skip=true")
+    for rest in [Some(rest), global()].into_iter().flatten() {
+        for (program, start, runner) in RUNNERS {
+            if program == name
+                && rest.len() >= start.len()
+                && rest.iter().zip(start).all(|(word, expected)| word == expected)
             {
-                Class::Other
-            } else if ["test", "verify", "integration-test"].iter().any(|goal| has(goal)) {
-                tests(&["java"])
-            } else {
-                when(has("install") || has("package") || has("deploy"), Class::Maybe)
+                return Some((Runner::of(runner), is_plain(&rest[start.len()..])));
             }
         }
-        "gradle" | "gradlew" => {
-            let mut goals = rest
-                .iter()
-                .enumerate()
-                .filter(|(at, word)| {
-                    !is_flag(word) && !matches!(rest.get(at.wrapping_sub(1)).map(String::as_str), Some("-x" | "-p"))
-                })
-                .map(|(_, word)| word.rsplit(':').next().unwrap_or(word));
-            if goals.clone().any(names_tests) {
-                tests(&["java"])
-            } else {
-                when(goals.any(|goal| goal == "build"), Class::Maybe)
-            }
-        }
-        "make" | "gmake" | "just" | "task" | "ninja" => {
-            let mut words = rest;
-            let mut found = Class::Other;
-            if has("-n") || has("-q") {
-                return found;
-            }
-            while !words.is_empty() {
-                words = after_flags(
-                    words,
-                    &[
-                        "-C",
-                        "-f",
-                        "-d",
-                        "-o",
-                        "-W",
-                        "--directory",
-                        "--file",
-                        "--makefile",
-                        "--justfile",
-                        "--working-directory",
-                        "-t",
-                    ],
-                );
-                let Some(target) = words.first() else { break };
-                match task(target) {
-                    Class::Tests(runner) => return Class::Tests(runner),
-                    Class::Maybe => found = Class::Maybe,
-                    _ => {}
-                }
-                // What follows a recipe of `just` is its arguments.
-                words = if name == "just" { &[] } else { &words[1..] };
-            }
-            found
-        }
-        "mise" | "rtx" => {
-            let bare = after_flags(rest, &["-C", "--cd", "-E", "--env"]);
-            let bare = match bare.first().map(String::as_str) {
-                Some("tasks") => &bare[1..],
-                _ => bare,
-            };
-            match bare.first().map(String::as_str) {
-                Some("run" | "r") => after_flags(&bare[1..], &["-C", "--cd", "-j", "--jobs", "-E"])
-                    .first()
-                    .map_or(Class::Other, |name| task(name)),
-                Some(name) => when(names_tests(name) && name != "test-tool", Class::Maybe),
-                None => Class::Other,
-            }
-        }
-        _ if NO_TESTS.contains(&format!(" {name} ")) && !(name == "test" && path.contains('/')) => Class::Other,
-        _ if path.contains('/') || name.contains('.') => script(path, rest),
-        // Anything else, such as `ssh host cargo test`.
-        _ => when(rest.iter().any(|word| argues_tests(word)), Class::Maybe),
     }
+
+    project_task(first, name, rest).map(|rest| (Runner::PROJECT, is_plain(rest)))
 }
 
-fn package(manager: &str, rest: &[String]) -> Class {
-    let Some(sub) = rest.first() else {
-        return Class::Other;
+fn is_plain(words: &[String]) -> bool {
+    words.iter().all(|word| {
+        let name = word.split('=').next().unwrap_or(word);
+        !word.contains('$') && (!word.starts_with('-') || word == "--" || is_in(PLAIN, name))
+    })
+}
+
+/// The arguments of a project's own script or task, when it is named as one that runs tests.
+fn project_task<'a>(first: &str, name: &str, rest: &'a [String]) -> Option<&'a [String]> {
+    const MANAGER: [&str; 10] = [
+        "--prefix",
+        "-C",
+        "--dir",
+        "--cwd",
+        "--filter",
+        "-F",
+        "-w",
+        "--workspace",
+        "-j",
+        "--jobs",
+    ];
+    let task = |rest: &'a [String]| {
+        let (task, rest) = after_options(rest, &MANAGER, &["-s", "--silent"])?.split_first()?;
+        names_tests(task).then_some(rest)
     };
-    match sub.as_str() {
-        "test" | "t" | "tst" if manager == "bun" => Class::Tests(Runner::of(&["bun"])),
-        "test" | "t" | "tst" => Class::Tests(Runner::PROJECT),
-        "run" | "run-script" => after_flags(&rest[1..], PACKAGE_FLAGS)
-            .first()
-            .map_or(Class::Other, |name| task(name)),
-        "workspace" | "workspaces" | "recursive" | "-r" => {
-            if rest.iter().any(|word| argues_tests(word)) {
-                Class::Maybe
-            } else {
-                Class::Other
+    match name {
+        "make" | "gmake" => {
+            let targets = after_options(rest, &["-C", "-f", "-j"], &["-s", "--silent", "-B"])?;
+            let all_plain = targets.iter().all(|word| !word.starts_with('-') && !word.contains('='));
+            (all_plain && targets.iter().any(|target| names_tests(target))).then_some(&[])
+        }
+        "just" => task(rest),
+        "npm" | "pnpm" | "yarn" | "bun" | "mise" | "composer" | "deno" => {
+            let rest = after_options(rest, &MANAGER, &["-s", "--silent"])?;
+            let (sub, after) = rest.split_first()?;
+            match sub.as_str() {
+                "run" | "run-script" | "r" | "task" => task(after),
+                "test" | "t" if name != "mise" && name != "deno" => Some(after),
+                sub if matches!(name, "yarn" | "pnpm" | "composer") && names_tests(sub) => Some(after),
+                _ => None,
             }
         }
-        "ci" | "install" | "i" | "add" | "remove" | "list" | "ls" | "why" | "audit" | "view" | "info" | "outdated"
-        | "publish" | "pack" | "init" | "link" | "config" | "cache" | "update" | "upgrade" | "create" | "version"
-        | "check" => Class::Other,
-        _ if manager == "npm" => Class::Other,
-        // `yarn lint` runs a script, `yarn jest` a program.
-        name => match known(name, program(name), &rest[1..], None) {
-            Class::Other => task(name),
-            found => found,
-        },
-    }
-}
-
-fn python(rest: &[String], text: Option<&str>) -> Class {
-    let words = after_flags_until_module(rest);
-    match words.first().map(String::as_str) {
-        Some("-m") => match words.get(1).map(String::as_str) {
-            Some("pytest") => Class::Tests(Runner::of(&["pytest"])),
-            Some("unittest") => Class::Tests(Runner::of(&["unittest"])),
-            Some("tox" | "nox") => Class::Tests(Runner::PROJECT),
-            Some("coverage") => python(words.get(3..).unwrap_or_default(), None),
-            Some(_) | None => Class::Other,
-        },
-        Some("-c") => embedded(words, text),
-        Some("-") | None => embedded(&[], text),
-        Some(file) if program(file) == "manage.py" => match words.get(1).map(String::as_str) {
-            Some("test") => Class::Tests(Runner::of(&["unittest", "pytest"])),
-            _ => Class::Other,
-        },
-        Some(file) => script(file, &words[1..]),
-    }
-}
-
-/// Python's own options before `-m`, `-c` or the file.
-fn after_flags_until_module(mut words: &[String]) -> &[String] {
-    while let Some(word) = words.first() {
-        if !is_flag(word) || matches!(word.as_str(), "-m" | "-c") {
-            break;
+        "bash" | "sh" => {
+            let (file, rest) = rest.split_first()?;
+            is_test_script(file).then_some(rest)
         }
-        words = words
-            .get(if word == "-X" || word == "-W" { 2 } else { 1 }..)
-            .unwrap_or_default();
+        _ => (first.contains('/') && is_test_script(first)).then_some(rest),
     }
-
-    words
 }
 
-/// A program given on the command line may run commands of its own.
-fn embedded(words: &[String], text: Option<&str>) -> Class {
-    let runs_commands = |code: &str| {
-        [
-            "subprocess",
-            "os.system",
-            "execSync",
-            "spawnSync",
-            "child_process",
-            "system(",
-        ]
-        .iter()
-        .any(|call| code.contains(call))
-            && hints_tests(code)
-    };
-    if words.iter().map(String::as_str).chain(text).any(runs_commands) {
-        Class::Maybe
-    } else {
-        Class::Other
-    }
+/// Whether a file is a shell script of the project's that runs tests: one elsewhere is not, whatever
+/// its name, and a file of another language may only hold them.
+fn is_test_script(file: &str) -> bool {
+    let name = file.rsplit('/').next().unwrap_or(file);
+
+    !file.starts_with(['-', '/', '$', '~']) && names_tests(name) && (!name.contains('.') || name.ends_with(".sh"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn class_of(line: &str) -> Class {
-        class(&Simple {
-            words: line.split_whitespace().map(str::to_owned).collect(),
-            ..Simple::default()
-        })
-    }
-
     #[test]
-    fn a_text_or_an_option_that_mentions_a_test_makes_nothing_a_test_run() {
-        for words in [
-            ["note", "ran the tests again"],
-            ["tool", "--skip-repo-check"],
-            ["tool", "latest"],
-        ] {
-            let simple = Simple {
-                words: words.map(str::to_owned).to_vec(),
-                ..Simple::default()
-            };
-            assert_eq!(class(&simple), Class::Other, "{words:?}");
-        }
-        assert_eq!(class_of("bash /opt/latest/run.sh"), Class::Other);
-    }
-
-    #[test]
-    fn every_summary_pattern_compiles_and_has_its_own_bit() {
+    fn every_runner_has_its_own_summary() {
         assert_eq!(READ.len(), SUMMARIES.len());
-        assert_eq!(Runner::of(&["cargo", "go"]).0, 0b11);
+        for (program, _, runner) in RUNNERS {
+            assert_eq!(Runner::of(runner).is_project(), runner == "project", "{program}");
+        }
     }
 
     #[test]
-    fn a_command_is_known_by_its_runner() {
-        for line in [
-            "cargo +nightly test -p a",
-            "cargo --locked nextest run",
-            "npm --prefix kitchen test",
-            "pnpm --filter a run check",
-            "yarn jest",
-            "yarn test:unit",
-            "npx vitest@latest",
-            "npm exec -- jest",
-            "go -C x test ./...",
-            "php vendor/bin/phpunit",
-            "vendor/bin/pest",
-            "bin/rails test",
-            "./gradlew :app:test -x lint",
-            "mvn -q verify",
-            "make -j 4 build test",
-            "just check",
-            "mise run -j 4 kitchen:check",
-            "docker compose -f a.yml run --rm -e A=b app npm test",
-            "docker exec -it web pytest",
-            "bash scripts/run-tests.sh",
-            "node scripts/checkLinks.js",
-            "python3 manage.py test",
-            "coverage run -m pytest",
-            "target/debug/deps/app-1f test_a",
-            "vp check",
-            "command cargo test",
-        ] {
-            assert!(
-                matches!(class_of(line), Class::Tests(_)),
-                "{line}: {:?}",
-                class_of(line)
-            );
+    fn a_name_is_a_test_by_its_words() {
+        for name in ["test", "kitchen:test", "types:check", "run-tests", "checkAll"] {
+            assert!(names_tests(name), "{name}");
         }
-        for line in [
-            "bash scripts/e2e.sh",
-            "make e2e-safe",
-            "mvn install",
-            "./gradlew build",
-            "/tmp/check.sh",
-            "xargs cargo test",
-            "sc exec box cargo test",
-            "cargo run -- test",
-            "make smoke",
-            "bash images/boxtest/tools.sh",
-            "mise run deploy:check",
-            "make smoke",
+        for name in [
+            "checkout",
+            "latest",
+            "deploy:check",
+            "test:watch",
+            "build-tests",
+            "$X:test",
+            "e2e",
         ] {
-            assert_eq!(class_of(line), Class::Maybe, "{line}");
-        }
-        for line in [
-            "cargo build",
-            "cargo check",
-            "cargo clippy",
-            "npm ci",
-            "npm run build",
-            "npm run checkout:build",
-            "make",
-            "make -n test",
-            "make checkout",
-            "git checkout test",
-            "test -f tests",
-            "rm -rf tests",
-            "mise ls",
-            "mise exec -- cargo build",
-            "gh pr checks",
-            "command -v pytest",
-            "docker compose up test",
-            "curl https://x/test",
-            "playwright install",
-            "go build ./test",
-            "tsc --version",
-            "python3 -m json.tool test.json",
-            "A=test",
-        ] {
-            assert_eq!(class_of(line), Class::Other, "{line}");
+            assert!(!names_tests(name), "{name}");
         }
     }
 }
