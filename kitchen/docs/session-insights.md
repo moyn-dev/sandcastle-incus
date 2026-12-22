@@ -23,26 +23,47 @@ fields people filter or group by are columns of `agent_sessions`. The rest is on
 
 | Fact | Column | Meaning |
 |---|---|---|
-| Runs in | `via` | `t3` when a T3 thread of the same archive runs on it, else `direct` |
+| Runs in | `via` | `t3` when a T3 thread of the same archive ran on it or on the session it is a subagent of, and for the thread itself, else `direct` |
 | Effort | `effort` | The effort the agent recorded last |
 | Permission | `permission_mode` | The agent's or T3's own word for it, as recorded last |
 | Plan | `plan_mode` | Whether any turn ran in plan mode |
 | CLI version | `cli_version` | The last one recorded |
-| Model time | `model_seconds` | From a prompt or tool result to the agent's next record |
-| Tool time | `tool_seconds` | From a tool call to its result; parallel calls are counted once |
+| Model time | `model_seconds` | From a prompt or tool result to the agent's next record, and on from record to record until it calls a tool or its turn ends |
+| Tool time | `tool_seconds` | From a tool call to its result; parallel calls are counted once, and a tool that asks a person is waiting instead |
 | Waiting | `waiting_seconds` | From the end of the agent's turn, or a question to the person, to the next prompt or answer |
-| Interruptions | `interruptions` | Turns a person cut off |
-| Tested | `tested` | `passed`, `failed` or `not_run`: the last test run after the last edit. `None` without an edit |
-| Loops | `loops` | Runs of 3 or more failures of the same call with the same error, with no commit between |
+| Interruptions | `interruptions` | Turns a person cut off. `None` for an agent whose record cannot tell |
+| Tested | `tested` | `passed`, `failed` or `not_run`: the last test run after the last edit. `None` without an edit, and when the record does not say how that run ended |
+| Loops | `loops` | Runs of 3 or more failures of the same call with the same error, with no commit and no success of that call between |
 
-Gaps over 30 minutes inside model or tool time count as idle. Idle is the rest of the duration and is not stored.
+Gaps over 30 minutes inside model or tool time count as idle. Idle is the rest of the duration and is not stored. It is
+unknown when model, tool or waiting time is. When an agent goes on after its turn without a prompt, such as after a
+background task, the time between is idle: nobody was asked. An agent that does not record the end of its turn has no
+waiting time, and the time before each prompt is idle. An agent that records only when a step began (agy) has no times.
+
+**Same error** compares the texts without durations, clock times, addresses in memory and numbers of five digits or more.
+A **test run** is a command that starts a known test runner, or a project's own script or task with `test`, `check` or
+`verify` in its name. It failed when its call failed or its output says that a test did, because a pipe hides the exit
+code. An **edit** is a call of the agent's edit or patch tool: a file that a shell command changes is not seen.
+
+What each agent records:
+
+| | Claude Code | Codex | T3 | agy |
+|---|---|---|---|---|
+| Effort | yes | yes | when the thread chose one | no |
+| Permission | yes | the sandbox mode | yes | no |
+| Plan mode | yes | yes | yes | no |
+| CLI version | yes | yes | no | no |
+| Model and tool time | yes | yes | yes | no |
+| Waiting, interruptions | yes | when its version records turns | when its database has runs | no |
+
 **Working time** is model time plus tool time.
 
 A **finding** is a rule that matched: `loop`, `cache_rebuild`, `repeated_read` (one file read 5 times or more),
 `untested_finish` (`tested` is `not_run` or `failed`), `tested_finish` and `compaction`. Each has a tone (`good`,
-`warn`, `bad`), the numbers it rests on and the time of the event it points at.
+`warn`, `bad`), the numbers it rests on and the time of the event it points at. An insight keeps the first 20 of a kind.
 
 A cost is an estimate from list prices. A model the price table does not name exactly, dated ids aside, has no price.
+Tokens added to the context by source are estimates too, one for every four characters of text.
 
 ## Outcomes
 

@@ -14013,3 +14013,30 @@ the operator authorized that change. Decisions not in the request:
   `~/.kitchen-setup/.env`, which older Boxes can hold. Entries there are not moved: those tokens last a day.
 - `agy` does not read `session.md`, which the Launch writes for Claude Code and Codex only. It does get the
   `github-access` skill. That gap is older than this change and stays open.
+
+## 2026-12-22: session insights, the data layer
+
+`kitchen/docs/session-insights.md` is the contract. Decisions it did not settle:
+
+- **What a record can tell is a value of its own** (`Parsed.signals`), set by each parser. Counting events alone cannot
+  tell "no interruption" from "this agent does not record interruptions". Codex and T3 set theirs from the record itself
+  (a turn event, a table of runs), so an older version of either gives null.
+- **agy has no model or tool time.** Its steps carry one time, when they were made. The gaps in the fixture suggest that
+  a step lasts until the next one, but nothing confirms it, so the split would be a guess.
+- **A test's output counts, not only its exit code.** Agents pipe tests into `tail`, which always succeeds. A background
+  run is decided by the notification (Claude Code) or the `CommandExecution` item (Codex) that ends it; without one,
+  `tested` is null and not `not_run`: the session did test.
+- **The same error** leaves out durations, times and long numbers. Compared exactly, no two runs of `cargo test` fail
+  alike. Short numbers stay, because 404 and 500 are two errors.
+- **A finished background task is no prompt.** Claude Code can write its `<task-notification>` as a user record, and the
+  index counted that as a prompt. It is counted as nothing now, else its wait would be a wait for a person.
+- **T3's `compaction`, `approval_request` and `run_interrupt_result` items are no tool calls.** The index counted them as
+  such. The transcript page still shows them. `activity.py`, the live sampler, still counts them.
+- **`via` follows every provider thread**, not only the active one (`native_key`), so the session a thread ran on before
+  a handoff is `t3` too. Merging for totals uses `native_key` alone.
+- **Prices**: with exact names, `claude-opus-4-1`, `claude-sonnet-4-5` and `claude-sonnet-4-6` needed rows of their own.
+  They have the list prices they got from their family's row before.
+- **Codex's shapes were recorded, not guessed**: `codex exec` 0.174.0 ran in a scratch `CODEX_HOME` against a stand-in
+  model server on loopback. The test's records are written by hand after them.
+- **The stored document is a tagged enum** (`version`), so a new shape is a new variant. A document that does not parse
+  is no insight until the archive is read again.

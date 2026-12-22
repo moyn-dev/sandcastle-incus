@@ -5,7 +5,7 @@ use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::actions::agent_sessions::explorer::{self, Source};
-use crate::actions::agent_sessions::{detail, evaluation};
+use crate::actions::agent_sessions::{detail, evaluation, insights};
 use crate::actions::github::GitHubSource;
 use crate::actions::redact::Redactor;
 use crate::http::handlers::box_sessions::{is_inertia, needs_token};
@@ -43,6 +43,7 @@ pub async fn show(
         "Stats/Session",
         props! {
             session => shown(&agent_session, &source, &archive, &known).await?,
+            insight => insights::shown(&agent_session, &known).await?,
             prompts => prompts,
             chunk => chunk,
             parent => related(&agent_session, Related::Parent, &known).await?,

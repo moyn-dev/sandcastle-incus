@@ -11,19 +11,23 @@ pub mod agy;
 pub mod claude;
 pub mod codex;
 pub mod context;
+pub mod counted;
 pub mod detail;
 pub mod evaluation;
 pub mod explorer;
 pub mod index;
+pub mod insights;
 pub mod metrics;
 pub mod native;
 pub mod pricing;
 pub mod t3;
+pub mod tools;
 
 use laravel::time::Timestamp;
 use serde_json::Value;
 
 use crate::models::Agent;
+use tools::{Output, ToolKind};
 
 /// One session as its agent wrote it, reduced to what the index keeps.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,6 +43,20 @@ pub struct Parsed {
     pub events: Vec<Event>,
     /// For a T3 thread: the session key of its active Claude Code or Codex session.
     pub native_key: Option<String>,
+    /// For a T3 thread: every session it ran on, the active one among them.
+    pub ran_on: Vec<String>,
+    pub signals: Signals,
+}
+
+/// What this session's record tells at all. A fact whose signal is missing is unknown, not zero.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Signals {
+    /// A record's time says when a call started and when it ended.
+    pub spans: bool,
+    /// The agent says when its turn ends.
+    pub turn_ends: bool,
+    /// A turn a person cut off leaves a record.
+    pub interruptions: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -51,19 +69,49 @@ pub struct Event {
 pub enum What {
     /// What a person sent.
     Prompt(String),
-    /// A reply or a thought of the agent: only its time counts.
-    Said,
+    /// A reply or a thought of the agent: its time, and the characters of a reply (a thought has
+    /// none: it does not stay in the context).
+    Said {
+        chars: i64,
+    },
     /// A tool call, with its input as one line: a command, a path or the input's JSON.
     Tool {
         id: String,
         name: String,
         input: String,
+        kind: ToolKind,
+        /// Characters of the whole input, which `input` may show only a part of.
+        chars: i64,
     },
-    /// The end of the tool call `id`.
+    /// The end of the tool call or question `id`.
     Result {
+        id: String,
+        /// Why the call failed, as [`tools::failure`] compares it; `None` when it did not. Not
+        /// redacted: never store it.
+        error: Option<String>,
+        output: Output,
+    },
+    /// The end of a command whose [`Result`](Self::Result) came while it still ran.
+    Finished {
         id: String,
         error: bool,
     },
+    /// The agent waits for a person's answer, which is the `Result` of this id. A tool that asks
+    /// is a `Tool` of [`ToolKind::Question`] instead.
+    Question {
+        id: String,
+    },
+    /// The agent's turn is over.
+    TurnEnd,
+    /// A person cut the agent's turn off.
+    Interrupted,
+    /// The context was replaced by a summary of it.
+    Compaction,
+    /// What the agent ran with from here on, in its own words.
+    Effort(String),
+    Permission(String),
+    Plan(bool),
+    Version(String),
     /// Tokens the agent used, already counted once per model call.
     Usage {
         input: i64,
@@ -108,6 +156,38 @@ impl Event {
     pub fn new(at: Option<Timestamp>, what: What) -> Self {
         Self { at, what }
     }
+}
+
+impl What {
+    /// A tool call. `chars` is the size of its whole input.
+    pub fn tool(id: &str, name: &str, input: String, chars: i64) -> Self {
+        Self::Tool {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            kind: ToolKind::of(name, &input),
+            chars,
+            input,
+        }
+    }
+
+    /// The end of a call, from the text it gave.
+    pub fn result(id: &str, failed: bool, text: &str) -> Self {
+        Self::Result {
+            id: id.to_owned(),
+            error: failed.then(|| tools::failure(text)),
+            output: Output::of(text),
+        }
+    }
+}
+
+/// Notes a value that changed since it was last seen.
+pub fn changed(seen: &mut Option<String>, value: &str) -> bool {
+    if value.is_empty() || seen.as_deref() == Some(value) {
+        return false;
+    }
+    *seen = Some(value.to_owned());
+
+    true
 }
 
 /// The time of a record, as RFC 3339 text.

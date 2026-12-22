@@ -8,7 +8,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::Value;
 
-use super::{Event, Parsed, TITLE_CHARS, Turn, What, first_line, time, tool_input};
+use super::tools::chars;
+use super::{Event, Parsed, Signals, TITLE_CHARS, Turn, What, changed, first_line, time, tool_input};
 use crate::actions::transcript::{Entry, EntryKind};
 use crate::models::Agent;
 
@@ -42,6 +43,8 @@ pub struct Reader {
     /// unless the file has none.
     replayed_prompts: Vec<Event>,
     told_prompt: bool,
+    effort: Option<String>,
+    permission: Option<String>,
 }
 
 impl Reader {
@@ -60,11 +63,18 @@ impl Reader {
                 title: None,
                 events: Vec::new(),
                 native_key: None,
+                ran_on: Vec::new(),
+                signals: Signals {
+                    spans: true,
+                    ..Signals::default()
+                },
             },
             total: (0, 0),
             model: None,
             replayed_prompts: Vec::new(),
             told_prompt: false,
+            effort: None,
+            permission: None,
         })
     }
 
@@ -76,12 +86,17 @@ impl Reader {
         let payload = record.get("payload").cloned().unwrap_or(Value::Null);
         let field = |name: &str| payload.get(name).and_then(Value::as_str).unwrap_or_default();
         let model = &mut self.model;
-        let mut push = |what| self.parsed.events.push(Event::new(at, what));
+        let signals = &mut self.parsed.signals;
+        let events = &mut self.parsed.events;
+        let mut push = |what| events.push(Event::new(at, what));
 
         match record.get("type").and_then(Value::as_str) {
             Some("session_meta") => {
                 if let Some(id) = payload.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()) {
                     self.parsed.key = id.to_owned();
+                }
+                if !field("cli_version").is_empty() {
+                    push(What::Version(field("cli_version").to_owned()));
                 }
             }
             Some("turn_context") => {
@@ -89,7 +104,20 @@ impl Reader {
                     *model = Some(field("model").to_owned());
                     push(What::Model(field("model").to_owned()));
                 }
+                if changed(&mut self.effort, field("effort")) {
+                    push(What::Effort(field("effort").to_owned()));
+                }
+                let word = |path: &str| payload.pointer(path).and_then(Value::as_str);
+                if let Some(sandbox) = word("/sandbox_policy/type")
+                    && changed(&mut self.permission, sandbox)
+                {
+                    push(What::Permission(sandbox.to_owned()));
+                }
+                if let Some(mode) = word("/collaboration_mode/mode") {
+                    push(What::Plan(mode == "plan"));
+                }
             }
+            Some("compacted") => push(What::Compaction),
             Some("event_msg") => match field("type") {
                 "user_message" => {
                     if !field("message").trim().is_empty() {
@@ -97,7 +125,40 @@ impl Reader {
                         self.told_prompt = true;
                     }
                 }
-                "agent_message" | "agent_reasoning" => push(What::Said),
+                "agent_message" | "agent_reasoning" => push(What::Said { chars: 0 }),
+                "task_started" | "turn_started" => {
+                    (signals.turn_ends, signals.interruptions) = (true, true);
+                    if let Some(mode) = payload.get("collaboration_mode_kind").and_then(Value::as_str) {
+                        push(What::Plan(mode == "plan"));
+                    }
+                }
+                "task_complete" | "turn_complete" => {
+                    (signals.turn_ends, signals.interruptions) = (true, true);
+                    push(What::TurnEnd);
+                }
+                "turn_aborted" => {
+                    (signals.turn_ends, signals.interruptions) = (true, true);
+                    push(match field("reason") {
+                        "interrupted" => What::Interrupted,
+                        _ => What::TurnEnd,
+                    });
+                }
+                "context_compacted" => push(What::Compaction),
+                // A command that outlives its call ends here; the call's own output only says that
+                // it still runs. A negative code is a command Codex stopped.
+                "item_completed" => {
+                    let item = |path: &str| payload.pointer(path);
+                    if item("/item/type").and_then(Value::as_str) == Some("CommandExecution")
+                        && let Some(id) = item("/item/id").and_then(Value::as_str)
+                        && let Some(code) = item("/item/exit_code").and_then(Value::as_i64)
+                        && code >= 0
+                    {
+                        push(What::Finished {
+                            id: id.to_owned(),
+                            error: code != 0,
+                        });
+                    }
+                }
                 "error" | "stream_error" => push(What::Error),
                 "token_count" => {
                     let total = payload.pointer("/info/total_token_usage");
@@ -136,25 +197,28 @@ impl Reader {
                         self.replayed_prompts.push(Event::new(at, What::Prompt(said)));
                     }
                 }
-                "message" | "reasoning" => push(What::Said),
+                "message" if field("role") == "assistant" => push(What::Said {
+                    chars: chars(&said_text(&payload)),
+                }),
+                "message" | "reasoning" => push(What::Said { chars: 0 }),
                 "function_call" | "custom_tool_call" | "local_shell_call" => {
                     let (name, input) = call(&payload);
-                    push(What::Tool {
-                        id: field("call_id").to_owned(),
-                        name,
-                        input,
-                    });
+                    // An MCP tool's server is beside its name.
+                    let name = match field("namespace").trim_end_matches('_') {
+                        "" => name,
+                        namespace => format!("{namespace}__{name}"),
+                    };
+                    let size = chars(field("arguments")) + chars(field("input"));
+                    push(What::tool(field("call_id"), &name, input, size));
                     if field("type") == "local_shell_call" && !field("status").is_empty() {
-                        push(What::Result {
-                            id: field("call_id").to_owned(),
-                            error: field("status") == "failed",
-                        });
+                        push(What::result(field("call_id"), field("status") == "failed", ""));
                     }
                 }
-                "function_call_output" | "custom_tool_call_output" => push(What::Result {
-                    id: field("call_id").to_owned(),
-                    error: failed(payload.get("output")),
-                }),
+                "function_call_output" | "custom_tool_call_output" => push(What::result(
+                    field("call_id"),
+                    failed(payload.get("output")),
+                    &output_text(payload.get("output")),
+                )),
                 _ => {}
             },
             _ => {}
@@ -342,7 +406,8 @@ fn clip(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::actions::agent_sessions::metrics;
+    use crate::actions::agent_sessions::{insights, metrics};
+    use crate::models::Tested;
 
     const ROLLOUT: &str = include_str!("../../../tests/fixtures/sessions/codex.jsonl");
     const PATH: &str = ".codex/sessions/2026/12/16/rollout-2026-12-16T19-35-36-01a2805a.jsonl";
@@ -450,6 +515,45 @@ mod tests {
             .map(|entry| entry.error)
             .collect();
         assert_eq!(failed, [true, false, false, true]);
+    }
+
+    /// The records of Codex 0.174, as `codex exec` writes them.
+    #[test]
+    fn a_rollout_tells_its_modes_its_turns_and_how_a_long_command_ended() {
+        let rollout = r#"{"timestamp":"2026-12-22T19:00:00Z","type":"session_meta","payload":{"id":"c-1","cli_version":"0.174.0"}}
+{"timestamp":"2026-12-22T19:00:00Z","type":"event_msg","payload":{"type":"task_started","collaboration_mode_kind":"plan"}}
+{"timestamp":"2026-12-22T19:00:00Z","type":"turn_context","payload":{"model":"gpt-5.5","effort":"high","approval_policy":"on-request","sandbox_policy":{"type":"workspace-write","network_access":false}}}
+{"timestamp":"2026-12-22T19:00:00Z","type":"event_msg","payload":{"type":"user_message","message":"Fix it"}}
+{"timestamp":"2026-12-22T19:00:05Z","type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","input":"*** Begin Patch","call_id":"c1"}}
+{"timestamp":"2026-12-22T19:00:06Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c1","output":"Exit code: 0\nOutput:\nSuccess."}}
+{"timestamp":"2026-12-22T19:00:08Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"cargo test\"}","call_id":"c2"}}
+{"timestamp":"2026-12-22T19:00:18Z","type":"response_item","payload":{"type":"function_call_output","call_id":"c2","output":"Chunk ID: 6463eb\nWall time: 10 seconds\nProcess running with session ID 54416\nOutput:\n"}}
+{"timestamp":"2026-12-22T19:00:30Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"c2","status":"failed","exit_code":101}}}
+{"timestamp":"2026-12-22T19:00:31Z","type":"response_item","payload":{"type":"function_call","namespace":"mcp__github","name":"create_pull_request","arguments":"{}","call_id":"c3"}}
+{"timestamp":"2026-12-22T19:00:32Z","type":"response_item","payload":{"type":"function_call_output","call_id":"c3","output":"{}"}}
+{"timestamp":"2026-12-22T19:00:33Z","type":"event_msg","payload":{"type":"task_complete"}}
+{"timestamp":"2026-12-22T19:01:33Z","type":"event_msg","payload":{"type":"user_message","message":"Go on"}}
+{"timestamp":"2026-12-22T19:01:40Z","type":"event_msg","payload":{"type":"turn_aborted","reason":"interrupted"}}"#;
+        let parsed = parse(PATH, rollout.lines().map(str::to_owned)).expect("a session");
+        let metrics = metrics::of(&parsed.events);
+        let (facts, _) = insights::of(&parsed, &metrics);
+
+        assert_eq!(
+            facts,
+            insights::Facts {
+                effort: Some("high".into()),
+                permission_mode: Some("workspace-write".into()),
+                plan_mode: Some(true),
+                cli_version: Some("0.174.0".into()),
+                model_seconds: Some(5 + 2 + 13 + 1 + 7),
+                tool_seconds: Some(1 + 10 + 1),
+                waiting_seconds: Some(60),
+                interruptions: Some(1),
+                tested: Some(Tested::Failed),
+                loops: 0,
+            }
+        );
+        assert!(metrics.pull_opened);
     }
 
     #[test]
