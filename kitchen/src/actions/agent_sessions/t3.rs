@@ -64,6 +64,8 @@ pub struct Thread {
     pub title: String,
     pub model: Option<String>,
     pub parent: Option<String>,
+    /// The session key of the thread's active Claude Code or Codex session (#524).
+    pub native: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -175,6 +177,7 @@ pub fn parse(thread: &Thread, items: &[Item]) -> Option<Parsed> {
         member: thread.id.clone(),
         title,
         events,
+        native_key: thread.native.clone(),
     })
 }
 
@@ -322,6 +325,11 @@ async fn read_from(connection: &mut SqliteConnection) -> laravel::Result<Vec<(Th
         } else {
             "'{}'"
         };
+        let natives = if has("orchestration_v2_projection_provider_threads") {
+            provider_threads(connection).await?
+        } else {
+            Vec::new()
+        };
         for row in sqlx::query(AssertSqlSafe(format!(
             "SELECT thread_id, title, {payload} FROM orchestration_v2_projection_threads ORDER BY thread_id"
         )))
@@ -332,6 +340,11 @@ async fn read_from(connection: &mut SqliteConnection) -> laravel::Result<Vec<(Th
                 continue;
             };
             let payload = json(&row, 2);
+            let native = native_of(
+                &id,
+                payload.get("activeProviderThreadId").and_then(Value::as_str),
+                &natives,
+            );
             threads.push((
                 Thread {
                     id,
@@ -344,6 +357,7 @@ async fn read_from(connection: &mut SqliteConnection) -> laravel::Result<Vec<(Th
                         .pointer("/lineage/parentThreadId")
                         .and_then(Value::as_str)
                         .map(str::to_owned),
+                    native,
                 },
                 Vec::new(),
             ));
@@ -375,6 +389,7 @@ async fn read_from(connection: &mut SqliteConnection) -> laravel::Result<Vec<(Th
                     title: String::new(),
                     model: None,
                     parent: None,
+                    native: None,
                 },
                 vec![item],
             )),
@@ -382,6 +397,47 @@ async fn read_from(connection: &mut SqliteConnection) -> laravel::Result<Vec<(Th
     }
 
     Ok(threads)
+}
+
+/// One provider thread of T3: a run of a thread on Claude Code or Codex, with that agent's own
+/// session id.
+struct ProviderThread {
+    id: String,
+    thread_id: String,
+    updated_at: String,
+    native_id: String,
+}
+
+async fn provider_threads(connection: &mut SqliteConnection) -> laravel::Result<Vec<ProviderThread>> {
+    Ok(sqlx::query(
+        "SELECT provider_thread_id, thread_id, updated_at, payload_json \
+         FROM orchestration_v2_projection_provider_threads",
+    )
+    .fetch_all(connection)
+    .await?
+    .iter()
+    .filter_map(|row| {
+        Some(ProviderThread {
+            id: text(row, 0)?,
+            thread_id: text(row, 1)?,
+            updated_at: text(row, 2).unwrap_or_default(),
+            native_id: json(row, 3)
+                .pointer("/nativeThreadRef/nativeId")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())?
+                .to_owned(),
+        })
+    })
+    .collect())
+}
+
+/// The native session of a thread: its active provider thread's, else its newest one's.
+fn native_of(thread: &str, active: Option<&str>, natives: &[ProviderThread]) -> Option<String> {
+    let of_thread = || natives.iter().filter(|native| native.thread_id == thread);
+    of_thread()
+        .find(|native| Some(native.id.as_str()) == active)
+        .or_else(|| of_thread().max_by(|a, b| a.updated_at.cmp(&b.updated_at)))
+        .map(|native| native.native_id.clone())
 }
 
 /// A table's columns. `table` is one of the names above, never input.
@@ -441,6 +497,7 @@ mod tests {
                 title: "Fix the build".to_owned(),
                 model: Some("claude-opus-5-5".to_owned()),
                 parent: None,
+                native: None,
             },
             vec![
                 item(

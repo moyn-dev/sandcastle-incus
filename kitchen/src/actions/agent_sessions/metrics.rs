@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use laravel::time::Timestamp;
 use regex::Regex;
 
-use super::{Event, What};
+use super::{Event, Turn, What, pricing};
 
 /// A commit, a push, a pull request opened or merged, by the command line that does it.
 static COMMIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bgit\b(?:\s+-[cC]\s+\S+)*\s+commit\b").unwrap());
@@ -37,6 +37,34 @@ pub struct Metrics {
     pub pull_seconds: Option<i64>,
     /// In the order the session used them.
     pub models: Vec<String>,
+    /// Model calls (#524).
+    pub turns: i64,
+    /// The last turn's context, and the largest.
+    pub context_tokens: i64,
+    pub peak_context_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub rebuilds: Vec<Rebuild>,
+    /// What the last turn cost, `None` when its model has no price.
+    pub last_turn_cost_usd: Option<f64>,
+    /// The average cost of the turns with a price.
+    pub turn_cost_usd: Option<f64>,
+    /// The share of the priced turns' cost spent on turns whose context is larger than
+    /// [`LARGE_CONTEXT`].
+    pub over_200k_share: Option<f64>,
+}
+
+/// More tokens than this is a large context.
+pub const LARGE_CONTEXT: i64 = 200_000;
+
+/// A turn that is not the session's first, that wrote more than half of its context to the cache,
+/// while the context did not shrink: the cache had to be built again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rebuild {
+    pub at: Option<Timestamp>,
+    pub context_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub seconds_since_previous: Option<i64>,
 }
 
 impl Metrics {
@@ -68,6 +96,7 @@ pub fn of(events: &[Event]) -> Metrics {
     let mut failed: HashSet<String> = HashSet::new();
     let mut ended: HashSet<&str> = HashSet::new();
     let mut done: Vec<(Outcome, Option<Timestamp>)> = Vec::new();
+    let mut turns = Turns::default();
 
     for event in events {
         if let Some(at) = event.at {
@@ -106,6 +135,7 @@ pub fn of(events: &[Event]) -> Metrics {
                     metrics.models.push(model.clone());
                 }
             }
+            What::Turn(turn) => turns.add(&mut metrics, event.at, turn),
             What::Cost(cost) => metrics.cost_usd = Some(*cost),
             What::Error => metrics.errors += 1,
             What::PullRequest => done.push((Outcome::PullCreate, event.at)),
@@ -142,8 +172,61 @@ pub fn of(events: &[Event]) -> Metrics {
     if let (Some(start), Some(end)) = (metrics.started_at, metrics.ended_at) {
         metrics.duration_seconds = end.as_second() - start.as_second();
     }
+    turns.finish(&mut metrics);
 
     metrics
+}
+
+/// What the turns add up to, as they come.
+#[derive(Default)]
+struct Turns {
+    previous: Option<(Option<Timestamp>, i64)>,
+    priced: i64,
+    cost: f64,
+    large_cost: f64,
+}
+
+impl Turns {
+    fn add(&mut self, metrics: &mut Metrics, at: Option<Timestamp>, turn: &Turn) {
+        let context = turn.context();
+        metrics.turns += 1;
+        metrics.context_tokens = context;
+        metrics.peak_context_tokens = metrics.peak_context_tokens.max(context);
+        metrics.cache_read_tokens += turn.cache_read;
+        metrics.cache_write_tokens += turn.cache_write();
+        if let Some((previous_at, previous_context)) = self.previous
+            && turn.cache_write() * 2 > context
+            && context >= previous_context
+        {
+            metrics.rebuilds.push(Rebuild {
+                at,
+                context_tokens: context,
+                cache_write_tokens: turn.cache_write(),
+                seconds_since_previous: at
+                    .zip(previous_at)
+                    .map(|(at, previous)| at.as_second() - previous.as_second()),
+            });
+        }
+        self.previous = Some((at, context));
+
+        let cost = pricing::turn_cost(turn);
+        metrics.last_turn_cost_usd = cost;
+        if let Some(cost) = cost {
+            self.priced += 1;
+            self.cost += cost;
+            if context > LARGE_CONTEXT {
+                self.large_cost += cost;
+            }
+        }
+    }
+
+    fn finish(self, metrics: &mut Metrics) {
+        if self.priced == 0 {
+            return;
+        }
+        metrics.turn_cost_usd = Some(self.cost / self.priced as f64);
+        metrics.over_200k_share = (self.cost > 0.0).then(|| self.large_cost / self.cost);
+    }
 }
 
 /// What a tool call does, when it is a command line.
@@ -271,5 +354,68 @@ mod tests {
         assert_eq!(metrics.started_at, None);
         assert_eq!(metrics.tokens_per_prompt(), Some(0));
         assert_eq!(metrics.tool_error_rate(), None);
+    }
+
+    fn turn(model: &str, cache_read: i64, cache_write_5m: i64) -> What {
+        What::Turn(Turn {
+            model: Some(model.to_owned()),
+            input: 5,
+            cache_read,
+            cache_write_5m,
+            ..Turn::default()
+        })
+    }
+
+    #[test]
+    fn a_turn_that_writes_most_of_a_context_that_did_not_shrink_is_a_rebuild() {
+        let events = vec![
+            Event::new(at(0), turn("claude-sonnet-4", 0, 1_000)),
+            Event::new(at(60), turn("claude-sonnet-4", 0, 1_000)),
+            Event::new(at(70), turn("gpt-5.5", 0, 995)),
+            Event::new(None, turn("claude-sonnet-4", 0, 2_000)),
+        ];
+
+        let metrics = of(&events);
+
+        assert_eq!(
+            metrics.rebuilds,
+            [
+                Rebuild {
+                    at: at(60),
+                    context_tokens: 1_005,
+                    cache_write_tokens: 1_000,
+                    seconds_since_previous: Some(60),
+                },
+                Rebuild {
+                    at: None,
+                    context_tokens: 2_005,
+                    cache_write_tokens: 2_000,
+                    seconds_since_previous: None,
+                },
+            ],
+            "the first turn builds the cache, and the third sent less than the second"
+        );
+        assert_eq!(metrics.turns, 4);
+        assert!(metrics.last_turn_cost_usd.is_some());
+        assert_eq!(metrics.over_200k_share, Some(0.0));
+    }
+
+    #[test]
+    fn costs_count_only_the_turns_with_a_price() {
+        let events = vec![
+            Event::new(at(0), turn("claude-haiku-4-5", 1_000_000, 0)),
+            Event::new(at(1), turn("claude-haiku-4-5", 199_995, 0)),
+            Event::new(at(2), turn("gpt-5.5", 300_000, 0)),
+        ];
+
+        let metrics = of(&events);
+
+        assert_eq!(metrics.last_turn_cost_usd, None, "the last turn has no price");
+        // 1,000,005 tokens: 0.1 cache read and 5 millionths of input at 1; 200,000: 0.02 and 5.
+        let (large, small) = (0.1 + 0.000_005, 0.019_999_5 + 0.000_005);
+        assert!((metrics.turn_cost_usd.unwrap() - (large + small) / 2.0).abs() < 1e-12);
+        assert!((metrics.over_200k_share.unwrap() - large / (large + small)).abs() < 1e-12);
+        assert_eq!(metrics.peak_context_tokens, 1_000_005);
+        assert_eq!(of(&[Event::new(at(0), turn("gpt-5.5", 1, 0))]).turn_cost_usd, None);
     }
 }
