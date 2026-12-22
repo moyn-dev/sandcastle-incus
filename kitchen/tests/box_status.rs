@@ -349,6 +349,13 @@ async fn the_page_renders_without_github_and_the_status_comes_from_github_after(
             "stale": false,
         }));
 
+    // The session keeps a GitHub token for an hour and loses it to a launch. The Dashboard stays open longer.
+    app.travel(61.minutes());
+    app.get(format!("/boxes/{machine}/status"))
+        .with_cookies_from(&alice)
+        .await
+        .assert_json(json!({ "pull": { "number": 21 }, "issue_state": "open", "stale": false }));
+
     Ok(())
 }
 

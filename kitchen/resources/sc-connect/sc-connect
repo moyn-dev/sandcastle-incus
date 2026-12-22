@@ -90,7 +90,7 @@ install_linux() {
 Type=Application
 Name=sc connect
 Comment=Opens a terminal on the machine an sc-connect:// link names
-Exec="$BIN" %u
+Exec=$BIN %u
 Icon=utilities-terminal
 Terminal=false
 NoDisplay=true
