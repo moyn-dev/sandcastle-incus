@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# sc-connect <link>
+# sc-connect install
+#
+# Opens a terminal on the machine an sc-connect:// link names, so the Kitchen's Dashboard can offer a Box's shell in
+# the terminal of the person's own computer. The terminal runs `sc connect <path>`.
+#
+#   sc-connect://<install>/<tenant>/<project>/<machine>
+#
+# A link is data from a web page: anything outside this shape is refused, and nothing in it reaches a shell. `sc`
+# asks in the terminal before it creates a machine that does not exist.
+#
+# `install` copies this script to ~/.local/bin/sc-connect and makes it the handler for sc-connect:// links:
+#   Linux  ~/.local/share/applications/sc-connect.desktop, the default for the scheme through xdg-mime. The terminal is
+#          xdg-terminal-exec's, else $TERMINAL, else the first known one that is installed.
+#   macOS  ~/Applications/SC Connect.app, an AppleScript applet made here with osacompile. It opens Terminal; macOS
+#          asks once whether it may. What the script writes to stderr goes to ~/Library/Logs/sc-connect.log.
+# A second run installs it again. Run it again after this script changes. Needs bash 3.2 or later, so a Mac's own.
+set -euo pipefail
+
+# An app or a desktop launcher starts without the directories sc is installed in on PATH.
+PATH=$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH
+OS=$(uname -s)
+BIN=$HOME/.local/bin/sc-connect
+
+# die <text>: an error the person sees, in the terminal or a dialog.
+die() {
+  echo "sc-connect: $1" >&2
+  if [[ ! -t 2 ]]; then
+    if [[ $OS == Darwin ]]; then
+      osascript -e 'on run a' -e 'activate' -e 'display alert "sc connect" message (item 1 of a) as critical' \
+        -e 'end run' "$1" >/dev/null 2>&1 || true
+    elif command -v zenity >/dev/null; then
+      zenity --error --no-markup --title "sc connect" --text "$1" 2>/dev/null || true
+    elif command -v notify-send >/dev/null; then
+      notify-send "sc connect" "$1" || true
+    fi
+  fi
+  exit 1
+}
+
+# in_terminal <command>...: runs it in a new terminal window.
+in_terminal() {
+  if [[ $OS == Darwin ]]; then
+    osascript -e 'on run a' -e 'tell application "Terminal"' -e 'activate' -e 'do script (item 1 of a)' -e 'end tell' \
+      -e 'end run' "$(printf '%q ' "$@")" >/dev/null || die "Terminal did not open."
+    return
+  fi
+  local terminal
+  if command -v xdg-terminal-exec >/dev/null; then
+    exec xdg-terminal-exec "$@"
+  fi
+  for terminal in ${TERMINAL:+"$TERMINAL"} ghostty kitty alacritty foot wezterm konsole gnome-terminal x-terminal-emulator xterm; do
+    command -v "$terminal" >/dev/null || continue
+    case ${terminal##*/} in
+      kitty | foot) exec "$terminal" "$@" ;;
+      wezterm) exec "$terminal" start -- "$@" ;;
+      gnome-terminal) exec "$terminal" -- "$@" ;;
+      *) exec "$terminal" -e "$@" ;;
+    esac
+  done
+  die "No terminal found: install xdg-terminal-exec, or set TERMINAL."
+}
+
+open_link() {
+  local label='[a-z0-9][a-z0-9-]{0,62}'
+  [[ $1 =~ ^sc-connect://(($label/){3}$label)$ ]] || die "Not a link this handler takes: ${1:0:200}"
+  command -v sc >/dev/null || die "sc is missing: install the Sandcastle CLI and run sc login."
+  in_terminal "$BIN" run "/${BASH_REMATCH[1]}"
+}
+
+# run <path>: what the terminal runs. The window stays open after a failure, so its message can be read.
+run() {
+  sc connect "$1" && return
+  read -r -p "sc connect $1 ended with an error. Press Enter to close. " || true
+}
+
+install_linux() {
+  local apps=$HOME/.local/share/applications
+  local desktop=$apps/sc-connect.desktop
+  echo "Plan:"
+  echo "  1. copy $0 to $BIN"
+  echo "  2. write $desktop: sc-connect:// links open $BIN"
+  echo "  3. xdg-mime default sc-connect.desktop x-scheme-handler/sc-connect"
+  command -v xdg-mime >/dev/null || die "xdg-mime is missing: install xdg-utils."
+  mkdir -p "$HOME/.local/bin" "$apps" "${XDG_CONFIG_HOME:-$HOME/.config}"
+  install -m 0755 "$0" "$BIN"
+  cat > "$desktop" <<END
+[Desktop Entry]
+Type=Application
+Name=sc connect
+Comment=Opens a terminal on the machine an sc-connect:// link names
+Exec="$BIN" %u
+Icon=utilities-terminal
+Terminal=false
+NoDisplay=true
+MimeType=x-scheme-handler/sc-connect;
+END
+  xdg-mime default sc-connect.desktop x-scheme-handler/sc-connect
+  if command -v update-desktop-database >/dev/null; then
+    update-desktop-database "$apps"
+  fi
+  echo "Done: sc-connect:// links open $BIN."
+}
+
+install_mac() {
+  local app="$HOME/Applications/SC Connect.app" log=$HOME/Library/Logs/sc-connect.log plist
+  local lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+  plist=$app/Contents/Info.plist
+  echo "Plan:"
+  echo "  1. copy $0 to $BIN"
+  echo "  2. make $app with osacompile: it runs $BIN with the link, its stderr to $log"
+  echo "  3. its Info.plist claims sc-connect://, then codesign it ad hoc and register it with Launch Services"
+  mkdir -p "$HOME/.local/bin" "$HOME/Applications" "$HOME/Library/Logs"
+  install -m 0755 "$0" "$BIN"
+  # Only an app this made before is replaced.
+  if [[ -e $app ]]; then
+    [[ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist" 2>/dev/null) == dev.moyn.sc-connect ]] ||
+      die "$app is there and is not one this made: move it away first."
+    rm -rf "$app"
+  fi
+  osacompile -o "$app" \
+    -e 'on open location theURL' \
+    -e 'try' \
+    -e "do shell script quoted form of \"$BIN\" & \" \" & quoted form of theURL & \" 2>>\" & quoted form of \"$log\"" \
+    -e 'end try' \
+    -e 'end open location'
+  # An applet from osacompile has no bundle identifier; the check above finds this one.
+  /usr/libexec/PlistBuddy -c 'Delete :CFBundleIdentifier' "$plist" >/dev/null 2>&1 || true
+  /usr/libexec/PlistBuddy -c 'Delete :NSAppleEventsUsageDescription' "$plist" >/dev/null 2>&1 || true
+  /usr/libexec/PlistBuddy \
+    -c 'Add :CFBundleIdentifier string dev.moyn.sc-connect' \
+    -c 'Add :CFBundleURLTypes array' \
+    -c 'Add :CFBundleURLTypes:0 dict' \
+    -c 'Add :CFBundleURLTypes:0:CFBundleURLName string dev.moyn.sc-connect' \
+    -c 'Add :CFBundleURLTypes:0:CFBundleURLSchemes array' \
+    -c 'Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string sc-connect' \
+    -c 'Add :NSAppleEventsUsageDescription string Opens Terminal on the machine you picked.' \
+    -c 'Add :LSUIElement bool true' \
+    "$plist"
+  # The plist changed under osacompile's signature; an applet whose seal is broken does not start.
+  codesign --force --sign - "$app"
+  "$lsregister" -f "$app"
+  echo "Done: sc-connect:// links open $app."
+}
+
+case ${1:-} in
+  install)
+    case $OS in
+      Linux) install_linux ;;
+      Darwin) install_mac ;;
+      *) die "install knows Linux and macOS, not $OS." ;;
+    esac
+    ;;
+  run) run "${2:?}" ;;
+  sc-connect://*) open_link "$1" ;;
+  *) die "usage: sc-connect <sc-connect:// link> | sc-connect install" ;;
+esac

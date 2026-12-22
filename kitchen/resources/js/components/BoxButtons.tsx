@@ -3,6 +3,7 @@ import { router } from '@inertiajs/react';
 import type { ListPage } from '@/types/boxes';
 import type { ListedBox } from '@/types/lists';
 import BoxIcon, { iconButton } from './BoxIcon';
+import ConnectLinks from './ConnectLinks';
 import SessionsLink from './SessionsLink';
 import TerminalLink from './TerminalLink';
 
@@ -31,6 +32,7 @@ export default function BoxButtons({ box, busy, unused, waiting, open, from }: P
                         <BoxIcon name="term" />
                     </button>
                 ))}
+            <ConnectLinks box={box} />
             {running ? (
                 <SessionsLink machine={box.machine} />
             ) : (

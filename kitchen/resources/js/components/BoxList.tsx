@@ -493,17 +493,6 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
                         {box.work === 'clean' ? 'work all pushed' : 'work not pushed'}
                     </div>
                 )}
-                {box.path && (
-                    <details className="text-xs text-muted">
-                        <summary className="cursor-pointer">Connect</summary>
-                        <code className="select-all">sc connect {box.path}</code>
-                        {box.herdr_link && (
-                            <div>
-                                <a href={box.herdr_link}>Add to herdr</a>
-                            </div>
-                        )}
-                    </details>
-                )}
             </div>
 
             <section aria-label="T3" className="space-y-1.5 border-t border-border pt-3">

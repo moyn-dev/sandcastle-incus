@@ -5,6 +5,19 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-22 — The Dashboard's connect buttons and the sc-connect handler
+
+**Decision.** The card's **Connect** fold-out is gone. **Add to herdr** and **Open in your terminal** are icon
+buttons. The second follows an `sc-connect://` link to a handler that the person installs from the Dashboard's
+footer, as herdr-add is. It also copies the command, because a browser does not tell a page that no handler exists.
+
+**Alternatives.** An `ssh://` link needs the SSH key and host key set up outside `sc`, and does not start a stopped
+Box. A handler inside the `sc` binary would reach only people who update `sc`. The script repeats herdr-add's install
+steps: each is one file a person downloads, so they share nothing.
+
+**No ask before connecting.** herdr-add changes Herdr and asks first. This opens a terminal the person sees, takes only
+a machine path, and `sc` itself asks before it creates a machine.
+
 ## 2026-12-22 — `sc connect` brings the terminal's terminfo entry
 
 **Decision.** Before an interactive SSH session, `sc connect` asks the machine for the terminfo entry of `TERM`,

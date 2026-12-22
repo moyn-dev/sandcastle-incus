@@ -5,6 +5,18 @@ const icons = {
             <path d="m7 9 3 3-3 3M12.5 15H17" />
         </>
     ),
+    connect: (
+        <>
+            <rect x="4.5" y="4.5" width="15" height="11" rx="1.5" />
+            <path d="M2.5 19.5h19M8.5 8l2 2-2 2M12.5 12H15" />
+        </>
+    ),
+    herdr: (
+        <>
+            <rect x="3.5" y="3.5" width="13" height="13" rx="2" />
+            <path d="M10 7v6M7 10h6M7.5 20.5h11a2 2 0 0 0 2-2v-11" />
+        </>
+    ),
     sess: (
         <>
             <path d="M4 5h16v11H9l-5 4z" />
