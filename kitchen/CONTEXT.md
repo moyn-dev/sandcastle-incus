@@ -243,6 +243,20 @@ less. Its numbers are those of the Box's last capture the index read.
 
 _Avoid_: request, message (a turn has many), cache miss.
 
+## Handoff
+
+Replacing a T3 thread whose context grew large with a new thread that starts
+from T3's summary of it (`full_thread_summary`) instead of its whole context.
+MCP's `handoff_thread` does it. The new thread runs the same agent and model,
+takes the note as its first message, and T3 links it to the old thread
+(`lineage.parentThreadId`), which settles. T3 summarizes only when the new
+thread's provider instance differs from the old one's, so the new thread runs
+on the old instance's **handoff twin**, `<instance>-handoff`, an instance of
+the same driver created once on the Box; a twin's thread hands off back to its
+base instance.
+
+_Avoid_: fork (T3's copy of the whole conversation), compaction.
+
 ## Launcher access
 
 Who may launch, who may see a Box and who may reach it is decided by GitHub, not
