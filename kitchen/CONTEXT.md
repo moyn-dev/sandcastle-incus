@@ -280,9 +280,9 @@ record is **not available**, never zero.
 
 A session's time is **model time**, **tool time**, **waiting** (for a person)
 and **idle**; model and tool time together are its **working time**. A session
-is **tested** when its record proves that a test run came after its last edit,
-and how it ended: passed or failed. **Not run** needs proof too; everything
-else is unknown. A **loop** is one call that failed three times or more with the same error, with
+is **tested** when its record proves that a test runner ran after its last
+edit: **passed** or **failed** when it also proves how that ended, else **ran**.
+**Not run** needs proof too; everything else is unknown. A **loop** is one call that failed three times or more with the same error, with
 no commit between. A **finding** is a rule that matched, such as a loop, with
 the numbers it rests on and the moment in the transcript it points at.
 

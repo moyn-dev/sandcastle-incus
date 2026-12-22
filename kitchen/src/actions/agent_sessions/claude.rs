@@ -106,6 +106,7 @@ impl Reader {
                 for what in &mut found {
                     if let What::Result { output, .. } = what {
                         output.stopped |= told("interrupted").and_then(Value::as_bool) == Some(true);
+                        output.began |= output.stopped && told("stdout").is_some();
                         output.running |= told("backgroundTaskId").is_some_and(Value::is_string);
                         output.exit = output.exit.filter(|_| !output.running);
                     }

@@ -14170,7 +14170,7 @@ the operator authorized that change. Decisions not in the request:
   shape of a line can prove `passed` or `failed`, a list of harmless programs can prove `not_run`, and the rest is
   unknown. An unusual construct is noticed, not understood.
 - **The syntax tree is gone.** `shell.rs` is one loop with its own stack over the bytes, so no line can overflow the
-  worker's stack or take quadratic time. A line with more than 1,000 commands or 64 open brackets has no commands and is
+  worker's stack or take quadratic time. A line with more than 1,000 commands, 256 KB or 64 open brackets has no commands and is
   doubtful.
 - **`"$(cat <<'EOF' .. EOF)"` is a text, not a substitution.** Claude Code writes nearly every commit message so. Without
   this exception each commit after a test run would look like a possible test run.
@@ -14187,3 +14187,21 @@ the operator authorized that change. Decisions not in the request:
   for its exit code; that is a change of the rule, for the owner of the contract.
 - **An edit through the shell is still not seen** (`sed -i`, `python3 - <<EOF`), so a "passed" can be older than such an
   edit. Agents on this Box edit mostly that way.
+
+## 2026-12-22: `ran`, and edits through the shell
+
+- **"Was it tested?" and "did it pass?" are two questions.** The strict rule answered neither for real sessions. `ran` answers
+  the first without guessing the second, and makes no finding.
+- **What stops a line decides what `ran` needs.** A line that timed out or still runs may be stuck before its runner, so then
+  only commands that end at once may stand before it. The same holds for exit codes from 124 on (`pkill` can end its own
+  shell). A `cd` that failed is seen by what it prints; where that is not in the record, the answer is unknown.
+- **A call must be shown to have been carried out.** A denied call and one that nobody approved have no exit code. Claude Code
+  writes both as a failed result. `Output::began` holds it; T3's `toolNonExecutionKind` clears it.
+- **A runner in another directory is no run of this session's code.** The brief did not ask for it. With lines after `;`
+  counting now, a session that works from one checkout and tests a second one would otherwise answer for the first.
+- **`npm run check; cargo test` stays `ran`,** although the exit code 0 is cargo's: the check before it may have failed.
+- **Scripts that lie in `/tmp` end a run's validity, but are no edit.** Agents write `/tmp/fix.py` and run it. Counting it as an
+  edit would make reviewers' read-only sessions edited ones.
+- **`.log` is prose now:** a build's output written into the project is nothing to test.
+- **Real sessions of this Box:** one session answers `ran`, rightly. Most sessions that ran tests did so in another checkout
+  than the one they started in, and those stay unknown.

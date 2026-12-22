@@ -105,9 +105,22 @@ static BEGAN: LazyLock<Regex> = LazyLock::new(|| {
 /// A runner ended well without a test to run.
 static NOTHING: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?mi)^running 0 tests$|\bno tests? (?:files? )?(?:ran|found|to run|executed|collected)\b|no projects matched|\[no test files\]|nothing to be done|is up to date",
+        r"(?mi)^running 0 tests$|\bno tests? (?:files? )?(?:ran|found|to run|executed|collected)\b|no projects matched|\[no test files\]|nothing to be done|is up to date|^test result: ok\. 0 passed",
     )
     .unwrap()
+});
+/// A runner did not start, or found nothing it could test.
+static NEVER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?mi)\b(?:command )?not found\b|^\S*sh: |No module named|could not find `Cargo.toml`|is not running|No such container|Failed to spawn|missing script|No rule to make target|no such command|cannot find module|could not (?:determine|compile|read)|cannot connect to|no such file or directory|permission denied|^usage: |unbound variable|did not run",
+    )
+    .unwrap()
+});
+static FAILED_TESTS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\Aerror: (?:(?:doc)?test|\d+ targets?) failed").unwrap());
+/// The line did not go where it was sent, or is none.
+static LOST: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)\b(?:cd|pushd|mkdir|export)(?::\d+)?: |syntax error|unexpected (?:EOF|end of file)").unwrap()
 });
 /// A runner, or the `make` or `npm` above it, stopped on something else than a test.
 static ERROR: LazyLock<Regex> = LazyLock::new(|| {
@@ -137,6 +150,9 @@ pub struct Report {
     failed: u32,
     passed: u32,
     began: bool,
+    /// No test ran, or something may have kept one from running.
+    doubted: bool,
+    pub lost: bool,
     pub nothing_ran: bool,
     pub error: bool,
 }
@@ -146,6 +162,12 @@ impl Report {
         let text = NOISE.replace_all(text, "");
         let mut report = Self {
             began: BEGAN.is_match(&text),
+            doubted: NEVER.is_match(&text)
+                || ERROR.find_iter(&text).any(|error| {
+                    // How cargo ends after tests that ran and failed.
+                    !FAILED_TESTS.is_match(text[error.start()..].trim_start())
+                }),
+            lost: LOST.is_match(&text),
             error: ERROR.is_match(&text),
             ..Self::default()
         };
@@ -153,7 +175,7 @@ impl Report {
             report.failed |= u32::from(failed.is_match(&text)) << index;
             report.passed |= u32::from(passed.as_ref().is_some_and(|passed| passed.is_match(&text))) << index;
         }
-        report.nothing_ran = report.passed == 0 && NOTHING.is_match(&text);
+        report.nothing_ran = !report.is_of_tests() && NOTHING.is_match(&text);
 
         report
     }
@@ -170,6 +192,11 @@ impl Report {
     /// Whether any runner's summary is in the text.
     pub fn is_of_tests(&self) -> bool {
         self.failed | self.passed != 0
+    }
+
+    /// Whether something in it says that no test ran, or may have kept one from running.
+    pub fn doubts_a_run(&self) -> bool {
+        self.doubted || self.lost || self.nothing_ran
     }
 
     /// Whether tests of `runner` ran at all.
@@ -323,7 +350,7 @@ fn names_tests(name: &str) -> bool {
 }
 
 /// `words` without the assignments before the command.
-fn after_assignments(words: &[String]) -> &[String] {
+pub fn after_assignments(words: &[String]) -> &[String] {
     let is_assignment = |word: &String| {
         word.split_once('=').is_some_and(|(name, _)| {
             name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')

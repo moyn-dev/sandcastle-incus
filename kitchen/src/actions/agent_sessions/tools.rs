@@ -182,6 +182,9 @@ static STOPPED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?mi)^\W*(?:error: )?(?:command timed out|command was aborted|aborted by user|\[?request interrupted)")
         .unwrap()
 });
+/// It ran until then.
+static STOPPED_LATER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?mi)^\W*(?:error: )?(?:command timed out|aborted by user after)").unwrap());
 static PRINTED_TO: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:Output is being written to|Full output saved to): (\S+)").unwrap());
 
@@ -192,6 +195,9 @@ pub struct Output {
     pub chars: i64,
     /// The command still runs: how it ends is not in this result.
     pub running: bool,
+    /// The record shows that the command started. A call that was denied, or that nobody approved, did
+    /// not.
+    pub began: bool,
     /// It did not end by itself: interrupted, cancelled, timed out.
     pub stopped: bool,
     /// The exit code of the whole command line. `None` when it is not known; never 0 by default.
@@ -217,14 +223,18 @@ impl Output {
             let found = EXIT.captures(&start)?;
             found.get(1).or(found.get(2))?.as_str().parse().ok()
         };
+        let exit = exit.or_else(told).filter(|_| !running);
 
         Self {
             chars: chars(text),
             running,
+            began: running || exit.is_some() || STOPPED_LATER.is_match(&start),
             stopped: STOPPED.is_match(&start),
-            exit: exit.or_else(told).filter(|_| !running),
+            exit,
             refused: failed && start.starts_with("The user doesn't want to"),
-            cut: start.trim_start().starts_with("<persisted-output>"),
+            cut: ["<persisted-output>", "[… earlier output omitted"]
+                .iter()
+                .any(|mark| start.trim_start().starts_with(mark)),
             file: PRINTED_TO
                 .captures(&start)
                 .map(|found| found[1].trim_end_matches('.').to_owned()),

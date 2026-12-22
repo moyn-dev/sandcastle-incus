@@ -4,10 +4,11 @@
 //! [`doubtful`](Line::doubtful); its commands are still told apart. The text is a Box's, so this is
 //! one loop over it with its own stack: no recursion, and time linear in its length.
 
-/// How deep `( )` and `$( )` may nest, and how many commands a line may have. A line past a limit
-/// has no commands and is doubtful.
+/// How deep `( )` and `$( )` may nest, and how many commands and bytes a line may have. A line past a
+/// limit has no commands and is doubtful.
 const DEPTH: usize = 64;
 const COMMANDS: usize = 1_000;
+const BYTES: usize = 256 << 10;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Line {
@@ -15,6 +16,8 @@ pub struct Line {
     pub commands: Vec<Command>,
     /// Not known which of its commands ran, or how the exit code came about.
     pub doubtful: bool,
+    /// What stands in its heredocs.
+    pub texts: Vec<String>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -23,6 +26,8 @@ pub struct Command {
     pub words: Vec<String>,
     /// `2>&1`, `>file`; a heredoc is `<<`, or `<<'` when the shell expands nothing in it.
     pub redirects: Vec<String>,
+    /// Which of the line's texts it reads.
+    pub texts: Vec<usize>,
     pub then: Then,
 }
 
@@ -55,6 +60,7 @@ struct Heredoc {
     end: String,
     tabs: bool,
     literal: bool,
+    text: usize,
 }
 
 /// What a `(`, `$(` or backtick interrupted.
@@ -84,6 +90,12 @@ struct Reader<'a> {
 }
 
 pub fn read(text: &str) -> Line {
+    if text.len() > BYTES {
+        return Line {
+            doubtful: true,
+            ..Line::default()
+        };
+    }
     let mut reader = Reader {
         text: text.as_bytes(),
         at: 0,
@@ -285,11 +297,14 @@ impl Reader<'_> {
             Some(redirect) if matches!(redirect.as_str(), "<<" | "<<-") => {
                 let mark = if word.quoted { "<<'" } else { "<<" };
                 self.command.redirects.push(mark.to_owned());
+                self.command.texts.push(self.line.texts.len());
                 self.heredocs.push(Heredoc {
+                    text: self.line.texts.len(),
                     end: text,
                     tabs: redirect == "<<-",
                     literal: word.quoted,
                 });
+                self.line.texts.push(String::new());
             }
             Some(redirect) => self.command.redirects.push(redirect + &text),
             None if self.command.words.is_empty() && !word.quoted && RESERVED.contains(&text.as_str()) => {
@@ -329,6 +344,9 @@ impl Reader<'_> {
                     } else {
                         line
                     };
+                if !ended {
+                    self.line.texts[heredoc.text].extend([line, "\n"]);
+                }
                 self.line.doubtful |= !heredoc.literal && (line.contains("$(") || line.contains('`'));
             }
             self.line.doubtful |= !ended;
@@ -402,7 +420,15 @@ mod tests {
 
     #[test]
     fn no_line_panics_overflows_the_stack_or_takes_long() {
-        const PARTS: [&str; 34] = [
+        const PARTS: [&str; 42] = [
+            "cargo test;",
+            "cd x&&",
+            "python3 -",
+            "open('a','w",
+            "write(",
+            ">>",
+            "sed -i a ",
+            "set -e;",
             "a",
             " ",
             "&&",
@@ -439,7 +465,10 @@ mod tests {
             "bash -lc ",
         ];
         const LENGTH: usize = 1 << 20;
-        let mut lines: Vec<String> = PARTS.iter().map(|part| part.repeat(LENGTH / part.len())).collect();
+        let mut lines: Vec<String> = PARTS
+            .iter()
+            .flat_map(|part| [LENGTH, BYTES].map(|length| part.repeat(length / part.len())))
+            .collect();
         lines.extend(
             [
                 "a&&b||",
@@ -452,12 +481,23 @@ mod tests {
                 "a='",
                 "X=1 ",
                 "env -u a ",
+                "cargo test;",
+                "cd x;",
+                "cd x && ",
+                "cat a > b;",
+                "python3 -c 'open(' ",
+                "open(a,",
             ]
-            .map(|part| part.repeat(LENGTH / part.len())),
+            .into_iter()
+            .flat_map(|part| [LENGTH, BYTES].map(|length| part.repeat(length / part.len()))),
         );
         let mut seed = 0x9E37_79B9_7F4A_7C15;
         for round in 0..3_000 {
-            let length = if round % 500 == 0 { LENGTH } else { 200 };
+            let length = match round {
+                0 => LENGTH,
+                _ if round % 100 == 0 => BYTES - 100,
+                _ => 200,
+            };
             let mut line = String::new();
             while line.len() < length {
                 line.push_str(PARTS[random(&mut seed) % PARTS.len()]);

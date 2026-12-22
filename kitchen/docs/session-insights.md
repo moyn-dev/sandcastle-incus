@@ -33,7 +33,7 @@ fields people filter or group by are columns of `agent_sessions`. The rest is on
 | Tool time | `tool_seconds` | From a tool call to its result; parallel calls are counted once, and a tool that asks a person is waiting instead |
 | Waiting | `waiting_seconds` | From the end of the agent's turn, or a question to the person, to the next prompt or answer |
 | Interruptions | `interruptions` | Turns a person cut off. `None` for an agent whose record cannot tell |
-| Tested | `tested` | `passed`, `failed` or `not_run`: the last test run after the last edit of code. `None` without such an edit, and when the record does not prove how that run ended |
+| Tested | `tested` | `passed`, `failed`, `ran` or `not_run`: the last test run after the last edit of code. `ran`: a test runner certainly ran, and the record does not prove how it ended. `None` without such an edit, and when the record does not prove whether tests ran |
 | Loops | `loops` | Runs of 3 or more failures of the same call with the same error, with no commit and no success of that call between |
 
 Gaps over 30 minutes inside model or tool time count as idle. Idle is the rest of the duration and is not stored. It is
@@ -48,47 +48,63 @@ is nobody's work and starts no time.
 about it. **Same error** compares the texts without durations, clock times, addresses in memory and numbers of five digits
 or more.
 
-**Tested** follows one rule: a wrong answer is worse than none, so what the record does not prove is `None`. A command
-line is not interpreted. It is cut into its simple commands, and only one shape of a line can tell how its tests ended:
-
-```
-commands && VAR=x wrapper runner arguments | tail, tee or cat
-```
-
-Every part but the runner may be absent. Any other construct in the line (`;` or a new line before or after the runner,
-`||`, `!`, `if`, a loop, `( )`, `$( )`, `&`, `set +e`) makes it doubtful. The one substitution that does not is
-`"$(cat <<'EOF' … EOF)"`, which is how an agent writes a text of several lines.
+**Tested** follows one rule: a wrong answer is worse than none, so what the record does not prove is `None`. It answers two
+questions. **Was it tested** after the last edit: `ran` says that a test runner certainly ran. **Did it pass**: `passed`
+and `failed` say how that run ended, and `ran` stands when the record does not prove it. A command line is not
+interpreted. It is cut into its simple commands, and an unusual construct in it (`||`, `!`, `if`, a loop, `( )`, `$( )`)
+makes it doubtful: such a line proves nothing. The one substitution that does not is `"$(cat <<'EOF' … EOF)"`, which is how
+an agent writes a text of several lines.
 
 - **Runner:** a command of the table in `agent_sessions::runners`, behind nothing but the wrappers it lists (`env`,
   `timeout`, `npx`, `uv run`, `docker exec` and the like). A project's script or task (`make test`, `npm run check`) is one
   when a word of its name is `test`, `check` or `verify` and none says that it does something else (`test:watch`,
   `deploy:check`). An option the table does not know leaves it open whether the runner ran tests (`--list`, `--no-run`),
-  until its own summary says so.
+  until its own summary says so. A runner in another directory than the session's, or with a path outside it, proves
+  nothing of the session's code.
+- **Ran** needs a runner that nothing could keep from starting. It is the first command of the line, or comes after `;` or a
+  new line, or after `&&` with nothing before it but `cd`, `pushd`, `export`, `set`, `echo`, `printf`, `mkdir` and `true`,
+  which print it when they fail. It may be the first part of a pipe, write to a file or be followed by anything. After
+  `set -e` every command before it must be one of these; after `exit`, `exec`, `source`, `trap`, `eval` and the like nothing
+  is known. How the call ended does not matter, but the record must show that it was carried out. When something stopped the
+  line, or its end is not on record, everything before the runner must be of the same few commands, since the line may have
+  stopped before the runner. When the output, or a later look at the file it went to, shows that no test ran (no
+  `Cargo.toml`, a missing module, an error that is not a failed test, 0 tests), the answer is unknown.
 - **Passed** needs a call that ended by itself: not interrupted, cancelled or timed out, and not in the background
-  without its end on record. It also needs one of two proofs. The first is the runner's own exit code, 0, which the line
-  has when nothing is piped. The second is the runner's own success summary, with at least one test in it, where the
-  runner is piped into nothing but `tail`, `tee` and `cat`. The summary does not count behind `timeout`, when the errors
-  went elsewhere, after a command that prints something, or beside an error line of the runner, `make` or `npm`. A
-  project's script counts by its exit code only, never by a summary inside it.
-- **Failed** needs the runner's own report that tests failed, or its own exit code from 1 to 123 with a sign in the output
-  that it ran tests. A runner that never started, and code that did not compile, are unknown.
+  without its end on record. It also needs one of two proofs. The first is the runner's own exit code, 0. The line has it
+  when the runner is its last command and not piped, whatever stands before it, joined with `;`, a new line or `&&`. Another
+  command before it that may have run tests spoils this unless `&&` joins them: its failure would not show. The second is
+  the runner's own success summary, with at least one test in it, where the runner comes last and is piped into nothing but
+  `tail`, `tee` and `cat`. The summary does not count behind `timeout`, when the errors went elsewhere, after a command that
+  prints something, or beside an error line of the runner, `make` or `npm`. A project's script counts by its exit code only,
+  never by a summary inside it.
+- **Failed** needs the runner's own report that tests failed, on any line where the runner certainly ran, or its own exit
+  code from 1 to 123 with a sign in the output that it ran tests. The report is the run's own when nothing else in the line
+  can have printed one: the other commands print nothing of the kind, or only show the file this run wrote. With two runs in
+  a line, or tests that print freely (`--nocapture`), a report is nobody's for sure.
 - **Not run** needs every call after the last edit to be one that certainly ran no test. The table lists the programs that
   run none. No word of the line, quoted or not, may be one that a test, a check or a runner is named by, and the line has
   no doubtful construct. So a commit whose message says "test" makes the answer unknown. A subagent, a skill or an unknown
   tool may run commands of its own, and makes it unknown too. A test that a git hook runs is not seen, unless its summary
   is in the output.
-- **After a test run,** a later line takes its answer away only when it may be a test run itself: one of its words names a
-  test, and one of its commands is no program that the table knows to run none.
+- **After a test run,** a later line that may be a test run itself (one of its words names a test, and one of its commands
+  is no program that the table knows to run none) takes away how the tests ended, not that they ran.
 - An exit code that is not in the record is unknown, never 0. T3 does not record one for Claude Code's commands, so there
   only a summary can prove that tests passed.
 - What a later call shows of the run's output counts as the run's own, once the run has ended: a line that is only `tail`
   or `cat` of the file it wrote to, or a read of it. A read starts at the front, so it can show a failure and no success.
 - An **edit** is a call of the agent's edit or patch tool that did not fail, of a file a test could cover. Prose (`.md`,
-  `.txt`, `LICENSE` and the like, fixtures and `requirements.txt` aside) and scratch files (`/tmp`, an agent's own notes
-  and plans) are none. An edit that names no file counts as one. The table is `agent_sessions::edits`.
+  `.txt`, `.log`, `LICENSE` and the like, fixtures and `requirements.txt` aside) and scratch files (`/tmp`, an agent's own
+  notes and plans) are none. An edit that names no file counts as one. The table is `agent_sessions::edits`.
+- A **likely edit** is a shell command that writes such a file: `sed -i`, `perl -i`, a redirection, `tee`, `git apply`,
+  `patch`, `cp`, `mv`, or a script on stdin or after `-c` that opens a file to write. A name that is not known (`$F`,
+  `open(p, 'w')`) counts as code. It ends the validity of a run before it, and a run after it can answer `passed`, `failed`
+  or `ran`. It proves nothing by itself: with only likely edits and no run after them the answer is unknown.
+- A script that lies elsewhere (`python3 /tmp/fix.py`), a line for another shell (`bash -c`) and a line that cannot be read
+  may have changed anything. They end the validity of a run before them and are no edit.
 - Code outside the session's working directory, such as another checkout, is no edit either. After a test run it makes the
   answer unknown, because the run may have covered it.
-- A file that a shell command changes is not seen.
+- Not seen as an edit: `git checkout`, `merge` and the like, formatters (`cargo fmt`, `check:fix`), code generators, `rm`, and
+  what a subagent or a build does.
 
 What each agent records:
 
@@ -104,7 +120,7 @@ What each agent records:
 **Working time** is model time plus tool time.
 
 A **finding** is a rule that matched: `loop`, `cache_rebuild`, `repeated_read` (one file read 5 times or more),
-`untested_finish` (`tested` is `not_run` or `failed`), `tested_finish` and `compaction`. Each has a tone (`good`,
+`untested_finish` (`tested` is `not_run` or `failed`), `tested_finish` (`passed`; `ran` makes neither) and `compaction`. Each has a tone (`good`,
 `warn`, `bad`), the numbers it rests on and the time of the event it points at. An insight keeps the first 20 of a kind.
 
 A cost is an estimate from list prices. A model the price table does not name exactly, dated ids aside, has no price.

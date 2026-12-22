@@ -28,7 +28,7 @@ export interface SessionInsight {
 }
 
 export type Via = 't3' | 'direct';
-export type Tested = 'passed' | 'failed' | 'not_run';
+export type Tested = 'passed' | 'failed' | 'ran' | 'not_run';
 export type Tone = 'good' | 'warn' | 'bad';
 
 /** A rule that matched, at the time of the event it points at. Its texts are redacted. */
@@ -49,7 +49,7 @@ export type Finding = { at: string | null; tone: Tone } & (
           cost_usd: number | null;
       }
     | { kind: 'repeated_read'; file: string; reads: number; added_tokens_estimate: number }
-    | { kind: 'untested_finish'; tested: Exclude<Tested, 'passed'>; edits_since_test: number }
+    | { kind: 'untested_finish'; tested: Exclude<Tested, 'passed' | 'ran'>; edits_since_test: number }
     | { kind: 'tested_finish' }
     | { kind: 'compaction'; context_tokens_before: number | null; context_tokens_after: number | null }
 );

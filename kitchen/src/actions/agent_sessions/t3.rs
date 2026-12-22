@@ -224,7 +224,7 @@ pub fn parse(thread: &Thread, items: &[Item]) -> Option<Parsed> {
                     What::tool(&item.id, &item.tool_name(), item.tool_input(), &item.whole()),
                 ));
                 if item.ended() {
-                    let what = match item.status.as_str() {
+                    let mut what = match item.status.as_str() {
                         "interrupted" | "cancelled" => What::stopped(&item.id, &item.output()),
                         status => What::result(
                             &item.id,
@@ -233,6 +233,14 @@ pub fn parse(thread: &Thread, items: &[Item]) -> Option<Parsed> {
                             &item.output(),
                         ),
                     };
+                    // T3 says when a call was never carried out. One that a person cancelled may have waited
+                    // for an approval.
+                    if let What::Result { output, .. } = &mut what
+                        && item.payload.get("toolNonExecutionKind").is_none_or(Value::is_null)
+                    {
+                        output.began |= matches!(item.status.as_str(), "completed" | "interrupted")
+                            || (item.status == "cancelled" && output.chars > 0);
+                    }
                     events.push(Event::new(time(Some(&item.updated_at)).or(at), what));
                 }
             }
@@ -843,9 +851,13 @@ mod tests {
         let test = |output: &str| json!({"input": "cargo test", "output": output});
         let ok = "test result: ok. 3 passed; 0 failed";
 
-        assert_eq!(tested("interrupted", test(ok)), None);
-        assert_eq!(tested("cancelled", test(ok)), None);
-        assert_eq!(tested("completed", test("")), None);
+        assert_eq!(tested("interrupted", test(ok)), Some(Tested::Ran));
+        assert_eq!(tested("cancelled", test(ok)), Some(Tested::Ran));
+        assert_eq!(tested("completed", test("")), Some(Tested::Ran));
+        assert_eq!(tested("cancelled", test("")), None, "nobody may have approved it");
+        let denied = json!({"input": "cargo test", "toolNonExecutionKind": "permission-rule"});
+        assert_eq!(tested("failed", denied.clone()), None);
+        assert_eq!(tested("interrupted", denied), None);
         assert_eq!(tested("completed", test(ok)), Some(Tested::Passed));
         assert_eq!(
             tested("completed", json!({"input": "cargo test", "exitCode": 0})),
