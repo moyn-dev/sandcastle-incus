@@ -1,14 +1,24 @@
+import { useEffect, useRef } from 'react';
+
 import type { TranscriptEntry } from '@/types/sessions';
 
 function time(at: string): string {
     return at.slice(11, 19);
 }
 
-function Block({ entry, result }: { entry: TranscriptEntry; result: TranscriptEntry | undefined }) {
+function Block({
+    entry,
+    result,
+    open,
+}: {
+    entry: TranscriptEntry;
+    result: TranscriptEntry | undefined;
+    open?: boolean;
+}) {
     switch (entry.kind) {
         case 'tool':
             return (
-                <details className={result?.error ? 'text-bad' : undefined}>
+                <details open={open} className={result?.error ? 'text-bad' : undefined}>
                     <summary className="cursor-pointer">
                         <small className="text-muted">{time(entry.at)}</small> <b>{entry.name}</b>{' '}
                         <code>{entry.text}</code>
@@ -19,7 +29,7 @@ function Block({ entry, result }: { entry: TranscriptEntry; result: TranscriptEn
             );
         case 'result':
             return (
-                <details className={entry.error ? 'text-bad' : undefined}>
+                <details open={open} className={entry.error ? 'text-bad' : undefined}>
                     <summary className="cursor-pointer">
                         <small className="text-muted">{time(entry.at)}</small> <b>result</b>
                     </summary>
@@ -63,9 +73,38 @@ function Block({ entry, result }: { entry: TranscriptEntry; result: TranscriptEn
     }
 }
 
+/** The entry a person jumped to: marked, scrolled to and focused, with its details open. */
+function Focused({ entry, result }: { entry: TranscriptEntry; result: TranscriptEntry | undefined }) {
+    const ref = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+        ref.current?.scrollIntoView({ block: 'center', behavior: calm ? 'auto' : 'smooth' });
+        ref.current?.focus({ preventScroll: true });
+    }, []);
+
+    return (
+        <div
+            ref={ref}
+            tabIndex={-1}
+            className="rounded-md border-l-4 border-accent bg-accent/10 px-3 py-2 outline-none"
+        >
+            <Block entry={entry} result={result} open />
+        </div>
+    );
+}
+
 /** A transcript's entries as blocks. A tool call shows its result once it has come, also when
- * the result came in a later read; a title or pull request link is shown once. */
-export default function Transcript({ entries }: { entries: TranscriptEntry[] }) {
+ * the result came in a later read; a title or pull request link is shown once. `focus` is one of the
+ * entries, and `jump` changes with each jump, also with one to the same entry. */
+export default function Transcript({
+    entries,
+    focus,
+    jump,
+}: {
+    entries: TranscriptEntry[];
+    focus?: TranscriptEntry;
+    jump?: number;
+}) {
     const results = new Map(entries.filter((e) => e.kind === 'result' && e.ref).map((e) => [e.ref, e]));
     const calls = new Set(entries.filter((e) => e.kind === 'tool' && e.ref).map((e) => e.ref));
     const seen = new Set<string>();
@@ -90,9 +129,14 @@ export default function Transcript({ entries }: { entries: TranscriptEntry[] }) 
 
     return (
         <div className="flex flex-col gap-2">
-            {shown.map((entry, index) => (
-                <Block key={index} entry={entry} result={entry.kind === 'tool' ? results.get(entry.ref) : undefined} />
-            ))}
+            {shown.map((entry, index) => {
+                const result = entry.kind === 'tool' ? results.get(entry.ref) : undefined;
+                return focus && (entry === focus || result === focus) ? (
+                    <Focused key={`focus-${jump}`} entry={entry} result={result} />
+                ) : (
+                    <Block key={index} entry={entry} result={result} />
+                );
+            })}
         </div>
     );
 }
