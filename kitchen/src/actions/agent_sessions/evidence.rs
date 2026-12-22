@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use super::commands::Outcome;
 use super::counted::Counted;
 use super::explorer::Prompt;
-use super::insights::{self, SessionInsight, TestRun};
+use super::insights::{self, SessionInsight};
 use super::native::{Native, Store};
 use super::tools::{ToolKind, json_text};
 use super::{Event, Parsed, What, agy, claude, codex, t3, time};
@@ -305,7 +305,8 @@ impl Record {
             .map(|(at, text)| Item::new(*at, ItemKind::FinalMessage, json!({ "text": text })))
             .collect();
         let mut edits: HashMap<String, (usize, Option<Timestamp>)> = HashMap::new();
-        for (place, event) in events.iter().enumerate() {
+        let runs = insights::test_runs(&events);
+        for event in &events {
             let What::Tool {
                 id,
                 input,
@@ -317,13 +318,8 @@ impl Record {
             else {
                 continue;
             };
-            if let Some(mut run) = TestRun::started(event) {
-                events[place..].iter().for_each(|later| run.note(&later.what));
-                let result = match run.passed {
-                    Some(true) => "passed",
-                    Some(false) => "failed",
-                    None => "unknown",
-                };
+            if let Some(run) = runs.get(id.as_str()) {
+                let result = run.map_or("unknown", tested_word);
                 items.push(Item::new(
                     event.at,
                     ItemKind::Test,
@@ -460,6 +456,16 @@ fn end_of(text: &str, limit: usize) -> String {
     text.chars().skip(text.chars().count().saturating_sub(limit)).collect()
 }
 
+/// What the judge reads of tests.
+fn tested_word(tested: Tested) -> &'static str {
+    match tested {
+        Tested::Passed => "passed",
+        Tested::Failed => "failed",
+        Tested::Ran => "ran, the record does not show how they ended",
+        Tested::NotRun => "not run",
+    }
+}
+
 /// The session's numbers for the judge.
 pub fn numbers(counted: &Counted, insight: Option<&SessionInsight>) -> Value {
     let session = &counted.session;
@@ -479,11 +485,7 @@ pub fn numbers(counted: &Counted, insight: Option<&SessionInsight>) -> Value {
         "pushed_branch": session.pushed_branch,
         "pull_opened": session.pull_opened,
         "pull_merged": session.pull_merged,
-        "tested_after_the_last_edit": counted.tested().map(|tested| match tested {
-            Tested::Passed => "passed",
-            Tested::Failed => "failed",
-            Tested::NotRun => "not run",
-        }),
+        "tested_after_the_last_edit": counted.tested().map(tested_word),
     })
 }
 

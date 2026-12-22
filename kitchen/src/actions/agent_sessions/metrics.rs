@@ -73,16 +73,25 @@ impl Metrics {
 }
 
 /// The session's numbers. A commit, push or pull request counts when its tool call did not fail;
-/// a call whose end is not in the transcript counts as done.
+/// a call that did not end by itself, or whose end is not in the transcript, did nothing.
 pub fn of(events: &[Event]) -> Metrics {
     let mut metrics = Metrics::default();
     let mut calls: HashMap<&str, (u64, &[Outcome], Option<Timestamp>)> = HashMap::new();
     let mut failed: HashSet<u64> = HashSet::new();
-    let mut ended: HashSet<&str> = HashSet::new();
+    // Calls whose outcomes are counted.
+    let mut settled: HashSet<&str> = HashSet::new();
     let mut done: Vec<(Outcome, Option<Timestamp>)> = Vec::new();
     let mut turns = Turns::default();
 
     for event in events {
+        // The end of a command that outlived its call, or a second record of the same end.
+        if let What::Finished { id, output } = &event.what
+            && let Some(&(_, outcomes, _)) = calls.get(id.as_str())
+            && output.succeeded()
+            && settled.insert(id.as_str())
+        {
+            done.extend(outcomes.iter().map(|outcome| (*outcome, event.at)));
+        }
         // What only the insight reads, and no work of the session: its time is not the session's.
         if matches!(
             event.what,
@@ -110,15 +119,14 @@ pub fn of(events: &[Event]) -> Metrics {
                 }
                 calls.insert(id.as_str(), (*identity, outcomes, event.at));
             }
-            What::Result { id, error, .. } => {
-                ended.insert(id.as_str());
+            What::Result { id, error, output } => {
                 let Some(&(identity, outcomes, at)) = calls.get(id.as_str()) else {
                     continue;
                 };
                 if error.is_some() {
                     metrics.tool_errors += 1;
                     failed.insert(identity);
-                } else {
+                } else if output.succeeded() && settled.insert(id.as_str()) {
                     done.extend(outcomes.iter().map(|outcome| (*outcome, event.at.or(at))));
                 }
             }
@@ -136,11 +144,6 @@ pub fn of(events: &[Event]) -> Metrics {
             What::Error => metrics.errors += 1,
             What::PullRequest => done.push((Outcome::PullCreate, event.at)),
             _ => {}
-        }
-    }
-    for (id, (_, outcomes, at)) in &calls {
-        if !ended.contains(id) {
-            done.extend(outcomes.iter().map(|outcome| (*outcome, *at)));
         }
     }
     done.sort_by_key(|(_, at)| *at);
@@ -290,7 +293,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_commit_is_no_commit_and_a_call_without_an_end_counts_as_done() {
+    fn a_failed_commit_is_no_commit_and_a_call_without_an_end_did_nothing() {
         let events = vec![
             tool(0, "a", "Bash", "git commit -m one"),
             result(1, "a", true),
@@ -300,7 +303,7 @@ mod tests {
         let metrics = of(&events);
 
         assert_eq!(metrics.commits, 0);
-        assert!(metrics.pull_merged);
+        assert!(!metrics.pull_merged);
         assert_eq!(metrics.retries, 0);
     }
 

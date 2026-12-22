@@ -377,10 +377,11 @@ async fn the_judge_gets_what_the_session_shows_redacted_and_with_its_times(app: 
     let edit = of("edit")[0];
     assert_eq!((&edit["file"], &edit["edits"]), (&json!("/work/archive.rs"), &json!(1)));
     let results: Vec<&str> = of("test").iter().map(|item| item["result"].as_str().unwrap()).collect();
+    let ran = "ran, the record does not show how they ended";
     assert_eq!(
         results,
-        ["failed", "failed", "failed", "passed"],
-        "the last by its background task"
+        [ran, ran, ran, "passed"],
+        "no summary of the runner in the first three; the last by its background task"
     );
     assert!(
         of("test")[0]["output_end"]

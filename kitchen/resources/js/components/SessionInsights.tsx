@@ -219,8 +219,12 @@ export function Facts({
                     <span className="text-bad">✗ yes, failed</span>
                 ) : insight?.tested === 'not_run' ? (
                     <span className="text-bad">✗ no</span>
+                ) : insight?.tested === 'ran' ? (
+                    <span title="Tests or checks ran. Its record does not show how they ended.">
+                        yes, result unknown
+                    </span>
                 ) : (
-                    <NotAvailable why="It edited nothing, or its record does not say how the last test run ended." />
+                    <NotAvailable why="It edited no code, or its record does not settle whether tests or checks ran." />
                 )}
             </Fact>
         </dl>
