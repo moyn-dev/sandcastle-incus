@@ -138,6 +138,7 @@ fn threads(answer: &str) -> Option<(bool, Option<Timestamp>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn said(shell: &str) -> Seen {
         parse(&format!("Sessions: \nT3: threads\n{}\n", shell.replace('\n', " ")))
@@ -157,5 +158,18 @@ mod tests {
             said(include_str!("../../../tests/fixtures/t3-shell/settled.json")),
             Seen::Last(Some(_), None)
         ));
+    }
+
+    #[test]
+    fn a_run_paused_for_a_person_or_a_watched_pull_request_is_not_work() {
+        let at = "2026-12-22T09:00:00Z";
+        for thread in [
+            json!({"status": "running", "pendingRuntimeRequest": {"kind": "approval"}, "createdAt": at}),
+            json!({"status": "completed", "createdAt": at, "pendingBackgroundTasks": [
+                {"kind": "monitor", "taskId": "pull-request-watch:github.com/acme/app#7"}]}),
+        ] {
+            let shell = json!({ "threads": [thread] }).to_string();
+            assert!(matches!(said(&shell), Seen::Last(Some(_), None)), "{shell}");
+        }
     }
 }

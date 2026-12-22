@@ -46,10 +46,27 @@ pub struct WaitsOn {
     pub other: usize,
 }
 
+/// T3 lists a watched pull request as a pending task too, but that waits on people (reviews, CI), not on
+/// the thread's own work, so it makes no thread working. T3's own client tells them apart the same way.
+const PULL_REQUEST_WATCH: &str = "pull-request-watch:";
+
+/// The thread's pending background tasks that are its own work.
+fn own_tasks(thread: &Value) -> impl Iterator<Item = &Value> {
+    thread["pendingBackgroundTasks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|task| {
+            !task["taskId"]
+                .as_str()
+                .is_some_and(|id| id.starts_with(PULL_REQUEST_WATCH))
+        })
+}
+
 impl WaitsOn {
     fn of(thread: &Value) -> Self {
         let mut waits = Self::default();
-        for task in thread["pendingBackgroundTasks"].as_array().into_iter().flatten() {
+        for task in own_tasks(thread) {
             match task["kind"].as_str() {
                 Some("subagent") => waits.subagents += 1,
                 Some("command") => waits.commands += 1,
@@ -195,10 +212,7 @@ pub(crate) fn thread_state(thread: &Value) -> Option<ThreadState> {
         return Some(ThreadState::Waiting);
     }
     // A thread that waits on its own subagents, commands or monitors works, whatever its run says.
-    if thread["pendingBackgroundTasks"]
-        .as_array()
-        .is_some_and(|tasks| !tasks.is_empty())
-    {
+    if own_tasks(thread).next().is_some() {
         return Some(ThreadState::Working);
     }
     // A parent blocked on another thread needs no answer from the person.
@@ -324,6 +338,19 @@ Threads: {"threads":[]}"#).unwrap();
             thread[field] = value;
             assert_eq!(thread_state(thread), Some(ThreadState::Waiting), "{field}");
         }
+    }
+
+    #[test]
+    fn a_watched_pull_request_is_no_work_of_the_thread() {
+        let watch = json!({"kind": "monitor", "taskId": "pull-request-watch:github.com/acme/app#7"});
+        let thread = json!({"status": "completed", "pendingBackgroundTasks": [watch]});
+        assert_eq!(thread_state(&thread), Some(ThreadState::Settled));
+        assert_eq!(WaitsOn::of(&thread), WaitsOn::default());
+
+        let monitor = json!({"kind": "monitor", "taskId": "b7x2k9"});
+        let thread = json!({"status": "completed", "pendingBackgroundTasks": [watch, monitor]});
+        assert_eq!(thread_state(&thread), Some(ThreadState::Working));
+        assert_eq!(WaitsOn::of(&thread).other, 1);
     }
 
     #[test]

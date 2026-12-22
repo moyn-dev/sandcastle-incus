@@ -35,7 +35,7 @@ set -eo pipefail
         else null end
       else null end),
       pendingRuntimeRequest: (.pendingRuntimeRequest | if . then {kind} else null end),
-      pendingBackgroundTasks: [.pendingBackgroundTasks[]? | {kind}]
+      pendingBackgroundTasks: [.pendingBackgroundTasks[]? | select(.taskId // "" | startswith("pull-request-watch:") | not) | {kind}]
     })}')
   printf 'Pairings: %s\nDevices: %s\nThreads: %s\n' "$pairings" "$devices" "$threads"
 } </dev/null 2>/dev/null

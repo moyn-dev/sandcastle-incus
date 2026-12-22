@@ -13854,5 +13854,14 @@ showed a busy Box as settled. Decisions not in the issue:
 - Cleanup now uses `t3::thread_state` on the raw shell answer instead of its own
   status list, so one rule serves both. Its `waiting` still counts as not in use,
   because that thread waits for a person.
+- A watched pull request is not the thread's own work. T3 0.1.13 lists each
+  `watch_pull_request` as a pending task of kind `monitor` whose `taskId` starts
+  with `pull-request-watch:`, and keeps it until the PR merges or is unwatched,
+  which can be days of waiting on reviewers. Counting it would keep Cleanup from
+  ever stopping such a Box. T3's own client tells the two apart by that prefix,
+  so `t3::own_tasks` and `t3.sh` do too; a Monitor of the agent's still counts.
+- Cleanup used to count `status: running` as work even with a pending request.
+  With the shared rule a run paused for a person's answer is Waiting, which
+  Cleanup has always treated as not in use, like a `waiting` thread.
 - Alternative considered: a separate `Waiting-on-tasks` state. Rejected: every
   count and the Dashboard dots would need a fourth state for the same meaning.

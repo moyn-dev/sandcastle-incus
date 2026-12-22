@@ -37,7 +37,7 @@ esac
 const CURL: &str = r#"#!/bin/sh
 case "$*" in
   *"Authorization: Bearer TOKEN"*/api/orchestration/shell)
-    echo '{"threads":[{"id":"t1","title":"Fix","status":"running","updatedAt":"u","pendingRuntimeRequest":{"kind":"user_input","createdAt":"2026-12-19T10:00:00Z"},"latestVisibleMessage":{"role":"assistant","text":"Push?"}},{"id":"t2","title":"Deliver","status":"completed","activityRunStatus":null,"pendingBackgroundTasks":[{"kind":"command","command":"sleep 99 # hidden","id":"task-1"},{"kind":"subagent","prompt":"hidden"}]}]}' ;;
+    echo '{"threads":[{"id":"t1","title":"Fix","status":"running","updatedAt":"u","pendingRuntimeRequest":{"kind":"user_input","createdAt":"2026-12-19T10:00:00Z"},"latestVisibleMessage":{"role":"assistant","text":"Push?"}},{"id":"t2","title":"Deliver","status":"completed","activityRunStatus":null,"pendingBackgroundTasks":[{"kind":"command","command":"sleep 99 # hidden","id":"task-1"},{"kind":"subagent","prompt":"hidden"},{"kind":"monitor","taskId":"pull-request-watch:github.com/hidden/app#7"}]}]}' ;;
   */api/orchestration/shell) exit 22 ;;
 esac
 "#;
