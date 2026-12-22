@@ -14218,3 +14218,10 @@ the operator authorized that change. Decisions not in the request:
   their commits is proved by the exit code or by git's words, so the commit count of the real sessions fell to 0. That is
   the price of never counting a commit that a hook refused. Pull requests are all found.
 - **`git push` that says `Everything up-to-date` is no push,** though it exits with 0. The brief did not name it.
+
+## 2026-12-23: a quiet git that worked says nothing
+
+An outcome needed its own exit code or git's words. Agents write `git commit -q -m x; git log -1`, where neither exists, so
+none of the real sessions' commits counted. Real git was tried for each way a quiet commit or push fails: it always says why,
+but for a hook that refuses in silence. So silence proves it, when nothing can hide the reason. Rejected: the short hash
+that a following `git log` prints, because after a refused commit it is the one before.

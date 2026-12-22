@@ -1250,7 +1250,39 @@ fn an_outcome_is_proved_by_its_own_exit_code_or_by_the_words_of_its_tool() {
             (0, false, false, true),
         ),
         ("bash -lc 'git push'", "", (0, true, false, false)),
+        // git says nothing with `-q` when it worked, and why when it did not.
+        (
+            "git commit -qm x; git log --oneline -1",
+            "1a2b3c4 x",
+            (1, false, false, false),
+        ),
+        (
+            "cd k && git add -A && git commit -q -m \"$(cat <<'E'\nx\nE\n)\"\ngit push -q; git status --short | head",
+            "",
+            (1, true, false, false),
+        ),
         // Not proved.
+        (
+            "git commit -q -m x; git log -1",
+            "On branch x\nnothing to commit, working tree clean",
+            (0, false, false, false),
+        ),
+        (
+            "git commit -q -m x; date",
+            "eslint: 2 problems, commit hook failed",
+            (0, false, false, false),
+        ),
+        (
+            "git push -q; date",
+            "To ../o\n ! [rejected]  HEAD -> m (non-fast-forward)",
+            (0, false, false, false),
+        ),
+        ("git commit -q -m x 2>/dev/null; date", "", (0, false, false, false)),
+        ("git commit -q -m x | cat; date", "", (0, false, false, false)),
+        ("git commit -m x; date", "", (0, false, false, false)),
+        ("cargo test && git commit -q -m x; date", "", (0, false, false, false)),
+        ("make -s && git push -q; date", "", (0, false, false, false)),
+        ("git commit -q -m x || true; date", "", (0, false, false, false)),
         (
             "git push 2>&1 | tail -3",
             "hint: See the 'Note about fast-forwards'",

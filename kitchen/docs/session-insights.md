@@ -134,7 +134,7 @@ Tokens added to the context by source are estimates too, one for every four char
 ## Outcomes
 
 A commit, push, pull request or merge counts only when the end of its call proves it. T3's and GitHub's pull request tools
-prove it when the call succeeded. A shell command proves it in one of two ways:
+prove it when the call succeeded. A shell command proves it in one of three ways:
 
 - **Its exit code.** The line ended by itself with 0, and the code is the command's own: it is the last command or only `&&`
   follows it. It is in no pipe, and the line has no unusual construct such as `||`.
@@ -143,9 +143,14 @@ prove it when the call succeeded. A shell command proves it in one of two ways:
   exists` for a pull request, `Merged`, `Squashed and merged` or `Rebased and merged pull request` for a merge. A line
   with several commits counts as many as the output names.
 
+- **Silence**, for `git commit` and `git push` with `-q` alone. git says nothing when they worked and always why when they
+  did not. It counts when the command certainly ran, nothing hides its output (no pipe, no `2>/dev/null`), and no word of a
+  failure is in the output of the whole line. A hook that refuses without a word is not seen.
+
 `Everything up-to-date` is no push. A merge that is armed (`--auto`, `--auto=true`) or joins a merge queue is none. A call
-with no end on record proves nothing. So a quiet command before others (`git commit -q -m x; git log -1`) is missed: the
-numbers of commits and pushes are lower bounds. What GitHub says of the pull request wins over what the transcript says.
+with no end on record proves nothing. The numbers of commits and pushes are lower bounds: in real sessions about one commit
+in three is proved, because agents commit in the middle of long lines. What GitHub says of the pull request wins over what
+the transcript says, and a pull request implies a commit.
 
 ## Live health
 

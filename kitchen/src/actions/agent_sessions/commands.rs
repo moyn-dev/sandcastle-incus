@@ -38,6 +38,8 @@ pub struct Line {
     pub outcomes: Vec<Outcome>,
     /// Those of its outcomes that its exit code 0 proves.
     exit_proves: Vec<Outcome>,
+    /// Those that a text without a word of a failure proves ([`silence_proves`]).
+    silence_proves: Vec<Outcome>,
     /// Where the call was made, when its record says so, and where the line went from there.
     pub directory: Option<String>,
     pub leaves: Option<String>,
@@ -114,6 +116,7 @@ impl Line {
                 .any(|command| command.words.first().is_some_and(|word| word == "apply_patch")),
             outcomes: line.commands.iter().filter_map(outcome).collect(),
             exit_proves: exit_proves(&line),
+            silence_proves: silence_proves(&line),
             directory: None,
             leaves: place.0,
             shows: match &line.commands[..] {
@@ -575,6 +578,57 @@ fn exit_proves(line: &shell::Line) -> Vec<Outcome> {
         .collect()
 }
 
+/// The quiet commits and pushes that certainly ran and whose failure the output would show: git says
+/// nothing with `-q` when it worked, and always why when it did not. Only a hook that refuses without
+/// a word is not seen.
+fn silence_proves(line: &shell::Line) -> Vec<Outcome> {
+    if line.doubtful {
+        return Vec::new();
+    }
+    let is_git =
+        |command: &Command, sub: &str| matches!(&command.words[..], [git, word, ..] if git == "git" && word == sub);
+    // What fails here says so too, and then what follows does not run.
+    let says_why = |command: &Command| {
+        is_git(command, "add")
+            || command
+                .words
+                .first()
+                .is_some_and(|word| matches!(word.as_str(), "cd" | "export"))
+    };
+    let shown = |command: &Command| command.redirects.iter().all(|to| to == "2>&1" || to.starts_with("<<"));
+    let quiet = |command: &Command| {
+        command.words.iter().any(|word| {
+            word == "--quiet"
+                || word.strip_prefix('-').is_some_and(|flags| {
+                    !flags.starts_with('-') && flags.starts_with(['q', 'a']) && flags.contains('q')
+                })
+        })
+    };
+    let mut certain = true;
+    let mut found = Vec::new();
+    for command in &line.commands {
+        if changes_the_shell(command) {
+            break;
+        }
+        let named = is_git(command, "commit") || is_git(command, "push");
+        if certain
+            && named
+            && quiet(command)
+            && shown(command)
+            && !matches!(command.then, Then::Pipe | Then::Background)
+        {
+            found.extend(outcome(command));
+        }
+        certain = match command.then {
+            Then::Next => true,
+            Then::And => certain && shown(command) && (named || says_why(command)),
+            _ => false,
+        };
+    }
+
+    found
+}
+
 static COMMITTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^\[[^\]\n]+ [0-9a-f]{7,40}\] ").unwrap());
 static PUSHED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)^ [ +*] ?(?:[0-9a-f]+\.\.\.?[0-9a-f]+|\[new branch\]) +(\S+) +-> +(\S+)").unwrap()
@@ -589,6 +643,12 @@ static NOT_MERGED: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 
+/// How git, a hook or `cd` say that something did not happen.
+static FAILED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)nothing to commit|no changes added|nothing added to commit|aborting|(?:error|fatal|failed|failure|hook|rejected|denied|conflict|unmerged|no such file|not found)")
+        .unwrap()
+});
+
 /// What git and gh say in a text of what they did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Said {
@@ -600,6 +660,8 @@ pub struct Said {
     not_pushed: bool,
     not_opened: bool,
     not_merged: bool,
+    /// Something in the text may be a failure of git's.
+    failure: bool,
 }
 
 impl Said {
@@ -615,6 +677,7 @@ impl Said {
             not_pushed: text.contains("Everything up-to-date"),
             not_opened: text.contains("already exists"),
             not_merged: NOT_MERGED.is_match(text),
+            failure: FAILED.is_match(text),
         }
     }
 }
@@ -626,6 +689,7 @@ impl Line {
 
         let said = &output.said;
         let ended_well = output.succeeded() && output.exit == Some(0);
+        let silent = output.exit.is_some() && !(output.stopped || output.refused || output.cut || said.failure);
         [
             (Commit, said.commits, false),
             (Push, usize::from(said.pushed), said.not_pushed),
@@ -637,7 +701,8 @@ impl Line {
         .flat_map(|(outcome, words, _)| {
             let count = |outcomes: &[Outcome]| outcomes.iter().filter(|other| **other == outcome).count();
             let by_exit = if ended_well { count(&self.exit_proves) } else { 0 };
-            std::iter::repeat_n(outcome, words.max(by_exit).min(count(&self.outcomes)))
+            let by_silence = if silent { count(&self.silence_proves) } else { 0 };
+            std::iter::repeat_n(outcome, words.max(by_exit).max(by_silence).min(count(&self.outcomes)))
         })
         .collect()
     }
