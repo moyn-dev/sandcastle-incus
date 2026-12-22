@@ -263,10 +263,13 @@ ci() {
   return "$failed"
 }
 ci_job() {
-  local job="$1" code=0
+  local job="$1" code=0 cached
   shift
   phase "ci-$job" toolchain "$work/$job" -v "$here/ci-job.py:/opt/ci-job.py:ro" "$@" -- python3 /opt/ci-job.py "$job" || code=1
   grep '^release-local step=' "$logs/ci-$job.log" || true
+  cached="$(grep -c '^ok .*(cached)$' "$logs/ci-$job.log")" ||
+    return "$code"
+  note "ci-$job: $cached Go test packages did not run, Go had their results (--fresh runs them)"
   return "$code"
 }
 
