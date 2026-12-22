@@ -10,6 +10,7 @@
 pub mod agy;
 pub mod claude;
 pub mod codex;
+pub mod context;
 pub mod detail;
 pub mod evaluation;
 pub mod explorer;

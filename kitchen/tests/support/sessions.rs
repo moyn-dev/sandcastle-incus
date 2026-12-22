@@ -16,6 +16,34 @@ pub const SUBAGENT_PATH: &str = ".claude/projects/-home-lena-kitchen/s-1/subagen
 pub const CODEX_PATH: &str = ".codex/sessions/2026/12/16/rollout-2026-12-16T19-35-36-01a2805a.jsonl";
 pub const T3_PATH: &str = ".t3/userdata/statev2.sqlite";
 
+/// A Claude Code session of five turns with a rebuild, one turn over 200,000 tokens (#524).
+pub const TURNS: &str = include_str!("../fixtures/sessions/claude-turns.jsonl");
+pub const TURNS_PATH: &str = ".claude/projects/-home-lena-kitchen/s-turns.jsonl";
+
+/// T3's two threads with the provider threads they ran on: `thr-a` names its active one, which is
+/// not its newest; `thr-sub` names none, so its newest counts.
+pub const PROVIDER_THREADS: &str = r#"
+CREATE TABLE orchestration_v2_projection_provider_threads (
+  provider_thread_id TEXT PRIMARY KEY,
+  thread_id TEXT,
+  provider TEXT NOT NULL,
+  status TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  payload_json TEXT NOT NULL
+);
+INSERT INTO orchestration_v2_projection_provider_threads VALUES
+ ('pt-a1', 'thr-a', 'codex', 'idle', '2026-12-16T19:00:01.000Z',
+  '{"nativeThreadRef":{"driver":"codex","nativeId":"01a2805a-60b2-7480-a974-0625b714b290","strength":"strong"}}'),
+ ('pt-a2', 'thr-a', 'claudeAgent', 'idle', '2026-12-16T19:00:09.000Z',
+  '{"nativeThreadRef":{"driver":"claudeAgent","nativeId":"s-1","strength":"strong"}}'),
+ ('pt-s1', 'thr-sub', 'claudeAgent', 'idle', '2026-12-16T19:00:03.000Z',
+  '{"nativeThreadRef":{"driver":"claudeAgent","nativeId":"s-1","strength":"strong"}}'),
+ ('pt-s2', 'thr-sub', 'claudeAgent', 'idle', '2026-12-16T19:00:05.000Z',
+  '{"nativeThreadRef":{"driver":"claudeAgent","nativeId":"s-turns","strength":"strong"}}');
+UPDATE orchestration_v2_projection_threads
+ SET payload_json = json_set(payload_json, '$.activeProviderThreadId', 'pt-a1') WHERE thread_id = 'thr-a';
+"#;
+
 /// A subagent's transcript, with a prompt.
 pub const SUBAGENT: &str = r#"{"type":"user","timestamp":"2026-12-16T10:00:05Z","message":{"content":"Look for the failing test"}}
 {"type":"assistant","timestamp":"2026-12-16T10:00:06Z","message":{"id":"msg_S","model":"claude-haiku-5","content":[{"type":"text","text":"Found it."}],"usage":{"input_tokens":3,"output_tokens":4}}}
@@ -113,4 +141,15 @@ pub async fn keep(disk: &FakeDisk, archive: &mut Archive, tar: &[u8]) -> laravel
     .await?;
 
     Ok(())
+}
+
+/// Claude Code's two sessions, Codex's, and T3's two threads, each running on one of them
+/// ([`PROVIDER_THREADS`]): `thr-a` on Codex's, `thr-sub` on [`TURNS`].
+pub async fn turns_and_threads() -> Vec<u8> {
+    tar_of(&[
+        (CLAUDE_PATH, CLAUDE.as_bytes().to_vec()),
+        (TURNS_PATH, TURNS.as_bytes().to_vec()),
+        (CODEX_PATH, CODEX.as_bytes().to_vec()),
+        (T3_PATH, t3_database_then(PROVIDER_THREADS).await),
+    ])
 }

@@ -28,6 +28,15 @@ export function compact(n: number): string {
     return short(n / 1_000_000, 'M');
 }
 
+/** A turn's cost: `$0.14`, and `$0.004` below a cent; `–` without a price. */
+export function turnCost(usd: number | null): string {
+    if (usd === null) return '–';
+    return `$${usd.toFixed(usd < 0.01 ? 3 : 2)}`;
+}
+
+/** More than this many tokens of context is a large context (`metrics::LARGE_CONTEXT`). */
+export const LARGE_CONTEXT = 200_000;
+
 /** 900 as `15 min`, 7200 as `2 h`. */
 export function stepLabel(seconds: number): string {
     if (seconds < 3600) return `${Math.round(seconds / 60)} min`;

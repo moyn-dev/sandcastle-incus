@@ -24,10 +24,17 @@ pub async fn jsonl(
 /// The lines of [`jsonl`], for the page and for MCP's `session_export`.
 pub async fn jsonl_lines(source: GitHubSource<'_>, user: &User, filters: &SessionFilters) -> laravel::Result<String> {
     let mut lines = String::new();
-    for (row, prompts, notes) in exported(source, user, filters).await? {
+    for Exported {
+        row,
+        prompts,
+        notes,
+        rebuilds,
+    } in exported(source, user, filters).await?
+    {
         let mut object = serde_json::to_value(&row)?;
         object["notes"] = json!(notes);
         object["prompts"] = serde_json::to_value(&prompts)?;
+        object["rebuild_turns"] = serde_json::to_value(&rebuilds)?;
         if let Value::Object(fields) = &mut object {
             fields.remove("snippet");
             fields.remove("href");
@@ -45,7 +52,7 @@ pub async fn csv(
     session: Session,
     Query(filters): Query<SessionFilters>,
 ) -> laravel::Result<Download> {
-    const COLUMNS: [&str; 30] = [
+    const COLUMNS: [&str; 39] = [
         "id",
         "agent",
         "box_id",
@@ -76,9 +83,21 @@ pub async fn csv(
         "verdict",
         "title",
         "notes",
+        "turns",
+        "context_tokens",
+        "peak_context_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens",
+        "rebuilds",
+        "last_turn_cost_usd",
+        "turn_cost_usd",
+        "over_200k_share",
     ];
     let mut csv = COLUMNS.join(",") + ",prompt_texts\n";
-    for (row, prompts, notes) in exported(GitHubSource::Session(&session), &user, &filters).await? {
+    for Exported {
+        row, prompts, notes, ..
+    } in exported(GitHubSource::Session(&session), &user, &filters).await?
+    {
         let object = serde_json::to_value(&row)?;
         let mut cells: Vec<String> = COLUMNS
             .iter()
@@ -120,11 +139,14 @@ fn cell(text: &str) -> String {
     }
 }
 
-async fn exported(
-    source: GitHubSource<'_>,
-    user: &User,
-    filters: &SessionFilters,
-) -> laravel::Result<Vec<(Row, Vec<explorer::Prompt>, Option<String>)>> {
+struct Exported {
+    row: Row,
+    prompts: Vec<explorer::Prompt>,
+    notes: Option<String>,
+    rebuilds: Vec<explorer::Rebuild>,
+}
+
+async fn exported(source: GitHubSource<'_>, user: &User, filters: &SessionFilters) -> laravel::Result<Vec<Exported>> {
     let mut viewer = Viewer::new(source, user);
     let mut visible = Visible::of(&mut viewer).await?;
     let sessions: Vec<AgentSession> = explorer::all_matching(&mut visible, filters).await?;
@@ -134,7 +156,13 @@ async fn exported(
         let known = visible.redactor(agent_session.archive_id).await?;
         let prompts = explorer::prompts(&agent_session, known).await?;
         let notes = agent_session.notes.as_deref().map(|notes| known.text(notes));
-        exported.push((row, prompts, notes));
+        let rebuilds = explorer::rebuilds_of(&agent_session).await?;
+        exported.push(Exported {
+            row,
+            prompts,
+            notes,
+            rebuilds,
+        });
     }
 
     Ok(exported)

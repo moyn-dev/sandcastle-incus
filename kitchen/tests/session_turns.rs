@@ -11,33 +11,6 @@ use laravel::time::Timestamp;
 use support::cli::*;
 use support::sessions::*;
 
-const TURNS: &str = include_str!("fixtures/sessions/claude-turns.jsonl");
-const TURNS_PATH: &str = ".claude/projects/-home-lena-kitchen/s-turns.jsonl";
-
-/// T3's two threads with the provider threads they ran on: `thr-a` names its active one, which is
-/// not its newest; `thr-sub` names none, so its newest counts.
-const PROVIDER_THREADS: &str = r#"
-CREATE TABLE orchestration_v2_projection_provider_threads (
-  provider_thread_id TEXT PRIMARY KEY,
-  thread_id TEXT,
-  provider TEXT NOT NULL,
-  status TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  payload_json TEXT NOT NULL
-);
-INSERT INTO orchestration_v2_projection_provider_threads VALUES
- ('pt-a1', 'thr-a', 'codex', 'idle', '2026-12-16T19:00:01.000Z',
-  '{"nativeThreadRef":{"driver":"codex","nativeId":"01a2805a-60b2-7480-a974-0625b714b290","strength":"strong"}}'),
- ('pt-a2', 'thr-a', 'claudeAgent', 'idle', '2026-12-16T19:00:09.000Z',
-  '{"nativeThreadRef":{"driver":"claudeAgent","nativeId":"s-1","strength":"strong"}}'),
- ('pt-s1', 'thr-sub', 'claudeAgent', 'idle', '2026-12-16T19:00:03.000Z',
-  '{"nativeThreadRef":{"driver":"claudeAgent","nativeId":"s-1","strength":"strong"}}'),
- ('pt-s2', 'thr-sub', 'claudeAgent', 'idle', '2026-12-16T19:00:05.000Z',
-  '{"nativeThreadRef":{"driver":"claudeAgent","nativeId":"s-turns","strength":"strong"}}');
-UPDATE orchestration_v2_projection_threads
- SET payload_json = json_set(payload_json, '$.activeProviderThreadId', 'pt-a1') WHERE thread_id = 'thr-a';
-"#;
-
 fn lena() -> Person {
     Person::new("lena").writes("moyn-dev/kitchen")
 }

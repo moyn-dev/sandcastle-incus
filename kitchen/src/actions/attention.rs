@@ -8,6 +8,7 @@ use laravel::time::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::actions::agent_sessions::context::{self, Context};
 use crate::actions::github::GitHubSource;
 use crate::actions::redact::Redactor;
 use crate::actions::t3::{self, ThreadState};
@@ -163,16 +164,23 @@ pub async fn waiting(user: &User) -> laravel::Result<Value> {
     }
     answers.sort_by(|a, b| a.0.machine.cmp(&b.0.machine));
     let mut waiting = Vec::new();
+    let mut large_context = Vec::new();
     let mut unknown = Vec::new();
     for (record, state) in answers {
         match state {
             State::Running(snapshot) => {
+                let mut contexts = context::of_threads(&record).await?;
+                let large: Vec<_> = snapshot
+                    .threads
+                    .iter()
+                    .filter_map(|thread| Some((thread, contexts.remove(&thread.id).filter(Context::is_large)?)))
+                    .collect();
                 let asking: Vec<_> = snapshot
                     .threads
-                    .into_iter()
+                    .iter()
                     .filter(|thread| thread.state == ThreadState::Waiting)
                     .collect();
-                if asking.is_empty() {
+                if asking.is_empty() && large.is_empty() {
                     continue;
                 }
                 let known = Redactor::of_box(&record).await?;
@@ -185,12 +193,24 @@ pub async fn waiting(user: &User) -> laravel::Result<Value> {
                         "box": record.machine,
                     }));
                 }
+                for (thread, context) in large {
+                    large_context.push(json!({
+                        "thread": known.text(&thread.id),
+                        "title": thread.title,
+                        "box": record.machine,
+                        "context_tokens": context.context_tokens,
+                        "peak_context_tokens": context.peak_context_tokens,
+                        "turn_cost_usd": context.turn_cost_usd,
+                        "last_turn_cost_usd": context.last_turn_cost_usd,
+                        "as_of": context.as_of,
+                    }));
+                }
             }
             State::Unknown(_) => unknown.push(record.machine),
             State::Stopped => {}
         }
     }
-    Ok(json!({"waiting":waiting,"unknown":unknown}))
+    Ok(json!({"waiting":waiting,"large_context":large_context,"unknown":unknown}))
 }
 
 pub async fn summary(user: &User, machine: &str, state: &Value) -> laravel::Result<Value> {
