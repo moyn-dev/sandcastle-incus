@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 use futures_util::{StreamExt, stream};
 use laravel::model::{row, update};
 use laravel::time::{Timestamp, ToSpan};
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 use crate::actions::box_usage::{self, HISTORY, STALE_AFTER};
 use crate::actions::redact::Redactor;
@@ -19,6 +21,8 @@ use crate::models::{BoxActivitySample, BoxRecord};
 const SCRIPT: &str = include_str!("activity.py");
 /// How many Boxes are read at once.
 const CONCURRENT: usize = 8;
+/// `TEXT_LIMIT` of `activity.py`: a text this long was cut on the Box, perhaps inside a secret.
+const SENT_CHARS: usize = 4000;
 /// The most of a prompt or a tool call's text that is kept, after redaction.
 const TEXT_CHARS: usize = 300;
 /// A thread's title, after redaction.
@@ -120,7 +124,69 @@ pub struct ModelTokens {
 /// Agent, then model.
 pub type Models = BTreeMap<String, BTreeMap<String, ModelTokens>>;
 
-/// One T3 thread as stored: the title is redacted.
+/// Tokens by model, each as `[input, cache read, cache write of 5 minutes, of 1 hour, output]`.
+pub type Spent = BTreeMap<String, [i64; 5]>;
+
+/// What a session does now (docs/session-insights.md, "Live health"), as `activity.py` reads it
+/// from the agent's own files or from T3. `None` is a signal the agent does not record, or, for a
+/// time, something that has not happened yet. The texts and names are redacted before storage.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Signals {
+    /// The session's own record says a turn is under way.
+    pub working: bool,
+    /// The agent's question tool is open.
+    pub asking: bool,
+    pub running: Option<RunningTool>,
+    pub last_record_at: Option<Timestamp>,
+    /// When the model last got something to answer: a prompt or a tool's result.
+    pub model_since: Option<Timestamp>,
+    pub failures: Option<FailureRun>,
+    pub edit_at: Option<Timestamp>,
+    pub test_at: Option<Timestamp>,
+    pub commit_at: Option<Timestamp>,
+    pub push_at: Option<Timestamp>,
+    pub context_tokens: Option<i64>,
+    pub context_window: Option<i64>,
+    /// Tokens a turn, on average over the last ten.
+    pub context_growth: Option<i64>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission_mode: Option<String>,
+    pub plan_mode: Option<bool>,
+    pub subagents: usize,
+    /// Since the last commit, or since the session began without one.
+    pub spent: Option<Spent>,
+    pub last_hour: Option<Spent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunningTool {
+    pub at: Option<Timestamp>,
+    pub tool: String,
+    pub text: Option<String>,
+    /// The median of the call's last runs in this Box; `None` before it ran three times.
+    #[serde(default, deserialize_with = "whole_seconds")]
+    pub usual_seconds: Option<i64>,
+}
+
+/// The current run of failures of one call with one error. `hash` names the tool, the input and
+/// the error, whose text never leaves the Box.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailureRun {
+    pub count: u32,
+    pub hash: String,
+    pub tool: String,
+    pub text: Option<String>,
+    pub since: Option<Timestamp>,
+    pub at: Option<Timestamp>,
+}
+
+fn whole_seconds<'de, D: Deserializer<'de>>(value: D) -> Result<Option<i64>, D::Error> {
+    Ok(Option::<f64>::deserialize(value)?.map(|seconds| seconds.round() as i64))
+}
+
+/// One T3 thread as stored, or a session run without T3: the title is redacted.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Thread {
@@ -132,6 +198,12 @@ pub struct Thread {
     pub last_at: Option<Timestamp>,
     /// The thread's newest tool call: its name and its text, redacted as [`LastTool::text`] is.
     pub last_tool: Option<ThreadTool>,
+    /// A session no T3 thread runs; its key is the agent's own session ID.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub direct: bool,
+    /// `None` for a thread quiet for a day, and in a sample stored before the signals were.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signals: Option<Signals>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,23 +232,54 @@ pub struct FailedTool {
     pub thread: Option<String>,
 }
 
-/// What `activity.py` prints.
+/// What `activity.py` prints. The tokens and the counts are the sample; every other part is what a
+/// Box made of its agents' files, so an odd value in one costs that one.
 #[derive(Debug, Deserialize)]
 struct Reading {
     agents: BTreeMap<String, AgentTokens>,
     tool_calls: i64,
     tool_errors: i64,
     prompts: i64,
+    #[serde(default, deserialize_with = "readable")]
     last_prompt: Option<LastPrompt>,
+    #[serde(default, deserialize_with = "readable")]
     last_tool: Option<LastTool>,
     #[serde(default)]
     models: Models,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "readable_threads")]
     threads: BTreeMap<String, Thread>,
     #[serde(default)]
     tools: BTreeMap<String, ToolCount>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "readable_errors")]
     errors: Vec<FailedTool>,
+}
+
+fn readable<'de, D: Deserializer<'de>, T: DeserializeOwned>(value: D) -> Result<Option<T>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(value)?).ok())
+}
+
+/// A thread whose signals do not read is a thread without them.
+fn readable_threads<'de, D: Deserializer<'de>>(value: D) -> Result<BTreeMap<String, Thread>, D::Error> {
+    let threads = BTreeMap::<String, Value>::deserialize(value)?;
+
+    Ok(threads
+        .into_iter()
+        .filter_map(|(id, mut thread)| {
+            let signals = thread.as_object_mut()?.remove("signals");
+            let mut thread: Thread = serde_json::from_value(thread).ok()?;
+            thread.signals = signals.and_then(|signals| serde_json::from_value(signals).ok());
+            Some((id, thread))
+        })
+        .collect())
+}
+
+fn readable_errors<'de, D: Deserializer<'de>>(value: D) -> Result<Vec<FailedTool>, D::Error> {
+    let errors = Vec::<Value>::deserialize(value)?;
+
+    Ok(errors
+        .into_iter()
+        .filter_map(|failed| serde_json::from_value(failed).ok())
+        .collect())
 }
 
 /// Reads each of `machines` that has a record, at most [`CONCURRENT`] at once, and writes one
@@ -317,12 +420,74 @@ async fn newest_details(box_id: u64) -> laravel::Result<Option<StoredDetails>> {
     Ok(row.as_ref().and_then(StoredDetails::of))
 }
 
-/// The T3 threads of the Box's newest stored activity, by thread ID. Empty when none was stored.
+/// The threads of the Box's newest sample and when it was taken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Latest {
+    pub sampled_at: Timestamp,
+    pub threads: BTreeMap<String, Thread>,
+}
+
+impl Latest {
+    /// Reading the Box has failed since: the signals are as of `sampled_at`, not live.
+    pub fn stale(&self, now: Timestamp) -> bool {
+        now.duration_since(self.sampled_at) > STALE_AFTER
+    }
+}
+
+pub async fn latest(box_id: u64) -> laravel::Result<Option<Latest>> {
+    let newest = BoxActivitySample::query()
+        .filter(BoxActivitySample::box_id.eq(box_id))
+        .order_by(BoxActivitySample::sampled_at.desc())
+        .order_by(BoxActivitySample::id.desc())
+        .first()
+        .await?;
+    let Some(newest) = newest else {
+        return Ok(None);
+    };
+
+    Ok(Some(Latest {
+        sampled_at: newest.sampled_at,
+        threads: threads(box_id).await?,
+    }))
+}
+
+/// The threads of the Box's newest stored activity, by thread ID. Empty when none was stored.
 pub async fn threads(box_id: u64) -> laravel::Result<BTreeMap<String, Thread>> {
     Ok(newest_details(box_id)
         .await?
         .and_then(|details| serde_json::from_str(&details.threads).ok())
         .unwrap_or_default())
+}
+
+/// A text the Box sent, as it is stored: redacted as it was written, then on one line, and only then
+/// cut to `chars`.
+fn kept(redactor: &Redactor, text: &str, chars: usize) -> String {
+    let redacted = if text.chars().count() >= SENT_CHARS {
+        redactor.text_cut_short(text)
+    } else {
+        redactor.text(text)
+    };
+    let line = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    line.chars().take(chars).collect()
+}
+
+fn redacted(mut signals: Signals, redactor: &Redactor) -> Signals {
+    let word = |text: &str| kept(redactor, text, TOOL_NAME_CHARS);
+    let text = |text: &str| kept(redactor, text, TEXT_CHARS);
+    if let Some(running) = &mut signals.running {
+        running.tool = word(&running.tool);
+        running.text = running.text.as_deref().map(text);
+    }
+    if let Some(failures) = &mut signals.failures {
+        failures.tool = word(&failures.tool);
+        failures.text = failures.text.as_deref().map(text);
+    }
+    for mode in [&mut signals.model, &mut signals.effort, &mut signals.permission_mode] {
+        *mode = mode.as_deref().map(word);
+    }
+
+    signals
 }
 
 fn stored(
@@ -335,34 +500,35 @@ fn stored(
     let (input_tokens, output_tokens) = reading.agents.values().fold((0, 0), |(input, output), agent| {
         (input + agent.input, output + agent.output)
     });
-    let text = |text: &str| redactor.text(text).chars().take(TEXT_CHARS).collect::<String>();
+    let text = |text: &str| kept(redactor, text, TEXT_CHARS);
+    let name = |name: &str| kept(redactor, name, TOOL_NAME_CHARS);
     let agents = serde_json::to_string(&reading.agents).unwrap_or_else(|_| "{}".to_owned());
     let models = serde_json::to_string(&reading.models).unwrap_or_else(|_| "{}".to_owned());
     let threads: BTreeMap<String, Thread> = reading
         .threads
         .into_iter()
         .map(|(id, mut thread)| {
-            thread.title = redactor.text(&thread.title).chars().take(THREAD_TITLE_CHARS).collect();
+            thread.title = kept(redactor, &thread.title, THREAD_TITLE_CHARS);
             if let Some(tool) = &mut thread.last_tool {
-                tool.name = tool.name.chars().take(TOOL_NAME_CHARS).collect();
+                tool.name = name(&tool.name);
                 tool.text = tool.text.as_deref().map(text);
             }
+            thread.signals = thread.signals.map(|signals| redacted(signals, redactor));
             (id, thread)
         })
         .collect();
     let threads = serde_json::to_string(&threads).unwrap_or_else(|_| "{}".to_owned());
-    let name = |name: String| name.chars().take(TOOL_NAME_CHARS).collect::<String>();
     let tools: BTreeMap<String, ToolCount> = reading
         .tools
         .into_iter()
-        .map(|(tool, count)| (name(tool), count))
+        .map(|(tool, count)| (name(&tool), count))
         .collect();
     let tools = serde_json::to_string(&tools).unwrap_or_else(|_| "{}".to_owned());
     let errors: Vec<FailedTool> = reading
         .errors
         .into_iter()
         .map(|failed| FailedTool {
-            tool: name(failed.tool),
+            tool: name(&failed.tool),
             ..failed
         })
         .collect();
@@ -385,7 +551,7 @@ fn stored(
         last_prompt_at: last_prompt.as_ref().map(|prompt| prompt.at),
         last_prompt: last_prompt.as_ref().map(|prompt| text(&prompt.text)),
         last_tool_at: last_tool.as_ref().map(|tool| tool.at),
-        last_tool_kind: last_tool.as_ref().map(|tool| tool.kind.clone()),
+        last_tool_kind: last_tool.as_ref().map(|tool| name(&tool.kind)),
         last_tool: last_tool.as_ref().map(|tool| text(&tool.text)),
         last_tool_failed: last_tool.as_ref().is_some_and(|tool| tool.failed),
         models: models,
@@ -604,6 +770,11 @@ mod tests {
 
         assert!(!summarize(&samples, at(180)).expect("activity").stale);
         assert!(summarize(&samples, at(181)).expect("activity").stale);
+    }
+
+    #[test]
+    fn the_script_sends_as_much_of_a_text_as_the_kitchen_takes_for_cut() {
+        assert!(SCRIPT.contains(&format!("\nTEXT_LIMIT = {SENT_CHARS}\n")));
     }
 
     #[test]

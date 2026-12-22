@@ -1,5 +1,6 @@
 //! The Dashboard's T3 threads (#462): each Box's threads on its row status and the person's
-//! waiting threads in the `attention` prop, read from what the `t3-attention` tick cached alone.
+//! threads that need a look in the `attention` prop, read from what the `t3-attention` tick and the
+//! activity sampler stored alone.
 
 mod support;
 
@@ -140,18 +141,41 @@ async fn the_dashboard_shows_the_threads_the_tick_read_and_reaches_no_box(app: A
     assert_eq!(threads["stale"], false);
     assert!(threads["observed_at"].is_string());
     assert_eq!(threads["threads"].as_array().unwrap().len(), 3);
+    let without_live = |thread: &Value| {
+        let mut thread = thread.clone();
+        for key in ["key", "live"] {
+            assert!(thread.as_object_mut().unwrap().remove(key).is_some());
+        }
+        thread
+    };
     assert_eq!(
-        threads["threads"][0],
-        json!({"title": "Deploy", "state": "waiting", "question": "Deploy to production?",
+        without_live(&threads["threads"][0]),
+        json!({"direct": false, "title": "Deploy", "state": "waiting", "question": "Deploy to production?",
             "asked_at": "2026-12-19T10:00:00Z", "waits_on": {"subagents": 0, "commands": 0, "other": 0}, "detail": {"agent": "claude", "prompts": 1,
             "tool_calls": 3, "tool_errors": 1, "last_at": at,
             "last_tool": {"at": at, "name": "Read", "text": null, "failed": true}}})
     );
     assert_eq!(
-        threads["threads"][1],
-        json!({"title": "Thread run", "state": "working", "question": null, "asked_at": null, "waits_on": {"subagents": 1, "commands": 2, "other": 0}, "detail": null})
+        without_live(&threads["threads"][1]),
+        json!({"direct": false, "title": "Thread run", "state": "working", "question": null, "asked_at": null, "waits_on": {"subagents": 1, "commands": 2, "other": 0}, "detail": null})
     );
     assert_eq!(threads["threads"][2]["state"], "settled");
+    // The sample is from before the signals were stored: what it does not say is null.
+    let unknown = json!({"context": null, "cost": null, "progress": null, "modes": null, "stale": false});
+    for (n, health, phase) in [
+        (
+            0,
+            json!({"state": "waiting", "since": "2026-12-19T10:00:00Z"}),
+            json!({"kind": "waiting", "since": "2026-12-19T10:00:00Z"}),
+        ),
+        (1, json!({"state": "healthy"}), json!({"kind": "background"})),
+        (2, Value::Null, Value::Null),
+    ] {
+        let mut expected = unknown.clone();
+        expected["health"] = health;
+        expected["phase"] = phase;
+        assert_eq!(threads["threads"][n]["live"], expected);
+    }
     let stopped = app
         .get("/boxes/ada-demo-2/status")
         .with_cookies_from(&ada)
@@ -164,13 +188,14 @@ async fn the_dashboard_shows_the_threads_the_tick_read_and_reaches_no_box(app: A
     let page = page
         .equals(
             "attention.summary",
-            json!({"waiting": 1, "working": 1, "boxes_running": 1, "tokens_last_hour": 1100, "failing_pulls": 1}),
+            json!({"waiting": 1, "looping": 0, "stalled": 0, "slow": 0, "healthy": 1, "working": 1, "boxes_running": 1,
+                "tokens_last_hour": 1100, "failing_pulls": 1, "cost_last_hour_usd": 0.0, "unpriced": 1}),
         )
         .equals(
-            "attention.waiting",
-            json!([{"box_id": one.box_id().to_string(), "machine": "ada-demo-1", "thread_title": "Deploy",
-                "agent": "claude", "question": "Deploy to production?",
-                "asked_at": "2026-12-19T10:00:00Z", "can_reach": true}]),
+            "attention.needs_a_look",
+            json!([{"box_id": one.box_id().to_string(), "machine": "ada-demo-1", "key": threads["threads"][0]["key"],
+                "direct": false, "thread_title": "Deploy", "agent": "claude", "question": "Deploy to production?",
+                "live": threads["threads"][0]["live"], "can_reach": true}]),
         )
         .etc();
     let ran = processes.ran().len();
@@ -185,6 +210,48 @@ async fn the_dashboard_shows_the_threads_the_tick_read_and_reaches_no_box(app: A
         connects(&processes),
         read,
         "no page, prop or status request reaches a Box"
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_box_that_runs_an_older_t3_shows_its_versions_and_the_update(app: Application) -> laravel::Result<()> {
+    let ada = sign_in(&app, &Person::new("ada").writes("moyn-dev/demo")).await;
+    launched_box("ada", "demo", 1).await?;
+    let read = t3(json!([running_thread("run")]));
+    let answer: Answer = Arc::new(Mutex::new(format!(
+        "{read}\nVersions: {}",
+        json!({"running": "0.0.9", "installed": "0.0.10"})
+    )));
+    let _processes = sandcastle(&answer);
+    app.tick("t3-attention").await?;
+    let shown = app
+        .get("/boxes/ada-demo-1/status")
+        .with_cookies_from(&ada)
+        .await
+        .assert_ok()
+        .json();
+    let versions = &shown["threads"]["t3"];
+    assert_eq!(
+        (&versions["running"], &versions["installed"]),
+        (&json!("0.0.9"), &json!("0.0.10"))
+    );
+    assert!(versions["update"].is_string());
+
+    // A Box that does not say its version still shows its threads, and offers no update.
+    *answer.lock().unwrap() = read;
+    app.tick("t3-attention").await?;
+    let shown = app
+        .get("/boxes/ada-demo-1/status")
+        .with_cookies_from(&ada)
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(shown["threads"]["threads"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        shown["threads"]["t3"],
+        json!({"running": null, "installed": null, "update": null})
     );
 
     Ok(())
@@ -206,7 +273,7 @@ async fn a_question_shows_after_a_tick_and_goes_when_the_next_says_the_thread_wo
     page.reload_only(&["attention"])
         .await
         .equals("attention.summary.waiting", 1)
-        .equals("attention.waiting.0.question", "Deploy now?")
+        .equals("attention.needs_a_look.0.question", "Deploy now?")
         .etc();
     *answer.lock().unwrap() = t3(json!([running_thread("ask")]));
     app.tick("t3-attention").await?;
@@ -246,7 +313,7 @@ async fn an_old_read_shows_its_threads_stale_with_their_age_and_counts_nothing(
         .assert_inertia()
         .equals("attention.summary.waiting", 0)
         .equals("attention.summary.boxes_running", 0)
-        .equals("attention.waiting", json!([]))
+        .equals("attention.needs_a_look", json!([]))
         .etc();
 
     Ok(())
@@ -273,7 +340,7 @@ async fn a_launcher_alone_box_waits_for_its_launcher_alone(app: Application) -> 
         .await
         .assert_inertia()
         .equals("attention.summary.waiting", 0)
-        .equals("attention.waiting", json!([]))
+        .equals("attention.needs_a_look", json!([]))
         .etc();
     app.get("/boxes/ada-demo-1/status")
         .with_cookies_from(&carol)
@@ -410,8 +477,8 @@ async fn each_provider_alone_and_mixed_shows_its_threads_agent_counts_and_activi
         .equals("attention.summary.waiting", 2)
         .equals("attention.summary.working", 2)
         .equals("attention.summary.boxes_running", 4)
-        .equals("attention.waiting.0.agent", "claude")
-        .equals("attention.waiting.1.agent", "claude")
+        .equals("attention.needs_a_look.0.agent", "claude")
+        .equals("attention.needs_a_look.1.agent", "claude")
         .etc();
 
     Ok(())
@@ -453,7 +520,7 @@ async fn a_failed_t3_read_keeps_the_last_threads_stale_with_their_age_until_t3_a
         .equals("attention.summary.waiting", 0)
         .equals("attention.summary.working", 0)
         .equals("attention.summary.boxes_running", 0)
-        .equals("attention.waiting", json!([]))
+        .equals("attention.needs_a_look", json!([]))
         .etc();
 
     answers.lock().unwrap().insert(record.machine.clone(), Some(healthy));
@@ -485,7 +552,7 @@ async fn agents_run_without_t3_keep_their_native_activity_and_show_no_live_threa
     let status = row(&app, &ada, &record.machine).await;
     assert_eq!(
         status["threads"],
-        json!({"observed_at": null, "stale": true, "threads": []})
+        json!({"observed_at": null, "stale": true, "threads": [], "t3": null})
     );
     assert_eq!(status["activity"]["stale"], false);
     for agent in Agent::ALL {
@@ -498,6 +565,251 @@ async fn agents_run_without_t3_keep_their_native_activity_and_show_no_live_threa
             agent.name()
         );
     }
+
+    Ok(())
+}
+
+// --- health -------------------------------------------------------------------------------------
+
+/// Stores a sample of the Box taken `minutes_ago` with these threads.
+async fn sample_of(box_id: u64, minutes_ago: i64, threads: Value) -> laravel::Result<()> {
+    let row = row!(BoxActivitySample {
+        machine: "ada-demo-1",
+        box_id: Some(box_id),
+        sampled_at: Timestamp::from(laravel::now()) - SignedDuration::from_mins(minutes_ago),
+        input_tokens: 0_i64,
+        output_tokens: 0_i64,
+        tool_calls: 0_i64,
+        tool_errors: 0_i64,
+        prompts: 0_i64,
+        agents: "{}",
+        last_prompt_at: None::<Timestamp>,
+        last_prompt: None::<String>,
+        last_tool_at: None::<Timestamp>,
+        last_tool_kind: None::<String>,
+        last_tool: None::<String>,
+        last_tool_failed: false,
+        models: "{}",
+        threads: Some(threads.to_string()),
+        tools: Some("{}".to_owned()),
+        errors: Some("[]".to_owned()),
+    });
+    BoxActivitySample::insert(vec![row]).await?;
+    Ok(())
+}
+
+fn minutes_ago(minutes: i64) -> String {
+    (Timestamp::from(laravel::now()) - SignedDuration::from_mins(minutes)).to_string()
+}
+
+fn thread_with(agent: &str, signals: Value) -> Value {
+    json!({"title": "Sampled", "agent": agent, "tool_calls": 1, "last_at": minutes_ago(1), "signals": signals})
+}
+
+/// Four threads that T3 says work, and what the sampler saw of each.
+fn troubled() -> (String, Value) {
+    let t3 = t3(json!(["loop", "still", "slow", "fine"].map(running_thread)));
+    let samples = json!({
+        "loop": thread_with("claudeAgent", json!({"working": true, "last_record_at": minutes_ago(1), "model": "claude-opus-5-5",
+            "failures": {"count": 3, "hash": "h", "tool": "Bash", "text": "cargo test", "since": minutes_ago(9), "at": minutes_ago(1)},
+            "commit_at": minutes_ago(40), "context_tokens": 250_000, "effort": "high", "permission_mode": "full-access", "plan_mode": false,
+            "spent": {"claude-opus-5-5": [0, 0, 0, 0, 100_000]}, "last_hour": {"claude-opus-5-5": [0, 0, 0, 0, 200_000]}})),
+        "still": thread_with("codex", json!({"working": true, "last_record_at": minutes_ago(18), "model_since": minutes_ago(18),
+            "model": "gpt-5.5", "context_tokens": 136_000, "context_window": 272_000,
+            "spent": {"gpt-5.5": [1, 0, 0, 0, 1]}, "last_hour": {"gpt-5.5": [1, 0, 0, 0, 1]}})),
+        "slow": thread_with("claudeAgent", json!({"working": true, "last_record_at": minutes_ago(12), "model": "claude-opus-5-5",
+            "running": {"at": minutes_ago(12), "tool": "Bash", "text": "mise run kitchen:test", "usual_seconds": 240.0},
+            "spent": {}, "last_hour": {}})),
+        "fine": thread_with("antigravity", json!({"working": true, "last_record_at": minutes_ago(1)})),
+    });
+    (t3, samples)
+}
+
+fn named<'a>(status: &'a Value, title: &str) -> &'a Value {
+    status["threads"]["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|thread| thread["title"] == title)
+        .unwrap_or_else(|| panic!("no thread {title}: {status}"))
+}
+
+#[laravel::test(app = simulated_app)]
+async fn each_thread_says_what_is_wrong_with_it_and_those_that_need_a_person_come_first(
+    app: Application,
+) -> laravel::Result<()> {
+    let ada = sign_in(&app, &Person::new("ada").writes("moyn-dev/demo")).await;
+    let (record, _) = launched_box("ada", "demo", 1).await?;
+    let (threads, samples) = troubled();
+    sample_of(record.id, 0, samples).await?;
+    let _processes = sandcastle(&Arc::new(Mutex::new(threads)));
+    app.tick("t3-attention").await?;
+
+    let status = row(&app, &ada, "ada-demo-1").await;
+    let looping = &named(&status, "Thread loop")["live"];
+    assert_eq!(looping["health"]["state"], "looping");
+    assert_eq!(looping["health"]["times"], 3);
+    assert_eq!(looping["health"]["text"], "cargo test");
+    assert_eq!(looping["context"]["share"], 25);
+    assert_eq!(looping["context"]["window"], 1_000_000);
+    assert_eq!(looping["cost"], json!({"last_hour_usd": 4.0, "since_commit_usd": 2.0}));
+    assert_eq!(looping["modes"]["effort"], "high");
+    assert_eq!(looping["modes"]["permission"], "full-access");
+    assert_eq!(looping["stale"], false);
+    let still = &named(&status, "Thread still")["live"];
+    assert_eq!(still["health"]["state"], "stalled");
+    assert_eq!(still["phase"]["kind"], "model");
+    assert_eq!(still["context"]["share"], 50, "the window Codex names");
+    assert_eq!(still["cost"], json!({"last_hour_usd": null, "since_commit_usd": null}));
+    let slow = &named(&status, "Thread slow")["live"];
+    assert_eq!(slow["health"]["state"], "slow");
+    assert_eq!(slow["health"]["usual_seconds"], 240);
+    assert_eq!(
+        slow["cost"]["since_commit_usd"], 0.0,
+        "nothing since the commit is zero, not unknown"
+    );
+    let fine = &named(&status, "Thread fine")["live"];
+    assert_eq!(fine["health"], json!({"state": "healthy"}));
+    for unknown in ["context", "cost"] {
+        assert_eq!(fine[unknown], Value::Null, "agy records no {unknown} here");
+    }
+    assert_eq!(fine["modes"]["effort"], Value::Null);
+
+    app.get("/")
+        .with_cookies_from(&ada)
+        .await
+        .assert_inertia()
+        .equals("attention.summary.looping", 1)
+        .equals("attention.summary.stalled", 1)
+        .equals("attention.summary.slow", 1)
+        .equals("attention.summary.healthy", 1)
+        .equals("attention.summary.working", 4)
+        .equals("attention.summary.cost_last_hour_usd", 4.0)
+        .equals("attention.summary.unpriced", 2)
+        .equals("attention.needs_a_look.0.thread_title", "Thread loop")
+        .equals("attention.needs_a_look.0.live", looping.clone())
+        .equals("attention.needs_a_look.1.thread_title", "Thread still")
+        .missing("attention.needs_a_look.2")
+        .etc();
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn an_old_sample_or_an_old_t3_read_keeps_the_last_health_stale_and_counts_nowhere(
+    app: Application,
+) -> laravel::Result<()> {
+    let ada = sign_in(&app, &Person::new("ada").writes("moyn-dev/demo")).await;
+    let (record, _) = launched_box("ada", "demo", 1).await?;
+    let (threads, mut samples) = troubled();
+    // Its last record was a minute before the sample, which is ten minutes old: not stalled then.
+    samples["fine"]["signals"]["last_record_at"] = json!(minutes_ago(11));
+    sample_of(record.id, 10, samples).await?;
+    let _processes = sandcastle(&Arc::new(Mutex::new(threads)));
+    app.tick("t3-attention").await?;
+
+    let status = row(&app, &ada, "ada-demo-1").await;
+    assert_eq!(status["threads"]["stale"], false, "T3 answered");
+    let looping = &named(&status, "Thread loop")["live"];
+    assert_eq!(
+        (&looping["health"]["state"], &looping["stale"]),
+        (&json!("looping"), &json!(true))
+    );
+    let fine = &named(&status, "Thread fine")["live"];
+    assert_eq!(
+        (&fine["health"]["state"], &fine["stale"]),
+        (&json!("healthy"), &json!(true))
+    );
+    app.get("/")
+        .with_cookies_from(&ada)
+        .await
+        .assert_inertia()
+        .equals("attention.summary.looping", 0)
+        .equals("attention.summary.cost_last_hour_usd", 0.0)
+        .equals("attention.summary.working", 4)
+        .equals("attention.needs_a_look", json!([]))
+        .etc();
+
+    sample_of(record.id, 0, troubled().1).await?;
+    app.travel(46.seconds());
+    let status = row(&app, &ada, "ada-demo-1").await;
+    assert_eq!(
+        named(&status, "Thread loop")["live"]["stale"],
+        true,
+        "T3 did not answer lately"
+    );
+    app.get("/")
+        .with_cookies_from(&ada)
+        .await
+        .assert_inertia()
+        .equals("attention.summary.working", 0)
+        .equals("attention.needs_a_look", json!([]))
+        .etc();
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_session_run_without_t3_shows_its_health_while_t3_does_not_answer(app: Application) -> laravel::Result<()> {
+    let ada = sign_in(&app, &Person::new("ada").writes("moyn-dev/demo")).await;
+    let (record, _) = launched_box("ada", "demo", 1).await?;
+    let session = |title: &str, last: i64, signals: Value| {
+        let mut thread = thread_with("claude", signals);
+        thread["title"] = json!(title);
+        thread["direct"] = json!(true);
+        thread["signals"]["last_record_at"] = json!(minutes_ago(last));
+        thread
+    };
+    sample_of(
+        record.id,
+        0,
+        json!({
+            "s-stalled": session("Stalled", 15, json!({"working": true})),
+            "s-asks": session("Asks", 5, json!({"working": true, "asking": true})),
+            "s-done": session("Done", 30, json!({"working": false})),
+            "s-over": session("Killed long ago", 121, json!({"working": true})),
+        }),
+    )
+    .await?;
+    let answers: Answers = Arc::new(Mutex::new(BTreeMap::from([(record.machine.clone(), None)])));
+    let home = BoxHome::of("no-t3", &[], false);
+    let processes = running_boxes(&[(&record.machine, &home)], &answers);
+    app.tick("t3-attention").await?;
+    let read = connects(&processes);
+
+    let status = row(&app, &ada, "ada-demo-1").await;
+    assert_eq!(status["threads"]["stale"], true, "T3 itself never answered");
+    let shown: Vec<_> = status["threads"]["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|thread| {
+            assert_eq!(
+                (&thread["direct"], &thread["live"]["stale"]),
+                (&json!(true), &json!(false))
+            );
+            (thread["title"].as_str().unwrap(), thread["state"].as_str().unwrap())
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [("Asks", "waiting"), ("Stalled", "working"), ("Done", "settled")]
+    );
+    assert_eq!(named(&status, "Done")["live"]["health"], Value::Null);
+
+    app.get("/")
+        .with_cookies_from(&ada)
+        .await
+        .assert_inertia()
+        .equals("attention.summary.waiting", 1)
+        .equals("attention.summary.stalled", 1)
+        .equals("attention.summary.boxes_running", 0)
+        .equals("attention.needs_a_look.0.thread_title", "Asks")
+        .equals("attention.needs_a_look.0.question", Value::Null)
+        .equals("attention.needs_a_look.1.thread_title", "Stalled")
+        .equals("attention.needs_a_look.1.direct", true)
+        .etc();
+    assert_eq!(connects(&processes), read, "no page or status reaches the Box");
 
     Ok(())
 }

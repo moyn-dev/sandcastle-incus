@@ -112,11 +112,13 @@ impl Counted {
         value(&self.session).or_else(|| self.thread.as_ref().and_then(&value))
     }
 
-    pub fn title(&self) -> Option<&str> {
+    /// As it is stored: show it through `shown_text`.
+    /// The row whose title is shown: the thread's, else the session's own.
+    pub fn titled(&self) -> &AgentSession {
         self.thread
             .as_ref()
-            .and_then(|thread| thread.title.as_deref())
-            .or(self.session.title.as_deref())
+            .filter(|thread| thread.title.is_some())
+            .unwrap_or(&self.session)
     }
 
     pub fn permission_mode(&self) -> Option<String> {

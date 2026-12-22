@@ -100,6 +100,7 @@ pub async fn run(
     token: Token,
     thread: Option<FirstThread>,
     link_to_hub: Option<bool>,
+    update_t3: bool,
 ) -> laravel::Result<()> {
     attempt(
         job,
@@ -107,6 +108,7 @@ pub async fn run(
             token: &token,
             thread,
             link_to_hub,
+            update_t3,
         },
         None,
     )
@@ -143,9 +145,13 @@ async fn attempt(job: Job, carried: Carried<'_>, waited: Option<Waiting>) -> lar
         token,
         thread,
         link_to_hub,
+        update_t3,
     } = carried;
-    let launched = match tokio::time::timeout(DEADLINE, launch(&job, token, thread.clone(), link_to_hub, &mut log))
-        .await
+    let launched = match tokio::time::timeout(
+        DEADLINE,
+        launch(&job, token, thread.clone(), link_to_hub, update_t3, &mut log),
+    )
+    .await
     {
         Ok(launched) => launched,
         Err(_) => {
@@ -167,6 +173,7 @@ async fn attempt(job: Job, carried: Carried<'_>, waited: Option<Waiting>) -> lar
                 token,
                 thread,
                 link_to_hub,
+                update_t3,
             };
             image_wait::enter(&job, build, waited.map(|waited| waited.since), carried, &mut log).await
         }
@@ -239,6 +246,7 @@ async fn launch(
     token: &Token,
     thread: Option<FirstThread>,
     link_to_hub: Option<bool>,
+    update_t3: bool,
     log: &mut JobLog,
 ) -> Result<Launched, Failure> {
     let Some(mut record) = BoxRecord::first_where(BoxRecord::machine.eq(&job.machine)).await? else {
@@ -382,8 +390,9 @@ async fn launch(
     log.begin(3, "secrets").await?;
     let command = format!(
         "{{ bash ~/.kitchen-setup/box/box.sh secrets && echo '== 4. box' && \
-         bash ~/.kitchen-setup/box/box.sh {repository} {kind} {number} {proxy_url} {T3_PORT} && \
+         {update}bash ~/.kitchen-setup/box/box.sh {repository} {kind} {number} {proxy_url} {T3_PORT} && \
          echo '== 5. {PAIRING}' && bash ~/.kitchen-setup/box/box.sh pair; }} 2>&1",
+        update = if update_t3 { "KITCHEN_UPDATE_T3=1 " } else { "" },
         repository = target.repository,
         kind = target.kind_word(),
         number = target

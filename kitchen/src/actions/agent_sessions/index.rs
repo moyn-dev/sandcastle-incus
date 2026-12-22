@@ -17,7 +17,7 @@ use laravel::time::Timestamp;
 
 use super::insights::{self, Facts, Insight};
 use super::native::{Native, Store};
-use super::{Parsed, TITLE_CHARS, What, agy, claude, codex, metrics, t3};
+use super::{Parsed, TITLE_CHARS, What, agy, claude, codex, metrics, stored_text, t3};
 use crate::actions::archives;
 use crate::actions::pull_status::{BoxStatus, PullState};
 use crate::actions::redact::Redactor;
@@ -194,10 +194,14 @@ async fn redact_stored(archive: &Archive) -> laravel::Result<()> {
     .await
 }
 
-/// A session's stored title, prompts and insight, redacted again where they are.
+/// A session's stored title, prompts and insight, redacted again where they are. A title an older
+/// index stored was cut, as a very long prompt is, and can end in the start of a value.
 async fn redact_session(mut session: AgentSession, known: &Redactor) -> laravel::Result<()> {
     if let Some(title) = session.title.clone() {
-        let redacted = known.text(&title);
+        let mut redacted = known.text(&title);
+        if title.chars().count() == TITLE_CHARS {
+            redacted = known.without_cut_value(&redacted);
+        }
         if redacted != title {
             update!(session { title: Some(redacted) }).await?;
         }
@@ -207,7 +211,10 @@ async fn redact_session(mut session: AgentSession, known: &Redactor) -> laravel:
         .get()
         .await?
     {
-        let redacted = known.text(&prompt.text);
+        let mut redacted = known.text(&prompt.text);
+        if prompt.text.chars().count() == PROMPT_CHARS {
+            redacted = known.without_cut_value(&redacted);
+        }
         if redacted != prompt.text {
             update!(prompt { text: redacted }).await?;
         }
@@ -459,10 +466,7 @@ async fn write(archive: &Archive, found: &mut [Parsed], known: &Redactor, merged
                 true => Via::T3,
                 false => Via::Direct,
             };
-            let title = parsed
-                .title
-                .as_deref()
-                .map(|title| known.text(title).chars().take(TITLE_CHARS).collect::<String>());
+            let title = parsed.title.as_deref().map(|title| stored_text(known, title));
             let models = serde_json::to_string(&metrics.models)?;
             let pull_merged = metrics.pull_merged || (merged && (metrics.pull_opened || metrics.pushed_branch));
             let key = (parsed.agent.word().to_owned(), parsed.key.clone());

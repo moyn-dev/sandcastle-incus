@@ -6,12 +6,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::actions::sc;
+use crate::actions::t3_version::Versions;
 
 #[derive(Serialize, Deserialize)]
 pub struct State {
     pub devices: Vec<Device>,
     pub threads: Vec<Thread>,
     pub pairings: Vec<Pairing>,
+    #[serde(default)]
+    pub versions: Versions,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -190,6 +193,7 @@ pub fn parse(output: &str) -> Option<State> {
         devices,
         threads,
         pairings,
+        versions: line("Versions: ").map(Versions::parse).unwrap_or_default(),
     })
 }
 

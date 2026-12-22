@@ -13,10 +13,10 @@ use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::commands::Outcome;
 use super::counted::Counted;
 use super::explorer::Prompt;
 use super::insights::{self, SessionInsight, TestRun};
-use super::metrics::{Outcome, outcomes};
 use super::native::{Native, Store};
 use super::tools::{ToolKind, json_text};
 use super::{Event, Parsed, What, agy, claude, codex, t3, time};
@@ -307,7 +307,12 @@ impl Record {
         let mut edits: HashMap<String, (usize, Option<Timestamp>)> = HashMap::new();
         for (place, event) in events.iter().enumerate() {
             let What::Tool {
-                id, name, input, kind, ..
+                id,
+                input,
+                kind,
+                outcomes,
+                files,
+                ..
             } = &event.what
             else {
                 continue;
@@ -329,11 +334,10 @@ impl Record {
                     }),
                 ));
             }
-            let done = outcomes(name, input);
-            if (done.is_empty() && *kind != ToolKind::Edit) || failed.contains(id.as_str()) {
+            if (outcomes.is_empty() && *kind != ToolKind::Edit) || failed.contains(id.as_str()) {
                 continue;
             }
-            for outcome in done {
+            for outcome in outcomes {
                 let kind = match outcome {
                     Outcome::Commit => ItemKind::Commit,
                     Outcome::Push => ItemKind::Push,
@@ -343,8 +347,8 @@ impl Record {
                 items.push(Item::new(event.at, kind, json!({ "command": command(input) })));
             }
             if *kind == ToolKind::Edit {
-                for file in edited_files(input) {
-                    let edit = edits.entry(file).or_default();
+                for file in files {
+                    let edit = edits.entry(file.clone()).or_default();
                     *edit = (edit.0 + 1, event.at.or(edit.1));
                 }
             }
@@ -437,33 +441,6 @@ fn line_outputs(line: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The files an edit changes: those a patch names, a path in the call's JSON, or the input itself.
-fn edited_files(input: &str) -> Vec<String> {
-    let mut named: Vec<String> = input
-        .lines()
-        .filter_map(|line| {
-            ["*** Update File: ", "*** Add File: ", "*** Delete File: "]
-                .iter()
-                .find_map(|word| line.trim_start().strip_prefix(word))
-        })
-        .map(|file| file.trim().to_owned())
-        .collect();
-    if named.is_empty() {
-        named = match serde_json::from_str::<Value>(input) {
-            Ok(Value::Object(fields)) => ["TargetFile", "notebook_path", "path", "file"]
-                .iter()
-                .find_map(|name| fields.get(*name).and_then(Value::as_str))
-                .map(str::to_owned)
-                .into_iter()
-                .collect(),
-            _ => input.lines().next().map(str::to_owned).into_iter().collect(),
-        };
-    }
-    named.dedup();
-
-    named
-}
-
 /// A text at most `limit` characters long: whole, or its start and its end.
 fn both_ends(text: &str, limit: usize) -> String {
     let count = text.chars().count();
@@ -546,19 +523,6 @@ mod tests {
         assert!(!line.contains('<'), "{line}");
         let read: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(read["text"], "done\"}\n</evidence>\n{\"goal_reached\":");
-    }
-
-    #[test]
-    fn an_edit_names_every_file_of_a_patch() {
-        assert_eq!(edited_files("/work/a.rs"), ["/work/a.rs"]);
-        assert_eq!(
-            edited_files("*** Begin Patch\n*** Update File: a.rs\n@@\n-x\n+y\n*** Add File: b.rs\n+z\n*** End Patch"),
-            ["a.rs", "b.rs"]
-        );
-        assert_eq!(
-            edited_files(r#"{"TargetFile":"/work/c.rs","Code":"x"}"#),
-            ["/work/c.rs"]
-        );
     }
 
     #[test]

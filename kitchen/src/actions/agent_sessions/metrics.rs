@@ -1,19 +1,11 @@
 //! The numbers of one session, a pure function of its events.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::LazyLock;
 
 use laravel::time::Timestamp;
-use regex::Regex;
 
-use super::tools::{is_shell, mcp_tool};
+use super::commands::Outcome;
 use super::{Event, Turn, What, pricing};
-
-/// A commit, a push, a pull request opened or merged, by the command line that does it.
-static COMMIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bgit\b(?:\s+-[cC]\s+\S+)*\s+commit\b").unwrap());
-static PUSH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bgit\b(?:\s+-[cC]\s+\S+)*\s+push\b").unwrap());
-static PULL_CREATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bgh\s+pr\s+create\b").unwrap());
-static PULL_MERGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bgh\s+pr\s+merge\b").unwrap());
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Metrics {
@@ -80,21 +72,12 @@ impl Metrics {
     }
 }
 
-/// What a tool call does to the outcome, once it succeeded.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Outcome {
-    Commit,
-    Push,
-    PullCreate,
-    PullMerge,
-}
-
 /// The session's numbers. A commit, push or pull request counts when its tool call did not fail;
 /// a call whose end is not in the transcript counts as done.
 pub fn of(events: &[Event]) -> Metrics {
     let mut metrics = Metrics::default();
-    let mut calls: HashMap<&str, (String, Vec<Outcome>, Option<Timestamp>)> = HashMap::new();
-    let mut failed: HashSet<String> = HashSet::new();
+    let mut calls: HashMap<&str, (u64, &[Outcome], Option<Timestamp>)> = HashMap::new();
+    let mut failed: HashSet<u64> = HashSet::new();
     let mut ended: HashSet<&str> = HashSet::new();
     let mut done: Vec<(Outcome, Option<Timestamp>)> = Vec::new();
     let mut turns = Turns::default();
@@ -118,24 +101,25 @@ pub fn of(events: &[Event]) -> Metrics {
         }
         match &event.what {
             What::Prompt(_) => metrics.prompts += 1,
-            What::Tool { id, name, input, .. } => {
+            What::Tool {
+                id, identity, outcomes, ..
+            } => {
                 metrics.tool_calls += 1;
-                let key = format!("{name}\u{0}{input}");
-                if failed.remove(&key) {
+                if failed.remove(identity) {
                     metrics.retries += 1;
                 }
-                calls.insert(id.as_str(), (key, outcomes(name, input), event.at));
+                calls.insert(id.as_str(), (*identity, outcomes, event.at));
             }
             What::Result { id, error, .. } => {
                 ended.insert(id.as_str());
-                let Some((key, outcomes, at)) = calls.get(id.as_str()) else {
+                let Some(&(identity, outcomes, at)) = calls.get(id.as_str()) else {
                     continue;
                 };
                 if error.is_some() {
                     metrics.tool_errors += 1;
-                    failed.insert(key.clone());
+                    failed.insert(identity);
                 } else {
-                    done.extend(outcomes.iter().map(|outcome| (*outcome, event.at.or(*at))));
+                    done.extend(outcomes.iter().map(|outcome| (*outcome, event.at.or(at))));
                 }
             }
             What::Usage { input, output } => {
@@ -242,33 +226,6 @@ impl Turns {
     }
 }
 
-/// What a tool call does: a command line by what it runs, and the pull request tools of T3 and
-/// GitHub by their names.
-pub(super) fn outcomes(name: &str, input: &str) -> Vec<Outcome> {
-    let lower = name.to_ascii_lowercase().replace('-', "_");
-    match mcp_tool(&lower) {
-        Some(("t3_code", "pull_request_create")) => return vec![Outcome::PullCreate],
-        Some(("t3_code", "pull_request_merge")) => return vec![Outcome::PullMerge],
-        Some((server, "create_pull_request")) if server.contains("github") => return vec![Outcome::PullCreate],
-        Some((server, "merge_pull_request")) if server.contains("github") => return vec![Outcome::PullMerge],
-        _ => {}
-    }
-    if !is_shell(name) {
-        return Vec::new();
-    }
-
-    [
-        (&*COMMIT, Outcome::Commit),
-        (&*PUSH, Outcome::Push),
-        (&*PULL_CREATE, Outcome::PullCreate),
-        (&*PULL_MERGE, Outcome::PullMerge),
-    ]
-    .into_iter()
-    .filter(|(pattern, _)| pattern.is_match(input))
-    .map(|(_, outcome)| outcome)
-    .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,11 +235,14 @@ mod tests {
     }
 
     fn tool(second: i64, id: &str, name: &str, input: &str) -> Event {
-        Event::new(at(second), What::tool(id, name, input.to_owned(), 0))
+        Event::new(
+            at(second),
+            What::tool(id, name, input.to_owned(), &serde_json::Value::Null),
+        )
     }
 
     fn result(second: i64, id: &str, error: bool) -> Event {
-        Event::new(at(second), What::result(id, error, ""))
+        Event::new(at(second), What::result(id, error, None, ""))
     }
 
     #[test]

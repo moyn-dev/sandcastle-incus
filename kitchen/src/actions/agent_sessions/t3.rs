@@ -11,7 +11,7 @@ use laravel::db::sqlx::{self, AssertSqlSafe, Connection, Row, TypeInfo, ValueRef
 use serde_json::Value;
 
 use super::tools::{chars, json_text};
-use super::{Event, Parsed, Signals, TITLE_CHARS, What, first_line, time, tool_input};
+use super::{Event, Parsed, Signals, What, first_line, time, tool_input};
 use crate::actions::transcript::{Entry, EntryKind};
 use crate::models::Agent;
 
@@ -77,6 +77,8 @@ pub struct Thread {
     /// `None` when the database has no table of runs.
     pub runs: Option<Vec<Run>>,
     pub requests: Vec<Request>,
+    /// Its worktree, else where its agent runs.
+    pub directory: Option<String>,
 }
 
 /// One run of a thread: the agent's turn.
@@ -149,13 +151,25 @@ impl Item {
             .unwrap_or_default()
     }
 
-    /// Characters of what the agent sent the tool.
-    fn input_chars(&self) -> i64 {
-        ["input", "prompt", "diffStr"]
-            .iter()
-            .filter_map(|name| self.payload.get(*name))
-            .map(|value| chars(&json_text(value)))
-            .sum()
+    /// All that the agent sent the tool.
+    fn whole(&self) -> Value {
+        let mut whole: serde_json::Map<String, Value> = match self.payload.get("input") {
+            Some(Value::Object(input)) => input.clone(),
+            Some(input) => [("input".to_owned(), input.clone())].into_iter().collect(),
+            None => serde_json::Map::new(),
+        };
+        let edited = ["diffStr", "oldStr", "newStr", "changes"];
+        for name in edited.into_iter().chain(["fileName", "prompt"]) {
+            if let Some(value) = self.payload.get(name) {
+                whole.insert(name.to_owned(), value.clone());
+            }
+        }
+        // An edit without its text is not known to be the one before it again.
+        if self.kind == "file_change" && !edited.iter().any(|name| self.payload.get(*name).is_some()) {
+            whole.insert("id".to_owned(), Value::String(self.id.clone()));
+        }
+
+        Value::Object(whole)
     }
 
     fn ended(&self) -> bool {
@@ -207,12 +221,17 @@ pub fn parse(thread: &Thread, items: &[Item]) -> Option<Parsed> {
             _ if item.is_tool() => {
                 events.push(Event::new(
                     at,
-                    What::tool(&item.id, &item.tool_name(), item.tool_input(), item.input_chars()),
+                    What::tool(&item.id, &item.tool_name(), item.tool_input(), &item.whole()),
                 ));
                 if item.ended() {
                     events.push(Event::new(
                         time(Some(&item.updated_at)).or(at),
-                        What::result(&item.id, item.status == "failed", &item.output()),
+                        What::result(
+                            &item.id,
+                            item.status == "failed",
+                            item.payload.get("exitCode").and_then(Value::as_i64),
+                            &item.output(),
+                        ),
                     ));
                 }
             }
@@ -228,7 +247,10 @@ pub fn parse(thread: &Thread, items: &[Item]) -> Option<Parsed> {
         };
         events.push(Event::new(Some(asked_at), What::Question { id: request.id.clone() }));
         if let Some(answered_at) = time(request.resolved_at.as_deref()) {
-            events.push(Event::new(Some(answered_at), What::result(&request.id, false, "")));
+            events.push(Event::new(
+                Some(answered_at),
+                What::result(&request.id, false, None, ""),
+            ));
         }
     }
     for run in thread.runs.iter().flatten() {
@@ -247,8 +269,7 @@ pub fn parse(thread: &Thread, items: &[Item]) -> Option<Parsed> {
         What::Prompt(text) => Some(text.as_str()),
         _ => None,
     });
-    let title =
-        first_line(&thread.title, TITLE_CHARS).or_else(|| first_prompt.and_then(|text| first_line(text, TITLE_CHARS)));
+    let title = first_line(&thread.title).or_else(|| first_prompt.and_then(first_line));
 
     Some(Parsed {
         agent: Agent::T3,
@@ -259,6 +280,7 @@ pub fn parse(thread: &Thread, items: &[Item]) -> Option<Parsed> {
         events,
         native_key: thread.native.clone(),
         ran_on: thread.ran_on.clone(),
+        directory: thread.directory.clone(),
         signals: Signals {
             spans: true,
             turn_ends: thread.runs.is_some(),
@@ -421,6 +443,10 @@ async fn read_from(connection: &mut SqliteConnection) -> laravel::Result<Vec<(Th
             true => requests(connection).await?,
             false => HashMap::new(),
         };
+        let mut directories = match has(SESSIONS) {
+            true => directories(connection).await?,
+            false => HashMap::new(),
+        };
         let planned = match has(ATTEMPTS) {
             true => planned(connection).await?,
             false => HashSet::new(),
@@ -462,8 +488,11 @@ async fn read_from(connection: &mut SqliteConnection) -> laravel::Result<Vec<(Th
                 .contains(&id)
                 .then_some(true)
                 .or_else(|| text(&row, 4).map(|mode| mode == "plan"));
+            let worktree = payload.get("worktreePath").and_then(Value::as_str);
+            let directory = worktree.map(str::to_owned).or_else(|| directories.remove(&id));
             threads.push((
                 Thread {
+                    directory,
                     ran_on,
                     effort,
                     permission: text(&row, 3).filter(|mode| !mode.is_empty()),
@@ -522,6 +551,7 @@ async fn read_from(connection: &mut SqliteConnection) -> laravel::Result<Vec<(Th
 const RUNS: &str = "orchestration_v2_projection_runs";
 const REQUESTS: &str = "orchestration_v2_projection_runtime_requests";
 const ATTEMPTS: &str = "orchestration_v2_projection_run_attempts";
+const SESSIONS: &str = "orchestration_v2_projection_provider_sessions";
 
 /// Every thread's runs in order, each with the effort it ran with.
 async fn runs(connection: &mut SqliteConnection) -> laravel::Result<HashMap<String, Vec<(Run, Option<String>)>>> {
@@ -585,6 +615,18 @@ async fn requests(connection: &mut SqliteConnection) -> laravel::Result<HashMap<
     }
 
     Ok(requests)
+}
+
+/// Where each thread's agent runs.
+async fn directories(connection: &mut SqliteConnection) -> laravel::Result<HashMap<String, String>> {
+    Ok(
+        sqlx::query("SELECT thread_id, payload_json FROM orchestration_v2_projection_provider_sessions")
+            .fetch_all(connection)
+            .await?
+            .iter()
+            .filter_map(|row| Some((text(row, 0)?, json(row, 1).get("cwd")?.as_str()?.to_owned())))
+            .collect(),
+    )
 }
 
 /// The threads with a run that started in plan mode.

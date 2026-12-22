@@ -12,7 +12,8 @@ What the Kitchen measures of agent sessions, live and archived, and what each nu
 - **People are never compared.** No total, table, filter default or export groups by launcher. The existing `launcher`
   filter of the session list stays.
 - **No text of a session is stored in an insight** without the archive's `Redactor`. Commands and file names in a
-  finding are such text, and they are redacted again when shown, as titles and prompts are.
+  finding are such text, and they are redacted again when shown, as titles and prompts are. A finding's text and a title
+  are stored whole and cut only when shown: a value the Kitchen learns later is found only in a text that has all of it.
 - **Small groups are marked.** A compared group with fewer than 15 tasks says so.
 
 ## Session facts
@@ -32,7 +33,7 @@ fields people filter or group by are columns of `agent_sessions`. The rest is on
 | Tool time | `tool_seconds` | From a tool call to its result; parallel calls are counted once, and a tool that asks a person is waiting instead |
 | Waiting | `waiting_seconds` | From the end of the agent's turn, or a question to the person, to the next prompt or answer |
 | Interruptions | `interruptions` | Turns a person cut off. `None` for an agent whose record cannot tell |
-| Tested | `tested` | `passed`, `failed` or `not_run`: the last test run after the last edit. `None` without an edit, and when the record does not say how that run ended |
+| Tested | `tested` | `passed`, `failed` or `not_run`: the last test run after the last edit of code. `None` without such an edit, and when the record does not say how that run ended |
 | Loops | `loops` | Runs of 3 or more failures of the same call with the same error, with no commit and no success of that call between |
 
 Gaps over 30 minutes inside model or tool time count as idle. Idle is the rest of the duration and is not stored. It is
@@ -40,10 +41,33 @@ unknown when model, tool or waiting time is. When an agent goes on after its tur
 background task, the time between is idle: nobody was asked. An agent that does not record the end of its turn has no
 waiting time, and the time before each prompt is idle. An agent that records only when a step began (agy) has no times.
 
-**Same error** compares the texts without durations, clock times, addresses in memory and numbers of five digits or more.
-A **test run** is a command that starts a known test runner, or a project's own script or task with `test`, `check` or
-`verify` in its name. It failed when its call failed or its output says that a test did, because a pipe hides the exit
-code. An **edit** is a call of the agent's edit or patch tool: a file that a shell command changes is not seen.
+A call without a result ends at the next prompt, unless its result comes later. What Codex tells the model as a developer
+is nobody's work and starts no time.
+
+**The same call** is the same tool with the same whole input; for a command line, the same line, whatever the agent says
+about it. **Same error** compares the texts without durations, clock times, addresses in memory and numbers of five digits
+or more.
+
+**Tested** follows one rule: a wrong answer is worse than none, so what the record does not settle is `None`.
+
+- A command line is split as the shell splits it, and each command is looked up in a table of known test runners
+  (`agent_sessions::runners`). A project's own script or task counts when a word of its name is `test`, `check` or
+  `verify` (`types:check`, `run-tests.sh`; not `checkout`). What stands in a text, such as a commit message or a heredoc,
+  is no command.
+- A command that may run tests and is not known to (`$CMD test`, `ssh host cargo test`, a script outside the project)
+  makes the answer unknown, not `not_run`.
+- The exit code counts only when no other command could have set it: not through a pipe without `pipefail`, before `;` or
+  beside `||`. A line that fails is a failed test only when nothing else in it could fail. A code from 124 on, a missing
+  command and a call the person refused say nothing of the tests.
+- Otherwise the runner's own summary line counts, in what the command printed or in a later look at the file it wrote to.
+  A summary of another runner does not count. A passing one counts only when a failure would have shown too, so not after
+  `head`, and not when it was read while the tests still ran.
+- An **edit** is a call of the agent's edit or patch tool that did not fail, of a file a test could cover. Prose (`.md`,
+  `.txt`, `LICENSE` and the like, fixtures and `requirements.txt` aside) and scratch files (`/tmp`, an agent's own notes
+  and plans) are none. An edit that names no file counts as one. The table is `agent_sessions::edits`.
+- Code outside the session's working directory, such as another checkout, is no edit either. After a test run it makes the
+  answer unknown, because the run may have covered it.
+- A file that a shell command changes is not seen.
 
 What each agent records:
 
@@ -71,28 +95,49 @@ Tokens added to the context by source are estimates too, one for every four char
 ## Outcomes
 
 A commit, push, pull request or merge counts from the shell command or from the tool that does it (T3's and GitHub's
-pull request tools). What GitHub says of the pull request wins over what the transcript says.
+pull request tools), when the call did not fail. A merge that is only armed (`--auto`) is no merge. What GitHub says of the pull request wins over what the transcript says.
 
 What GitHub said is known only for the Box list's last answer on a running Box. For a deleted Box the page says that the
 result comes from the transcript.
 
 ## Live health
 
-Each thread of a running Box has one **health**, decided by one pure function in this order. The first match wins.
+Each thread of a running Box has one **health**, decided by one pure function (`actions::health`) in this order. The
+first match wins. A session run without T3 is a thread too, marked **direct**.
 
 | Health | Rule |
 |---|---|
-| `waiting` | T3 says the thread waits for a person |
-| `looping` | The same call failed 3 times in a row with the same error, with no commit between |
-| `stalled` | Working, no tool runs, no background task is waited on, and nothing was recorded for 10 minutes |
+| `waiting` | T3 says the thread waits for a person. For a direct session, which T3 does not know: the agent's question tool is open |
+| `looping` | The same call failed 3 times in a row with the same error, with no commit between, the last time among the newest 20 calls |
+| `stalled` | Working, a turn is under way in the session's own record, no tool runs, no background task is waited on, and nothing was recorded for 10 minutes |
 | `slow` | A tool has run for more than twice its usual time in this Box, and for 5 minutes or more |
 | `healthy` | Working, and no rule above matches |
 
 The Dashboard keeps one card per Box with all of its controls. Health shows on the thread lines inside the card and in
 the "Needs a look" list above the cards, and no filter on threads hides a Box or its buttons.
 
-A settled thread has no health. A thread whose Box did not answer keeps its last health, marked stale. The limits are
-constants in one place. They are first guesses and are to be checked against archived sessions.
+A settled thread has no health. A thread whose Box did not answer keeps its last health, marked stale, and counts
+nowhere. When only the activity sample is old, the rules that rest on it judge the thread at the time of the sample, so a
+sampler that stopped makes no agent stalled. The limits are constants in one place. They are first guesses and are to be
+checked against archived sessions.
+
+**The same call** is the same tool with the same input; for a shell, the same command line. Other calls may come between
+two failures, such as an edit. **The same error** ignores durations, times of day, addresses, process numbers and the
+header codex puts before an output. The error is compared by its hash and never leaves the Box. A session's failures are
+its own and those of its subagents that still run. A commit by any of them ends the runs of all.
+
+**A tool runs** until its result, its turn's end or the next prompt. A codex command that outlives its first wait runs
+until the command itself ends.
+
+**The usual time** of a call is the median of its last 20 runs in this Box, by tool, or for a shell by the first words of
+the command (`cargo test`). A call that ran fewer than 3 times has none, and is never slow.
+
+A direct session has no one to say that its agent was killed. It is shown for 2 hours after its last record. On a Box
+with T3, a session that T3 started, or that began less than 2 minutes ago, is not taken for a direct one before T3 names
+it, and none is while T3's list of its sessions cannot be read.
+
+What a thread **spent** is an estimate from list prices, its subagents included: in the last hour (the burn rate), and
+since the last commit, or since it began when it has none. Without a price for one of its models it is not known.
 
 ## Tasks
 

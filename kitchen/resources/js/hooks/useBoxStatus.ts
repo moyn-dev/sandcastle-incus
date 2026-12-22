@@ -7,6 +7,7 @@ import type {
     BoxThreads,
     BoxUsage,
     DashboardThread,
+    Live,
     PullStatus,
     UsagePoint,
 } from '@/types/lists';
@@ -128,9 +129,72 @@ function threadDetail(value: unknown): boolean {
     );
 }
 
+function nullableNumbers(value: unknown, keys: string[]): boolean {
+    return record(value) && keys.every((key) => count(value[key]));
+}
+
+function nullableStrings(value: unknown, keys: string[]): boolean {
+    return record(value) && keys.every((key) => nullableString(value[key]));
+}
+
+function health(value: unknown): boolean {
+    if (value === null) return true;
+    if (!record(value)) return false;
+    switch (value.state) {
+        case 'healthy':
+            return true;
+        case 'waiting':
+            return nullableString(value.since);
+        case 'stalled':
+            return typeof value.since === 'string';
+        case 'looping':
+            return typeof value.times === 'number' && typeof value.tool === 'string' && nullableString(value.text);
+        case 'slow':
+            return (
+                typeof value.since === 'string' &&
+                typeof value.usual_seconds === 'number' &&
+                typeof value.tool === 'string' &&
+                nullableString(value.text)
+            );
+        default:
+            return false;
+    }
+}
+
+function phase(value: unknown): boolean {
+    return (
+        value === null ||
+        (record(value) &&
+            (value.kind === 'background' ||
+                (oneOf(value.kind, ['waiting', 'model']) && nullableString(value.since)) ||
+                (value.kind === 'tool' &&
+                    typeof value.tool === 'string' &&
+                    nullableString(value.text) &&
+                    nullableString(value.since))))
+    );
+}
+
+function live(value: unknown): value is Live {
+    return (
+        record(value) &&
+        health(value.health) &&
+        typeof value.stale === 'boolean' &&
+        phase(value.phase) &&
+        (value.context === null ||
+            (numbers(value.context, ['tokens']) && nullableNumbers(value.context, ['window', 'share', 'growth']))) &&
+        (value.cost === null || nullableNumbers(value.cost, ['last_hour_usd', 'since_commit_usd'])) &&
+        (value.progress === null || nullableStrings(value.progress, ['edit_at', 'test_at', 'commit_at', 'push_at'])) &&
+        (value.modes === null ||
+            (nullableStrings(value.modes, ['model', 'effort', 'permission']) && numbers(value.modes, ['subagents'])))
+    );
+}
+
 function thread(value: unknown): value is DashboardThread {
     return (
         record(value) &&
+        typeof value.key === 'string' &&
+        typeof value.direct === 'boolean' &&
+        live(value.live) &&
         typeof value.title === 'string' &&
         oneOf(value.state, ['waiting', 'working', 'settled']) &&
         nullableString(value.question) &&
@@ -139,11 +203,23 @@ function thread(value: unknown): value is DashboardThread {
     );
 }
 
+function versions(value: unknown): boolean {
+    return (
+        value === undefined ||
+        value === null ||
+        (record(value) &&
+            nullableString(value.running) &&
+            nullableString(value.installed) &&
+            nullableString(value.update))
+    );
+}
+
 function threads(value: unknown): value is BoxThreads {
     return (
         record(value) &&
         nullableString(value.observed_at) &&
         typeof value.stale === 'boolean' &&
+        versions(value.t3) &&
         Array.isArray(value.threads) &&
         value.threads.every(thread)
     );

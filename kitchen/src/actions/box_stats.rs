@@ -192,7 +192,7 @@ impl Detail {
     fn of(row: &BoxActivitySample) -> Option<Arc<Self>> {
         let threads = row.threads.as_deref()?;
         Some(Arc::new(Self {
-            threads: serde_json::from_str(threads).unwrap_or_default(),
+            threads: t3_threads(threads),
             tools: row
                 .tools
                 .as_deref()
@@ -547,6 +547,14 @@ fn intervals<'a, T>(
         let gap = after.as_second() - before.as_second();
         (gap > 0 && gap <= GAP_FACTOR * minutes(&pair[1]) * 60).then_some((&pair[0], &pair[1]))
     })
+}
+
+/// The T3 threads of a stored sample. A session run without T3 is a thread of the Dashboard alone.
+fn t3_threads(stored: &str) -> BTreeMap<String, Thread> {
+    let mut threads: BTreeMap<String, Thread> = serde_json::from_str(stored).unwrap_or_default();
+    threads.retain(|_, thread| !thread.direct);
+
+    threads
 }
 
 /// Takes `Thread::agent` ("claudeAgent", "antigravity") to the name tokens are counted under
@@ -1031,6 +1039,12 @@ mod tests {
     }
 
     #[test]
+    fn a_session_run_without_t3_is_no_t3_thread() {
+        let threads = t3_threads(r#"{"thr": {"title": "Fix"}, "native": {"title": "Alone", "direct": true}}"#);
+        assert_eq!(threads.keys().collect::<Vec<_>>(), ["thr"]);
+    }
+
+    #[test]
     fn threads_tools_and_agents_add_up_what_grew_in_the_range() {
         let thread = |calls, errors, prompts| Thread {
             title: "Fix".to_owned(),
@@ -1039,7 +1053,7 @@ mod tests {
             tool_errors: errors,
             prompts,
             last_at: Some(at(12)),
-            last_tool: None,
+            ..Thread::default()
         };
         let mut before = activity(10, 0, 0);
         before.detail = Some(Arc::new(Detail {

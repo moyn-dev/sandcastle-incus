@@ -29,6 +29,12 @@ pub fn archive(kitchen_setup: Option<&str>, thread: Option<&FirstThread>) -> io:
     tar.into_inner()
 }
 
+/// The text of one of the Box's files, by its path in the tar.
+pub fn box_file(path: &str) -> Option<&'static str> {
+    let (_, _, bytes) = BOX_FILES.iter().find(|(name, _, _)| *name == path)?;
+    std::str::from_utf8(bytes).ok()
+}
+
 fn append(tar: &mut tar::Builder<Vec<u8>>, path: &str, mode: u32, mtime: u64, bytes: &[u8]) -> io::Result<()> {
     let mut header = tar::Header::new_ustar();
     header.set_size(bytes.len() as u64);

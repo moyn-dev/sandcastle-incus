@@ -18,7 +18,7 @@ use laravel::time::Timestamp;
 use serde_json::Value;
 
 use super::tools::chars;
-use super::{Event, Parsed, Signals, TITLE_CHARS, What, first_line, tool_input};
+use super::{Event, Parsed, Signals, What, first_line, tool_input};
 use crate::actions::transcript::{Entry, EntryKind};
 use crate::models::Agent;
 
@@ -299,6 +299,10 @@ impl Call {
         })
     }
 
+    fn whole(&self) -> Value {
+        serde_json::from_str(&self.arguments).unwrap_or_else(|_| Value::String(self.arguments.clone()))
+    }
+
     /// Its input as one line, as the other agents' are shown. agy names its arguments in
     /// CamelCase (`CommandLine`, `Path`); the first of these it has is the line.
     fn input(&self) -> String {
@@ -477,6 +481,7 @@ pub fn parse(path: &str, steps: &[Step]) -> Option<Parsed> {
         events: Vec::new(),
         native_key: None,
         ran_on: Vec::new(),
+        directory: None,
         // A step carries the time it was made and no end, and no step says that a turn ended or
         // was cut off.
         signals: Signals::default(),
@@ -496,7 +501,7 @@ pub fn parse(path: &str, steps: &[Step]) -> Option<Parsed> {
         match read.said {
             Said::Prompt(text) => {
                 if parsed.title.is_none() {
-                    parsed.title = first_line(&text, TITLE_CHARS);
+                    parsed.title = first_line(&text);
                 }
                 parsed.events.push(Event::new(read.at, What::Prompt(text)));
             }
@@ -509,14 +514,14 @@ pub fn parse(path: &str, steps: &[Step]) -> Option<Parsed> {
                 for call in calls {
                     parsed.events.push(Event::new(
                         read.at,
-                        What::tool(&call.id, &call.tool, call.input(), chars(&call.arguments)),
+                        What::tool(&call.id, &call.tool, call.input(), &call.whole()),
                     ));
                 }
             }
             Said::Result { call, text, error } => {
                 parsed
                     .events
-                    .push(Event::new(read.at, What::result(&call.id, error, &text)));
+                    .push(Event::new(read.at, What::result(&call.id, error, None, &text)));
             }
             Said::Failed(_) => parsed.events.push(Event::new(read.at, What::Error)),
             Said::Nothing => {}

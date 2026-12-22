@@ -126,6 +126,11 @@ async fn attention_caches_only_redacted_snapshots_and_respects_reach(app: Applic
     assert_eq!(attention["waiting"].as_array().unwrap().len(), 2);
     assert_eq!(attention["waiting"][1]["asks"], "Allow [secret]?");
     assert_eq!(attention["waiting"][1]["since"], "2026-12-01T10:00:00Z");
+    let needs = attention["needs_a_look"].as_array().unwrap();
+    assert_eq!(needs.len(), 2, "the waiting ones: {attention}");
+    assert_eq!(needs[1]["health"]["state"], "waiting");
+    assert_eq!(needs[1]["thread"], attention["waiting"][1]["thread"]);
+    assert_eq!(needs[1]["direct"], false);
     assert_eq!(attention, call_tool(&app, "attention", json!({})).await);
     let runs = |prefix: &str| {
         processes
@@ -139,7 +144,8 @@ async fn attention_caches_only_redacted_snapshots_and_respects_reach(app: Applic
     let status = call_tool(&app, "box_status", json!({"box":"ada-demo-1"})).await;
     assert_eq!(
         status["t3"],
-        json!({"state":"running","linked_devices":1,"waiting":2,"working":3,"settled":1})
+        json!({"state":"running","linked_devices":1,"waiting":2,"working":3,"settled":1,
+            "health":{"waiting":2,"looping":0,"stalled":0,"slow":0,"healthy":3},"needs_a_look":needs})
     );
     for name in ["list_threads", "show_thread", "start_thread", "send", "handoff_thread"] {
         let mut args = json!({"box":"bob-restricted-1"});

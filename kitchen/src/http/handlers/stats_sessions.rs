@@ -8,7 +8,7 @@ use crate::actions::agent_sessions::counted::{self, Counted};
 use crate::actions::agent_sessions::detail::{self, Place, Span};
 use crate::actions::agent_sessions::evaluation::{self, Evaluation};
 use crate::actions::agent_sessions::explorer::{self, Source};
-use crate::actions::agent_sessions::{insights, page};
+use crate::actions::agent_sessions::{insights, page, shown_title};
 use crate::actions::github::GitHubSource;
 use crate::actions::redact::Redactor;
 use crate::http::handlers::box_sessions::{is_inertia, needs_token};
@@ -115,7 +115,7 @@ async fn shown(
         "id": opened.id,
         "agent": opened.agent,
         "session_key": known.text(&opened.session_key),
-        "title": counted.title().map(|title| known.text(title)),
+        "title": shown_title(counted.titled(), known),
         "box_id": opened.box_id.map(BoxId),
         "machine": opened.machine,
         "repository": format!("{}/{}", opened.owner, opened.repo),
@@ -216,7 +216,7 @@ async fn related(session: &AgentSession, which: Related, known: &Redactor) -> la
             json!({
                 "id": related.id,
                 "href": format!("/stats/sessions/{}", related.id),
-                "title": related.title.as_deref().map(|title| known.text(title)),
+                "title": shown_title(&related, known),
                 "prompts": related.prompts,
                 "tool_calls": related.tool_calls,
             })
