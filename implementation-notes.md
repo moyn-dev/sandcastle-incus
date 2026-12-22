@@ -29,7 +29,19 @@ The contract is `kitchen/docs/session-insights.md`. Decisions it did not settle,
 - **Windows of models** come from T3 or Codex, else from a table of exact ids in `live.rs`; an unlisted model has none.
 - **`READ_SECONDS`**: the new cache version reads every transcript again. On a Box with gigabytes of them that can pass
   the 20 seconds the Kitchen waits, and before this nothing would have been saved, so every run would fail. It now saves
-  what it read and fails until it caught up.
+  how far it came, inside a file too, and fails until it caught up. Each run reads some of one file at least.
+- **A text is sent up to 4,000 characters** and cut to 300 only after its redaction. It was cut at 200 on the Box, so a
+  secret across that cut reached the database almost whole. 4,000 holds a key with its command, and the worst case, 200
+  threads with a text that long, stays under a megabyte. The end of a text that long is dropped: as many characters as
+  the longest known value, 512 at least. A text made mostly of a long secret may then show nothing, which is the safe side.
+- **Which sessions T3 runs**: T3 0.1.13 starts Claude Code with `CLAUDE_CODE_ENTRYPOINT=t3-code`, and that is in every
+  record. A `claude -p` that an agent under T3 starts inherits it and is therefore not shown. For codex the client name
+  T3 sends was not found, so an `originator` that starts with `t3` counts, and for every agent a session waits two
+  minutes before it is direct.
+- **Codex 0.174.0** was run against a stand-in model for its records: prompts are `item_completed` items and no longer
+  `user_message` events, a long command is answered early and ends in a `CommandExecution` item, and a fork has one
+  `session_meta` of its own with no copied history. A fork's running token total begins with the original's. What the
+  thread spent uses each call's own tokens; the token counters of the Box, older than this, still count that total.
 - **agy's own calls add nothing to usual times**: the step of a result carries the time its tool began. No agy
   conversation is shown as direct while a T3 thread of agy names a conversation that is not found, or it could show twice.
 - **The prototype's thread filter and flat list are left out.** The user asked that each Box keeps its card and buttons.
