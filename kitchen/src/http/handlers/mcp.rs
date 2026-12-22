@@ -183,6 +183,12 @@ const TOOLS: &[Tool] = &[
         &["wait", "schema"],
     ),
     tool(
+        "handoff_thread",
+        "Hand a T3 thread off to a new thread that starts from T3's summary of it instead of its whole context, for a thread whose context grew large. The new thread runs the same agent and model on a twin T3 provider instance (<instance>-handoff, created once; a twin's thread hands off back to its base) and takes note as its first message, or a request to continue. The old thread settles; T3 links the two. Answers the new thread's ID (thread), the old one's (from) and the new one's T3 link.",
+        &["box", "thread"],
+        &["note"],
+    ),
+    tool(
         "attention",
         "Find threads waiting for you across running Boxes you can reach, and in large_context the threads whose context is over 200,000 tokens, from the session index of the Box's last capture (as_of).",
         &[],
@@ -294,7 +300,7 @@ impl Tool {
         let args = &args;
         match self.name {
             "attention" => attention::waiting(user).await,
-            "list_threads" | "show_thread" | "start_thread" | "send" => {
+            "list_threads" | "show_thread" | "start_thread" | "send" | "handoff_thread" => {
                 let record = reach::find_box(GitHubSource::Mcp, user, args["box"].as_str().unwrap()).await?;
                 threads::call(&record, self.name, args).await
             }
