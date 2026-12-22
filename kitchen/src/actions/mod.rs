@@ -48,6 +48,7 @@ pub mod stop;
 pub mod t3;
 pub mod t3_hub;
 pub mod t3_hub_rows;
+pub mod t3_version;
 pub mod threads;
 pub mod transcript;
 pub mod visibility;

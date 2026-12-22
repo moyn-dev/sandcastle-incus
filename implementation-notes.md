@@ -46,6 +46,19 @@ The contract is `kitchen/docs/session-insights.md`. Decisions it did not settle,
   conversation is shown as direct while a T3 thread of agy names a conversation that is not found, or it could show twice.
 - **The prototype's thread filter and flat list are left out.** The user asked that each Box keeps its card and buttons.
 - **The Boxes running tile is gone**, as in the prototype; the number stays in the prop.
+## 2026-12-22 — Update T3 on the Dashboard is a Launch that may restart T3
+
+**Decision.** A Box's card shows the T3 that runs, the installed one when it differs, and the one this Kitchen pins.
+**Update T3**, for the launcher, launches the Box again with `KITCHEN_UPDATE_T3=1`, and `box.sh` restarts T3 when the
+running and the installed version differ. The browser asks first and names the threads at work, since the restart
+ends every agent session on the Box. A plain **Launch again** still leaves a T3 that answers running.
+
+**Alternatives.** A job of its own that installs T3 alone would need its own lock, log and recovery, and would leave
+the Box on a mix of two releases' pins. npm's latest version is not offered: the Kitchen installs only what it pins
+and locks.
+
+**When it is offered.** Only when the running version is older than the pin, compared as numbers. A Box with a newer T3
+is never moved back, and one whose version cannot be read is offered nothing.
 
 ## 2026-12-22 — A card shows its issue's progress and every pull request
 
@@ -13968,6 +13981,28 @@ sessions the explorer's filters match among those `Visible::of` admits, so it ha
 
 **`min_over_200k_share` has a maximum.** MCP's schema checker read only `minimum` for numbers; it now also reads
 `maximum`, so `2` is refused like a negative cost.
+## 2026-12-22 — compaction in the thread replaces the context meter and automatic handoffs (#522, #523)
+
+**Decision.** The user found the new threads hard to follow: no agent starts one on its own any more. The context meter
+is gone. Claude Code compacts in place at an `autoCompactWindow` of 400k, and a `PreCompact` hook makes the summary a
+handoff. `slice-handoff` stays for when the user asks.
+
+**Alternatives.** Later limits (250k and 350k) with a notice and a command to change them: built first, and dropped,
+since it still made threads. A handoff file and then `/clear`: an agent cannot run `/clear` itself, and compaction gives
+the same result. Leaving the window to Claude Code's `auto`: 2.1.336 behind the proxy still showed 1M.
+
+**400k, not 300k.** It is what Anthropic's `auto` uses for current 1M models. A simulation at list prices puts the cost of
+going on from a summary at 250k to 400k within a few percent when 50k tokens must be read again. No measurement of
+quality by context size was found for these models.
+
+**Tradeoff.** Compaction comes at a size, also in the middle of a step, and a summary can lose a detail.
+
+**Codex and agy keep their own compaction.** Codex's built-in prompt already asks for a handoff summary. For agy no
+setting was found.
+
+**An empty group in Codex's `hooks.json`.** Codex trusts a hook by its place, so taking the meter out from before a user's
+hook would lose that hook's trust.
+
 ## 2026-12-22 — #523: the context meter for Codex and agy
 
 **Codex's trust through `codex app-server`.** Codex skips a user hook until its definition is trusted, and records

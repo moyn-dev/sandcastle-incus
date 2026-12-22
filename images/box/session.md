@@ -47,12 +47,11 @@ A browser outside the Box reaches an app only at its official HTTPS address, thr
    hostname. The Box's bare hostname is T3, not your app. If the official URL does not work, report the failure
    instead of giving the user another address.
 
-## Small threads
+## One thread
 
-At a slice boundary (a merged pull request, a switch to another issue, a context meter's line), run the
-`slice-handoff` skill before any further work, unless you are a subagent: then report to your parent. This is the
-user's standing request for a new thread: start the next thread with T3's `t3_thread_launch` from the handoff, and
-let it do the work. Wait for long-running work by the `quiet-wait` skill.
+Stay in this thread. Never start a new one on your own, however large the context is: not after a merged pull request
+and not at a switch to another issue. A large context is compacted in place and the thread goes on. Start a thread, by
+the `slice-handoff` skill, only when the user asks for one. Wait for long-running work by the `quiet-wait` skill.
 
 ## T3
 

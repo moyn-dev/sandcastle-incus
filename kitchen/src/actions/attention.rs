@@ -13,6 +13,7 @@ use crate::actions::dashboard::{self, HealthCounts, Row};
 use crate::actions::github::GitHubSource;
 use crate::actions::redact::Redactor;
 use crate::actions::t3::{self, ThreadState, WaitsOn};
+use crate::actions::t3_version::Versions;
 use crate::actions::{jobs, reach, sc};
 use crate::models::{BoxRecord, User};
 
@@ -40,6 +41,8 @@ pub struct Snapshot {
     pub observed_at: Timestamp,
     pub threads: Vec<T3Thread>,
     pub linked_devices: usize,
+    #[serde(default)]
+    pub versions: Versions,
 }
 
 impl Snapshot {
@@ -291,5 +294,6 @@ async fn read(record: &BoxRecord) -> laravel::Result<Option<Snapshot>> {
         observed_at: Timestamp::from(laravel::now()),
         threads,
         linked_devices: state.devices.len(),
+        versions: state.versions,
     }))
 }

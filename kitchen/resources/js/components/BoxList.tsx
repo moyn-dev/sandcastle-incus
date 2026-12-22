@@ -10,6 +10,7 @@ import JobStateTag from './JobStateTag';
 import Sparkline from './Sparkline';
 import T3Sheet from './T3Sheet';
 import ThreadLines from './ThreadLines';
+import T3Version from './T3Version';
 import { remaining, useT3, type T3 } from './useT3';
 import When from './When';
 import WorkProgress, { TargetBadge } from './WorkProgress';
@@ -364,6 +365,15 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
                                 ? 'T3 unavailable'
                                 : 'Checking T3…'}
                     </div>
+                )}
+                {threads?.t3 && (
+                    <T3Version
+                        box={box}
+                        versions={threads.t3}
+                        working={threads.threads.filter((thread) => thread.state === 'working').length}
+                        busy={busy}
+                        from={from}
+                    />
                 )}
                 {threads && (
                     // A failed ask keeps the last answer, whose threads may no longer be live.

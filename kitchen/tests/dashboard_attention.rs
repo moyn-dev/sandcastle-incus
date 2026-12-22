@@ -216,6 +216,48 @@ async fn the_dashboard_shows_the_threads_the_tick_read_and_reaches_no_box(app: A
 }
 
 #[laravel::test(app = simulated_app)]
+async fn a_box_that_runs_an_older_t3_shows_its_versions_and_the_update(app: Application) -> laravel::Result<()> {
+    let ada = sign_in(&app, &Person::new("ada").writes("moyn-dev/demo")).await;
+    launched_box("ada", "demo", 1).await?;
+    let read = t3(json!([running_thread("run")]));
+    let answer: Answer = Arc::new(Mutex::new(format!(
+        "{read}\nVersions: {}",
+        json!({"running": "0.0.9", "installed": "0.0.10"})
+    )));
+    let _processes = sandcastle(&answer);
+    app.tick("t3-attention").await?;
+    let shown = app
+        .get("/boxes/ada-demo-1/status")
+        .with_cookies_from(&ada)
+        .await
+        .assert_ok()
+        .json();
+    let versions = &shown["threads"]["t3"];
+    assert_eq!(
+        (&versions["running"], &versions["installed"]),
+        (&json!("0.0.9"), &json!("0.0.10"))
+    );
+    assert!(versions["update"].is_string());
+
+    // A Box that does not say its version still shows its threads, and offers no update.
+    *answer.lock().unwrap() = read;
+    app.tick("t3-attention").await?;
+    let shown = app
+        .get("/boxes/ada-demo-1/status")
+        .with_cookies_from(&ada)
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(shown["threads"]["threads"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        shown["threads"]["t3"],
+        json!({"running": null, "installed": null, "update": null})
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
 async fn a_question_shows_after_a_tick_and_goes_when_the_next_says_the_thread_works(
     app: Application,
 ) -> laravel::Result<()> {
@@ -510,7 +552,7 @@ async fn agents_run_without_t3_keep_their_native_activity_and_show_no_live_threa
     let status = row(&app, &ada, &record.machine).await;
     assert_eq!(
         status["threads"],
-        json!({"observed_at": null, "stale": true, "threads": []})
+        json!({"observed_at": null, "stale": true, "threads": [], "t3": null})
     );
     assert_eq!(status["activity"]["stale"], false);
     for agent in Agent::ALL {

@@ -203,11 +203,23 @@ function thread(value: unknown): value is DashboardThread {
     );
 }
 
+function versions(value: unknown): boolean {
+    return (
+        value === undefined ||
+        value === null ||
+        (record(value) &&
+            nullableString(value.running) &&
+            nullableString(value.installed) &&
+            nullableString(value.update))
+    );
+}
+
 function threads(value: unknown): value is BoxThreads {
     return (
         record(value) &&
         nullableString(value.observed_at) &&
         typeof value.stale === 'boolean' &&
+        versions(value.t3) &&
         Array.isArray(value.threads) &&
         value.threads.every(thread)
     );

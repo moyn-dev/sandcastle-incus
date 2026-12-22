@@ -2,8 +2,8 @@
 # agy with the model proxy's model. Without --model, agy asks for a model name the proxy does not serve
 # (gemini-3.1-pro-preview), so a Box with a proxy (GOOGLE_GEMINI_BASE_URL, written by box.sh's step proxy) gets
 # the default below. A --model of the caller, and the commands that run no model, are left as they are. So is
-# `agy acp`, which T3 runs: ACP ignores --model, and the client picks the model in the session; it gets the context
-# meter's hooks, below. Then the real agy: the next one on PATH.
+# `agy acp`, which T3 runs: ACP ignores --model, and the client picks the model in the session; it gets the user's
+# hooks, below. Then the real agy: the next one on PATH.
 set -euo pipefail
 
 default=gemini-api://gemini-4-neon-xhigh
@@ -29,7 +29,7 @@ if [ -n "${GOOGLE_GEMINI_BASE_URL:-}" ]; then
   esac
 fi
 # T3 runs agy acp with a --gemini-dir of its own, and links its skills to ~/.gemini but not its hooks (T3 0.1.13): there
-# agy would run without the context meter (images/box/README.md, "The context meter"). A link to
+# agy would run without the hooks the user set up. A link to
 # ~/.gemini/config/hooks.json goes there, unless the directory has a hooks.json of its own.
 if [ "${1:-}" = acp ]; then
   dir='' prev=''
