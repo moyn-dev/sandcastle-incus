@@ -174,6 +174,7 @@ still serves, and restarts the unit. A T3 that an older `box.sh` started outside
 T3 puts `https://app.t3.codes`, its hosted app, in every thread's link unless `T3CODE_HOSTED_APP_URL` names another
 origin. `box.sh serve` sets it to `sc-port url <port>`, or `https://<hostname>` when that gives none, so the links name the Box
 on the tailnet. T3 ignores a value that is not `https` and goes back to its default.
+It also sets `T3CODE_TELEMETRY_ENABLED=false`, so T3 sends no usage analytics to `ingest.t3.codes`.
 
 The step `t3` also writes, enables and starts the keeper `kitchen-t3-keep.target`, whose `Upholds=kitchen-t3.service`
 makes systemd start T3 again whenever it stops (#488). `Restart=on-failure` never applies after `systemctl stop`,

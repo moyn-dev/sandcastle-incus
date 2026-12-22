@@ -823,7 +823,7 @@ else
   echo "t3 $*" >> "$HOME/calls"
 fi
 case "$1 $2" in
-  "serve --host") echo "links on $T3CODE_HOSTED_APP_URL" ;;
+  "serve --host") echo "links on $T3CODE_HOSTED_APP_URL, telemetry $T3CODE_TELEMETRY_ENABLED" ;;
   "thread list") if [ "${3:-}" = --json ]; then cat "$HOME/threads" 2>/dev/null || echo "[]"; fi ;;
   # Each thread under the title it was started with, numbered th-1, th-2, ... in the order they started.
   "thread start") title=""; while [ $# -gt 0 ]; do [ "$1" != --title ] || title=$2; shift; done
@@ -1549,9 +1549,9 @@ launch https://proxy.test >/dev/null
 exact "the Launch after a failed one opens the range" "1003" sh -c "grep '^sc-port open' '$lb/calls' | tail -1 | wc -w"
 # T3's thread links name the Box, never T3's hosted app: a Box is reached on the tailnet alone.
 serve_t3() { on_lb bash "$lb/.kitchen-setup/box/box.sh" serve 3773 "$lb/foo" 2>&1; }
-exact "T3's thread links are on the Box's own HTTPS address" "linksonhttps://3773-foo.boxes.test" echo "$(serve_t3)"
+exact "T3's thread links are on the Box's own HTTPS address, and its telemetry is off" "linksonhttps://3773-foo.boxes.test,telemetryfalse" echo "$(serve_t3)"
 touch "$lb/sc-port-fails"
-exact "and on its hostname, over https, when sc-port gives none" "linksonhttps://$(hostname -f)" echo "$(serve_t3)"
+exact "and on its hostname, over https, when sc-port gives none" "linksonhttps://$(hostname -f),telemetryfalse" echo "$(serve_t3)"
 rm "$lb/sc-port-fails"
 # T3 after a restart (box.sh, unit_answers). slow <asks that fail> [unit]: a Launch, with what it slept.
 slow() {

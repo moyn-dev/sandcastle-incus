@@ -1108,6 +1108,8 @@ if [ "${1:-}" = serve ]; then
   origin=$("$sc_port" url "$2" 2>/dev/null) || origin=''
   [[ $origin == https://* ]] || origin=https://$(hostname -f)
   export T3CODE_HOSTED_APP_URL=$origin
+  # T3 sends usage analytics to https://ingest.t3.codes unless this is false.
+  export T3CODE_TELEMETRY_ENABLED=false
   with_docker env -u GH_TOKEN t3 serve --host 0.0.0.0 --port "$2" "$3"
   exit
 fi
