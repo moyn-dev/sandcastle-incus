@@ -11,7 +11,7 @@ pub struct Price {
     pub cache_read: f64,
 }
 
-/// By model id prefix; the longest that matches wins.
+/// By model id, without its date.
 const PRICES: &[(&str, Price)] = &[
     ("claude-fable-5-2", price(8.0, 40.0, 0.20)),
     ("claude-fable-5", price(10.0, 50.0, 1.00)),
@@ -23,9 +23,12 @@ const PRICES: &[(&str, Price)] = &[
     ("claude-opus-4-6", price(5.0, 25.0, 0.50)),
     ("claude-opus-4-7", price(5.0, 25.0, 0.50)),
     ("claude-opus-4-8", price(5.0, 25.0, 0.50)),
+    ("claude-opus-4-1", price(15.0, 75.0, 1.50)),
     ("claude-opus-4", price(15.0, 75.0, 1.50)),
     ("claude-sonnet-5-5", price(2.0, 10.0, 0.10)),
     ("claude-sonnet-5", price(2.0, 10.0, 0.20)),
+    ("claude-sonnet-4-5", price(3.0, 15.0, 0.30)),
+    ("claude-sonnet-4-6", price(3.0, 15.0, 0.30)),
     ("claude-sonnet-4", price(3.0, 15.0, 0.30)),
     ("claude-haiku-5-5", price(0.10, 0.50, 0.01)),
     ("claude-haiku-4-5", price(1.0, 5.0, 0.10)),
@@ -39,19 +42,24 @@ const fn price(input: f64, output: f64, cache_read: f64) -> Price {
     }
 }
 
-/// The price of a model, by the longest prefix of its id in the table that ends where a version
-/// number does: `claude-fable-5-20260101` is `claude-fable-5`, not `claude-fable-5-2`. `None` for
-/// a model the table does not know.
+/// The price of a model the table names, exactly or with the date of its release after it:
+/// `claude-fable-5-20260101` is `claude-fable-5`. `None` for any other: `claude-opus-5-6` is
+/// another model than `claude-opus-5`, and what it costs is not known here.
 pub fn of(model: &str) -> Option<Price> {
     PRICES
         .iter()
-        .filter(|(prefix, _)| {
+        .find(|(name, _)| {
             model
-                .strip_prefix(prefix)
-                .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_digit()))
+                .strip_prefix(name)
+                .is_some_and(|rest| rest.is_empty() || is_date(rest))
         })
-        .max_by_key(|(prefix, _)| prefix.len())
         .map(|(_, price)| *price)
+}
+
+/// `-20260101` or `@20260101`.
+fn is_date(rest: &str) -> bool {
+    rest.strip_prefix(['-', '@'])
+        .is_some_and(|date| date.len() == 8 && date.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 /// What a turn cost in USD, `None` when its model has no price. A cache write costs 1.25 times
@@ -72,14 +80,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_longest_prefix_wins_and_a_dated_id_is_its_family() {
+    fn a_model_has_the_price_of_its_exact_name_or_its_dated_id() {
         assert_eq!(of("claude-opus-5-5"), Some(price(4.0, 20.0, 0.20)));
         assert_eq!(of("claude-opus-5"), Some(price(5.0, 25.0, 0.50)));
         assert_eq!(of("claude-opus-4-6"), Some(price(5.0, 25.0, 0.50)));
         assert_eq!(of("claude-opus-4-1-20250805"), Some(price(15.0, 75.0, 1.50)));
         assert_eq!(of("claude-sonnet-4-5-20250929"), Some(price(3.0, 15.0, 0.30)));
         assert_eq!(of("claude-fable-5-2"), Some(price(8.0, 40.0, 0.20)));
-        assert_eq!(of("claude-fable-5-1"), Some(price(10.0, 50.0, 1.00)));
         assert_eq!(of("claude-fable-5-20260101"), Some(price(10.0, 50.0, 1.00)));
         assert_eq!(of("claude-haiku-5-5"), Some(price(0.10, 0.50, 0.01)));
         assert_eq!(of("claude-haiku-4-5-20251001"), Some(price(1.0, 5.0, 0.10)));
@@ -91,6 +98,10 @@ mod tests {
         assert_eq!(of("<synthetic>"), None);
         assert_eq!(of("claude-haiku-5"), None);
         assert_eq!(of("claude-opus-50"), None);
+        assert_eq!(of("claude-opus-5-6"), None, "not the price of claude-opus-5");
+        assert_eq!(of("claude-opus-5-6-20261201"), None);
+        assert_eq!(of("claude-fable-5-1"), None);
+        assert_eq!(of("claude-opus-5-fast"), None);
     }
 
     #[test]
