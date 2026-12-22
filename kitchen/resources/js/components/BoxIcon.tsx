@@ -1,8 +1,35 @@
 const icons = {
+    issue: (
+        <>
+            <circle cx="12" cy="12" r="8.5" />
+            <circle cx="12" cy="12" r="1.5" />
+        </>
+    ),
+    pull: (
+        <>
+            <circle cx="6.5" cy="6" r="2.5" />
+            <circle cx="6.5" cy="18" r="2.5" />
+            <circle cx="17.5" cy="18" r="2.5" />
+            <path d="M6.5 8.5v7M17.5 15.5V9a3 3 0 0 0-3-3H11" />
+        </>
+    ),
+    check: <path d="m5 12.5 4.5 4.5L19 7.5" />,
     term: (
         <>
             <rect x="3" y="4" width="18" height="16" rx="2.5" />
             <path d="m7 9 3 3-3 3M12.5 15H17" />
+        </>
+    ),
+    connect: (
+        <>
+            <rect x="4.5" y="4.5" width="15" height="11" rx="1.5" />
+            <path d="M2.5 19.5h19M8.5 8l2 2-2 2M12.5 12H15" />
+        </>
+    ),
+    herdr: (
+        <>
+            <rect x="3.5" y="3.5" width="13" height="13" rx="2" />
+            <path d="M10 7v6M7 10h6M7.5 20.5h11a2 2 0 0 0 2-2v-11" />
         </>
     ),
     sess: (
@@ -91,4 +118,4 @@ export default function BoxIcon({ name }: { name: keyof typeof icons }) {
 }
 
 export const iconButton =
-    'relative inline-flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-card p-0 text-fg no-underline hover:border-accent hover:text-accent focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-40';
+    'relative inline-flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-card p-0 text-fg no-underline hover:border-accent hover:text-accent focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-40';

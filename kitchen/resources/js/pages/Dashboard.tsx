@@ -128,13 +128,29 @@ export default function Dashboard({
                     </p>
                 ) : null}
             </BoxList>
-            {herdr && view !== 'deleted' && (
-                <p className="text-sm text-muted">
-                    &ldquo;Add to herdr&rdquo; needs the <a href="/herdr-add">herdr-add</a> handler on your computer:
-                    download it and run <code>bash herdr-add install</code> once. It reaches a Box with{' '}
-                    <code>sc connect</code>, so <code>sc</code> on your computer must know the Boxes&rsquo; tenant. Run{' '}
-                    <code>sc cd {tenantPath(boxes) ?? '<the tenant’s path>'}</code> once.
-                </p>
+            {view !== 'deleted' && (
+                <footer className="mt-6 space-y-1 text-sm text-muted">
+                    <p>
+                        These buttons need a small handler on your computer (Linux or macOS). Download it and install it
+                        once:
+                    </p>
+                    <ul className="list-disc pl-5">
+                        <li>
+                            &ldquo;Open in your terminal&rdquo;: <a href="/sc-connect">sc-connect</a>, then{' '}
+                            <code>bash sc-connect install</code>. The button also copies the command.
+                        </li>
+                        {herdr && (
+                            <li>
+                                &ldquo;Add to herdr&rdquo;: <a href="/herdr-add">herdr-add</a>, then{' '}
+                                <code>bash herdr-add install</code>.
+                            </li>
+                        )}
+                    </ul>
+                    <p>
+                        They reach a Box with <code>sc connect</code>, so <code>sc</code> on your computer must know the
+                        Boxes&rsquo; tenant. Run <code>sc cd {tenantPath(boxes) ?? '<the tenant’s path>'}</code> once.
+                    </p>
+                </footer>
             )}
         </AppLayout>
     );
