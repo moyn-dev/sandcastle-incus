@@ -236,6 +236,223 @@ async fn a_value_the_kitchen_holds_is_stored_redacted(_app: Application) -> lara
     Ok(())
 }
 
+/// The running command, a failing one and a direct session's title hold what a person typed.
+#[laravel::test(app = simulated_app)]
+async fn the_texts_of_the_signals_are_stored_redacted_and_cut(_app: Application) -> laravel::Result<()> {
+    let user = someone().await?;
+    let machine = recorded(&user, 7).await?.machine;
+    let token = "ghp_0123456789abcdefghijABCDEFGHIJ";
+    let mut printed: Value = serde_json::from_str(
+        r#"{"agents": {}, "tool_calls": 0, "tool_errors": 0, "prompts": 0, "last_prompt": null, "last_tool": null}"#,
+    )
+    .unwrap();
+    printed["threads"] = json!({"s-1": {"title": format!("Use {token}"), "agent": "claude", "direct": true, "signals": {
+        "working": true, "asking": false, "last_record_at": "2026-12-16T19:35:27.281Z",
+        "running": {"at": null, "tool": "Bash", "text": format!("curl -H {token} {}", "x".repeat(1000)), "usual_seconds": 1.6},
+        "failures": {"count": 2, "hash": "0123456789abcdef", "tool": "Bash", "text": format!("echo {token}"), "since": null, "at": null},
+        "effort": null, "permission_mode": format!("mode {token}"), "a_newer_signal": 1,
+    }}});
+    let _processes = process::fake()
+        .with(STATS, stats(json!([running(&machine)])))
+        .with(&connect(&machine), process::result().output(printed.to_string()))
+        .prevent_stray_processes();
+
+    box_usage::sample().await?;
+
+    let rows = activity_rows().await?;
+    let stored = rows[0].threads.clone().expect("threads");
+    assert!(!stored.contains("ghp_"), "{stored}");
+    let latest = box_activity::latest(rows[0].box_id.expect("a Box"))
+        .await?
+        .expect("a sample");
+    assert_eq!(latest.sampled_at, rows[0].sampled_at);
+    let thread = &latest.threads["s-1"];
+    assert!(thread.direct);
+    assert_eq!(thread.title, "Use [secret]");
+    let signals = thread.signals.as_ref().expect("signals");
+    let running = signals.running.as_ref().expect("a running tool");
+    assert!(running.text.as_ref().unwrap().starts_with("curl -H [secret] x"));
+    assert_eq!(running.text.as_ref().unwrap().chars().count(), 300);
+    assert_eq!(running.usual_seconds, Some(2));
+    assert_eq!(
+        signals.failures.as_ref().unwrap().text.as_deref(),
+        Some("echo [secret]")
+    );
+    assert_eq!(signals.permission_mode.as_deref(), Some("mode [secret]"));
+    assert_eq!(
+        (signals.context_tokens, &signals.spent, &signals.effort),
+        (None, &None, &None)
+    );
+
+    Ok(())
+}
+
+/// Every place the script prints a text, holding `text`.
+fn everywhere(text: &str) -> Value {
+    let tool = json!({"at": "2026-12-16T19:35:27.281Z", "name": "Bash", "kind": "Bash", "text": text, "failed": false});
+    json!({
+        "agents": {}, "tool_calls": 1, "tool_errors": 0, "prompts": 1,
+        "last_prompt": {"at": "2026-12-16T19:35:27.281Z", "text": text},
+        "last_tool": tool,
+        "threads": {"s-1": {"title": text, "agent": "claude", "last_tool": tool, "signals": {
+            "running": {"at": null, "tool": "Bash", "text": text},
+            "failures": {"count": 3, "hash": "h", "tool": "Bash", "text": text},
+            "model": text, "effort": text, "permission_mode": text,
+        }}},
+    })
+}
+
+/// A Box whose repository holds [`SECRET_VALUE`].
+async fn box_with_a_secret() -> laravel::Result<String> {
+    let user = someone().await?;
+    let machine = recorded(&user, 7).await?.machine;
+    app::actions::repository_secrets::set(
+        &app::testing::repository("moyn-dev/kitchen"),
+        &app::actions::launch::SecretName::parse("DEPLOY_PHRASE").unwrap(),
+        SECRET_VALUE,
+        &user,
+    )
+    .await?;
+
+    Ok(machine)
+}
+
+/// What the Kitchen stores of each text of [`everywhere`].
+async fn stored_everywhere(machine: &str, text: &str) -> laravel::Result<Vec<String>> {
+    let _processes = process::fake()
+        .with(STATS, stats(json!([running(machine)])))
+        .with(
+            &connect(machine),
+            process::result().output(everywhere(text).to_string()),
+        )
+        .prevent_stray_processes();
+    box_usage::sample().await?;
+    let row = activity_rows().await?.remove(0);
+    let thread = box_activity::threads(row.box_id.expect("a Box"))
+        .await?
+        .remove("s-1")
+        .expect("the thread");
+    let signals = thread.signals.expect("signals");
+    Ok([
+        row.last_prompt,
+        row.last_tool,
+        Some(thread.title),
+        thread.last_tool.expect("a tool").text,
+        signals.running.expect("a running tool").text,
+        signals.failures.expect("failures").text,
+        signals.model,
+        signals.effort,
+        signals.permission_mode,
+    ]
+    .into_iter()
+    .map(|text| text.expect("a text"))
+    .collect())
+}
+
+/// The script cut the text inside the secret. A long token before it becomes one word, so the end
+/// of the text would be within what the Kitchen stores: it stores nothing of it instead.
+#[laravel::test(app = simulated_app)]
+async fn a_secret_the_boxs_cut_goes_through_is_never_stored(_app: Application) -> laravel::Result<()> {
+    let machine = box_with_a_secret().await?;
+    let token = format!("ghp_{}", "a".repeat(3_970));
+    let text: String = format!("run {token} {SECRET_VALUE}").chars().take(4_000).collect();
+    assert!(
+        text.ends_with("correct horse battery"),
+        "the cut is inside the value: {}",
+        &text[3_970..]
+    );
+
+    for stored in stored_everywhere(&machine, &text).await? {
+        assert!(!stored.contains("correct"), "{stored}");
+    }
+
+    Ok(())
+}
+
+/// A password in a URL is known by the `@` after it, which the cut took away, and the Kitchen does
+/// not know the value. However long it is, none of it is stored.
+#[laravel::test(app = simulated_app)]
+async fn a_long_url_password_the_boxs_cut_goes_through_is_never_stored(_app: Application) -> laravel::Result<()> {
+    let machine = box_with_a_secret().await?;
+    for length in [600, 1_500, 3_900] {
+        BoxActivitySample::query().delete().await?;
+        let token = format!("ghp_{}", "a".repeat(3_970 - length));
+        let text: String = format!("run {token} postgres://app:{}@db/app", "p%2F".repeat(1_000))
+            .chars()
+            .take(4_000)
+            .collect();
+        for stored in stored_everywhere(&machine, &text).await? {
+            assert!(!stored.contains("p%2F"), "{length}: {stored}");
+        }
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_text_the_box_cut_is_still_shown_from_its_start(_app: Application) -> laravel::Result<()> {
+    let machine = box_with_a_secret().await?;
+    let text: String = "word ".repeat(1_000).chars().take(4_000).collect();
+    for stored in stored_everywhere(&machine, &text).await? {
+        assert!(stored.starts_with("word word"), "{stored}");
+        assert!([100, 120, 300].contains(&stored.chars().count()), "{stored}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_secret_the_kitchens_cut_goes_through_is_redacted_whole(_app: Application) -> laravel::Result<()> {
+    let machine = box_with_a_secret().await?;
+    for before in [95, 115, 295] {
+        BoxActivitySample::query().delete().await?;
+        let text = format!("{} {SECRET_VALUE}  and\n more {}", "x".repeat(before), "y".repeat(500));
+        for stored in stored_everywhere(&machine, &text).await? {
+            assert!(!stored.contains("corr"), "{stored}");
+            assert!(
+                !stored.contains("  ") && !stored.contains('\n'),
+                "on one line: {stored}"
+            );
+            assert!(stored.chars().count() <= 300);
+        }
+    }
+
+    Ok(())
+}
+
+/// Each odd value costs itself: the counters and every other thread are stored.
+#[laravel::test(app = simulated_app)]
+async fn an_odd_value_in_the_answer_costs_only_itself(_app: Application) -> laravel::Result<()> {
+    let user = someone().await?;
+    let machine = recorded(&user, 7).await?.machine;
+    let mut printed = everywhere("fine");
+    printed["agents"] = json!({"claude": {"input": 5, "output": 1}});
+    printed["last_prompt"]["text"] = Value::Null;
+    printed["last_tool"]["at"] = json!("yesterday");
+    printed["threads"]["s-2"] = json!({"title": "Odd signals", "tool_calls": 4, "signals": {"running": 7}});
+    printed["threads"]["s-3"] = json!({"title": 3});
+    printed["errors"] = json!([{"at": "never"}, {"at": "2026-12-16T19:35:27.281Z", "tool": "Read"}]);
+    let _processes = process::fake()
+        .with(STATS, stats(json!([running(&machine)])))
+        .with(&connect(&machine), process::result().output(printed.to_string()))
+        .prevent_stray_processes();
+
+    box_usage::sample().await?;
+
+    let rows = activity_rows().await?;
+    assert_eq!(rows.len(), 1, "the sample is stored");
+    assert_eq!((rows[0].input_tokens, rows[0].tool_calls), (5, 1));
+    assert_eq!(rows[0].last_tool, None);
+    let threads = box_activity::threads(rows[0].box_id.expect("a Box")).await?;
+    assert!(threads["s-1"].signals.is_some());
+    assert_eq!((threads["s-2"].tool_calls, &threads["s-2"].signals), (4, &None));
+    assert!(!threads.contains_key("s-3"));
+    let errors: Value = serde_json::from_str(rows[0].errors.as_deref().expect("errors")).expect("errors json");
+    assert_eq!(errors.as_array().unwrap().len(), 1);
+
+    Ok(())
+}
+
 /// A thread's tool text is cut after redaction, as the Box-level one is.
 #[laravel::test(app = simulated_app)]
 async fn a_threads_tool_text_is_cut_to_the_text_limit(_app: Application) -> laravel::Result<()> {

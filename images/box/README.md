@@ -16,13 +16,13 @@ This file is the contract a Launch is built against; `images/boxtest/tools.sh` c
 | `bin/docker-credential-kitchen` | Docker's credential helper for `ghcr.io`: a `docker login` kept on the Box, else the Kitchen's pull token |
 | `kitchen.py` | Reads a repository's `kitchen-setup.toml` (Python 3.11 or later, no packages). The file must be TOML 1.0: `tomllib` reads TOML 1.1 only from Python 3.15, and the Kitchen refuses TOML 1.1 before a Launch reaches the Box. A table or key it does not know is left out with one line on stderr, `kitchen.py: [network] is unknown to this version and left out`, so a file written for a newer Kitchen still works; its output on stdout is unchanged. `kitchen.py plugins <plugins.toml> <kitchen-setup.toml>` prints the plugins a Box has, one TAB-separated line each |
 | `plugins.toml` | The agent plugins every Box has, pinned: pstack and mattpocock-skills. See "The agent plugins" |
-| `bin/agy` | Antigravity (`agy`) with the model proxy's default model when the caller names none. First on `PATH`, like `bin/gh`. `agy acp`, which T3 runs, gets no model: ACP ignores `--model`. It gets the context meter's hooks, see "The context meter" |
+| `bin/agy` | Antigravity (`agy`) with the model proxy's default model when the caller names none. First on `PATH`, like `bin/gh`. `agy acp`, which T3 runs, gets no model: ACP ignores `--model`. It gets the hooks of `~/.gemini/config/hooks.json`, which T3 does not link |
 | `skills/github-access/` | The `github-access` agent skill: what an agent does when GitHub refuses it, see "Grants". The step `skill` installs it for Claude Code, Codex and agy |
 | `skills/deliver-issue/` | The `deliver-issue` agent skill: deliver an issue end to end with poteto-mode, from the tests through the pull request and its merge to the deploy, posting a handoff on the issue for each step that needs a person. The step `skill` installs it for Claude Code, Codex and agy |
-| `skills/slice-handoff/` | The `slice-handoff` agent skill: at a slice boundary (a merged PR, a context past 150k tokens, a switch to another issue, a context-meter warning) it writes a handoff of at most 20k tokens to `~/.kitchen-setup/handoffs/<issue>-<n>.md` and starts the next T3 thread from it. The step `skill` installs it for Claude Code, Codex and agy |
+| `skills/slice-handoff/` | The `slice-handoff` agent skill: when the user asks for a new thread, it writes a handoff of at most 20k tokens to `~/.kitchen-setup/handoffs/<issue>-<n>.md` and starts the next T3 thread from it. The step `skill` installs it for Claude Code, Codex and agy |
 | `skills/quiet-wait/` | The `quiet-wait` agent skill: waits for a long command, CI run, deploy or Monitor in one blocking call or a subagent, so the main thread wakes once with the result. The step `skill` installs it for Claude Code, Codex and agy |
 | `skills/sandcastle/` | The `sandcastle` agent skill, a copy of `docs/agents/skills/sandcastle/` that `make skill-sync` writes. The step `skill` installs it for Claude Code and Codex. Do not edit it here |
-| `session.md` | The Box's instructions for every Claude Code and Codex session: secrets the user gives, GitHub PATs included (`~/.sc-secrets`), Docker, each app's HTTPS address, small threads (`slice-handoff` at each slice boundary, as the user's standing request for a new thread, and `quiet-wait`), and T3, which no agent may stop. The step `instructions` writes it into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` |
+| `session.md` | The Box's instructions for every Claude Code and Codex session: secrets the user gives, GitHub PATs included (`~/.sc-secrets`), Docker, each app's HTTPS address, one thread (no new thread unless the user asks, and `quiet-wait`), and T3, which no agent may stop. The step `instructions` writes it into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` |
 | `read-only.md` | What a read-only Box's agent reads after `session.md`: that the Box cannot push. The outlet's part follows it. See "A read-only Box" |
 | `read-only-fork.md` | The part for a Box with `GH_FORK`: push to the remote `fork`, give the person the compare link |
 | `read-only-fork-first.md` | The part for a Box with `GH_FORK_FIRST`: give the person the fork link, a patch until the next Launch |
@@ -30,7 +30,7 @@ This file is the contract a Launch is built against; `images/boxtest/tools.sh` c
 | `read-only-patch.md` | The patch or bundle, which ends every read-only section |
 | `mise.toml`, `mise.lock`, `.mise/` | The pinned tools: Claude Code, Codex, Antigravity (`agy`), `gh`, jot, msb, Node and T3, locked for linux-x64 and macos-arm64 |
 | `tool-commands.tsv` | The command that proves each pin and prints its exact version, one TAB-separated line per pin. `scripts/box-tools.sh` and `install-bundle.sh` both read it |
-| `bin/context-meter`, `context-meter.conf` | The context meter: a hook that tells an agent from 150k tokens of context to hand off, and the thresholds it reads. See "The context meter" |
+| `bin/compact-handoff` | Claude Code's `PreCompact` hook: what the summary of a compaction holds. See "Compaction in the thread" |
 | `install-bundle.sh` | Receives a tool bundle the Kitchen streams, checks it and installs it for the login user, offline. See "The tool bundle on a Box" |
 
 ## The image
@@ -165,6 +165,16 @@ starts `!! <unit>`, when the unit is `failed` or `inactive`, or when systemd has
 since the wait began (`Restart=on-failure` brings a crashed unit back every 5 seconds, so a crash loop ends the
 wait after about 15). A T3 that does not answer stops the Launch with exit 1. The wait fits in the 25 minutes the Kitchen gives this
 connection (`kitchen/src/actions/launch/run.rs`): three minutes, plus one last ask.
+
+A T3 that answers keeps running after the step `tools` installed another version, since a restart ends every agent
+session on the Box. The step `t3` then says so: `T3 <x> runs and <y> is installed: ...`. With `KITCHEN_UPDATE_T3=1` in
+its environment, which the Kitchen sets for the Dashboard's **Update T3**, it downloads the installed T3's runtime while the old one
+still serves, and restarts the unit. A T3 that an older `box.sh` started outside the unit is left running.
+
+T3 puts `https://app.t3.codes`, its hosted app, in every thread's link unless `T3CODE_HOSTED_APP_URL` names another
+origin. `box.sh serve` sets it to `sc-port url <port>`, or `https://<hostname>` when that gives none, so the links name the Box
+on the tailnet. T3 ignores a value that is not `https` and goes back to its default.
+It also sets `T3CODE_TELEMETRY_ENABLED=false`, so T3 sends no usage analytics to `ingest.t3.codes`.
 
 The step `t3` also writes, enables and starts the keeper `kitchen-t3-keep.target`, whose `Upholds=kitchen-t3.service`
 makes systemd start T3 again whenever it stops (#488). `Restart=on-failure` never applies after `systemctl stop`,
@@ -557,7 +567,7 @@ caller's `2>&1` does the same for `secrets` and `pair`. Lines a caller parses:
 
 A step that stops the script has no closing line. The steps of the main form, in order: `packages`, `kvm`,
 `docker`, `dhcp`, `sshd`, `tools`, `check`, `github`, `repo`, `kitchen-setup.toml`, `plugins`, `setup`, `proxy`, `shells`, `skill`,
-`instructions`, `meter`, `t3`, `ports`, `project`, `thread`. `box.sh tools` prints the first seven and then `plugins`. kitchen-setup closed phase 4 as `already` when no step printed
+`instructions`, `compaction`, `t3`, `ports`, `project`, `thread`. `box.sh tools` prints the first seven and then `plugins`. kitchen-setup closed phase 4 as `already` when no step printed
 `   done <n>s` or `   failed <n>s`.
 
 Everything T3 prints after `== 5. pairing` can hold a pairing token, as words or as a QR code. Keep none of it in a
@@ -725,75 +735,33 @@ removes `~/.t3/userdata`, and the next Launch writes the flag again. A settings 
 alone, with the line `!! <file> is not a JSON object, so it is left alone and T3 takes no T3 hub link until it is
 fixed`, and the Launch goes on.
 
-## The context meter
+## Compaction in the thread
 
-Claude Code compacts on its own only near the end of its context window, and with a 1M-token window that point is
-rarely reached: on five Boxes, 61 % of the spend went to calls that carried more than 200k tokens of context (#523).
-The context meter tells an agent how large its context is, so it hands off with the `slice-handoff` skill.
+A thread stays one thread: no agent starts a new one because the context is large, a pull request merged or the issue
+changed (`session.md`, "One thread"). A large context is replaced by a summary where it is, and the thread goes on.
+`slice-handoff` starts a new thread only when the user asks.
 
-`bin/context-meter <agent>` runs as a hook of each agent. It reads the size of the context the model last read from
-the newest usage in the agent's transcript, and adds at most one line to the agent's context:
+| Agent | Compacts | The summary |
+|---|---|---|
+| Claude Code | near 367k tokens: 33k below its `autoCompactWindow`, which the Box sets to 400000 | a handoff, by `bin/compact-handoff` |
+| Codex | by its own default for the model | a handoff, by Codex's own prompt (progress, decisions, constraints, next steps, references) |
+| agy | on its own; the Box sets nothing | agy's own |
 
-| Agent | Runs | Size | Line goes in as |
-|---|---|---|---|
-| Claude Code | after each tool call and each prompt | an `assistant` record's `input_tokens + cache_read_input_tokens + cache_creation_input_tokens` | `additionalContext` |
-| Codex | after each tool call and each prompt | the rollout's newest `token_usage_record` or `token_count`, `input_tokens` (which hold the cached part) | `additionalContext`, a developer message |
-| agy | before each model call | the newest `PLANNER_RESPONSE` step of `transcript_full.jsonl`, `input_tokens + cache_read_tokens` | `injectSteps` with a `systemMessage` |
+The step `compaction` (also `box.sh compaction` alone) writes to `${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json`:
 
-Output tokens are left out for each. The lines:
+- **The hook.** `bin/compact-handoff` as a `PreCompact` hook. Claude Code takes what it prints as instructions for the
+  summary: goal, checklist, decisions, state, next step and links. It runs for `/compact` too.
+- **The window.** `autoCompactWindow` 400000, the value Claude Code's `auto` has for current 1M models since 2.1.334.
+  The Box sets it because Claude Code 2.1.336 behind the model proxy still took 1M (`/context` showed `15.2k / 1m`).
+  To change it, set `autoCompactWindow` in that file, or run `/autocompact 500k` in Claude Code for the current model.
+  A window the user set stays, with the line `Claude Code's autoCompactWindow in <file> is the user's own, <n>, and
+  stays`; the one the Box last set is in `~/.kitchen-setup/claude-compact-window`.
 
-| Context | Line |
-|---|---|
-| below 150k | none |
-| from 150k, and again at each 50k step below 250k | `Context meter: this context holds <n>k tokens. Hand off at the next slice boundary (slice-handoff).` |
-| from 250k, once per 50k step | `Context meter: this context holds <n>k tokens. Hand off now: finish the step you are in and hand off with the slice-handoff skill.` |
-
-The thresholds are `start`, `step` and `now` in `context-meter.conf`, which the meter reads at every call. The step
-each session was last told goes to `~/.kitchen-setup/meter/<agent>-<session>`; a context that shrinks, after a compaction or
-a `/clear`, starts over. A Claude Code subagent's call reads the subagent's own transcript and is told of its own size; a Codex or agy
-subagent has a session and a transcript of its own. The meter
-fails silent: a transcript it cannot read or a reply it cannot write adds nothing and never stops the agent.
-`box.sh generalize` removes `~/.kitchen-setup/meter`.
-
-The step `meter` (also `box.sh meter` alone) installs it:
-
-- **Claude Code.** `bin/context-meter claude` as a `PostToolUse` and a `UserPromptSubmit` hook, last in each event, in
-  `${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json`. The user's own hooks and settings stay; a hook whose command ends in
-  `box/bin/context-meter claude` is the Box's and is replaced, so a second Launch is `already`. A settings file that is
-  not JSON stays as it is, with a `!!` line, and Claude Code then runs without the meter.
-- **Codex.** `bin/context-meter codex` as a `PostToolUse` and a `UserPromptSubmit` hook in
-  `${CODEX_HOME:-~/.codex}/hooks.json`, when the Box has `codex`, last in each event and then left where it is, so the
-  user's own hooks keep their places. Codex runs a hook that is not managed only once its definition is trusted, and trusts by the hook's
-  place in the file: `[hooks.state."<file>:<event>:<group>:<hook>"]` in `config.toml` holds its `trusted_hash`. The
-  step asks `codex app-server` for the hooks (`hooks/list`, with each one's key and current hash) and has it write the
-  trust of the Box's that are not trusted (`config/value/write`), with the line
-  `codex: trusted the context meter's <n> hooks in <file>`. It trusts only hooks whose command is exactly the Box's,
-  and writes nothing when they are trusted. A hook the user puts before the meter moves it off its trusted place:
-  Codex skips it until the next Launch trusts it where it is. An app-server that does not answer leaves a `!!` line,
-  and the Launch goes on. The step `proxy` replaces its table where a Launch wrote it, so that trust, which Codex adds
-  at the end, stays where it is. Managed hooks in `/etc/codex/requirements.toml` need no trust, but
-  need root and hold for every user of the machine; the step does not use them. T3 runs `codex app-server` with the
-  same `~/.codex`, so Codex in T3 runs the meter too.
-- **agy.** `bin/context-meter agy` as the hook `kitchen-context-meter`, `PreInvocation`, in
-  `~/.gemini/config/hooks.json`, when the Box has `agy`; the user's other hooks stay. agy runs it before every model
-  call, and the transcript then holds the call before, so the line comes one call late.
-- **agy in T3.** T3 0.1.13 runs `agy acp --gemini-dir <its own> --app-data-dir antigravity-acp`, and agy then reads
-  hooks from `<its own>/config/hooks.json`, not from `~/.gemini`; T3 links that directory's skills but not its hooks.
-  So `bin/agy`, the `agy` that T3 finds first on `PATH`, links `~/.gemini/config/hooks.json` there before it starts
-  agy, unless the directory has a `hooks.json` of its own. The link holds whatever the user's file holds later.
-- **The compaction point.** Claude Code 2.1.336 has the setting `autoCompactWindow` (tokens, at least 100000) and the
-  variable `CLAUDE_CODE_AUTO_COMPACT_WINDOW`; it compacts 33k below the window. The step sets `autoCompactWindow` to
-  `claude_compact_window` of `context-meter.conf`, 300000, so a session compacts at about 267k: past the meter's line
-  at 250k, as a floor when no handoff came. Measured on a Box: `/context` shows `15.2k / 1m` without it and
-  `15.2k / 300k` with it, and a session that read files to 266k compacted to 47k. A window the user set stays, with
-  the line `Claude Code's autoCompactWindow in <file> is the user's own, <n>, and stays`; the window the Box last set
-  is kept in `~/.kitchen-setup/claude-compact-window`, so a change in `context-meter.conf` reaches it.
-
-Verified live on a Box (Codex 0.174.0, agy 1.5.31, T3 0.1.13, with the thresholds lowered in a scratch home): after
-`box.sh meter`, a fresh `codex exec` without `--dangerously-bypass-hook-trust` and an `agy -p` each repeated the
-meter's line when asked for it, and so did a turn through `codex app-server` (`thread/start`, `turn/start`) and one
-through `agy acp` started as T3 starts it, through `bin/agy`. Neither went through T3 itself. Codex compacts on its
-own settings; the step sets no compaction point for Codex or agy.
+The user's own hooks and settings stay, and a second Launch is `already`. A settings file that is not JSON stays as it
+is, with a `!!` line. The step also takes out what an earlier Launch installed as the context meter, which told agents to
+hand off to new threads: its hooks for Claude Code, Codex (`hooks.json`) and agy (`kitchen-context-meter`), and
+`~/.kitchen-setup/meter`. Codex trusts a hook by its place in the file, so where a hook of the user's comes after the
+meter, an empty group keeps the place.
 
 ## The sandcastle skill
 

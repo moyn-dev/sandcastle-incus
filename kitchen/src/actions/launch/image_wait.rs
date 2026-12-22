@@ -51,6 +51,8 @@ pub(super) struct Carried<'a> {
     pub token: &'a Token,
     pub thread: Option<FirstThread>,
     pub link_to_hub: Option<bool>,
+    /// Not carried past a wait for an image: only a Launch without a Machine waits, and its T3 is new.
+    pub update_t3: bool,
 }
 
 /// The Launch missed its image and `build` builds it: the Launch notes the build, opens the
@@ -125,6 +127,7 @@ pub async fn poll(
         token: &token,
         thread,
         link_to_hub,
+        update_t3: false,
     };
 
     match (build, state) {

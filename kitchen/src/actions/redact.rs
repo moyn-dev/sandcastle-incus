@@ -329,6 +329,20 @@ impl Redactor {
         }
     }
 
+    /// [`Self::text`] of a text that something cut from a longer one: its end may hold the start of a
+    /// secret, which nothing can recognize, so the end is left out, as far as a secret can reach. The
+    /// word the cut went through goes before anything is redacted: a rule may need what stood after
+    /// it, as a password in a URL needs its `@`, and such a word has no longest length.
+    pub fn text_cut_short(&self, text: &str) -> String {
+        /// The start of a token this long already has its shape.
+        const SHAPE_CHARS: usize = 512;
+        let whole_words = text.rfind(char::is_whitespace).map_or("", |end| &text[..end]);
+        let redacted = self.text(whole_words);
+        let kept = redacted.chars().count().saturating_sub(self.longest().max(SHAPE_CHARS));
+
+        redacted.chars().take(kept).collect()
+    }
+
     /// `text` with every known value replaced by `marker`, and no shape rule applied. All places
     /// a value stands are found first and joined where they overlap or touch, so two values that
     /// share a piece of the text leave nothing of either.

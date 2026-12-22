@@ -5,6 +5,83 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-22 — Live health of agent threads on the Dashboard
+
+The contract is `kitchen/docs/session-insights.md`. Decisions it did not settle, now written there where they are rules:
+
+- **A direct session waits when its own question tool is open.** `waiting` is T3's word, but T3 does not know a session
+  run in a terminal. Without this an open `AskUserQuestion` would read as stalled after ten minutes. Under T3 the
+  question tool changes nothing. The question's text is not sent.
+- **A loop is current while its last failure is among the newest 20 calls.** Otherwise a call the agent gave up on would
+  mark the thread looping until the next commit. Other calls may come between the failures: an edit does.
+- **The same error** is compared after removing durations, times, addresses, process numbers and a build tool's progress
+  lines, since `finished in 0.53s` differs each time. Numbers in general stay, so `got 404` and `got 500` differ.
+- **An old sample is judged at its own time.** With `now`, a sampler that stopped would make every working thread stalled.
+- **Stalled needs a turn under way in the session's own record.** A sample is up to a minute older than T3's state, and a
+  thread that was just prompted after a long rest would be stalled for that minute.
+- **The burn rate is what was spent in the last hour**, not an extrapolation, so a session five minutes old shows what it
+  cost. The tile says "in the last hour".
+- **A direct session is shown for 2 hours after its last record.** Nothing records that an agent was killed. Asking the
+  Box's process table was considered: matching a process to a session by its directory is a guess, and T3's own agents
+  run in the same directories.
+- **Direct sessions live in the sample's `threads` JSON** with `direct: true`, so no migration is needed. The Statistics
+  thread table leaves them out.
+- **Windows of models** come from T3 or Codex, else from a table of exact ids in `live.rs`; an unlisted model has none.
+- **`READ_SECONDS`**: the new cache version reads every transcript again. On a Box with gigabytes of them that can pass
+  the 20 seconds the Kitchen waits, and before this nothing would have been saved, so every run would fail. It now saves
+  how far it came, inside a file too, and fails until it caught up. Each run reads some of one file at least.
+- **A text is sent up to 4,000 characters** and cut to 300 only after its redaction. It was cut at 200 on the Box, so a
+  secret across that cut reached the database almost whole. 4,000 holds a key with its command. The worst case,
+  200 threads with three texts that long each, measured 2.6 MB in ASCII and more in other scripts; almost every command
+  is far shorter. Of a text that long the word the cut went through is dropped before the redaction, because a rule can
+  need what stood after it (a password in a URL needs its `@`), and then as many characters as the longest known value,
+  512 at least. A repository with a secret near 4,000 characters therefore shows nothing of its longest texts, which is
+  the safe side.
+- **Which sessions T3 runs**: T3 0.1.13 starts Claude Code with `CLAUDE_CODE_ENTRYPOINT=t3-code`, and that is in every
+  record. A `claude -p` that an agent under T3 starts inherits it and is therefore not shown. For codex the client name
+  T3 sends was not found, so an `originator` that starts with `t3` counts, and for every agent a session waits two
+  minutes before it is direct.
+- **Codex 0.174.0** was run against a stand-in model for its records: prompts are `item_completed` items and no longer
+  `user_message` events, a long command is answered early and ends in a `CommandExecution` item, and a fork has one
+  `session_meta` of its own with no copied history. A fork's running token total begins with the original's. What the
+  thread spent uses each call's own tokens; the token counters of the Box, older than this, still count that total.
+- **agy's own calls add nothing to usual times**: the step of a result carries the time its tool began. No agy
+  conversation is shown as direct while a T3 thread of agy names a conversation that is not found, or it could show twice.
+- **The prototype's thread filter and flat list are left out.** The user asked that each Box keeps its card and buttons.
+- **The Boxes running tile is gone**, as in the prototype; the number stays in the prop.
+## 2026-12-22 — The Box's T3 moves from 0.1.13 to 0.1.17, alone
+
+**Decision.** Only `npm:t3` and its lock move. `image:box:update` would also move Claude Code, Codex and agy, and a
+fault could then come from any of them.
+
+**Thread links name the Box.** The user wants nothing on `app.t3.codes`: everything is on the tailnet. T3 only wrote
+that host into links, which the Kitchen's `handoff_thread` handed on; the Kitchen's own pages use the path alone. The
+variable goes to T3's service, not to every shell, because the server builds the links. T3's telemetry to
+`ingest.t3.codes` is off too, at the user's request, for every Box and without a setting to turn it on.
+
+**There is no way back for a Box that ran it.** T3 0.1.17 moves the Box's database from migration 119 to 164, and
+T3 0.1.13 then answers only 503. Reverting the pin helps new Boxes; an updated Box needs a newer T3 or a new launch
+after a delete.
+
+**Checked in a scratch home, beside the live T3.** An empty home and a copy of a Box's real database: `t3.sh`,
+`activity.py`, `auth`, `pair`, `project add`, `thread start` and `thread list` answer as before, and T3 0.1.13 and
+0.1.17 link to each other in both directions. T3 starts agy with the same `acp --gemini-dir --app-data-dir`, read in
+its source; a real agy turn in T3 0.1.17 was not run.
+
+## 2026-12-22 — Update T3 on the Dashboard is a Launch that may restart T3
+
+**Decision.** A Box's card shows the T3 that runs, the installed one when it differs, and the one this Kitchen pins.
+**Update T3**, for the launcher, launches the Box again with `KITCHEN_UPDATE_T3=1`, and `box.sh` restarts T3 when the
+running and the installed version differ. The browser asks first and names the threads at work, since the restart
+ends every agent session on the Box. A plain **Launch again** still leaves a T3 that answers running.
+
+**Alternatives.** A job of its own that installs T3 alone would need its own lock, log and recovery, and would leave
+the Box on a mix of two releases' pins. npm's latest version is not offered: the Kitchen installs only what it pins
+and locks.
+
+**When it is offered.** Only when the running version is older than the pin, compared as numbers. A Box with a newer T3
+is never moved back, and one whose version cannot be read is offered nothing.
+
 ## 2026-12-22 — A card shows its issue's progress and every pull request
 
 **Decision.** A Box's card shows a track (Issue, PR, Review, Merged), one line that says what happens next, and every
@@ -13926,6 +14003,33 @@ sessions the explorer's filters match among those `Visible::of` admits, so it ha
 
 **`min_over_200k_share` has a maximum.** MCP's schema checker read only `minimum` for numbers; it now also reads
 `maximum`, so `2` is refused like a negative cost.
+## 2026-12-22 — compaction in the thread replaces the context meter and automatic handoffs (#522, #523)
+
+**Decision.** The user found the new threads hard to follow: no agent starts one on its own any more. The context meter
+is gone. Claude Code compacts in place at an `autoCompactWindow` of 400k, and a `PreCompact` hook makes the summary a
+handoff. `slice-handoff` stays for when the user asks.
+
+**Alternatives.** Later limits (250k and 350k) with a notice and a command to change them: built first, and dropped,
+since it still made threads. A handoff file and then `/clear`: an agent cannot run `/clear` itself, and compaction gives
+the same result. Leaving the window to Claude Code's `auto`: 2.1.336 behind the proxy still showed 1M.
+
+**400k, not 300k.** It is what Anthropic's `auto` uses for current 1M models. A simulation at list prices puts the cost of
+going on from a summary at 250k to 400k within a few percent when 50k tokens must be read again. No measurement of
+quality by context size was found for these models.
+
+**Tradeoff.** Compaction comes at a size, also in the middle of a step, and a summary can lose a detail.
+
+**Codex and agy keep their own compaction.** Codex's built-in prompt already asks for a handoff summary. For agy no
+setting was found.
+
+**The hook names the sections it replaces.** Claude Code appends the hook's text to its own prompt, which asks for nine
+sections. Told only what to hold, Opus wrote the handoff, Sonnet in one of two automatic compactions and Haiku in none of
+two; the facts were there each time. Told that the six sections replace the others, Sonnet, Haiku and Opus wrote them in
+four of four runs of `/compact` each (Claude Code 2.1.336).
+
+**An empty group in Codex's `hooks.json`.** Codex trusts a hook by its place, so taking the meter out from before a user's
+hook would lose that hook's trust.
+
 ## 2026-12-22 — #523: the context meter for Codex and agy
 
 **Codex's trust through `codex app-server`.** Codex skips a user hook until its definition is trusted, and records
