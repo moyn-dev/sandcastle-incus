@@ -563,3 +563,39 @@ fn what_codex_is_told_before_a_prompt_is_not_the_agent_at_work() {
 
     assert_eq!((facts.model_seconds, facts.waiting_seconds), (Some(10 + 9), Some(301)));
 }
+
+#[test]
+fn mcp_calls_that_fail_with_other_errors_are_no_loop() {
+    let calls = |errors: [&str; 3], item_first: bool| {
+        let mut records = Vec::new();
+        let times: Vec<String> = (0..9).map(|second| format!("00:0{second}")).collect();
+        for (n, error) in errors.into_iter().enumerate() {
+            let id = format!("c{n}");
+            let call =
+                json!({"type": "function_call", "namespace": "mcp__x", "name": "y", "arguments": "{}", "call_id": id});
+            let item = json!({"type": "item_completed", "item": {"type": "McpToolCall", "id": id, "status": "failed",
+                "result": {"content": [{"type": "text", "text": error}], "isError": true}}});
+            let output = json!({"type": "function_call_output", "call_id": id, "output": [{"type": "input_text", "text": error}]});
+            let mut ends = [("event_msg", item), ("response_item", output)];
+            if !item_first {
+                ends.reverse();
+            }
+            records.push(("response_item", call));
+            records.extend(ends);
+        }
+        let records: Vec<(&str, &str, Value)> = records
+            .into_iter()
+            .zip(&times)
+            .map(|((kind, payload), at)| (at.as_str(), kind, payload))
+            .collect();
+        rollout(&records).1.loops
+    };
+
+    for item_first in [true, false] {
+        assert_eq!(
+            calls(["no such repository", "bad title", "rate limited"], item_first),
+            0
+        );
+        assert_eq!(calls(["bad title"; 3], item_first), 1);
+    }
+}
