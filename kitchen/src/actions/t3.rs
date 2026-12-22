@@ -272,6 +272,7 @@ Threads: {"threads":[]}"#).unwrap();
     const COMMAND: &str = include_str!("../../tests/fixtures/t3-shell/command.json");
     const SUBAGENT: &str = include_str!("../../tests/fixtures/t3-shell/subagent.json");
     const SETTLED: &str = include_str!("../../tests/fixtures/t3-shell/settled.json");
+    const WATCH: &str = include_str!("../../tests/fixtures/t3-shell/watch.json");
 
     /// The Box's real shell answer, read as the Kitchen reads what `t3.sh` prints.
     fn read(shell: &str) -> Vec<Thread> {
@@ -305,6 +306,7 @@ Threads: {"threads":[]}"#).unwrap();
                 },
             ),
             (SETTLED, WaitsOn::default()),
+            (WATCH, WaitsOn::default()),
         ] {
             let threads = read(shell);
             let main = deliver(&threads);

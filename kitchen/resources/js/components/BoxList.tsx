@@ -11,12 +11,14 @@ import type {
     DashboardThread,
     ListedBox,
     PullStatus,
+    ThreadContext,
     ThreadDetail,
 } from '@/types/lists';
 import BoxButtons from './BoxButtons';
 import BoxIcon from './BoxIcon';
 import JobStateTag from './JobStateTag';
 import Sparkline from './Sparkline';
+import { LARGE_CONTEXT, turnCost } from './statsFormat';
 import T3Sheet from './T3Sheet';
 import { remaining, useT3, type T3 } from './useT3';
 import When from './When';
@@ -265,6 +267,26 @@ function waitsLine(waits: DashboardThread['waits_on']): string | null {
  * one asks or the newest tool of another, its agent and last activity; a disclosure opens a table of them all. Stale
  * threads (#468) stay, dimmed, with grey dots and the time they were read, so nothing old looks live.
  */
+/** A thread's context and cost per turn from the index of the Box's capture (#524), with when the capture was taken. */
+function ContextLine({ context }: { context: ThreadContext }) {
+    const large = context.context_tokens > LARGE_CONTEXT;
+    return (
+        <span
+            className="block truncate text-xs text-muted tabular-nums"
+            title="From the Box's last capture, taken every 15 minutes: the tokens the last turn sent, the most any turn sent, and the cost per turn at list prices."
+        >
+            <span className={large ? 'font-semibold text-orange-800 dark:text-orange-300' : ''}>
+                context {compact(context.context_tokens)}
+            </span>
+            {context.peak_context_tokens > context.context_tokens && ` (peak ${compact(context.peak_context_tokens)})`}
+            {context.turn_cost_usd !== null &&
+                ` · ${turnCost(context.turn_cost_usd)}/turn, last ${turnCost(context.last_turn_cost_usd)}`}
+            {context.rebuilds > 0 && ` · ${context.rebuilds} rebuild${context.rebuilds === 1 ? '' : 's'}`} · as of{' '}
+            <When at={context.as_of} />
+        </span>
+    );
+}
+
 function ThreadLines({ threads }: { threads: BoxThreads }) {
     const { stale, observed_at: observed } = threads;
     const staleLine = stale && (
@@ -326,6 +348,7 @@ function ThreadLines({ threads }: { threads: BoxThreads }) {
                                         </span>
                                     ))
                                 )}
+                                {thread.context && <ContextLine context={thread.context} />}
                             </span>
                             <span className="text-xs whitespace-nowrap text-muted tabular-nums">
                                 {agent}
@@ -351,6 +374,10 @@ function ThreadLines({ threads }: { threads: BoxThreads }) {
                                 <th className="pr-2 text-right font-semibold">Prompts</th>
                                 <th className="pr-2 text-right font-semibold">Tool calls</th>
                                 <th className="pr-2 text-right font-semibold">Errors</th>
+                                <th className="pr-2 text-right font-semibold">Context</th>
+                                <th className="pr-2 text-right font-semibold">Peak</th>
+                                <th className="pr-2 text-right font-semibold">$/turn</th>
+                                <th className="pr-2 text-right font-semibold">Last turn</th>
                                 <th className="font-semibold">Last activity</th>
                             </tr>
                         </thead>
@@ -370,6 +397,20 @@ function ThreadLines({ threads }: { threads: BoxThreads }) {
                                             className={`pr-2 text-right ${thread.detail?.tool_errors ? 'text-bad' : ''}`}
                                         >
                                             {thread.detail?.tool_errors ?? '–'}
+                                        </td>
+                                        <td
+                                            className={`pr-2 text-right ${(thread.context?.context_tokens ?? 0) > LARGE_CONTEXT ? 'text-orange-800 dark:text-orange-300' : ''}`}
+                                        >
+                                            {thread.context ? compact(thread.context.context_tokens) : '–'}
+                                        </td>
+                                        <td className="pr-2 text-right">
+                                            {thread.context ? compact(thread.context.peak_context_tokens) : '–'}
+                                        </td>
+                                        <td className="pr-2 text-right">
+                                            {thread.context ? turnCost(thread.context.turn_cost_usd) : '–'}
+                                        </td>
+                                        <td className="pr-2 text-right">
+                                            {thread.context ? turnCost(thread.context.last_turn_cost_usd) : '–'}
                                         </td>
                                         <td>{at ? <When at={at} /> : '–'}</td>
                                     </tr>

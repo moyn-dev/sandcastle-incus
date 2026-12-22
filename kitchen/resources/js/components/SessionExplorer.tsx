@@ -18,6 +18,8 @@ const SORTS: { key: string; label: string }[] = [
     { key: 'tokens', label: 'Tokens' },
     { key: 'cost', label: 'Cost' },
     { key: 'rating', label: 'Rating' },
+    { key: 'peak_context', label: 'Peak context' },
+    { key: 'over_200k_share', label: 'Cost >200k' },
 ];
 
 /** 125 seconds as `2 min`, 7300 as `2 h 2 min`. */
@@ -198,6 +200,22 @@ export default function SessionExplorer({
                     <Text name="max_tokens" label="Max tokens" filters={filters} set={set} type="number" width="w-24" />
                     <Text name="min_cost" label="Min $" filters={filters} set={set} type="number" width="w-20" />
                     <Text name="max_cost" label="Max $" filters={filters} set={set} type="number" width="w-20" />
+                    <Text
+                        name="min_peak_context"
+                        label="Min peak context"
+                        filters={filters}
+                        set={set}
+                        type="number"
+                        width="w-28"
+                    />
+                    <Text
+                        name="min_over_200k_share"
+                        label="Min cost share >200k (0–1)"
+                        filters={filters}
+                        set={set}
+                        type="number"
+                        width="w-28"
+                    />
                     <Choice
                         name="outcome"
                         label="Outcome"
@@ -354,6 +372,14 @@ export default function SessionExplorer({
                                     <td>{compact(row.input_tokens + row.output_tokens)}</td>
                                     <td>{cost(row.cost_usd)}</td>
                                     <td>{row.rating === null ? '–' : '★'.repeat(row.rating)}</td>
+                                    <td title={`${row.turns} turns, context now ${row.context_tokens}`}>
+                                        {row.turns === 0 ? '–' : compact(row.peak_context_tokens)}
+                                    </td>
+                                    <td>
+                                        {row.over_200k_share === null
+                                            ? '–'
+                                            : `${Math.round(row.over_200k_share * 100)}%`}
+                                    </td>
                                     <td className="text-xs">
                                         <Outcome row={row} />
                                     </td>

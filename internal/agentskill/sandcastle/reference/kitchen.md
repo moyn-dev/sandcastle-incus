@@ -394,6 +394,11 @@ claude mcp add --transport http kitchen https://gutemine-kitchen.moyn.dev/mcp \
 Check `whoami` and `list_boxes`. Use `attention` for pending questions,
 `list_sessions` and `read_session` for transcripts. Thread tools require reach.
 Use `list_threads`, `show_thread`, `start_thread` and `send` on running Boxes.
+`attention` lists threads past 200k tokens under `large_context`; hand one off
+with `handoff_thread` (`box`, `thread`, optional `note`): it starts a new thread
+from T3's summary of the old one, settles the old one and returns the new
+`thread` and `link`. `box_stats` and `search_sessions` give each session's
+context, cost per turn and cache rebuilds.
 After two minutes, follow a working run with `show_thread`. Answer approvals
 in T3. Keep the bearer and any link from `pair_link` private.
 

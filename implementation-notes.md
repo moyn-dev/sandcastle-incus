@@ -5,6 +5,21 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-22 — `sc connect` brings the terminal's terminfo entry
+
+**Decision.** Before an interactive SSH session, `sc connect` asks the machine for the terminfo entry of `TERM`,
+copies the laptop's entry to `~/.terminfo` when it is missing, and uses `TERM=xterm-256color` for the session when
+that fails. A list of common names (`commonTerms`) skips the check, so those connects run the same single ssh as
+before. The check is a second login with `BatchMode=yes` and a 15 second limit; when it cannot log in, the session
+runs unchanged and reports the reason itself.
+
+**Alternatives.** A wrapper command in the one session (`ssh -t … 'install; exec $SHELL -l'`) saves the second login
+but drops the message of the day and the last-login line. Always sending `xterm-256color` loses what the terminal
+can do. An entry in the machine image reaches neither existing machines nor other terminals. A laptop-side record of
+machines already served goes stale when a machine is recreated under its name.
+
+**Left out.** Bare machines (`incus exec`, no sshd) and `sc connect <machine> -- <command>`, which has no terminal.
+
 ## 2026-12-20 — Live e2e refuses the default sc remote (#497, #496)
 
 **The test install is recognised by its remote name.** A live e2e that drives `sc` runs only when
@@ -13824,6 +13839,96 @@ migration) or a walk of the disk on a page load. Left as a known gap in the ADR'
 compressed size (152 MB raw, 21 MB compressed). The Box had no Rust toolchain; rustup installed 1.100.1 per
 `kitchen/rust-toolchain.toml` in the user's home.
 
+## 2026-12-22 — Turns, context and cache rebuilds in the session index (#524, workstream A)
+
+**A price prefix ends before a digit.** The design says "longest prefix wins". Taken literally,
+`claude-fable-5-20260101` (a dated id) would match `claude-fable-5-2` and get 5.2's price. `pricing::of`
+takes a prefix only when the next character of the id is not a digit, so a dated id falls back to its family
+and `claude-opus-50` matches nothing. Alternative: a table of exact ids, which a new dated id would miss.
+
+**A Codex turn is a `token_count` whose total grew.** Codex repeats `token_count` with the same totals; each
+repeat carries the same `last_token_usage`. The reader pushes a `Turn` only where it pushes a `Usage` (the
+total grew), so a repeat is not a second turn. The fixture `codex.jsonl` gained `last_token_usage` and one
+repeated count; its totals are unchanged.
+
+**The T3 provider threads are added in the test, not the shared fixture.** `t3.sql` stays the shape of an
+older T3 (no `orchestration_v2_projection_provider_threads`), which proves that a database without the table
+reads as before (`native_key` `NULL`); `tests/session_turns.rs` adds the table with `t3_database_then`.
+
+**Turn tests in their own file.** `tests/session_turns.rs` beside `tests/session_index.rs` (600 lines already),
+with the fixture `claude-turns.jsonl` built in the recorded shape of a real Claude Code transcript
+(per-block records sharing `message.id`, `cache_creation.ephemeral_1h_input_tokens`).
+
+**Toolchain.** This Box had no Rust; `mise exec rust@1.100.1` installed it through rustup, matching
+`kitchen/rust-toolchain.toml`. `kitchen/node_modules` was installed with `npm ci` for `kitchen:check`.
+
+## 2026-12-22 — Context, cost per turn and rebuilds on the Dashboard, MCP and the Statistics page (#524, workstreams B and D)
+
+**"The Box page" is the Box's card on the Dashboard.** The Kitchen has no page per Box that lists its threads;
+the card's thread lines and **Threads table** (fed by the row status, `dashboard::threads`) are where a running
+Box's T3 threads show. Each `DashboardThread` gained `context`, left out (not `null`) for a thread whose
+session the index has not read, so the field is additive and the old shape of the row status still holds.
+
+**`as_of` is the capture's time, else the index's.** A thread's numbers are those of the capture the index read.
+When the index has read the archive's current tar (`indexed_sha256 = tar_sha256`), `as_of` is the capture's
+`captured_at` (a deleted Box's `deleted_at`); otherwise the index is behind and `as_of` is the session row's
+`indexed_at`. Alternative: always `indexed_at`, which reads newer than the data by up to 5 minutes of index lag.
+
+**Large context is a list of its own, not a variant of the waiting items.** The brief preferred a variant of an
+existing enum. The only enum near it is `ThreadState` (waiting, working, settled), and a large context is
+orthogonal to it: a working thread can be large. Turning `waiting` into a list of tagged items would change the
+shape of MCP's `attention` and the Dashboard's `attention.waiting`, which the compatibility rule forbids. So
+`attention` gained `large_context` beside `waiting`, in MCP and in the Dashboard prop, and the summary tiles are
+unchanged. A thread that waits and is large shows in both.
+
+**`box_stats` gained `sessions`, not a per-thread field.** `stats.threads` comes from the activity samples, and
+the context comes from the session index, read 15 minutes apart. `sessions` lists each Claude Code and Codex
+session with turns (subagents left out) with the T3 thread that runs on it, so a session run without T3 shows
+too.
+
+**The export's rebuild list is `rebuild_turns`.** The row already has `rebuilds`, the count, as the index column
+has it; the list of each rebuild's `at`, `context_tokens`, `cache_write_tokens` and `seconds_since_previous` takes
+another name rather than change the count's type. CSV gains the turn columns after `notes`, before
+`prompt_texts`, so the existing columns keep their places; the rebuilds are in the JSONL only.
+
+**The rebuild list shows the newest 100 of the filtered sessions.** `explorer::rebuilds` plucks the ids of the
+sessions the explorer's filters match among those `Visible::of` admits, so it has the list's access and filters;
+`total` counts them all. Alternative: page it like the sessions, which no one asked for yet.
+
+**`min_over_200k_share` has a maximum.** MCP's schema checker read only `minimum` for numbers; it now also reads
+`maximum`, so `2` is refused like a negative cost.
+## 2026-12-22 — #523: the context meter for Codex and agy
+
+**Codex's trust through `codex app-server`.** Codex skips a user hook until its definition is trusted, and records
+trust as `[hooks.state."<file>:<event>:<group>:<hook>"] trusted_hash` in `config.toml`. The step `meter` asks
+`codex app-server` for `hooks/list` (each hook's key and current hash) and writes only the Box's untrusted hooks
+with `config/value/write`. Alternatives: compute the hash in box.sh (Codex's hash format is not documented, and
+would drift), managed hooks in `/etc/codex/requirements.toml` (root, and every user of the machine), or
+`--dangerously-bypass-hook-trust` (a flag on each run, which T3 does not pass). The app-server is marked
+experimental; a Launch whose app-server does not answer gets a `!!` line and Codex runs without the meter.
+
+**The Box's Codex hook goes last in each event and then stays where it is.** Trust is tied to the hook's place in
+the file. A first draft put it first; review of #527 showed that shifted the user's trusted hooks to new, untrusted
+places. Last, and never moved once there, keeps every user hook's place; when the user puts a hook before it, the next
+Launch trusts the meter at its new place. Trust matches the exact command, not a suffix, so no other hook is trusted.
+
+**The proxy step replaces its Codex table where it stands.** It writes the rest and then `[model_providers.proxy]`,
+so a table Codex appends (the meter's trust) would move behind the proxy's at the next Launch. A draft reordered the
+file (top-level keys, the proxy table, the other tables), which split a top-level multi-line string with a line that
+starts with `[`. Now a file that has the table gets it replaced in place; a file without it is written as before.
+
+**Codex's size from the newest `token_usage_record` or `token_count`.** Codex writes a call's `token_count` only
+after its tool ran, so a `PostToolUse` hook that read `token_count` alone was one call late (seen live: 16k told
+after the 22k call). `input_tokens`, not `total_tokens`: the context read, as for the others.
+
+**agy in T3 through `bin/agy`.** T3 0.1.13 starts `agy acp --gemini-dir <profile>`, and agy then reads hooks from
+`<profile>/config/hooks.json` only (shown with a probe hook: none ran from `~/.gemini`, one ran through the link).
+T3 resolves `agy` on `PATH`, where `box/bin` comes first, so the wrapper links the user's `hooks.json` into the
+profile. Alternative: link from the step `meter` into existing profiles, which misses a profile T3 makes after the
+Launch.
+
+**Fixtures at a tenth.** Real Codex and agy sessions were run to 27k tokens, not 270k, and the tests replay them with
+`start=15000 step=5000 now=25000`. The thresholds are read from the conf, so the logic is the same.
 ## 2026-12-22 — slice-handoff, quiet-wait, and every Box skill for agy (#522)
 
 **Decision.** Two new Box skills: `slice-handoff` writes a handoff of at most 20k tokens (checked as at most 80000

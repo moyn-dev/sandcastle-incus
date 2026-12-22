@@ -1,0 +1,12 @@
+{"type":"USER_INPUT"}
+{"type":"PLANNER_RESPONSE","input_tokens":12668,"cache_read_tokens":0,"output_tokens":306}
+{"type":"GENERIC"}
+{"type":"PLANNER_RESPONSE","input_tokens":3118,"cache_read_tokens":12669,"output_tokens":98}
+{"type":"GENERIC"}
+{"type":"SYSTEM_MESSAGE"}
+{"type":"PLANNER_RESPONSE","input_tokens":3518,"cache_read_tokens":15785,"output_tokens":137}
+{"type":"GENERIC"}
+{"type":"PLANNER_RESPONSE","input_tokens":3543,"cache_read_tokens":19301,"output_tokens":101}
+{"type":"GENERIC"}
+{"type":"SYSTEM_MESSAGE"}
+{"type":"PLANNER_RESPONSE","input_tokens":14250,"cache_read_tokens":12398,"output_tokens":248}

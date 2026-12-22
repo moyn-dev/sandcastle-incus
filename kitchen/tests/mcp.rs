@@ -68,7 +68,7 @@ async fn stateless_handshake_discovery_and_guard(app: Application) -> laravel::R
     assert_eq!(rpc(&app, "ping", json!({})).await["result"], json!({}));
     let list = rpc(&app, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 19);
+    assert_eq!(tools.len(), 20);
     for tool in tools {
         assert_eq!(tool["inputSchema"]["type"], "object");
     }
@@ -78,6 +78,8 @@ async fn stateless_handshake_discovery_and_guard(app: Application) -> laravel::R
         json!({"name":"unknown"}),
         json!({"name":"delete_box","arguments":{"box":"a"}}),
         json!({"name":"send","arguments":{"box":"a","thread":"b","message":"hi","wait":2}}),
+        json!({"name":"handoff_thread","arguments":{"box":"a"}}),
+        json!({"name":"handoff_thread","arguments":{"box":"a","thread":"b","note":" "}}),
     ] {
         assert_eq!(rpc(&app, "tools/call", params).await["error"]["code"], -32602);
     }
@@ -139,9 +141,9 @@ async fn attention_caches_only_redacted_snapshots_and_respects_reach(app: Applic
         status["t3"],
         json!({"state":"running","linked_devices":1,"waiting":2,"working":3,"settled":1})
     );
-    for name in ["list_threads", "show_thread", "start_thread", "send"] {
+    for name in ["list_threads", "show_thread", "start_thread", "send", "handoff_thread"] {
         let mut args = json!({"box":"bob-restricted-1"});
-        if matches!(name, "send" | "show_thread") {
+        if matches!(name, "send" | "show_thread" | "handoff_thread") {
             args["thread"] = json!("t");
         }
         if matches!(name, "send" | "start_thread") {

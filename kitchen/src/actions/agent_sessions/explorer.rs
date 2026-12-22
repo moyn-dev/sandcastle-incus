@@ -19,10 +19,15 @@ use crate::actions::boxes::{self, Access};
 use crate::actions::github::GitHubSource;
 use crate::actions::redact::Redactor;
 use crate::actions::visibility::Viewer;
-use crate::models::{Agent, AgentSession, AgentSessionPrompt, Archive, BoxId, BoxRecord, User, Verdict};
+use crate::models::{
+    Agent, AgentSession, AgentSessionPrompt, AgentSessionRebuild, Archive, BoxId, BoxRecord, User, Verdict,
+};
 
 /// Sessions on one page of the list.
 pub const PAGE_SIZE: u64 = 50;
+
+/// The newest rebuilds the Statistics page lists.
+pub const REBUILDS_SHOWN: u64 = 100;
 
 /// The most sessions one export holds.
 pub const EXPORT_LIMIT: u64 = 5000;
@@ -60,6 +65,11 @@ pub struct SessionFilters {
     /// US dollars.
     pub min_cost: Option<String>,
     pub max_cost: Option<String>,
+    /// Tokens: sessions whose largest context reached this (#524).
+    pub min_peak_context: Option<String>,
+    /// `0` to `1`: sessions that spent at least this share of their cost on turns with a context
+    /// over 200,000 tokens.
+    pub min_over_200k_share: Option<String>,
     /// `commit`, `pushed`, `pull`, `merged` or `none`.
     pub outcome: Option<String>,
     /// `yes` or `no`.
@@ -77,7 +87,7 @@ pub struct SessionFilters {
 }
 
 /// What the sessions can be sorted by.
-const SORTS: [&str; 9] = [
+const SORTS: [&str; 11] = [
     "started",
     "duration",
     "tokens",
@@ -87,6 +97,8 @@ const SORTS: [&str; 9] = [
     "errors",
     "rating",
     "box",
+    "peak_context",
+    "over_200k_share",
 ];
 
 impl SessionFilters {
@@ -137,7 +149,7 @@ impl SessionFilters {
 
     /// The filters that took, by name, for the page to show what it filtered by.
     pub fn shown(&self) -> HashMap<&'static str, String> {
-        let fields: [(&'static str, &Option<String>); 21] = [
+        let fields: [(&'static str, &Option<String>); 23] = [
             ("repo", &self.repo),
             ("box", &self.box_ref),
             ("target", &self.target),
@@ -152,6 +164,8 @@ impl SessionFilters {
             ("max_tokens", &self.max_tokens),
             ("min_cost", &self.min_cost),
             ("max_cost", &self.max_cost),
+            ("min_peak_context", &self.min_peak_context),
+            ("min_over_200k_share", &self.min_over_200k_share),
             ("outcome", &self.outcome),
             ("errors", &self.errors),
             ("rating", &self.rating),
@@ -291,6 +305,16 @@ pub struct Row {
     pub pull_seconds: Option<i64>,
     pub rating: Option<i64>,
     pub verdict: Option<Verdict>,
+    /// Model calls and what they sent and cost (#524, `CONTEXT.md` "Turn").
+    pub turns: i64,
+    pub context_tokens: i64,
+    pub peak_context_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub rebuilds: i64,
+    pub last_turn_cost_usd: Option<f64>,
+    pub turn_cost_usd: Option<f64>,
+    pub over_200k_share: Option<f64>,
     /// Where the search found its words, as runs of text, `hit` marking the words.
     pub snippet: Option<Vec<SnippetPart>>,
 }
@@ -332,6 +356,99 @@ pub async fn all_matching(visible: &mut Visible, filters: &SessionFilters) -> la
     let matching = matching(visible, filters).await?;
 
     sorted(matching, filters).limit(EXPORT_LIMIT).get().await
+}
+
+/// A turn that built the cache again (#524): when, how large the context was, how much of it was
+/// written to the cache, and how long after the turn before.
+#[derive(Debug, Clone, Serialize)]
+pub struct Rebuild {
+    pub at: Option<Timestamp>,
+    pub context_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub seconds_since_previous: Option<i64>,
+}
+
+impl From<AgentSessionRebuild> for Rebuild {
+    fn from(rebuild: AgentSessionRebuild) -> Self {
+        Self {
+            at: rebuild.at,
+            context_tokens: rebuild.context_tokens,
+            cache_write_tokens: rebuild.cache_write_tokens,
+            seconds_since_previous: rebuild.seconds_since_previous,
+        }
+    }
+}
+
+/// A rebuild in the Statistics page's list, with its session and Box.
+#[derive(Debug, Clone, Serialize)]
+pub struct RebuildRow {
+    #[serde(flatten)]
+    pub rebuild: Rebuild,
+    pub session_id: u64,
+    pub href: String,
+    pub agent: Agent,
+    pub title: Option<String>,
+    pub box_id: Option<BoxId>,
+    pub machine: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Rebuilds {
+    pub total: u64,
+    /// The newest [`REBUILDS_SHOWN`].
+    pub rebuilds: Vec<RebuildRow>,
+}
+
+/// The rebuilds of the sessions the filters match among those the person may see, newest first.
+pub async fn rebuilds(visible: &mut Visible, filters: &SessionFilters) -> laravel::Result<Rebuilds> {
+    let sessions = matching(visible, filters).await?.select_column(AgentSession::id);
+    let query = AgentSessionRebuild::query().filter(AgentSessionRebuild::agent_session_id.is_in(sessions));
+    let total = query.clone().count().await?;
+    let found = query
+        .order_by(AgentSessionRebuild::at.desc())
+        .order_by(AgentSessionRebuild::id.desc())
+        .limit(REBUILDS_SHOWN)
+        .get()
+        .await?;
+    let sessions: HashMap<u64, AgentSession> = AgentSession::query()
+        .filter(AgentSession::id.is_in(found.iter().map(|rebuild| rebuild.agent_session_id).collect::<Vec<_>>()))
+        .get()
+        .await?
+        .into_iter()
+        .map(|session| (session.id, session))
+        .collect();
+
+    let mut rows = Vec::with_capacity(found.len());
+    for rebuild in found {
+        let Some(session) = sessions.get(&rebuild.agent_session_id) else {
+            continue;
+        };
+        let known = visible.redactor(session.archive_id).await?;
+        rows.push(RebuildRow {
+            session_id: session.id,
+            href: format!("/stats/sessions/{}", session.id),
+            agent: session.agent,
+            title: session.title.as_deref().map(|title| known.text(title)),
+            box_id: session.box_id.map(BoxId),
+            machine: session.machine.clone(),
+            rebuild: rebuild.into(),
+        });
+    }
+
+    Ok(Rebuilds { total, rebuilds: rows })
+}
+
+/// A session's rebuilds, oldest first.
+pub async fn rebuilds_of(session: &AgentSession) -> laravel::Result<Vec<Rebuild>> {
+    Ok(AgentSessionRebuild::query()
+        .filter(AgentSessionRebuild::agent_session_id.eq(session.id))
+        .order_by(AgentSessionRebuild::at.asc())
+        .order_by(AgentSessionRebuild::id.asc())
+        .get()
+        .await?
+        .into_iter()
+        .map(Rebuild::from)
+        .collect())
 }
 
 type SessionQuery = db::Builder<AgentSession>;
@@ -412,6 +529,12 @@ async fn matching(visible: &Visible, filters: &SessionFilters) -> laravel::Resul
     if let Some(cost) = SessionFilters::number::<f64>(&filters.max_cost) {
         query = query.filter(AgentSession::cost_usd.le(cost));
     }
+    if let Some(tokens) = number(&filters.min_peak_context) {
+        query = query.filter(AgentSession::peak_context_tokens.ge(tokens));
+    }
+    if let Some(share) = SessionFilters::number::<f64>(&filters.min_over_200k_share) {
+        query = query.filter(AgentSession::over_200k_share.ge(share));
+    }
     query = match text(&filters.outcome) {
         Some("commit") => query.filter(AgentSession::commits.gt(0)),
         Some("pushed") => query.filter(AgentSession::pushed_branch.eq(true)),
@@ -476,6 +599,8 @@ fn sorted(query: SessionQuery, filters: &SessionFilters) -> SessionQuery {
         "errors" => order(query, db::raw!("(tool_errors + errors)")),
         "rating" => order(query, db::raw!("coalesce(rating, 0)")),
         "box" => order(query, db::raw!("coalesce(box_id, 0)")),
+        "peak_context" => order(query, db::raw!("peak_context_tokens")),
+        "over_200k_share" => order(query, db::raw!("coalesce(over_200k_share, -1)")),
         _ => order(query, db::raw!("coalesce(started_at, indexed_at)")),
     };
 
@@ -549,6 +674,15 @@ pub async fn rows(
             pull_seconds: session.pull_seconds,
             rating: session.rating,
             verdict: session.verdict,
+            turns: session.turns,
+            context_tokens: session.context_tokens,
+            peak_context_tokens: session.peak_context_tokens,
+            cache_read_tokens: session.cache_read_tokens,
+            cache_write_tokens: session.cache_write_tokens,
+            rebuilds: session.rebuilds,
+            last_turn_cost_usd: session.last_turn_cost_usd,
+            turn_cost_usd: session.turn_cost_usd,
+            over_200k_share: session.over_200k_share,
             snippet,
         });
     }

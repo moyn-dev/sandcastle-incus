@@ -158,6 +158,10 @@ mod tests {
             said(include_str!("../../../tests/fixtures/t3-shell/settled.json")),
             Seen::Last(Some(_), None)
         ));
+        assert!(matches!(
+            said(include_str!("../../../tests/fixtures/t3-shell/watch.json")),
+            Seen::Last(Some(_), None)
+        ));
     }
 
     #[test]

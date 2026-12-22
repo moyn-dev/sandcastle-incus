@@ -548,8 +548,8 @@ async fn a_csv_cell_starting_with_a_tab_or_carriage_return_is_no_formula(app: Ap
         .await
         .text();
 
-    assert!(csv.contains(",'\t=1+1\n"), "{csv:?}");
-    assert!(csv.contains(",\"'\r=2+2\"\n"), "{csv:?}");
+    assert!(csv.contains(",'\t=1+1,"), "{csv:?}");
+    assert!(csv.contains(",\"'\r=2+2\","), "{csv:?}");
 
     Ok(())
 }

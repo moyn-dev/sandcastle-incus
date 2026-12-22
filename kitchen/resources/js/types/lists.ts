@@ -109,6 +109,27 @@ export interface DashboardThread {
     waits_on: { subagents: number; commands: number; other: number };
     /** From the Box's activity samples; `null` for a thread they have not seen yet. */
     detail: ThreadDetail | null;
+    /** Its context and cost per turn from the index of the Box's capture (#524); absent until the index read its session. */
+    context?: ThreadContext;
+}
+
+/** A session's context and cost per turn, as the index read it from the Box's capture (`agent_sessions::context`). */
+export interface ThreadContext {
+    agent: 'claude' | 'codex';
+    session: string;
+    turns: number;
+    /** The last turn's context: the tokens it sent. */
+    context_tokens: number;
+    peak_context_tokens: number;
+    cache_read_tokens: number;
+    cache_write_tokens: number;
+    rebuilds: number;
+    /** At list prices; `null` for a model without a price (Codex). */
+    last_turn_cost_usd: number | null;
+    turn_cost_usd: number | null;
+    over_200k_share: number | null;
+    /** When the capture the numbers come from was taken. */
+    as_of: string;
 }
 
 export interface ThreadDetail {
@@ -132,6 +153,16 @@ export interface DashboardAttention {
     };
     /** Oldest question first. */
     waiting: WaitingThread[];
+    /** Threads whose context is over 200,000 tokens now, the largest first (#524). */
+    large_context: LargeContextThread[];
+}
+
+export interface LargeContextThread {
+    box_id: string;
+    machine: string;
+    thread_title: string;
+    context: ThreadContext;
+    can_reach: boolean;
 }
 
 export interface WaitingThread {
