@@ -121,11 +121,15 @@ function result(numbers: SessionNumbers): string {
     return 'Nothing committed';
 }
 
-function subagentsNote({ count, priced, cost_usd }: Subagents): string | null {
+/** `beside`: the session's own cost is an estimate without them. What an agent says of itself may hold them. */
+function subagentsNote({ count, priced, cost_usd }: Subagents, beside: boolean): string | null {
     if (count === 0) return null;
     const who = `${count} subagent${count === 1 ? '' : 's'}`;
     if (cost_usd === null) return `Cost of ${who}: not available`;
-    return `and ${turnCost(cost_usd)} by ${who}${priced < count ? `, ${priced} of them with a price` : ''}`;
+    const some = priced < count ? `, ${priced} of them with a price` : '';
+    return beside
+        ? `and ${turnCost(cost_usd)} by ${who}${some}`
+        : `${who} alone: ${turnCost(cost_usd)}, estimated${some}`;
 }
 
 /** The answers a person opens the page for. */
@@ -181,7 +185,9 @@ export function Facts({
                 note={
                     <>
                         {estimated !== null ? 'estimated' : numbers.cost_usd !== null && 'as the agent said'}
-                        {subagents.count > 0 && <span className="block">{subagentsNote(subagents)}</span>}
+                        {subagents.count > 0 && (
+                            <span className="block">{subagentsNote(subagents, estimated !== null)}</span>
+                        )}
                     </>
                 }
             >

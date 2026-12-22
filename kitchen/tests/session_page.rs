@@ -258,6 +258,10 @@ async fn a_moment_opens_the_part_it_is_in_and_the_gap_before_it_fills_without_ov
     let expected: Vec<String> = (0..seen.len() + 1).filter(|n| *n != 300).map(second).collect();
     assert_eq!(seen, expected, "every record once, but for the one longer than a part");
 
+    for crafted in ["from=99999999", "from=100&until=5", "from=18446744073709551615"] {
+        let page = props(&app, &browser, id, &format!("?at={}&{crafted}", second(1))).await;
+        assert_eq!(page["chunk"]["entries"], json!([]), "{crafted}");
+    }
     let nonsense = props(&app, &browser, id, "?at=yesterday").await;
     assert_eq!(nonsense["chunk"]["from"], 0);
 
@@ -605,6 +609,26 @@ async fn what_github_said_of_the_pull_request_is_shown_and_sent(app: Application
         (&state["state"], &state["checks"]),
         (&json!("closed"), &json!("failing"))
     );
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn an_evaluation_whose_job_was_stopped_can_be_asked_again(app: Application) -> laravel::Result<()> {
+    let browser = sign_in(&app, &lena()).await;
+    let disk = storage::fake("local")?;
+    archive_of(&disk, &tar_of(&[(CLAUDE_PATH, long_transcript(2))])).await?;
+    let id = session("s-1").await?.id;
+    let mut pending = session("s-1").await?;
+    update!(pending {
+        evaluation: Some(json!({"state": "pending"}).to_string())
+    })
+    .await?;
+
+    app::actions::agent_sessions::evaluation::stopped(id).await?;
+
+    let shown = props(&app, &browser, id, "").await["session"]["evaluation"].clone();
+    assert_eq!(shown["state"], "failed", "{shown}");
 
     Ok(())
 }

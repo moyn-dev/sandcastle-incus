@@ -1,6 +1,6 @@
 import Transcript from '@/components/Transcript';
+import type { Unread } from '@/hooks/moments';
 import type useTranscript from '@/hooks/useTranscript';
-import type { Unread } from '@/hooks/useTranscript';
 
 /** An archived session's transcript, a part at a time: each stretch not read yet has a button that
  * reads on from where it starts. */
@@ -25,7 +25,7 @@ export default function SessionTranscript({ transcript }: { transcript: ReturnTy
             {starts > 0 && more({ from: 0, until: starts })}
             {runs.map((run, n) => (
                 <div key={n}>
-                    <Transcript entries={run.entries} focus={focus?.entry} jump={focus?.jump} />
+                    <Transcript entries={run.entries} focus={focus?.found} jump={focus?.jump} />
                     {run.passedOver > 0 && (
                         <p className="text-muted">
                             {run.passedOver} {run.passedOver === 1 ? 'record was' : 'records were'} too long to show.

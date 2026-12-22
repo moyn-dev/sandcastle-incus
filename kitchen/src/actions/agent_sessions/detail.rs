@@ -251,7 +251,7 @@ async fn record_before(archive: &Archive, member: &str, moment: Timestamp, span:
             _ => high = middle,
         }
     }
-    let lead = low.saturating_sub(LEAD_BYTES).max(span.from);
+    let lead = low.saturating_sub(LEAD_BYTES).max(span.from.min(low));
     let Some((_, read)) = archives::member_range(archive, member, lead, low - lead).await? else {
         return Ok(low);
     };

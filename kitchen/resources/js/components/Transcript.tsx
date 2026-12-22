@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 
+import type { Found } from '@/hooks/moments';
 import type { TranscriptEntry } from '@/types/sessions';
 
 function time(at: string): string {
@@ -74,7 +75,15 @@ function Block({
 }
 
 /** The entry a person jumped to: marked, scrolled to and focused, with its details open. */
-function Focused({ entry, result }: { entry: TranscriptEntry; result: TranscriptEntry | undefined }) {
+function Focused({
+    entry,
+    result,
+    elsewhere,
+}: {
+    entry: TranscriptEntry;
+    result: TranscriptEntry | undefined;
+    elsewhere: boolean;
+}) {
     const ref = useRef<HTMLDivElement>(null);
     useEffect(() => {
         const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -88,21 +97,26 @@ function Focused({ entry, result }: { entry: TranscriptEntry; result: Transcript
             tabIndex={-1}
             className="rounded-md border-l-4 border-accent bg-accent/10 px-3 py-2 outline-none"
         >
+            {elsewhere && (
+                <p className="m-0 text-sm text-muted">
+                    Nothing to show at that moment. This is the entry nearest to it.
+                </p>
+            )}
             <Block entry={entry} result={result} open />
         </div>
     );
 }
 
 /** A transcript's entries as blocks. A tool call shows its result once it has come, also when
- * the result came in a later read; a title or pull request link is shown once. `focus` is one of the
- * entries, and `jump` changes with each jump, also with one to the same entry. */
+ * the result came in a later read; a title or pull request link is shown once. `focus` holds one of
+ * the entries, and `jump` changes with each jump, also with one to the same entry. */
 export default function Transcript({
     entries,
     focus,
     jump,
 }: {
     entries: TranscriptEntry[];
-    focus?: TranscriptEntry;
+    focus?: Found;
     jump?: number;
 }) {
     const results = new Map(entries.filter((e) => e.kind === 'result' && e.ref).map((e) => [e.ref, e]));
@@ -131,8 +145,8 @@ export default function Transcript({
         <div className="flex flex-col gap-2">
             {shown.map((entry, index) => {
                 const result = entry.kind === 'tool' ? results.get(entry.ref) : undefined;
-                return focus && (entry === focus || result === focus) ? (
-                    <Focused key={`focus-${jump}`} entry={entry} result={result} />
+                return focus && (entry === focus.entry || result === focus.entry) ? (
+                    <Focused key={`focus-${jump}`} entry={entry} result={result} elsewhere={focus.elsewhere} />
                 ) : (
                     <Block key={index} entry={entry} result={result} />
                 );

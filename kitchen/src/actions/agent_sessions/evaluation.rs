@@ -199,6 +199,22 @@ pub async fn evaluate(session_id: u64) -> laravel::Result<()> {
     Ok(())
 }
 
+/// The job ended without an answer: the evaluation is no longer pending, so it can be asked again.
+pub async fn stopped(session_id: u64) -> laravel::Result<()> {
+    let Some(mut session) = AgentSession::find(session_id).await? else {
+        return Ok(());
+    };
+    let evaluation = Evaluation::Failed {
+        error: "The evaluation did not end in time or the Kitchen stopped. Ask again.".to_owned(),
+    };
+    update!(session {
+        evaluation: Some(evaluation.to_stored()?)
+    })
+    .await?;
+
+    Ok(())
+}
+
 /// A failure's sentence for the page. The model's errors name a status, never a body.
 fn failure_sentence(error: &laravel::Error) -> String {
     let said = error.to_string();
