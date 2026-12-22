@@ -34,6 +34,13 @@ A browser outside the Box reaches an app only at its official HTTPS address, thr
    hostname. The Box's bare hostname is T3, not your app. If the official URL does not work, report the failure
    instead of giving the user another address.
 
+## Small threads
+
+At a slice boundary (a merged pull request, a switch to another issue, a context meter's line), run the
+`slice-handoff` skill before any further work. This is the user's standing request for a new thread: start the next
+thread with T3's `t3_thread_launch` from the handoff, and let it do the work. Wait for long-running work by the
+`quiet-wait` skill.
+
 ## T3
 
 Every agent session on the Box, yours included, runs inside T3. Never stop, restart or kill `kitchen-t3.service`,
