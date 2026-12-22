@@ -14165,8 +14165,10 @@ the operator authorized that change. Decisions not in the request:
 - **The refresh ends at 60 requests, or when the App has 1,000 left.** The Boxes' tokens share the installation's limit.
 - **The App may not read checks.** Its manifest asks for neither `checks` nor `statuses`. A new permission needs each
   owner's consent, so it was not added. Unknown checks are counted on the page.
-- **Only listed programs keep an argument in a call's name.** `mysql -psecret` must not become a name, and no pattern
-  tells a subcommand from a password.
+- **A call's name is made of the Kitchen's own words.** The first version cut the name out of the command and redacted
+  it after. A key block or a quoted password cut in two is no longer a shape the redactor knows, so parts of it were
+  stored. Now the shell lexer finds the command and tables name it. The price is `other` for a project's own scripts: 1 %
+  of 1,189 commands of real sessions, all of them lines the lexer could not read.
 - **An archive with a value learned since is left out of "What fails most"** until the index redacted it again, as in the
   search. The names shown are redacted once more with the newest archive of their repository, not with each archive's.
 - **A Kitchen admin who filters by a repository they cannot read gets no task**, so the filter tells them nothing.
@@ -14186,3 +14188,8 @@ the operator authorized that change. Decisions not in the request:
 - **Retries use the same identity as loops**, so two different failed edits of one file are no retry.
 - **Prose and scratch files need no test.** An edit of code in another directory is not an edit of the session, but it
   makes a standing "passed" or "failed" unknown: agents work in a second checkout, and the run may have been there.
+- **A T3 child thread is a subagent, a fork is not.** T3 names the relationship; the index read only the parent. A child
+  runs beside its parent, not inside a tool call, so its time is left out where a delegate ran on after its parent's turn.
+- **A closed pull request that opens again** is found when a run starts, not when it is recorded. One statement then
+  covers the webhook, the Box list and a row left behind by a crash.
+- **Simulated GitHub's trouble covers "may this person read it" too**, so a test can tell a refusal from an outage.

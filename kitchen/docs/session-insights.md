@@ -101,7 +101,17 @@ task, its sessions' own record counts, and the page says for how many tasks that
 session's word that a pull request was merged counts no more.
 
 A pull request belongs to an issue when it comes from the branch of the issue's Boxes, or from that branch followed by
-a dash. Checks that the Kitchen may not read are unknown, not failed.
+a dash. Checks that the Kitchen may not read are unknown, not failed. The Kitchen asks about a pull request that is
+not final for as long as it is not, at least once a week.
+
+Whether a person may know an outcome is GitHub's word on the repository now. Without an answer their sessions' own
+record counts, and the page says so.
+
+**A renamed or transferred repository is a limit.** Sessions and archives know their repository by name, and no archive
+has GitHub's ID of it. What was stored under the old name stays and still counts. Events under the new name belong to no
+older task, so an outcome that was not final then can stay as it was; the App goes on asking under the old name and
+learns more only while GitHub answers there. A Box launched under the new name starts a new task. If another repository
+takes the old name, its pull request of the same number would be taken for the task's.
 
 ## Live health
 
@@ -157,9 +167,10 @@ medium up to 500, large above. Without a pull request the size is unknown, so a 
 stopped before one.
 
 A task has one value of each mode: the one all of its sessions ran with, `mixed` when they differ, or unknown. A
-subagent's session counts in the cost and in no mode, time or interruption: its time is its parent's tool time. A
+subagent's session counts in the cost and in no mode, time or interruption: its time is its parent's tool time. The
+session of a T3 thread that another thread's agent started is a subagent's too; a thread a person forked is not. A
 permission is named with whose word it is, such as `T3: full-access`. A sum over a task's sessions is unknown when one
-of them is unknown.
+of them is unknown, and so is the cost of a task none of whose sessions did anything.
 
 The Statistics page leads with the share of tasks merged, the share tested after the last edit, working time per
 merged task, and time spent waiting for a person. Cost per merged task is a column of the mode comparison only, over
@@ -167,7 +178,8 @@ priced tasks, failed attempts included. Working time per merged task includes fa
 run counts as tested, and the page says how many failed.
 
 **What fails most** counts the failed calls of the tasks' sessions by tool, or by a command's program and subcommand
-(`agent_session_calls`), each repository apart. It never holds a command line.
+(`agent_session_calls`), each repository apart. Every word of a command's name comes from a fixed list of programs,
+subcommands and task words. A program that is not in it is `other`, and nothing after a flag it does not know is read.
 
 ## Judgement
 

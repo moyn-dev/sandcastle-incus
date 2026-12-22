@@ -31,7 +31,8 @@ const PULLS_OF_A_TASK: usize = 5;
 /// A task is asked about again after a quarter of the time nothing happened to it, within these.
 const SOONEST: SignedDuration = SignedDuration::from_hours(1);
 const LATEST: SignedDuration = SignedDuration::from_hours(7 * 24);
-/// A task nothing happened to for this long is asked about no more, until a Box is launched for it.
+/// A task without a pull request that is not final is asked about no more once nothing happened to it
+/// for this long, until a Box is launched for it or a pull request comes.
 const GIVE_UP: SignedDuration = SignedDuration::from_hours(90 * 24);
 /// How long a repository without the App waits.
 const WITHOUT_APP: SignedDuration = SignedDuration::from_hours(24);
@@ -280,8 +281,8 @@ fn after_failures(attempts: i64) -> SignedDuration {
     SignedDuration::from_hours(hours).min(LATEST)
 }
 
-/// When a task is asked about again, `None` when its state is final or nothing happened to it for
-/// [`GIVE_UP`].
+/// When a task is asked about again. `None` when all its pull requests are final, or when it has none
+/// and nothing happened to it for [`GIVE_UP`].
 fn next_ask(task: &TaskRefresh, pulls: &[PullOutcome], now: Timestamp) -> Option<Timestamp> {
     if !pulls.is_empty() && pulls.iter().all(settled) {
         return None;
@@ -291,15 +292,15 @@ fn next_ask(task: &TaskRefresh, pulls: &[PullOutcome], now: Timestamp) -> Option
         .filter_map(|pull| pull.pull_updated_at)
         .fold(task.launched_at, Timestamp::max);
     let idle = now.duration_since(last);
-    if idle > GIVE_UP {
+    if pulls.is_empty() && idle > GIVE_UP {
         return None;
     }
 
     Some(now + (idle / 4).clamp(SOONEST, LATEST))
 }
 
-/// Every issue and pull request with a Box or an archive has a row, due at once when it is new or
-/// a Box was launched for it since. A task without either any more loses its row.
+/// Every issue and pull request with a Box or an archive has a row, due at once when it is new, when
+/// a Box was launched for it since, or when it has no next time and a pull request that is not final. A task without either any more loses its row.
 async fn enroll(now: Timestamp) -> laravel::Result<()> {
     db::query!(
         "INSERT INTO task_refreshes (owner, repo, kind, number, branch, launched_at, next_at, attempts) \
@@ -313,6 +314,20 @@ async fn enroll(now: Timestamp) -> laravel::Result<()> {
          WHERE excluded.launched_at > task_refreshes.launched_at"
     )
     .insert()
+    .await?;
+    // A pull request that was opened again, or a follow-up of one, came after the task was final.
+    db::query!(
+        "UPDATE task_refreshes SET next_at = {now}, attempts = 0 \
+         WHERE next_at IS NULL AND EXISTS \
+         (SELECT 1 FROM pull_outcomes pull \
+          WHERE pull.owner = task_refreshes.owner AND pull.repo = task_refreshes.repo \
+            AND (pull.state NOT IN ('merged', 'closed') OR pull.changed_lines IS NULL) \
+            AND ((task_refreshes.kind = 'pull' AND pull.number = task_refreshes.number) \
+              OR (task_refreshes.kind = 'issues' AND task_refreshes.branch <> '' \
+                  AND (pull.branch = task_refreshes.branch \
+                    OR substr(pull.branch, 1, length(task_refreshes.branch) + 1) = task_refreshes.branch || '-'))))"
+    )
+    .update()
     .await?;
     db::query!(
         "DELETE FROM task_refreshes WHERE NOT EXISTS \
@@ -474,7 +489,12 @@ mod tests {
             Some(at(24 * 67)),
             "a week at most"
         );
-        assert_eq!(next_ask(&task(), &open, at(24 * 91)), None);
+        assert_eq!(
+            next_ask(&task(), &open, at(24 * 91)),
+            Some(at(24 * 98)),
+            "for as long as it is open"
+        );
+        assert_eq!(next_ask(&task(), &[], at(24 * 91)), None);
         assert_eq!(next_ask(&task(), &[pull(PullState::Merged, Some(3))], at(9)), None);
         assert!(
             next_ask(&task(), &[pull(PullState::Merged, None)], at(9)).is_some(),

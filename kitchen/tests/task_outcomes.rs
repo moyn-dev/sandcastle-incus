@@ -5,7 +5,7 @@
 mod support;
 
 use app::actions::pull_status::PullState;
-use app::actions::task_outcomes::{self, REQUESTS_PER_RUN, TASKS_PER_RUN};
+use app::actions::task_outcomes::{self, Learned, REQUESTS_PER_RUN, TASKS_PER_RUN};
 use app::models::{Archive, PullOutcome, TaskRefresh, User};
 use laravel::http::client::{self, HttpFake};
 use laravel::model::{create, update};
@@ -353,6 +353,63 @@ async fn without_an_app_or_where_it_is_not_installed_nothing_is_asked(_app: Appl
 
     http.assert_sent_count(1);
     assert!(row(2).await?.next_at.unwrap() > Timestamp::from(laravel::now()) + 23.hours());
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn a_pull_request_that_reopens_or_follows_up_is_asked_about_again(app: Application) -> laravel::Result<()> {
+    installed(granted()).await?;
+    archived("issues", 7).await?;
+    let http = github()
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/pulls?*",
+            json!([pull(15, "issues/7", "closed", false)]),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/pulls/15",
+            whole(15, "issues/7", "closed", false),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/commits/*/check-runs?*",
+            json!({"check_runs": []}),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/commits/*/status?*",
+            json!({"statuses": []}),
+        );
+    task_outcomes::refresh().await?;
+    assert_eq!(row(7).await?.next_at, None, "closed is final");
+
+    let repository = "moyn-dev/kitchen".parse().unwrap();
+    for (number, branch) in [(15, "issues/7"), (16, "issues/7-more")] {
+        let open = |state, day: i64| Learned {
+            number,
+            branch: Some(branch.into()),
+            head_sha: Some("n".into()),
+            state,
+            checks_green: None,
+            changed_lines: Some(3),
+            merged_at: None,
+            updated_at: Some(Timestamp::from(laravel::now()) + (24 * day).hours()),
+        };
+        task_outcomes::record(&repository, &open(PullState::Open, 1)).await?;
+        let before = asked(&http);
+        task_outcomes::refresh().await?;
+        assert!(asked(&http) > before, "{number} is open and was not asked about");
+        assert!(row(7).await?.next_at.is_some(), "{number} is open");
+        // It is asked about for as long as it stays open, at least once a week.
+        app.travel(2400.hours());
+        let before = asked(&http);
+        task_outcomes::refresh().await?;
+        assert!(asked(&http) > before);
+        assert!(row(7).await?.next_at.unwrap() <= Timestamp::from(laravel::now()) + 169.hours());
+
+        task_outcomes::record(&repository, &open(PullState::Closed, 200)).await?;
+        app.travel(169.hours());
+        task_outcomes::refresh().await?;
+        assert_eq!(row(7).await?.next_at, None, "{number} is closed");
+    }
 
     Ok(())
 }

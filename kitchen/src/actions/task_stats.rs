@@ -293,17 +293,30 @@ fn lines(made: &[&PullOutcome]) -> Option<i64> {
 }
 
 impl Task {
-    fn key_of(session: &Counted) -> (u64, &str) {
-        (session.session.archive_id, session.session.session_key.as_str())
+    /// The session whose agent started `session` as its own subagent, when it is one of the task's.
+    fn agents_parent(&self, session: &Counted) -> Option<&Counted> {
+        let row = &session.session;
+        let parent = row.parent_key.as_deref().filter(|_| row.agent != Agent::T3)?;
+
+        self.sessions.iter().find(|other| {
+            other.session.archive_id == row.archive_id
+                && other.session.agent == row.agent
+                && other.session.session_key == parent
+        })
     }
 
-    /// The session `session` is a subagent of, when it is one of the task's.
-    fn parent_of(&self, session: &Counted) -> Option<&Counted> {
-        let parent = session.session.parent_key.as_deref()?;
+    /// The session of the T3 thread that started `session`'s thread, when it is one of the task's.
+    fn threads_parent(&self, session: &Counted) -> Option<&Counted> {
+        let parent = match session.session.agent {
+            Agent::T3 => session.session.parent_key.as_ref(),
+            _ => session.thread.as_ref()?.parent_key.as_ref(),
+        }?;
 
-        self.sessions
-            .iter()
-            .find(|other| Self::key_of(other) == (session.session.archive_id, parent))
+        self.sessions.iter().find(|other| {
+            other.session.archive_id == session.session.archive_id
+                && other.session.id != session.session.id
+                && other.thread_keys.contains(parent)
+        })
     }
 
     /// The sessions a person started, that did something. A subagent often runs with another model
@@ -312,7 +325,9 @@ impl Task {
         let own: Vec<&Counted> = self
             .sessions
             .iter()
-            .filter(|session| session.worked() && self.parent_of(session).is_none())
+            .filter(|session| {
+                session.worked() && self.agents_parent(session).is_none() && self.threads_parent(session).is_none()
+            })
             .collect();
 
         match own.is_empty() {
@@ -377,18 +392,25 @@ impl Task {
         self.own().into_iter().map(of).sum()
     }
 
-    /// What every session of the task cost. What an agent says a session cost has its subagents in
-    /// it already.
+    /// What every session of the task cost, `None` when that is not known of one of them, or when
+    /// none did anything. What an agent says a session cost has its own subagents in it already, but
+    /// not the sessions of T3's child threads.
     fn cost_usd(&self) -> Option<f64> {
-        self.sessions
+        let costs: Vec<Option<f64>> = self
+            .sessions
             .iter()
             .filter(|session| session.worked())
             .filter(|session| {
-                self.parent_of(session)
+                self.agents_parent(session)
                     .is_none_or(|parent| parent.session.cost_usd.is_none())
             })
             .map(Counted::cost_usd)
-            .sum()
+            .collect();
+        if costs.is_empty() {
+            return None;
+        }
+
+        costs.into_iter().sum()
     }
 }
 
@@ -1177,5 +1199,74 @@ mod tests {
             ]
         );
         assert_eq!(found[1].1, [Flag::Loop { times: 2 }]);
+    }
+
+    #[test]
+    fn a_threads_child_thread_is_its_subagent() {
+        let native = |key: &str, model: &str, effort: &str| {
+            let mut row = issue(1, key, 7);
+            row.models = format!(r#"["{model}"]"#);
+            row.effort = Some(effort.into());
+            (row.model_seconds, row.tool_seconds, row.interruptions) = (Some(100), Some(500), Some(1));
+            (row.turns, row.turn_cost_usd, row.pull_merged) = (1, Some(1.0), true);
+            row
+        };
+        let thread = |key: &str, native: &str, parent: Option<&str>, day| {
+            let mut row = issue(1, key, 7);
+            row.agent = Agent::T3;
+            row.effort = None;
+            row.native_key = Some(native.into());
+            row.parent_key = parent.map(str::to_owned);
+            row.ended_at = Some(at(day));
+            row
+        };
+        let mut said = native("a", "claude-opus-5-5", "high");
+        said.cost_usd = Some(5.0);
+        let found = tasks_of(
+            vec![
+                said,
+                thread("t", "a", None, 1),
+                // A later thread on the same session is the one kept.
+                thread("v", "a", None, 2),
+                native("b", "claude-haiku-5-5", "low"),
+                thread("u", "b", Some("t"), 1),
+                native("c", "claude-haiku-5-5", "low"),
+                thread("w", "c", Some("u"), 1),
+            ],
+            &[],
+        );
+
+        assert_eq!(labels(&found, Dimension::Effort), [("high".into(), 1)]);
+        assert_eq!(labels(&found, Dimension::Model), [("claude-opus-5-5".into(), 1)]);
+        let numbers = numbers(&found);
+        assert_eq!(numbers.working_seconds_per_merged, Some(600));
+        assert_eq!(numbers.interruptions_per_task, Some(1.0));
+        assert_eq!(
+            numbers.cost_usd_per_merged,
+            Some(7.0),
+            "a child thread's session is not in what the agent says the parent cost"
+        );
+    }
+
+    #[test]
+    fn a_task_whose_sessions_say_nothing_of_a_cost_has_none() {
+        let mut talked = issue(1, "t", 7);
+        talked.agent = Agent::T3;
+        (talked.tool_calls, talked.prompts, talked.pull_merged) = (0, 2, true);
+        let mut opened = issue(3, "a", 9);
+        (opened.tool_calls, opened.prompts) = (0, 0);
+        let mut priced = issue(2, "a", 8);
+        (priced.turns, priced.turn_cost_usd, priced.pull_merged) = (2, Some(5.0), true);
+        let mut beside = talked.clone();
+        (beside.archive_id, beside.target_number) = (2, Some(8));
+
+        let some = numbers(&tasks_of(vec![talked, opened, priced.clone()], &[]));
+        assert_eq!((some.cost_usd_per_merged, some.priced), (Some(10.0), 1));
+        let none = numbers(&tasks_of(vec![priced, beside], &[]));
+        assert_eq!(
+            (none.cost_usd_per_merged, none.priced),
+            (None, 0),
+            "what the thread cost is not known"
+        );
     }
 }

@@ -505,8 +505,12 @@ async fn read_from(connection: &mut SqliteConnection) -> laravel::Result<Vec<(Th
                         .pointer("/modelSelection/model")
                         .and_then(Value::as_str)
                         .map(str::to_owned),
+                    // A person forks a thread to go on by another way: that is no subagent.
                     parent: payload
                         .pointer("/lineage/parentThreadId")
+                        .filter(|_| {
+                            payload.pointer("/lineage/relationshipToParent").and_then(Value::as_str) != Some("fork")
+                        })
                         .and_then(Value::as_str)
                         .map(str::to_owned),
                     native,

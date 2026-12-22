@@ -91,4 +91,6 @@ export interface TaskView {
     /** Archives the session index has not read yet, of `archives`. */
     unread: number;
     archives: number;
+    /** GitHub did not answer, so some tasks count by their sessions' own record alone. */
+    github_failed: boolean;
 }

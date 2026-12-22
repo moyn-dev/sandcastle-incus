@@ -693,37 +693,34 @@ async fn write(archive: &Archive, found: &mut [Parsed], known: &Redactor, merged
 
 /// The calls of a session that failed at least once, their names redacted.
 fn failing_calls(events: &[Event], known: &Redactor) -> Vec<CallCount> {
+    let mut of_input: HashMap<(&str, &str), String> = HashMap::new();
     let mut names: HashMap<&str, String> = HashMap::new();
     let mut counts = Vec::new();
     for event in events {
-        match &event.what {
+        let (name, calls, failures) = match &event.what {
             What::Tool { id, name, input, .. } => {
-                let name = known.text(&calls::call_name(name, input));
+                let name = of_input
+                    .entry((name, input))
+                    .or_insert_with(|| calls::call_name(name, input))
+                    .clone();
                 names.insert(id, name.clone());
-                counts.push(CallCount {
-                    name,
-                    calls: 1,
-                    failures: 0,
-                });
+                (name, 1, 0)
             }
-            What::Result { id, error: Some(_), .. } => {
-                // A call has one end.
-                if let Some(name) = names.remove(id.as_str()) {
-                    counts.push(CallCount {
-                        name,
-                        calls: 0,
-                        failures: 1,
-                    });
-                }
-            }
-            _ => {}
-        }
+            // A call has one end.
+            What::Result { id, error: Some(_), .. } => match names.remove(id.as_str()) {
+                Some(name) => (name, 0, 1),
+                None => continue,
+            },
+            _ => continue,
+        };
+        counts.push(CallCount { name, calls, failures });
     }
+    let failed = calls::merged(counts).into_iter().filter(|call| call.failures > 0);
 
-    calls::merged(counts)
-        .into_iter()
-        .filter(|call| call.failures > 0)
-        .collect()
+    calls::merged(failed.map(|call| CallCount {
+        name: known.text(&call.name),
+        ..call
+    }))
 }
 
 /// The keys of the sessions that ran in T3: those a T3 thread of the archive ran on, and their

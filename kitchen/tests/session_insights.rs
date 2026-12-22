@@ -453,3 +453,29 @@ async fn a_title_cut_before_loses_the_start_of_a_value_too(app: Application) -> 
 
     Ok(())
 }
+
+/// A thread a person forked goes on by itself; one that a thread's agent started is its subagent.
+#[laravel::test(app = simulated_app)]
+async fn a_fork_of_a_thread_is_no_subagent(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &lena()).await;
+    let disk = storage::fake("local")?;
+    for (number, relation, parent) in [(7, "fork", None), (8, "subagent", Some("thr-a"))] {
+        let mut archive = deleted_archive("lena", "kitchen", number).await?;
+        let database = t3_database_then(&format!(
+            "UPDATE orchestration_v2_projection_threads \
+             SET payload_json = json_set(payload_json, '$.lineage.relationshipToParent', '{relation}') \
+             WHERE thread_id = 'thr-sub';"
+        ))
+        .await;
+        keep(&disk, &mut archive, &tar_of(&[(T3_PATH, database)])).await?;
+        index::run(10).await?;
+
+        assert_eq!(
+            session(&archive, "thr-sub").await?.parent_key.as_deref(),
+            parent,
+            "{relation}"
+        );
+    }
+
+    Ok(())
+}

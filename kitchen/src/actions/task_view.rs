@@ -3,7 +3,8 @@
 //!
 //! Who sees what follows `stats_view::overview`. A person's numbers come from the archives of
 //! [`Visible`] alone. A Kitchen admin's also count the other Boxes whose audience admits others,
-//! without naming one of their sessions, repositories or calls, and another person's
+//! without naming one of their sessions, repositories or calls: with a repository chosen they count
+//! nowhere, and what is said of one session comes from what the admin sees alone. Another person's
 //! launcher-alone Box counts nowhere. Nobody's numbers are grouped by person.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -17,12 +18,13 @@ use crate::actions::agent_sessions::counted::{Counted, counted};
 use crate::actions::agent_sessions::explorer::{self, Source, Visible};
 use crate::actions::agent_sessions::{index, shown_title};
 use crate::actions::archives;
+use crate::actions::github::GitHubTokenNeeded;
 use crate::actions::task_outcomes;
 use crate::actions::task_stats::{
     self, DEFAULT_WEEKS, Dimension, FailingCall, Filters, Flag, Funnel, Group, Numbers, Size, Stage, Task, WEEKS, Week,
 };
 use crate::actions::visibility::Viewer;
-use crate::models::{Agent, AgentSession, AgentSessionCall, Archive, BoxRecord, KitchenPolicy};
+use crate::models::{Agent, AgentSession, AgentSessionCall, Archive, BoxRecord, KitchenPolicy, PullOutcome};
 
 /// The filters above the numbers, in the query string beside the sessions explorer's, whose names
 /// they do not share: they narrow tasks, not the list of sessions.
@@ -67,6 +69,9 @@ pub struct TaskView {
     /// hold is missing or unknown in the numbers.
     pub unread: u64,
     pub archives: usize,
+    /// GitHub did not say whether the person may read a repository, so for its tasks only the
+    /// sessions' own record counts.
+    pub github_failed: bool,
 }
 
 /// A session worth reading, with the rules that say so.
@@ -101,9 +106,14 @@ pub async fn of(viewer: &mut Viewer<'_>, visible: &mut Visible, query: &TaskQuer
     let compare = Dimension::named(query.compare.as_deref());
     let from = task_stats::range_start(weeks, now);
 
-    let everyone = viewer.user.can(KitchenPolicy::administer, ()).await?;
+    let filters = Filters {
+        repository: chosen(&query.task_repo),
+        agent: chosen(&query.task_agent),
+        size: chosen(&query.task_size),
+    };
     let mut archive_ids = visible.archive_ids();
-    if everyone {
+    // An admin learns nothing of a repository by naming it.
+    if filters.repository.is_none() && viewer.user.can(KitchenPolicy::administer, ()).await? {
         archive_ids.extend(counted_for_an_admin(visible).await?);
     }
     let sessions = counted(rows(&archive_ids, from).await?);
@@ -115,19 +125,9 @@ pub async fn of(viewer: &mut Viewer<'_>, visible: &mut Visible, query: &TaskQuer
         let name = format!("{}/{}", session.session.owner, session.session.repo);
         repositories.entry(name.to_lowercase()).or_insert(name);
     }
-    let filters = Filters {
-        repository: chosen(&query.task_repo),
-        agent: chosen(&query.task_agent),
-        size: chosen(&query.task_size),
-    };
-    // An admin learns nothing of a repository by naming it.
-    let nameable = filters
-        .repository
-        .as_ref()
-        .is_none_or(|name| repositories.contains_key(&name.to_lowercase()));
     let repository_sessions = sessions
         .iter()
-        .filter(|session| nameable && in_range(session) && task_stats::TaskKey::of(session).is_none())
+        .filter(|session| in_range(session) && task_stats::TaskKey::of(session).is_none())
         .filter(|session| {
             let row = &session.session;
             filters
@@ -144,18 +144,30 @@ pub async fn of(viewer: &mut Viewer<'_>, visible: &mut Visible, query: &TaskQuer
         .into_iter()
         .map(|archive| (archive.id, archive.branch))
         .collect();
-    let readable = readable(viewer, visible, &sessions, everyone).await?;
-    let pulls = task_outcomes::of_repositories(&readable).await?;
+    let pulls = task_outcomes::of_repositories(&sessions.iter().map(repository_of).collect()).await?;
+    let (readable, github_failed) = readable(viewer, visible, &sessions, &pulls).await?;
+    let told = |pulls: &[PullOutcome], repositories: &HashSet<(String, String)>| -> Vec<PullOutcome> {
+        pulls
+            .iter()
+            .filter(|pull| repositories.contains(&(pull.owner.clone(), pull.repo.clone())))
+            .cloned()
+            .collect()
+    };
+    // How far the task of a shown session came, by what the person sees alone.
+    let theirs: Vec<Counted> = sessions.iter().filter(|session| seen(session)).cloned().collect();
+    let stages: HashMap<u64, Stage> = task_stats::tasks(theirs, &branches, &told(&pulls, &readable))
+        .iter()
+        .flat_map(|task| task.sessions.iter().map(|session| (session.session.id, task.stage)))
+        .collect();
+    let mut counted_in = readable;
+    counted_in.extend(sessions.iter().filter(|session| !seen(session)).map(repository_of));
+    let pulls = told(&pulls, &counted_in);
     let all: Vec<Task> = task_stats::tasks(sessions, &branches, &pulls)
         .into_iter()
         .filter(|task| task.at >= from)
         .collect();
     let every: Vec<&Task> = all.iter().collect();
-    let tasks: Vec<&Task> = every
-        .iter()
-        .copied()
-        .filter(|task| nameable && filters.admits(task))
-        .collect();
+    let tasks: Vec<&Task> = every.iter().copied().filter(|task| filters.admits(task)).collect();
 
     let words = |by| {
         task_stats::compare(&every, by)
@@ -187,10 +199,11 @@ pub async fn of(viewer: &mut Viewer<'_>, visible: &mut Visible, query: &TaskQuer
         small_lines: task_stats::SMALL_LINES,
         medium_lines: task_stats::MEDIUM_LINES,
         calls: failing_calls(visible, &shown).await?,
-        reading: reading(visible, &shown).await?,
+        reading: reading(visible, &shown, &stages).await?,
         repository_sessions,
         unread: index::unread_among(&archive_ids).await?,
         archives: archive_ids.len(),
+        github_failed,
         repository: filters.repository,
         agent: filters.agent,
         size: filters.size,
@@ -254,43 +267,63 @@ async fn rows(archive_ids: &[u64], from: Timestamp) -> laravel::Result<Vec<Agent
     Ok(rows)
 }
 
-/// The repositories whose pull requests the person may know about, as `(owner, name)` in lower
-/// case. Someone else's Box in the list shows that GitHub lets them read its repository. A
-/// repository they only launched in themselves is asked about, because they may have lost it since;
-/// a GitHub that does not answer leaves their sessions' own record to count.
+/// A session's repository as `(owner, name)` in lower case.
+fn repository_of(session: &Counted) -> (String, String) {
+    (
+        session.session.owner.to_lowercase(),
+        session.session.repo.to_lowercase(),
+    )
+}
+
+/// The repositories of `pulls` the person may read now, and whether GitHub failed to say so of one.
+/// Someone else's Box in the list shows that GitHub lets them read its repository. A repository they
+/// only launched in themselves is asked about, because they may have lost it since. A missing token
+/// is `GitHubTokenNeeded`, with which the page gets a new one.
 async fn readable(
     viewer: &mut Viewer<'_>,
     visible: &Visible,
     sessions: &[Counted],
-    everyone: bool,
-) -> laravel::Result<HashSet<(String, String)>> {
+    pulls: &[PullOutcome],
+) -> laravel::Result<(HashSet<(String, String)>, bool)> {
     let mut readable = HashSet::new();
-    let mut own = HashMap::new();
-    for session in sessions.iter().map(|session| &session.session) {
-        let name = (session.owner.to_lowercase(), session.repo.to_lowercase());
-        let others = match visible.source(session.archive_id) {
-            Some(Source::Live(record)) => record.user_id != viewer.user.id,
-            Some(Source::Archived(archive)) => archive.user_id != viewer.user.id,
-            None => true,
+    let mut own = HashSet::new();
+    for session in sessions {
+        let launcher = match visible.source(session.session.archive_id) {
+            Some(Source::Live(record)) => record.user_id,
+            Some(Source::Archived(archive)) => archive.user_id,
+            None => continue,
         };
-        if others || everyone {
-            readable.insert(name);
-        } else {
-            own.entry(name)
-                .or_insert_with(|| format!("{}/{}", session.owner, session.repo));
-        }
+        match launcher == viewer.user.id {
+            true => own.insert(repository_of(session)),
+            false => readable.insert(repository_of(session)),
+        };
     }
-    for (name, repository) in own {
-        if readable.contains(&name) {
+    let told: HashSet<(String, String)> = pulls
+        .iter()
+        .map(|pull| (pull.owner.clone(), pull.repo.clone()))
+        .collect();
+    let mut failed = false;
+    for name in own {
+        if readable.contains(&name) || !told.contains(&name) {
             continue;
         }
-        let Ok(repository) = repository.parse() else { continue };
-        if viewer.can_read(&repository).await.unwrap_or(false) {
-            readable.insert(name);
+        let Ok(repository) = format!("{}/{}", name.0, name.1).parse() else {
+            continue;
+        };
+        match viewer.can_read(&repository).await {
+            Ok(true) => {
+                readable.insert(name);
+            }
+            Ok(false) => {}
+            Err(error) if error.is::<GitHubTokenNeeded>() => return Err(error),
+            Err(error) => {
+                tracing::warn!(%repository, %error, "GitHub did not say who may read a repository");
+                failed = true;
+            }
         }
     }
 
-    Ok(readable)
+    Ok((readable, failed))
 }
 
 /// The size most tasks have, the smaller of two, when they do not all have it.
@@ -354,11 +387,11 @@ async fn failing_calls(visible: &mut Visible, shown: &[(&Task, &Counted)]) -> la
     Ok(top)
 }
 
-async fn reading(visible: &mut Visible, shown: &[(&Task, &Counted)]) -> laravel::Result<Vec<Reading>> {
-    let stages: HashMap<u64, Stage> = shown
-        .iter()
-        .map(|(task, session)| (session.session.id, task.stage))
-        .collect();
+async fn reading(
+    visible: &mut Visible,
+    shown: &[(&Task, &Counted)],
+    stages: &HashMap<u64, Stage>,
+) -> laravel::Result<Vec<Reading>> {
     let mut readings = Vec::new();
     for (session, flags) in task_stats::worth_reading(shown.iter().map(|(_, session)| *session)) {
         let row = &session.session;
@@ -371,7 +404,7 @@ async fn reading(visible: &mut Visible, shown: &[(&Task, &Counted)]) -> laravel:
             repository: format!("{}/{}", row.owner, row.repo),
             target_kind: row.target_kind.clone(),
             target_number: row.target_number,
-            stage: stages[&row.id],
+            stage: stages.get(&row.id).copied().unwrap_or(Stage::Launched),
             started_at: row.started_at,
             flags,
         });

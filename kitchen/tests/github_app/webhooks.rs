@@ -453,3 +453,29 @@ async fn a_new_commit_makes_the_checks_unknown_again(app: Application) -> larave
 
     Ok(())
 }
+
+/// An archive knows its repository by name alone. After a rename GitHub sends the new name, which
+/// is no task's: what was kept stays as it is (`docs/session-insights.md`, "Outcomes").
+#[laravel::test(app = fresh_kitchen)]
+async fn an_event_under_a_repositorys_new_name_changes_no_outcome(app: Application) -> laravel::Result<()> {
+    stored_app().await?;
+    let alice = person("alice").await?;
+    box_for(&alice, "alice-kitchen-15", "pull", 15).await?;
+    let open = pull_event(15, "fix", "2026-12-20T10:00:00Z", json!({}));
+    deliver(&app, "pull_request", &open).await.assert_ok();
+    let mut merged = pull_event(
+        15,
+        "fix",
+        "2026-12-20T12:00:00Z",
+        json!({ "state": "closed", "merged": true }),
+    );
+    merged["repository"]["full_name"] = json!("Moyn-Dev/Cookery");
+
+    deliver(&app, "pull_request", &merged).await.assert_ok();
+
+    let kept = PullOutcome::query().get().await?;
+    assert_eq!(kept.len(), 1);
+    assert_eq!((kept[0].repo.as_str(), kept[0].state), ("kitchen", PullState::Open));
+
+    Ok(())
+}

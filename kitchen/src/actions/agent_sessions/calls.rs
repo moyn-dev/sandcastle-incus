@@ -5,6 +5,9 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::commands::unquoted_script;
+use super::runners::{Class, class, unwrapped};
+use super::shell::{self, Node};
 use super::tools::{is_shell, mcp_tool};
 
 /// How often a call was made and failed, under its [`call_name`].
@@ -30,159 +33,292 @@ pub fn merged(counts: impl IntoIterator<Item = CallCount>) -> Vec<CallCount> {
         .collect()
 }
 
-/// The longest name of a call.
-const CALL_NAME_CHARS: usize = 60;
+/// The name of a call that none of the tables below knows.
+const OTHER: &str = "other";
 
-/// Programs whose first arguments say what they do, with how many of them a name keeps. The
-/// arguments of any other program can be anything, a path or a password, so its name is the
-/// program alone.
-const SUBCOMMANDS: &[(&str, usize)] = &[
-    ("apt-get", 1),
-    ("brew", 1),
-    ("bun", 1),
-    ("cargo", 1),
-    ("composer", 1),
-    ("deno", 1),
-    ("docker", 1),
-    ("dotnet", 1),
-    ("gh", 2),
-    ("git", 1),
-    ("go", 1),
-    ("incus", 1),
-    ("just", 1),
-    ("kubectl", 1),
-    ("laravel", 1),
-    ("make", 1),
-    ("mise", 1),
-    ("npm", 1),
-    ("php", 1),
-    ("pip", 1),
-    ("pnpm", 1),
-    ("poetry", 1),
-    ("sc", 1),
-    ("sc-adm", 1),
-    ("systemctl", 1),
-    ("terraform", 1),
-    ("uv", 1),
-    ("yarn", 1),
-];
-
-/// Words after which the next one says what runs: `npm run check`, `docker compose up`.
-const LEADING: [&str; 6] = ["run", "run-script", "exec", "compose", "artisan", "r"];
-
-/// Flags whose value is the next word.
-const VALUE_FLAGS: [&str; 8] = [
-    "-C",
-    "-c",
-    "-R",
-    "--repo",
-    "--prefix",
-    "--dir",
-    "--manifest-path",
-    "--project",
-];
+/// Programs without a subcommand that is worth a name.
+const PROGRAMS: &str = " actionlint aider ansible-playbook apply_patch at awk aws az base64 basename bash bat bats biome black bzip2 cat chmod chown clang clear cmake cmp code codex column comm cp crontab ctest curl cut cypress date dd df diff dig dirname du egrep emacs env eslint expect expr eza fd fgrep file find flake8 fold gawk gcc gcloud getent gofmt golangci-lint goreleaser gpg grep groups gunzip gzip hadolint head herdr host hostname hyperfine id iconv ifconfig install ip isort java javac jest jobs journalctl jq kill killall less ln locate logger ls lsof lua make man md5sum mkfifo mktemp mocha more mount mv mypy mysql mysqldump nano nc netstat nice nl nohup nproc nslookup openssl od op oxlint paste patch perl pest pgrep php-fpm phpunit pidof ping pkill playwright pre-commit prettier printenv printf ps psql pwd pylint pyright pytest python python3 pwsh rclone read readlink realpath redis-cli rename rev rg rm rmdir rspec rsync ruby ruff rustc rustfmt rustup scp script sed seq sftp sh sha256sum shasum shellcheck shfmt shuf sleep socat sort split sqlite3 ss ssh ssh-add ssh-keygen stat strace strings stylelint su sync sysctl tac tail tar tee test time timeout tmux top touch tox tr tree truncate ts-node tsc tsx type umount uname unzip uptime uuidgen vi vim vite vitest vp wait watch watchexec wc wget which whoami xargs xxd yamllint yes yq zip zsh zstd [ [[ claude agy t3 node cargo-nextest ";
 
 /// Commands that only prepare the one after them.
-const PREPARES: [&str; 8] = ["cd", "export", "set", "source", ".", "pushd", "mkdir", "echo"];
+const PREPARES: &str = " cd export set source . pushd popd mkdir echo true : unset ulimit umask ";
 
-/// A call's name for counting: its tool, or for a shell the program that runs and what it is told to
-/// do, such as `cargo test` or `gh pr create`. Never a whole command line. `cd kitchen && cargo
-/// test archive` is `cargo test`: what only prepares the command is left out.
+/// Programs whose subcommand says what they do: the flags before it that take a value, and the
+/// subcommands a name may have, of one word or two.
+const COMMANDS: &[(&str, &[&str], &str)] = &[
+    ("apt", &[], "install|update|upgrade|remove|list|search|show"),
+    ("apt-get", &[], "install|update|upgrade|remove|download|source"),
+    ("brew", &[], "install|update|upgrade|uninstall|list|info|tap|services"),
+    ("bun", &["--cwd"], "add|build|install|remove|run|test|update"),
+    ("bundle", &[], "add|check|install|update"),
+    (
+        "cargo",
+        &["-C", "--manifest-path", "--color"],
+        "add|audit|bench|build|check|clean|clippy|deny|doc|fetch|fix|fmt|install|metadata|nextest|nextest run|publish|remove|run|search|test|tree|update",
+    ),
+    (
+        "composer",
+        &["-d"],
+        "dump-autoload|install|remove|require|run|run-script|test|update|validate",
+    ),
+    ("deno", &[], "cache|check|fmt|install|lint|run|task|test"),
+    (
+        "docker",
+        &["-H", "--context"],
+        "build|buildx build|compose build|compose config|compose down|compose exec|compose logs|compose ps|compose pull|compose restart|compose run|compose stop|compose up|container|cp|exec|images|inspect|load|login|logs|network|ps|pull|push|restart|rm|rmi|run|save|start|stop|system|tag|volume",
+    ),
+    (
+        "docker-compose",
+        &["-f", "-p"],
+        "build|down|exec|logs|ps|pull|restart|run|stop|up",
+    ),
+    ("dotnet", &[], "add|build|clean|format|publish|restore|run|test"),
+    (
+        "gh",
+        &["-R", "--repo"],
+        "api|auth login|auth status|auth token|browse|issue close|issue comment|issue create|issue edit|issue list|issue view|label create|label list|pr checkout|pr checks|pr close|pr comment|pr create|pr diff|pr edit|pr list|pr merge|pr ready|pr reopen|pr review|pr status|pr view|release create|release download|release list|release view|repo clone|repo create|repo view|run cancel|run download|run list|run rerun|run view|run watch|search|secret list|secret set|workflow list|workflow run|workflow view",
+    ),
+    (
+        "git",
+        &["-C", "-c", "--git-dir", "--work-tree"],
+        "add|am|apply|archive|bisect|blame|branch|checkout|cherry|cherry-pick|clean|clone|commit|config|describe|diff|fetch|for-each-ref|format-patch|fsck|gc|grep|init|log|ls-files|ls-remote|ls-tree|merge|merge-base|merge-tree|mv|notes|pull|push|range-diff|rebase|reflog|remote|reset|restore|rev-list|rev-parse|revert|rm|shortlog|show|show-ref|sparse-checkout|stash|status|submodule|switch|symbolic-ref|tag|update-index|update-ref|worktree",
+    ),
+    ("glab", &["-R", "--repo"], "ci|issue|mr"),
+    (
+        "go",
+        &["-C"],
+        "build|clean|doc|env|fmt|generate|get|install|list|mod|mod download|mod tidy|mod vendor|run|test|tool|version|vet|work",
+    ),
+    ("gradle", &["-p"], "build|check|clean|test"),
+    ("gradlew", &["-p"], "build|check|clean|test"),
+    (
+        "helm",
+        &["-n", "--namespace"],
+        "install|lint|list|repo|template|uninstall|upgrade",
+    ),
+    (
+        "incus",
+        &["--project"],
+        "config|copy|create|delete|exec|file|image|info|launch|list|network|profile|project|publish|restart|snapshot|start|stop|storage",
+    ),
+    ("just", &["-f", "-d"], ""),
+    (
+        "kubectl",
+        &["-n", "--namespace", "--context"],
+        "apply|create|delete|describe|edit|exec|get|logs|patch|port-forward|rollout|scale|top|wait",
+    ),
+    ("laravel", &[], "list|migrate|new|route:list|test"),
+    ("make", &["-C", "-f", "-j"], ""),
+    (
+        "mise",
+        &["-C", "--cd"],
+        "current|exec|install|list|ls|r|run|tasks|trust|upgrade|use|which",
+    ),
+    ("mix", &[], "compile|deps|format|test"),
+    ("mvn", &["-f", "-pl"], "clean|compile|install|package|test|verify"),
+    ("mvnw", &["-f", "-pl"], "clean|compile|install|package|test|verify"),
+    (
+        "npm",
+        &["--prefix", "-C", "-w", "--workspace"],
+        "audit|ci|exec|install|i|ls|outdated|pack|publish|run|run-script|start|test|uninstall|update|version|view",
+    ),
+    (
+        "php",
+        &[],
+        "artisan|artisan migrate|artisan make|artisan route:list|artisan test|artisan tinker|artisan serve",
+    ),
+    ("pip", &[], "freeze|install|list|show|uninstall"),
+    ("pip3", &[], "freeze|install|list|show|uninstall"),
+    (
+        "pnpm",
+        &["-C", "--dir", "--filter", "-F"],
+        "add|audit|build|dlx|exec|i|install|lint|remove|run|test|update",
+    ),
+    ("podman", &[], "build|exec|images|logs|ps|pull|push|rm|run|start|stop"),
+    ("poetry", &[], "add|build|check|install|lock|run|update"),
+    ("rails", &[], "console|db:migrate|generate|routes|server|test"),
+    (
+        "sc",
+        &[],
+        "admin|box|connect|create|delete|host|image|kitchen|list|login|ls|port|project|start|stats|status|stop|tunnel|update",
+    ),
+    (
+        "sc-adm",
+        &[],
+        "auth-app|install|kitchen|project|tenant|tunnel|update|user",
+    ),
+    ("sc-port", &[], "close|list|open|url"),
+    ("swift", &[], "build|package|run|test"),
+    (
+        "systemctl",
+        &[],
+        "daemon-reload|disable|enable|is-active|list-units|reload|restart|show|start|status|stop",
+    ),
+    (
+        "terraform",
+        &[],
+        "apply|destroy|fmt|import|init|output|plan|state|validate",
+    ),
+    (
+        "uv",
+        &["--directory", "--project"],
+        "add|lock|pip|python|remove|run|sync|tool|venv",
+    ),
+    (
+        "yarn",
+        &["--cwd"],
+        "add|build|install|lint|remove|run|test|up|upgrade|workspace",
+    ),
+    ("zig", &[], "build|fmt|run|test"),
+];
+
+/// Programs that run a project's own tasks, and the words before a task's name.
+const RUN_TASKS: &str = " bun composer deno just make mise npm pnpm yarn ";
+const RUNS: &str = " run run-script r task ";
+
+/// What a task's name may be made of, between `:`, `-`, `_` and `.`. A name with any other word in it
+/// stays out: `npm run deploy:acme` is `npm run`.
+const TASK_WORDS: &str = " all api app assets backend bench browser build bundle cargo check checks ci clean client clippy compile coverage css db default deploy dev dist doc docs down e2e eslint fast fix fmt format frontend full generate go headless image install integration js lint local migrate openapi package php preview prod production python quick release reset rust schema seed serve server setup smoke start static stop storybook style sync test tests ts tsc type typecheck types typescript ui unit up update validate verify vet watch web ";
+
+/// A call's name for counting: its tool, or for a shell the program that runs and its subcommand,
+/// such as `cargo test` or `gh pr create`. `cd kitchen && cargo test archive` is `cargo test`: what
+/// only prepares the command is left out.
+///
+/// Every word of a command's name is a word of the tables above, never the command's own text, so no
+/// quoting, heredoc or flag can bring a secret into it.
 pub fn call_name(tool: &str, input: &str) -> String {
-    let name = if is_shell(tool) {
-        command_name(input)
-    } else {
-        match mcp_tool(tool) {
-            Some((server, own)) => format!("{server} {own}"),
-            None => tool.to_owned(),
-        }
-    };
+    static TOOL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[A-Za-z][A-Za-z0-9_-]{0,59}\z").unwrap());
 
-    name.chars().take(CALL_NAME_CHARS).collect()
+    if is_shell(tool) && TOOL.is_match(tool) {
+        return command_name(input);
+    }
+    match mcp_tool(tool) {
+        Some((server, own)) if TOOL.is_match(server) && TOOL.is_match(own) => format!("{server} {own}"),
+        None if TOOL.is_match(tool) => tool.to_owned(),
+        _ => OTHER.to_owned(),
+    }
 }
 
 fn command_name(line: &str) -> String {
-    static SPLIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"&&|\|\||;|\n").unwrap());
-    static SHELL: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"^\s*(?:\S*/)?(?:ba|z|da)?sh\s+-l?c\s+["']?"#).unwrap());
+    let mut names = Vec::new();
+    named(unquoted_script(line), 0, &mut names);
+    let prepares = |name: &String| holds(PREPARES, name);
 
-    let line = SHELL.replace(line, "");
-    let mut prepares = None;
-    for command in SPLIT.split(&line) {
-        match simple_command_name(command) {
-            Some(name) if PREPARES.contains(&name.as_str()) => prepares = prepares.or(Some(name)),
-            Some(name) => return name,
-            None => {}
-        }
-    }
-
-    prepares.unwrap_or_else(|| "shell".to_owned())
+    names
+        .iter()
+        .find(|name| !prepares(name))
+        .or(names.first())
+        .cloned()
+        .unwrap_or_else(|| OTHER.to_owned())
 }
 
-/// `None` for an empty command, a comment, and one whose start is no program's name.
-fn simple_command_name(command: &str) -> Option<String> {
-    static PROGRAM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:[A-Za-z][A-Za-z0-9_+.-]{0,39}|\.)$").unwrap());
-    static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*=").unwrap());
-    static DURATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+[smhd]?$").unwrap());
-    static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9:_-]{0,30}$").unwrap());
+/// Lines inside lines, such as `bash -c "bash -c .."`, are read this deep.
+const DEPTH: usize = 8;
 
-    let mut words = command.split_whitespace().peekable();
-    let mut wrapped = false;
-    let program = loop {
-        let word = words.next()?;
-        if word.starts_with('#') {
-            return None;
-        }
-        if ASSIGNMENT.is_match(word) {
-            // A quoted value can go on in the next word, and must not be taken for the program.
-            if word.matches(['"', '\'']).count() % 2 == 1 {
-                return None;
-            }
-            continue;
-        }
-        if matches!(
-            word,
-            "env" | "sudo" | "time" | "nice" | "timeout" | "exec" | "(" | "{" | "!"
-        ) {
-            wrapped = true;
-            continue;
-        }
-        if wrapped && (word.starts_with('-') || DURATION.is_match(word)) {
-            continue;
-        }
-        break word.trim_start_matches('(');
-    };
-    let program = program.rsplit('/').next().unwrap_or_default();
-    if !PROGRAM.is_match(program) {
-        return None;
+/// The names of a line's commands, in their order.
+fn named(line: &str, depth: usize, names: &mut Vec<String>) {
+    let tree = shell::parse(line);
+    // Where a line that cannot be read has its commands is not known.
+    if tree.broken || depth > DEPTH {
+        names.push(OTHER.to_owned());
+        return;
     }
+    tree.root.iter().for_each(|node| node_names(node, depth, names));
+}
 
-    let mut name = program.to_owned();
-    let mut wanted = SUBCOMMANDS
-        .iter()
-        .find(|(known, _)| *known == program)
-        .map_or(0, |(_, count)| *count);
-    while wanted > 0 {
-        let Some(word) = words.next() else { break };
-        if VALUE_FLAGS.contains(&word) {
-            words.next();
-            continue;
+fn node_names(node: &Node, depth: usize, names: &mut Vec<String>) {
+    match node {
+        Node::Simple(simple) => {
+            if let Class::Script(line) = class(simple) {
+                return named(&line, depth + 1, names);
+            }
+            match simple_name(unwrapped(&simple.words)) {
+                Some(name) => names.push(name),
+                // Only assignments: what runs is in their substitutions.
+                None => simple.inner.iter().for_each(|node| node_names(node, depth, names)),
+            }
         }
-        if word.starts_with(['-', '+']) {
-            continue;
+        Node::Pipe(nodes) | Node::And(nodes) | Node::Or(nodes) | Node::Group(nodes, _) => {
+            nodes.iter().for_each(|node| node_names(node, depth, names));
         }
-        let word = word.trim_end_matches(['"', '\'']);
-        if !WORD.is_match(word) {
-            break;
+        Node::Not(node) | Node::Background(node) => node_names(node, depth, names),
+        Node::Block { body, .. } => body.iter().for_each(|node| node_names(node, depth, names)),
+    }
+}
+
+/// `None` without a command.
+fn simple_name(words: &[String]) -> Option<String> {
+    let (first, mut rest) = words.split_first()?;
+    let program = first.rsplit('/').next().unwrap_or_default();
+    let Some((program, valued, subcommands)) = COMMANDS.iter().find(|(known, ..)| *known == program) else {
+        return Some(
+            known(PROGRAMS, program)
+                .or_else(|| known(PREPARES, program))
+                .unwrap_or(OTHER)
+                .to_owned(),
+        );
+    };
+    let subcommand = |words: &str| subcommands.split('|').find(|known| *known == words);
+
+    // Nothing after a flag that is not known: its value could be taken for the subcommand.
+    let mut next = || {
+        while let Some((word, after)) = rest.split_first() {
+            if valued.contains(&word.as_str()) {
+                rest = after.get(1..).unwrap_or_default();
+            } else if *program == "cargo" && word.starts_with('+') {
+                rest = after;
+            } else {
+                rest = after;
+                return Some(word.as_str());
+            }
         }
-        name.push(' ');
-        name.push_str(word);
-        if !LEADING.contains(&word) {
-            wanted -= 1;
+        None
+    };
+    let mut name = (*program).to_owned();
+    let Some(word) = next() else { return Some(name) };
+    let runs_tasks = holds(RUN_TASKS, program);
+    if runs_tasks && holds(RUNS, word) {
+        name = format!("{name} {word}");
+        if let Some(task) = next().filter(|task| is_task(task)) {
+            name = format!("{name} {task}");
         }
+        return Some(name);
+    }
+    let starts_two = subcommands
+        .split('|')
+        .any(|known| known.split_once(' ').is_some_and(|(first, _)| first == word));
+    let found = match starts_two.then(&mut next).flatten() {
+        Some(second) => subcommand(&format!("{word} {second}")).or_else(|| subcommand(word)),
+        None => subcommand(word),
+    };
+    if let Some(found) = found {
+        name = format!("{name} {found}");
+    } else if starts_two {
+        // `gh pr` with a word that is none of its own.
+        let first = subcommands
+            .split('|')
+            .filter_map(|known| known.split_once(' '))
+            .find(|(first, _)| *first == word);
+        if let Some((first, _)) = first {
+            name = format!("{name} {first}");
+        }
+    } else if matches!(*program, "make" | "just") && is_task(word) {
+        name = format!("{name} {word}");
     }
 
     Some(name)
+}
+
+/// The word of a table that `word` is.
+fn known(table: &'static str, word: &str) -> Option<&'static str> {
+    table.split(' ').find(|known| !known.is_empty() && *known == word)
+}
+
+fn holds(table: &'static str, word: &str) -> bool {
+    known(table, word).is_some()
+}
+
+fn is_task(name: &str) -> bool {
+    name.split([':', '-', '_', '.']).all(|part| holds(TASK_WORDS, part))
 }
 
 #[cfg(test)]
@@ -190,7 +326,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_call_is_named_by_its_tool_or_its_commands_first_words() {
+    fn a_call_is_named_by_its_tool_or_its_commands_program_and_subcommand() {
         for (tool, input, name) in [
             ("Edit", "/work/a.rs", "Edit"),
             ("mcp__t3-code__pull_request_create", "{}", "t3-code pull_request_create"),
@@ -212,12 +348,83 @@ mod tests {
             ("shell", "bash -lc 'go test ./...'", "go test"),
             ("Bash", "mysql -phunter2 -u root", "mysql"),
             ("Bash", "grep -rn hunter2 .", "grep"),
-            ("Bash", "/work/bin/deploy production", "deploy"),
+            ("Bash", "/work/bin/deploy production", "other"),
             ("Bash", "cd /work", "cd"),
-            ("Bash", "PASSWORD='two words' ls", "shell"),
-            ("Bash", "$(secret)", "shell"),
+            ("Bash", "PASSWORD='two words' ls", "ls"),
+            ("Bash", "$(secret)", "other"),
         ] {
             assert_eq!(call_name(tool, input), name, "{tool} {input}");
+        }
+    }
+
+    /// Nothing a person or an agent chose may be in a name, however it is quoted or placed.
+    #[test]
+    fn a_name_holds_no_word_of_the_command_that_is_not_known() {
+        let key = "-----BEGIN PRIVATE KEY-----\nhunter2MIIEvQ/BKcwggSjAgEAAoIBAQC7\nhunter2\n-----END PRIVATE KEY-----";
+        let mut lines: Vec<String> = [
+            "printf '%s' x; echo \"-----BEGIN PRIVATE KEY-----\nhunter2/BKcwggSj\nq\" > key.pem",
+            "export API_KEY=\"\nhunter2secret\n\" && deploy",
+            "API_KEY=\"hunter2 secret\" ./run",
+            "PASSWORD='a;hunter2 b' mysql",
+            "PASSWORD=\"$(cat <<E\nhunter2\nE\n)\" mysql",
+            "PASSWORD=correct\\ hunter2 mysql",
+            "kubectl --token hunter2 get pods",
+            "npm --otp hunter2 publish",
+            "npm --auth hunter2 publish",
+            "docker --password hunter2 login",
+            "gh --token hunter2 pr list",
+            "hunter2",
+            "hunter2secret get pods",
+            "/opt/hunter2/bin/hunter2",
+            "TOKEN=$(gh auth hunter2) curl x",
+            "sudo -u hunter2 psql hunter2",
+            "sudo --unknown hunter2 psql",
+            "npm run hunter2",
+            "npm run test:hunter2",
+            "make hunter2",
+            "git hunter2",
+            "git -c http.extraheader=hunter2 push",
+            "git -C hunter2 hunter2",
+            "cat <<EOF | hunter2\nhunter2\nEOF",
+            "cat <<'EOF' > .env\nhunter2\nEOF\nhunter2",
+            "bash -c \"hunter2 'hunter2'\"",
+            "bash -lc \"PASSWORD='x; hunter2' gh --token hunter2 pr create\"",
+            "eval \"hunter2\"",
+            "\"hunter2 \nhunter2\" x",
+            "'hunter2",
+            "gh pr hunter2",
+            "$'hunter2\\n' && \"$HUNTER\"hunter2",
+            "for hunter2 in hunter2; do hunter2; done",
+            "cd /hunter2 # hunter2\nhunter2",
+            "docker exec hunter2 hunter2",
+            "cargo --config hunter2 test",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        lines.push(format!("echo \"{key}\" > key.pem"));
+        lines.push(format!("KEY='{key}' deploy"));
+        for line in &lines {
+            for tool in ["Bash", "shell", "exec_command", "command_execution"] {
+                let name = call_name(tool, line);
+                assert!(
+                    !name.to_lowercase().contains("hunter2") && !name.contains("KEY"),
+                    "{name:?} from {line:?}"
+                );
+            }
+        }
+        for tool in ["hunter2 hunter2", "mcp__a b__hunter2", "", "x\nhunter2"] {
+            assert_eq!(call_name(tool, "{}"), "other");
+        }
+        for (line, name) in [
+            ("gh --token hunter2 pr list", "gh"),
+            ("gh -R o/r pr list", "gh pr list"),
+            ("PASSWORD='a;hunter2 b' mysql", "mysql"),
+            ("kubectl --token hunter2 get pods", "kubectl"),
+            ("sudo -u postgres psql", "psql"),
+            ("hunter2", "other"),
+            ("npm run hunter2", "npm run"),
+        ] {
+            assert_eq!(call_name("Bash", line), name, "{line}");
         }
     }
 }

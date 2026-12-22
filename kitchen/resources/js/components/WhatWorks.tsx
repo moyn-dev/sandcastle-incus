@@ -387,6 +387,11 @@ export default function WhatWorks({ view }: { view: TaskView }) {
                     ? 'Boxes launched for a whole repository are not counted.'
                     : `${count(view.repository_sessions, 'session')} of Boxes launched for a whole repository ${view.repository_sessions === 1 ? 'is' : 'are'} not counted here.`}
             </p>
+            {view.github_failed && (
+                <p role="alert" className="text-sm text-bad">
+                    GitHub did not answer, so for some repositories only what the sessions recorded counts.
+                </p>
+            )}
             {view.unread > 0 && (
                 <p role="status" className="rounded-lg border border-border bg-code px-3 py-2 text-sm">
                     The Kitchen has not read {view.unread} of {count(view.archives, 'archive')} yet. Their sessions are

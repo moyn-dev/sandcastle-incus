@@ -15,6 +15,8 @@ pub struct Counted {
     pub session: AgentSession,
     /// The T3 thread merged into it.
     pub thread: Option<AgentSession>,
+    /// The keys of every T3 thread that ran on it, by which a child thread names its parent.
+    pub thread_keys: Vec<String>,
 }
 
 /// The sessions of `rows`, each T3 thread merged into the session it runs on, in the order of
@@ -26,7 +28,16 @@ pub fn counted(rows: Vec<AgentSession>) -> Vec<Counted> {
         .partition(|(_, row)| row.agent == Agent::T3);
     let mut found: Vec<(usize, Counted)> = natives
         .into_iter()
-        .map(|(at, session)| (at, Counted { session, thread: None }))
+        .map(|(at, session)| {
+            (
+                at,
+                Counted {
+                    session,
+                    thread: None,
+                    thread_keys: Vec::new(),
+                },
+            )
+        })
         .collect();
     let of_key: HashMap<(u64, String), usize> = found
         .iter()
@@ -41,6 +52,7 @@ pub fn counted(rows: Vec<AgentSession>) -> Vec<Counted> {
             .and_then(|key| of_key.get(&(thread.archive_id, key)));
         match native {
             Some(&index) => {
+                found[index].1.thread_keys.push(thread.session_key.clone());
                 let merged = &mut found[index].1.thread;
                 if merged.as_ref().is_none_or(|other| other.ended_at < thread.ended_at) {
                     *merged = Some(thread);
@@ -49,6 +61,7 @@ pub fn counted(rows: Vec<AgentSession>) -> Vec<Counted> {
             None => found.push((
                 at,
                 Counted {
+                    thread_keys: vec![thread.session_key.clone()],
                     session: thread,
                     thread: None,
                 },
@@ -136,6 +149,10 @@ impl Counted {
     pub fn worked(&self) -> bool {
         let row = &self.session;
 
-        row.turns > 0 || row.tool_calls > 0 || row.input_tokens + row.output_tokens > 0
+        row.turns > 0
+            || row.tool_calls > 0
+            || row.input_tokens + row.output_tokens > 0
+            // T3 keeps neither turns nor tokens.
+            || (row.agent == Agent::T3 && row.prompts > 0)
     }
 }

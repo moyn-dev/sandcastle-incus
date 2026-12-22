@@ -400,3 +400,58 @@ async fn the_list_and_the_export_filter_by_what_happened(app: Application) -> la
 
     Ok(())
 }
+
+#[laravel::test(app = simulated_app)]
+async fn an_expired_github_token_is_renewed_and_never_lowers_the_share_merged(app: Application) -> laravel::Result<()> {
+    let lena = sign_in(&app, &lena()).await;
+    worked(&read_archive("lena", "kitchen", 7).await?, "a").await?;
+    outcome("kitchen", 20, "issues/7", PullState::Merged, 40).await?;
+    assert_eq!(counts(&tasks(&app, &lena, "").await), (1, 1));
+
+    app::actions::github::set_simulated_trouble(&"moyn-dev/kitchen".parse()?, true).await?;
+    let failing = tasks(&app, &lena, "").await;
+    assert_eq!(counts(&failing), (1, 0));
+    assert_eq!(failing["github_failed"], true, "the page says why");
+    app::actions::github::set_simulated_trouble(&"moyn-dev/kitchen".parse()?, false).await?;
+    assert_eq!(tasks(&app, &lena, "").await["github_failed"], false);
+
+    let page = app.get("/stats").with_cookies_from(&lena).await;
+    let version = page.assert_inertia().page().version.clone();
+    app.travel(61.minutes());
+    app.get("/stats?weeks=4")
+        .header("x-inertia-version", version)
+        .header("x-inertia", "true")
+        .with_cookies_from(&lena)
+        .await
+        .assert_status(409)
+        .assert_header("x-inertia-location", "/stats?weeks=4");
+    app.get("/stats").with_cookies_from(&lena).await.assert_redirect();
+
+    Ok(())
+}
+
+/// Ada administers the Kitchen and once launched in `moyn-dev/other`, which she may not read now.
+#[laravel::test(app = admin_app)]
+async fn an_admins_own_box_opens_nothing_of_a_repository_they_cannot_read(app: Application) -> laravel::Result<()> {
+    let ada = sign_in(&app, &ada()).await;
+    sign_in(&app, &bob()).await;
+    let mut own = worked(&read_archive("ada", "other", 1).await?, "a").await?;
+    update!(own { loops: 1_i64 }).await?;
+    let mut hidden = worked(&read_archive("bob", "other", 1).await?, "a").await?;
+    update!(hidden { pull_opened: true }).await?;
+    worked(&read_archive("bob", "other", 2).await?, "a").await?;
+    outcome("other", 5, "issues/1", PullState::Merged, 40).await?;
+    outcome("other", 6, "issues/2", PullState::Merged, 40).await?;
+
+    let all = tasks(&app, &ada, "").await;
+    assert_eq!(counts(&all), (2, 2), "the totals count them");
+    assert_eq!(
+        all["reading"][0]["stage"], "launched",
+        "what is said of a session is what its own Boxes and GitHub tell her"
+    );
+    let named = tasks(&app, &ada, "?task_repo=moyn-dev/other").await;
+    assert_eq!(counts(&named), (1, 0));
+    assert_eq!(named["funnel"]["from_github"], 0);
+
+    Ok(())
+}
