@@ -1102,6 +1102,12 @@ if [ "${1:-}" = serve ]; then
   # Without GH_TOKEN: T3 takes a GH_TOKEN in its environment over `gh auth token`, and that copy dies at the
   # first renewal. Without it T3 asks gh, box/bin/gh, which hands over the token of the moment.
   # T3 starts the agents and their terminals, so they get the group docker from it.
+  # T3 puts its hosted app, https://app.t3.codes, in each thread's link unless it is told another origin. The Box is
+  # reached on the tailnet alone, so its links name the Box. T3 takes only https here, and its own default for the rest.
+  sc_port=$(command -v sc-port || echo /.sc/platform/bin/sc-port)
+  origin=$("$sc_port" url "$2" 2>/dev/null) || origin=''
+  [[ $origin == https://* ]] || origin=https://$(hostname -f)
+  export T3CODE_HOSTED_APP_URL=$origin
   with_docker env -u GH_TOKEN t3 serve --host 0.0.0.0 --port "$2" "$3"
   exit
 fi

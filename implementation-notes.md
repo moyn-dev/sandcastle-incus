@@ -10,6 +10,11 @@ decisions live in `docs/adr/`. Newest first.
 **Decision.** Only `npm:t3` and its lock move. `image:box:update` would also move Claude Code, Codex and agy, and a
 fault could then come from any of them.
 
+**Thread links name the Box.** The user wants nothing on `app.t3.codes`: everything is on the tailnet. T3 only wrote
+that host into links, which the Kitchen's `handoff_thread` handed on; the Kitchen's own pages use the path alone. The
+variable goes to T3's service, not to every shell, because the server builds the links. T3's telemetry to
+`ingest.t3.codes` is a separate choice and is not changed.
+
 **There is no way back for a Box that ran it.** T3 0.1.17 moves the Box's database from migration 119 to 164, and
 T3 0.1.13 then answers only 503. Reverting the pin helps new Boxes; an updated Box needs a newer T3 or a new launch
 after a delete.
