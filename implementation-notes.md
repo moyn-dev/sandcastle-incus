@@ -5,6 +5,20 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-22 — The Box's T3 moves from 0.1.13 to 0.1.17, alone
+
+**Decision.** Only `npm:t3` and its lock move. `image:box:update` would also move Claude Code, Codex and agy, and a
+fault could then come from any of them.
+
+**There is no way back for a Box that ran it.** T3 0.1.17 moves the Box's database from migration 119 to 164, and
+T3 0.1.13 then answers only 503. Reverting the pin helps new Boxes; an updated Box needs a newer T3 or a new launch
+after a delete.
+
+**Checked in a scratch home, beside the live T3.** An empty home and a copy of a Box's real database: `t3.sh`,
+`activity.py`, `auth`, `pair`, `project add`, `thread start` and `thread list` answer as before, and T3 0.1.13 and
+0.1.17 link to each other in both directions. T3 starts agy with the same `acp --gemini-dir --app-data-dir`, read in
+its source; a real agy turn in T3 0.1.17 was not run.
+
 ## 2026-12-22 — Update T3 on the Dashboard is a Launch that may restart T3
 
 **Decision.** A Box's card shows the T3 that runs, the installed one when it differs, and the one this Kitchen pins.
