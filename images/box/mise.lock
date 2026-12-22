@@ -201,7 +201,10 @@ checksum = "sha256:fceeebf57c1f4f18aa6aa92114e60e3a55fa8a31210fffac52a2886b24a95
 url = "https://nodejs.org/dist/v24.23.0/node-v24.23.0-darwin-arm64.tar.gz"
 
 [[tools."npm:t3"]]
-version = "0.1.13"
-aube = { path = ".mise/locks/npm-t3/0.1.13", digest = "sha256:591c0b74eccccb13390daed1f4868e781f9cb946d8f218a28d9fdb31a3ef0378" }
+version = "0.1.17"
+aube = { path = ".mise/locks/npm-t3/0.1.17", digest = "sha256:91e97883f85a13b127f98cc90955acf6672ae8c77c7d5263a3516c1578810c1a" }
 backend = "npm:t3"
-specifiers = ["0.1.13"]
+specifiers = ["0.1.17"]
+
+[tools."npm:t3".provenance]
+repository = "github.com/pingdotgg/t3code"
