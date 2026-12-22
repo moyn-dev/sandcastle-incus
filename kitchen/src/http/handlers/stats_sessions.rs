@@ -5,7 +5,8 @@ use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::actions::agent_sessions::explorer::{self, Source};
-use crate::actions::agent_sessions::{detail, evaluation, insights};
+use crate::actions::agent_sessions::detail::{self, Place, Span};
+use crate::actions::agent_sessions::{evaluation, insights};
 use crate::actions::github::GitHubSource;
 use crate::actions::redact::Redactor;
 use crate::http::handlers::box_sessions::{is_inertia, needs_token};
@@ -15,6 +16,24 @@ use crate::models::{Agent, AgentSession, Archive, BoxId, User};
 pub struct Part {
     /// Where the transcript goes on from. Without it, its start.
     pub from: Option<u64>,
+    /// Where a part the page already shows starts: the part read ends there.
+    pub until: Option<u64>,
+    /// A time: the part from `from` on in which it lies, instead of the part at `from`. One that
+    /// does not parse is left out.
+    pub at: Option<String>,
+}
+
+impl Part {
+    fn place(&self) -> Place {
+        let span = Span {
+            from: self.from.unwrap_or(0),
+            until: self.until,
+        };
+        match self.at.as_deref().and_then(|at| at.parse().ok()) {
+            Some(at) => Place::At(at, span),
+            None => Place::Start(span),
+        }
+    }
 }
 
 /// One session of the sessions explorer (#436): its numbers, every prompt, and its whole
@@ -34,7 +53,7 @@ pub async fn show(
     };
     let archive = Archive::find(agent_session.archive_id).await?.or_abort(404)?;
     let known = explorer::redactor_of(&source).await?;
-    let chunk = detail::chunk(&agent_session, &archive, Some(part.from.unwrap_or(0)), &known).await?;
+    let chunk = detail::part(&agent_session, &archive, part.place(), &known).await?;
     let prompts = explorer::prompts(&agent_session, &known).await?;
 
     head::merge(Head::new().title(format!("Session {}", agent_session.id)));
