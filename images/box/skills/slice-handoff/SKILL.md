@@ -1,18 +1,18 @@
 ---
 name: slice-handoff
-description: Hand the work to a fresh T3 thread at a slice boundary, through a handoff file of at most 20k tokens, so no thread carries a large context. Use after a pull request merges, when the context passes 150k tokens, when switching to another issue, or when the context meter warns.
+description: Hand the work to a fresh T3 thread through a handoff file of at most 20k tokens. Use only when the user asks to hand off or to go on in a new thread, never on your own because the context is large, a pull request merged or the issue changed.
 ---
 
 # Slice handoff
 
 A **slice** is a run of work that ends in a state someone else can pick up: a merged PR, a finished step of an
-issue, a closed question. Cost per call grows with the context, so at a slice boundary the work moves to a fresh
-thread that starts from a short **handoff** instead of the whole history.
+issue, a closed question. When the user asks for it, the work moves to a fresh thread that starts from a short
+**handoff** instead of the whole history. Without that request, stay in the thread: a large context is compacted there.
 
 The work after the boundary belongs to the new thread, a task just asked for included: hand off first, and the new
 thread does it. With no work left at all, write no handoff, reply that the work is done, and stop.
 
-A thread's main agent runs this skill. A subagent at a boundary finishes its brief and reports to its parent.
+A thread's main agent runs this skill, never a subagent.
 
 ## Steps
 
@@ -37,8 +37,7 @@ A thread's main agent runs this skill. A subagent at a boundary finishes its bri
    Done when the file exists and `wc -c` gives at most 80000 bytes (about 20k tokens). A longer one replaces
    copies with links.
 
-3. **Start the next thread**. The user asked for it: the Box installs this skill as the user's standing request
-   for a new thread at each slice boundary. Use T3's MCP tool `t3_thread_launch` (Claude Code lists it
+3. **Start the next thread**, the one the user asked for. Use T3's MCP tool `t3_thread_launch` (Claude Code lists it
    deferred as `mcp__t3-code__t3_thread_launch`: load it with the tool search first). Pass a `title` naming the
    issue and the slice, and as `message` the handoff file's content, followed by the line
    `This thread continues from <path of the handoff>. Take the next step.`

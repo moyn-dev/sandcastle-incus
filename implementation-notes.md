@@ -13926,6 +13926,28 @@ sessions the explorer's filters match among those `Visible::of` admits, so it ha
 
 **`min_over_200k_share` has a maximum.** MCP's schema checker read only `minimum` for numbers; it now also reads
 `maximum`, so `2` is refused like a negative cost.
+## 2026-12-22 — compaction in the thread replaces the context meter and automatic handoffs (#522, #523)
+
+**Decision.** The user found the new threads hard to follow: no agent starts one on its own any more. The context meter
+is gone. Claude Code compacts in place at an `autoCompactWindow` of 400k, and a `PreCompact` hook makes the summary a
+handoff. `slice-handoff` stays for when the user asks.
+
+**Alternatives.** Later limits (250k and 350k) with a notice and a command to change them: built first, and dropped,
+since it still made threads. A handoff file and then `/clear`: an agent cannot run `/clear` itself, and compaction gives
+the same result. Leaving the window to Claude Code's `auto`: 2.1.336 behind the proxy still showed 1M.
+
+**400k, not 300k.** It is what Anthropic's `auto` uses for current 1M models. A simulation at list prices puts the cost of
+going on from a summary at 250k to 400k within a few percent when 50k tokens must be read again. No measurement of
+quality by context size was found for these models.
+
+**Tradeoff.** Compaction comes at a size, also in the middle of a step, and a summary can lose a detail.
+
+**Codex and agy keep their own compaction.** Codex's built-in prompt already asks for a handoff summary. For agy no
+setting was found.
+
+**An empty group in Codex's `hooks.json`.** Codex trusts a hook by its place, so taking the meter out from before a user's
+hook would lose that hook's trust.
+
 ## 2026-12-22 — #523: the context meter for Codex and agy
 
 **Codex's trust through `codex app-server`.** Codex skips a user hook until its definition is trusted, and records
