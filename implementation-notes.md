@@ -13856,3 +13856,18 @@ Launch.
 
 **Fixtures at a tenth.** Real Codex and agy sessions were run to 27k tokens, not 270k, and the tests replay them with
 `start=15000 step=5000 now=25000`. The thresholds are read from the conf, so the logic is the same.
+## 2026-12-22 — slice-handoff, quiet-wait, and every Box skill for agy (#522)
+
+**Decision.** Two new Box skills: `slice-handoff` writes a handoff of at most 20k tokens (checked as at most 80000
+bytes with `wc -c`, since no tokenizer is on every Box) to `~/.kitchen-setup/handoffs/<issue>-<n>.md` and starts
+the next thread with T3's `t3_thread_launch`, the handoff as its message. `quiet-wait` names the blocking waits.
+`deliver-issue` gains a section on a small main thread. The step `skill` copies each Box skill's whole directory,
+file by file, to Claude Code, Codex and agy (`~/.gemini/config/skills/<name>`).
+
+**Alternatives.** T3's `t3_thread_transfer` `fork` copies the whole thread, which keeps the large context the skill
+exists to drop; T3's "full_thread_summary" handoff is not exposed as an MCP tool to agents. A marker
+(`.kitchen-skill`) on Box skills like tstack's would let a Launch leave a user's edited copy alone, but the Box
+skills were always overwritten in place; that behaviour stays, and a user's extra files beside them stay.
+
+**Why.** `t3_thread_launch` with a file's content is the one tool every agent in T3 reaches, and the file outside
+the checkout survives the old thread. Copying whole directories lets a Box skill gain reference files later.
