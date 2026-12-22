@@ -6,7 +6,7 @@ use crate::http::handlers::{
     archive_downloads, archive_sessions, archives, box_list, box_logs, box_pairings, box_sessions, box_stats,
     box_statuses, box_stops, box_t3, box_t3_opens, boxes, cleanup, cleanup_box_runs, cleanup_mode, cleanup_runs,
     fallback, github_app, github_app_setup, github_sign_in, go, herdr_add, home, image_rebuilds, job_list, job_states,
-    jobs, jot, launch, launches, pull_launch, repository_launch, repository_secrets, settings, sign_out,
+    jobs, jot, launch, launches, pull_launch, repository_launch, repository_secrets, sc_connect, settings, sign_out,
     simulated_sign_in, stats, stats_session_evaluations, stats_session_exports, stats_session_ratings, stats_sessions,
     t3_hub_all_links, t3_hub_links, t3_hubs,
 };
@@ -98,6 +98,7 @@ pub fn routes(route: &mut Router) {
         .middleware(Throttle::per_minute(20));
     route.get("/jobs/{job}/state", job_states::show);
     route.get("/herdr-add", herdr_add::show);
+    route.get("/sc-connect", sc_connect::show);
 
     // GitHub, `sc ls` and `sc connect` each have their own limit, which together exceed 30 seconds.
     route

@@ -18,7 +18,7 @@ export type ListPage = '/' | '/?view=mine' | '/?view=others' | '/?view=deleted' 
 /** A Launch Target as the Kitchen shows it. `path` is its launch page, and its path on GitHub. */
 export interface Target {
     label: string;
-    noun: string;
+    noun: 'repository' | 'issue' | 'pull request';
     path: string;
     github_url: string;
 }

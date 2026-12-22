@@ -374,18 +374,27 @@ impl SimulatedPerson {
             mergeable_state: (!closed).then(|| if conflicts { "dirty" } else { "clean" }.to_owned()),
             head: Head {
                 sha: format!("{number:040x}"),
+                label: Some(format!(
+                    "{}:{}",
+                    repository.owner(),
+                    self.head_branch(repository, number)
+                )),
             },
             updated_at: "2026-01-01T00:00:00Z".to_owned(),
         })
     }
 
-    pub(super) fn pull_from_branch(&self, repository: &Repository, branch: &str) -> Option<PullAnswer> {
-        self.pulls
+    /// The pull requests whose head is `head` (`owner:branch`), or all of them, newest first.
+    pub(super) fn pulls(&self, repository: &Repository, head: Option<&str>) -> Vec<PullAnswer> {
+        let mut pulls: Vec<PullAnswer> = self
+            .pulls
             .iter()
-            .filter(|(named, number)| named == repository && self.head_branch(repository, *number) == branch)
-            .map(|(_, number)| *number)
-            .max()
-            .and_then(|number| self.pull(repository, number))
+            .filter(|(named, _)| named == repository)
+            .filter_map(|(_, number)| self.pull(repository, *number))
+            .filter(|pull| head.is_none() || pull.head.label.as_deref() == head)
+            .collect();
+        pulls.sort_by_key(|pull| std::cmp::Reverse(pull.number));
+        pulls
     }
 
     /// The checks on the head commit of the pull request whose number the commit's name gives.

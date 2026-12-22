@@ -5,6 +5,35 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-22 — A card shows its issue's progress and every pull request
+
+**Decision.** A Box's card shows a track (Issue, PR, Review, Merged), one line that says what happens next, and every
+pull request made for the issue. CPU, memory, tokens, totals and the last tool and prompt fold into one line, because
+the user chose the track out of three prototypes and asked for the numbers folded.
+
+**Which pull requests are the issue's.** Agents open a second one from a branch such as `issues/472-pr08`, so the exact
+branch misses it. The rule is the Box's branch, or that branch followed by a dash, in the repository itself. GitHub's
+timeline of the issue also lists every pull request that only mentions it, and "closes #n" is often left out. A
+follow-up from a branch with another name is not found, nor one that is not among the repository's 100 newest.
+
+**Cost.** One more request for each repository and person every 40 seconds, and up to four for each open follow-up. Merged and
+closed ones cost nothing more, so their checks and review are not shown.
+
+**A closed issue is purple, not red.** Closed usually means done. GitHub uses the same colour.
+
+## 2026-12-22 — The Dashboard's connect buttons and the sc-connect handler
+
+**Decision.** The card's **Connect** fold-out is gone. **Add to herdr** and **Open in your terminal** are icon
+buttons. The second follows an `sc-connect://` link to a handler that the person installs from the Dashboard's
+footer, as herdr-add is. It also copies the command, because a browser does not tell a page that no handler exists.
+
+**Alternatives.** An `ssh://` link needs the SSH key and host key set up outside `sc`, and does not start a stopped
+Box. A handler inside the `sc` binary would reach only people who update `sc`. The script repeats herdr-add's install
+steps: each is one file a person downloads, so they share nothing.
+
+**No ask before connecting.** herdr-add changes Herdr and asks first. This opens a terminal the person sees, takes only
+a machine path, and `sc` itself asks before it creates a machine.
+
 ## 2026-12-22 — `sc connect` brings the terminal's terminfo entry
 
 **Decision.** Before an interactive SSH session, `sc connect` asks the machine for the terminfo entry of `TERM`,

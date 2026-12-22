@@ -10,7 +10,6 @@ import type {
     BoxUsage,
     DashboardThread,
     ListedBox,
-    PullStatus,
     ThreadContext,
     ThreadDetail,
 } from '@/types/lists';
@@ -22,23 +21,10 @@ import { LARGE_CONTEXT, turnCost } from './statsFormat';
 import T3Sheet from './T3Sheet';
 import { remaining, useT3, type T3 } from './useT3';
 import When from './When';
+import WorkProgress, { TargetBadge } from './WorkProgress';
 
 const states = { running: 'Running', stopped: 'Stopped', absent: 'Not on Sandcastle', unknown: 'Unknown' };
-const colors = { open: 'text-ok', closed: 'text-bad', merged: 'text-accent' };
-const pullColors = { draft: 'text-muted', open: 'text-ok', merged: 'text-accent', closed: 'text-bad' };
-const checks = {
-    passing: ['checks passing', 'text-ok'],
-    failing: ['checks failing', 'text-bad'],
-    pending: ['checks running', 'text-muted'],
-    none: null,
-} as const;
-const reviews = {
-    approved: ['approved', 'text-ok'],
-    changes_requested: ['changes requested', 'text-bad'],
-    required: ['review required', 'text-muted'],
-} as const;
 const flame = 'bg-orange-500/15 text-orange-800 dark:text-orange-300';
-const chip = 'rounded-md bg-code px-2 py-0.5';
 
 function DeviceLine({ devices }: { devices: T3['devices'] }) {
     const connected = devices.filter((d) => d.connected).length;
@@ -60,22 +46,6 @@ function DeviceLine({ devices }: { devices: T3['devices'] }) {
                     )}
                 </span>
             )}
-        </div>
-    );
-}
-
-function PullLine({ pull }: { pull: PullStatus }) {
-    const ongoing = pull.state === 'open' || pull.state === 'draft';
-    const check = checks[pull.checks];
-    const review = reviews[pull.review];
-    return (
-        <div className="flex flex-wrap items-center gap-1.5 text-xs" aria-label={`pull request #${pull.number}`}>
-            <a href={pull.url} className={`${chip} font-medium`}>
-                PR #{pull.number} <span className={pullColors[pull.state]}>{pull.state}</span>
-            </a>
-            {ongoing && check && <span className={`${chip} ${check[1]}`}>{check[0]}</span>}
-            {ongoing && <span className={`${chip} ${review[1]}`}>{review[0]}</span>}
-            {ongoing && pull.mergeable === 'conflicts' && <span className={`${chip} text-bad`}>conflicts</span>}
         </div>
     );
 }
@@ -407,6 +377,55 @@ function ThreadLines({ threads }: { threads: BoxThreads }) {
     );
 }
 
+/** The numbers in one line, which opens to the graphs, the totals and the newest tool call and prompt. */
+function Numbers({
+    usage,
+    activity,
+    failed,
+    stats,
+    machine,
+}: {
+    usage: BoxUsage | null | undefined;
+    activity: BoxActivity | null | undefined;
+    failed: boolean;
+    stats: string;
+    machine: string;
+}) {
+    const newest = usage?.points[usage.points.length - 1];
+    const errors = activity?.hour.tool_errors ?? 0;
+    const stale = failed || !!usage?.stale || !!activity?.stale;
+    const words = [
+        newest && newest.cpu_percent !== null && `CPU ${Math.round(newest.cpu_percent)}%`,
+        newest && `${gib(newest.memory_bytes)} GiB`,
+        activity && `${compact(activity.hour.tokens)} tokens/h`,
+    ].filter(Boolean);
+    return (
+        <details className="border-t border-border pt-3">
+            <summary className="cursor-pointer text-xs text-muted tabular-nums">
+                {words.join(' · ')}
+                {errors > 0 && (
+                    <span className="text-bad">
+                        {' '}
+                        · {compact(errors)} {errors === 1 ? 'error' : 'errors'}/h
+                    </span>
+                )}
+                {stale && <span className="italic"> · stale</span>}
+            </summary>
+            <Link
+                href={stats}
+                className="mt-2 block space-y-2 text-inherit no-underline"
+                aria-label={`Statistics of ${machine}`}
+            >
+                <div className="grid grid-cols-2 gap-x-4">
+                    {usage ? <UsageLines usage={usage} stale={failed || usage.stale} /> : <span />}
+                    {activity && <ActivityRates activity={activity} stale={failed || activity.stale} />}
+                </div>
+                {activity && <ActivityLatest activity={activity} stale={failed || activity.stale} />}
+            </Link>
+        </details>
+    );
+}
+
 /** One Box as a card (#462): who and what on top, then its T3 and threads, its numbers, and its launch and buttons. */
 function Card({ box, from }: { box: ListedBox; from: ListPage }) {
     const [open, setOpen] = useState(false);
@@ -425,6 +444,12 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
     const usage = running ? github.status?.usage : null;
     const activity = running ? github.status?.activity : null;
     const threads = running ? github.status?.threads : null;
+    const { noun } = box.target;
+    const pulls = github.status?.pulls ?? [];
+    const targetState =
+        noun === 'pull request' ? (pulls[0]?.state ?? issueState) : noun === 'issue' ? issueState : null;
+    // Before GitHub has answered once, "no pull request yet" would be a guess. A repository's Box may never make one.
+    const progress = pulls.length > 0 || (noun === 'issue' && !!github.status?.checked_at);
 
     useEffect(() => {
         const timer = window.setInterval(tick, countdown ? 1000 : 60000);
@@ -462,24 +487,25 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
                         {states[box.state]}
                     </span>
                 </div>
-                <div>
-                    {box.path ? (
-                        <a href={box.target.github_url}>{box.target.label}</a>
-                    ) : (
-                        <Link href={box.target.path}>{box.target.label}</Link>
-                    )}
-                    {issueState && <span className={`ml-2 text-xs ${colors[issueState]}`}>{issueState}</span>}
-                    {github.stale && (
-                        <span
-                            className="ml-2 text-xs text-muted italic"
-                            title="GitHub did not answer, so this is the last status known."
-                        >
-                            stale
-                        </span>
-                    )}
+                <div className="flex items-start justify-between gap-2">
+                    <span className="min-w-0">
+                        {box.path ? (
+                            <a href={box.target.github_url}>{box.target.label}</a>
+                        ) : (
+                            <Link href={box.target.path}>{box.target.label}</Link>
+                        )}
+                        {github.stale && (
+                            <span
+                                className="ml-2 text-xs text-muted italic"
+                                title="GitHub did not answer, so this is the last status known."
+                            >
+                                stale
+                            </span>
+                        )}
+                    </span>
+                    {targetState && <TargetBadge noun={noun} state={targetState} />}
                 </div>
                 {title && <div className="text-muted">{title}</div>}
-                {github.status?.pull && <PullLine pull={github.status.pull} />}
                 {!box.mine && box.launcher && <div className="text-xs text-muted">by {box.launcher}</div>}
                 {box.job && (busy || (box.job.kind !== 'launch' && !box.path)) && (
                     <div className="text-xs">
@@ -493,18 +519,17 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
                         {box.work === 'clean' ? 'work all pushed' : 'work not pushed'}
                     </div>
                 )}
-                {box.path && (
-                    <details className="text-xs text-muted">
-                        <summary className="cursor-pointer">Connect</summary>
-                        <code className="select-all">sc connect {box.path}</code>
-                        {box.herdr_link && (
-                            <div>
-                                <a href={box.herdr_link}>Add to herdr</a>
-                            </div>
-                        )}
-                    </details>
-                )}
             </div>
+
+            {progress && (
+                <WorkProgress
+                    noun={noun}
+                    issue={issueState}
+                    pulls={pulls}
+                    agents={{ waiting, working }}
+                    deletable={box.mine && box.work === 'clean'}
+                />
+            )}
 
             <section aria-label="T3" className="space-y-1.5 border-t border-border pt-3">
                 {state ? (
@@ -536,17 +561,7 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
             </section>
 
             {(usage || activity) && (
-                <Link
-                    href={stats}
-                    className="block space-y-2 border-t border-border pt-3 text-inherit no-underline"
-                    aria-label={`Statistics of ${box.machine}`}
-                >
-                    <div className="grid grid-cols-2 gap-x-4">
-                        {usage ? <UsageLines usage={usage} stale={github.failed || usage.stale} /> : <span />}
-                        {activity && <ActivityRates activity={activity} stale={github.failed || activity.stale} />}
-                    </div>
-                    {activity && <ActivityLatest activity={activity} stale={github.failed || activity.stale} />}
-                </Link>
+                <Numbers usage={usage} activity={activity} failed={github.failed} stats={stats} machine={box.machine} />
             )}
 
             <div className="mt-auto flex flex-wrap items-end justify-between gap-x-4 gap-y-2 border-t border-border pt-3">
