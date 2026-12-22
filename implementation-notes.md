@@ -5,6 +5,21 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-22 — `sc connect` brings the terminal's terminfo entry
+
+**Decision.** Before an interactive SSH session, `sc connect` asks the machine for the terminfo entry of `TERM`,
+copies the laptop's entry to `~/.terminfo` when it is missing, and uses `TERM=xterm-256color` for the session when
+that fails. A list of common names (`commonTerms`) skips the check, so those connects run the same single ssh as
+before. The check is a second login with `BatchMode=yes` and a 15 second limit; when it cannot log in, the session
+runs unchanged and reports the reason itself.
+
+**Alternatives.** A wrapper command in the one session (`ssh -t … 'install; exec $SHELL -l'`) saves the second login
+but drops the message of the day and the last-login line. Always sending `xterm-256color` loses what the terminal
+can do. An entry in the machine image reaches neither existing machines nor other terminals. A laptop-side record of
+machines already served goes stale when a machine is recreated under its name.
+
+**Left out.** Bare machines (`incus exec`, no sshd) and `sc connect <machine> -- <command>`, which has no terminal.
+
 ## 2026-12-20 — Live e2e refuses the default sc remote (#497, #496)
 
 **The test install is recognised by its remote name.** A live e2e that drives `sc` runs only when

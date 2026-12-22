@@ -1676,6 +1676,26 @@ Result 2026-12-12 (miraculix): `ssh sc366.default true` exit 0, `scp` copied
 `sc delete` left no Host. Run from a scratch home bound over `$HOME` with `bwrap`,
 `ssh -F` on the scratch `~/.ssh/config`. The image had no `rsync`.
 
+### Phase 7h — a terminal the Machine does not know
+
+From a terminal with a local terminfo entry for `xterm-ghostty` (`infocmp xterm-ghostty`),
+on a Machine whose `~/.terminfo` does not exist:
+
+```bash
+TERM=xterm-ghostty sc c $M        # 7h-a: then run top, quit with q, exit
+TERM=xterm-ghostty sc c $M        # 7h-b
+TERM=xterm-nosuch sc c $M         # 7h-c: then run top
+```
+**PASS:**
+- 7h-a: stderr says `Installed the terminfo entry xterm-ghostty in ~/.terminfo on the
+  machine.`; `top` draws its screen and exits 0.
+- 7h-b: no such line; `top` still works.
+- 7h-c: stderr says `The machine does not know the terminal xterm-nosuch; this session
+  uses TERM=xterm-256color.`; `top` works.
+
+Result 2026-12-22 (gutemine, an Ubuntu 26.04 Box): all three pass. `sc` built from the
+commit before the fix exits `top` with status 1.
+
 ### Phase 7d — second project via broker self-service
 
 > Since 2026-09-22 a project created through the Auth App gets a default

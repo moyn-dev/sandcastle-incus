@@ -97,6 +97,17 @@ that applies:
   restored: `sc-adm tenant keys-migrate <tenant> --check` names it as
   `! revoked`, and a run without `--check` removes it.
 
+## `top`, `less` or `vim` fails on a machine: unknown terminal
+
+The machine has no terminfo entry for the `TERM` your terminal sets, such as
+`xterm-ghostty` or `xterm-kitty`. An interactive `sc connect` checks for it and
+copies the entry from your computer to `~/.terminfo` on the machine. When it
+cannot, it says so and uses `TERM=xterm-256color` for that session.
+
+- An older `sc`, plain `ssh` and a machine without sshd get no such check. Run
+  `TERM=xterm-256color top`, or copy the entry once:
+  `infocmp -x "$TERM" | ssh <machine>.<project> 'tic -x -o ~/.terminfo -'`.
+
 ## `REMOTE HOST IDENTIFICATION HAS CHANGED`
 
 The machine was rebuilt and its host key changed. `sc c` is authoritative here —
