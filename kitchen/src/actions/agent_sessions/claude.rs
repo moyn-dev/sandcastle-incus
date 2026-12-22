@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use laravel::time::Timestamp;
 use serde_json::Value;
 
-use super::tools::{chars, json_text};
-use super::{Event, Parsed, Signals, TITLE_CHARS, Turn, What, changed, first_line, time, tool_input};
+use super::tools::{Output, chars, json_text};
+use super::{Event, Parsed, Signals, Turn, What, changed, first_line, time, tool_input};
 use crate::actions::transcript::Session;
 use crate::models::Agent;
 
@@ -51,6 +51,7 @@ impl Reader {
                 events: Vec::new(),
                 native_key: None,
                 ran_on: Vec::new(),
+                directory: None,
                 signals: Signals {
                     spans: true,
                     turn_ends: false,
@@ -76,6 +77,9 @@ impl Reader {
         let text = |name: &str| record.get(name).and_then(Value::as_str);
         let at = time(text("timestamp"));
         let mut found = Vec::new();
+        if self.parsed.directory.is_none() {
+            self.parsed.directory = text("cwd").map(str::to_owned);
+        }
         if changed(&mut self.version, text("version").unwrap_or_default()) {
             found.extend(self.version.clone().map(What::Version));
         }
@@ -171,11 +175,12 @@ impl Reader {
                             field("id"),
                             field("name"),
                             tool_input(block.get("input")),
-                            block.get("input").map_or(0, |input| chars(&json_text(input))),
+                            block.get("input").unwrap_or(&Value::Null),
                         )),
                         "tool_result" => found.push(What::result(
                             field("tool_use_id"),
                             block.get("is_error").and_then(Value::as_bool) == Some(true),
+                            None,
                             &block.get("content").map(json_text).unwrap_or_default(),
                         )),
                         _ => {}
@@ -256,7 +261,7 @@ impl Reader {
             .as_deref()
             .or(self.summary.as_deref())
             .or(first_prompt)
-            .and_then(|title| first_line(title, TITLE_CHARS));
+            .and_then(first_line);
 
         Some(self.parsed)
     }
@@ -285,19 +290,21 @@ fn finished(text: &str) -> Option<What> {
         let (_, rest) = text.split_once(&format!("<{name}>"))?;
         Some(rest.split_once(&format!("</{name}>"))?.0.trim())
     };
-    let error = match tag("status")? {
-        "completed" => tag("summary").is_some_and(|summary| {
-            summary
-                .rsplit_once("(exit code ")
-                .is_some_and(|(_, code)| !code.starts_with("0)"))
-        }),
+    let failed = match tag("status")? {
+        "completed" => false,
         "failed" => true,
         _ => return None,
     };
+    let exit = tag("summary")
+        .and_then(|summary| summary.rsplit_once("exit code "))
+        .and_then(|(_, code)| code.trim_end_matches(')').parse().ok());
 
     Some(What::Finished {
         id: tag("tool-use-id")?.to_owned(),
-        error,
+        output: Output {
+            exit,
+            ..Output::of(failed || exit.is_none(), exit, "")
+        },
     })
 }
 

@@ -14040,3 +14040,20 @@ the operator authorized that change. Decisions not in the request:
   model server on loopback. The test's records are written by hand after them.
 - **The stored document is a tagged enum** (`version`), so a new shape is a new variant. A document that does not parse
   is no insight until the archive is read again.
+
+## 2026-12-22: session insights after review
+
+- **A small shell parser instead of patterns** (`shell.rs`). Every false answer came from a pattern over a whole line. A
+  crate was considered: none in the tree, and only the structure is needed, so nothing is expanded or run. Nesting is
+  bounded, because the text comes from a Box.
+- **Three answers for a command**: tests, no tests, maybe. `maybe` exists because a wrong `not_run` is worse than none.
+- **Cargo's `ok` line counts after `tail` but not after `head` or a `grep` that would hide a failure.** Playwright, .NET
+  and Swift can print a passing line after a failed part, so a passing line of theirs never counts, only an exit code.
+- **Findings and titles are stored whole.** Cutting at a word, or keeping a margin, fails for a value with spaces or a long
+  one. A text over 100,000 characters is replaced by its length, never cut. What was cut before (titles of 200 characters,
+  prompts of 100,000) loses at its end whatever starts a known value, from 4 bytes on, when it is redacted again.
+- **Codex says a failed MCP call only in its `item_completed` record**, and a refused patch or unknown tool only in the
+  text of its output. Both were recorded from 0.174.0 against a stand-in model on loopback. A web search has no status.
+- **Retries use the same identity as loops**, so two different failed edits of one file are no retry.
+- **Prose and scratch files need no test.** An edit of code in another directory is not an edit of the session, but it
+  makes a standing "passed" or "failed" unknown: agents work in a second checkout, and the run may have been there.

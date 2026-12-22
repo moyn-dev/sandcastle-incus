@@ -70,6 +70,7 @@ impl Counted {
         value(&self.session).or_else(|| self.thread.as_ref().and_then(&value))
     }
 
+    /// As it is stored: show it through `shown_text`.
     pub fn title(&self) -> Option<&str> {
         self.thread
             .as_ref()

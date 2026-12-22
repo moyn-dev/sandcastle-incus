@@ -10,7 +10,7 @@ use app::models::{Agent, AgentSession, AgentSessionInsight, Archive, Tested, Via
 use laravel::model::update;
 use laravel::storage;
 use laravel::testing::prelude::*;
-use serde_json::json;
+use serde_json::{Value, json};
 use support::cli::*;
 use support::sessions::*;
 
@@ -163,7 +163,7 @@ async fn what_an_agent_does_not_record_is_null(app: Application) -> laravel::Res
         (None, None, None)
     );
     assert_eq!((agy.plan_mode, agy.interruptions), (None, None));
-    assert_eq!(agy.tested, Some(Tested::NotRun), "it wrote a file and ran no test");
+    assert_eq!(agy.tested, None, "it wrote a text file, which no test covers");
 
     let codex = session(&archive, "01a2805a-60b2-7480-a974-0625b714b290").await?;
     assert_eq!(
@@ -354,6 +354,98 @@ async fn a_secret_learned_later_leaves_the_stored_insight_and_the_page(app: Appl
     let redacted = document(&found).await?;
     assert!(!redacted.contains(SECRET));
     assert_eq!(insight(&found).await?.findings.len(), 3);
+
+    Ok(())
+}
+
+/// A value the Kitchen learns later, with spaces in it, that crosses the place where a page cuts
+/// a finding or a title: nothing of it is left, though the archive cannot be read again.
+#[laravel::test(app = simulated_app)]
+async fn a_value_across_the_cut_leaves_nothing_behind(app: Application) -> laravel::Result<()> {
+    let browser = sign_in(&app, &lena()).await;
+    let disk = storage::fake("local")?;
+    let value = "correct horse battery staple of the kitchen";
+    let across = |cut: usize| {
+        format!(
+            "{}{value} and more words after it, so that a page still has to cut this text",
+            "x ".repeat((cut - 20) / 2)
+        )
+    };
+    let user =
+        |content: Value| json!({"type": "user", "timestamp": "2026-12-21T09:00:00Z", "message": {"content": content}});
+    let mut lines = vec![user(json!(across(200)))];
+    for n in 0..3 {
+        let id = format!("t{n}");
+        lines.push(
+            json!({"type": "assistant", "timestamp": "2026-12-21T09:00:00Z", "message": {"content": [
+            {"type": "tool_use", "id": id, "name": "Bash", "input": {"command": across(300)}}]}}),
+        );
+        lines.push(user(
+            json!([{"type": "tool_result", "tool_use_id": id, "is_error": true, "content": "Exit code 1"}]),
+        ));
+    }
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    let mut archive = deleted_archive("lena", "kitchen", 7).await?;
+    keep(&disk, &mut archive, &tar_of(&[(INSIGHTS_PATH, text.into_bytes())])).await?;
+    index::run(10).await?;
+    disk.put(&archive.path(), b"not a tar".to_vec()).await?;
+
+    let admin = app::models::User::factory().create().await?;
+    app::actions::repository_secrets::set(
+        &app::testing::repository("moyn-dev/kitchen"),
+        &app::actions::launch::SecretName::parse("PHRASE").unwrap(),
+        value,
+        &admin,
+    )
+    .await
+    .unwrap();
+    index::run(10).await?;
+
+    let found = session(&archive, "s-insights").await?;
+    let stored = format!(
+        "{} {}",
+        document(&found).await?,
+        found.title.clone().unwrap_or_default()
+    );
+    assert!(!stored.contains("correct"), "{stored}");
+    let page = app
+        .get(format!("/stats/sessions/{}", found.id))
+        .with_cookies_from(&browser)
+        .await;
+    let shown = page.assert_inertia().prop("insight").expect("insight").clone();
+    let call = shown["findings"][0]["call"].as_str().expect("a call");
+    assert_eq!(call.chars().count(), 300, "a page still shows a short text");
+    let title = page.assert_inertia().prop("session").expect("session")["title"].clone();
+    assert_eq!(title.as_str().expect("a title").chars().count(), 200);
+
+    Ok(())
+}
+
+/// A title an older index cut in the middle of a value.
+#[laravel::test(app = simulated_app)]
+async fn a_title_cut_before_loses_the_start_of_a_value_too(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &lena()).await;
+    let disk = storage::fake("local")?;
+    let mut archive = deleted_archive("lena", "kitchen", 7).await?;
+    keep(
+        &disk,
+        &mut archive,
+        &tar_of(&[(INSIGHTS_PATH, INSIGHTS.as_bytes().to_vec())]),
+    )
+    .await?;
+    index::run(10).await?;
+    let mut old = session(&archive, "s-insights").await?;
+    update!(old {
+        title: Some(format!("{}T3SECRET", "x ".repeat(96)))
+    })
+    .await?;
+    disk.put(&archive.path(), b"not a tar".to_vec()).await?;
+
+    repository_secret().await;
+    index::run(10).await?;
+
+    let title = session(&archive, "s-insights").await?.title.expect("a title");
+    assert!(!title.contains("T3SEC"), "{title}");
 
     Ok(())
 }

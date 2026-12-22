@@ -308,6 +308,27 @@ impl Redactor {
         redact(&self.known_values(text, "[secret]"))
     }
 
+    /// `text`, which was cut before a value in it was known, without the start of a known value at
+    /// its end. Fewer than `CUT_CHARS` bytes of one stay: they hide in any text.
+    pub fn without_cut_value(&self, text: &str) -> String {
+        const CUT_CHARS: usize = 4;
+        let start = text
+            .char_indices()
+            .map(|(at, _)| at)
+            .filter(|at| text.len() - at >= CUT_CHARS)
+            .find(|at| {
+                let end = &text[*at..];
+                // `known` is sorted, so the values that start with `end` begin where it would stand.
+                let from = self.known.partition_point(|value| value.as_str() < end);
+                self.known.get(from).is_some_and(|value| value.starts_with(end))
+            });
+
+        match start {
+            Some(at) => format!("{}[secret]", &text[..at]),
+            None => text.to_owned(),
+        }
+    }
+
     /// `text` with every known value replaced by `marker`, and no shape rule applied. All places
     /// a value stands are found first and joined where they overlap or touch, so two values that
     /// share a piece of the text leave nothing of either.
