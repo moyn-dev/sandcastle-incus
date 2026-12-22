@@ -39,8 +39,8 @@ CACHE_VERSION = 4
 # The Kitchen redacts a text and only then cuts it to the 300 characters it stores, so it needs the
 # text well past them: a secret this cut goes through is one it cannot recognize, and it drops the
 # end of a text as long as this (`box_activity::SENT_CHARS`). Long enough for a key or a token with
-# the command around it. A Box's 200 threads with a text this long each are under a megabyte, and
-# almost every command is far shorter.
+# the command around it. Almost every command is far shorter; 200 threads with three texts this long
+# each print 2.6 MB of ASCII.
 TEXT_LIMIT = 4000
 # Claude Code writes one record per content block, all with the same message id and
 # usage. They are adjacent, so the newest ids of a transcript are enough to dedupe
@@ -797,7 +797,8 @@ def codex_call(state, at, what, call_id, payload, durations):
         called(state, at, call_id, name, value or args)
     elif what in ("function_call_output", "custom_tool_call_output"):
         failed, error = codex_failed(payload.get("output"))
-        runs_on = CODEX_RUNS_ON.search(error[:ERROR_LIMIT])
+        # What the command printed comes after the header and can say anything.
+        runs_on = CODEX_RUNS_ON.search(error[:ERROR_LIMIT].split("\nOutput:", 1)[0])
         waits = state.get("waits")
         if waits and waits["id"] == call_id:
             # A codex that writes no CommandExecution item ends the command here.

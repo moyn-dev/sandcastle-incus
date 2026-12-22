@@ -369,6 +369,26 @@ async fn a_secret_the_boxs_cut_goes_through_is_never_stored(_app: Application) -
     Ok(())
 }
 
+/// A password in a URL is known by the `@` after it, which the cut took away, and the Kitchen does
+/// not know the value. However long it is, none of it is stored.
+#[laravel::test(app = simulated_app)]
+async fn a_long_url_password_the_boxs_cut_goes_through_is_never_stored(_app: Application) -> laravel::Result<()> {
+    let machine = box_with_a_secret().await?;
+    for length in [600, 1_500, 3_900] {
+        BoxActivitySample::query().delete().await?;
+        let token = format!("ghp_{}", "a".repeat(3_970 - length));
+        let text: String = format!("run {token} postgres://app:{}@db/app", "p%2F".repeat(1_000))
+            .chars()
+            .take(4_000)
+            .collect();
+        for stored in stored_everywhere(&machine, &text).await? {
+            assert!(!stored.contains("p%2F"), "{length}: {stored}");
+        }
+    }
+
+    Ok(())
+}
+
 #[laravel::test(app = simulated_app)]
 async fn a_text_the_box_cut_is_still_shown_from_its_start(_app: Application) -> laravel::Result<()> {
     let machine = box_with_a_secret().await?;

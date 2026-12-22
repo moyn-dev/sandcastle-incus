@@ -31,9 +31,12 @@ The contract is `kitchen/docs/session-insights.md`. Decisions it did not settle,
   the 20 seconds the Kitchen waits, and before this nothing would have been saved, so every run would fail. It now saves
   how far it came, inside a file too, and fails until it caught up. Each run reads some of one file at least.
 - **A text is sent up to 4,000 characters** and cut to 300 only after its redaction. It was cut at 200 on the Box, so a
-  secret across that cut reached the database almost whole. 4,000 holds a key with its command, and the worst case, 200
-  threads with a text that long, stays under a megabyte. The end of a text that long is dropped: as many characters as
-  the longest known value, 512 at least. A text made mostly of a long secret may then show nothing, which is the safe side.
+  secret across that cut reached the database almost whole. 4,000 holds a key with its command. The worst case,
+  200 threads with three texts that long each, measured 2.6 MB in ASCII and more in other scripts; almost every command
+  is far shorter. Of a text that long the word the cut went through is dropped before the redaction, because a rule can
+  need what stood after it (a password in a URL needs its `@`), and then as many characters as the longest known value,
+  512 at least. A repository with a secret near 4,000 characters therefore shows nothing of its longest texts, which is
+  the safe side.
 - **Which sessions T3 runs**: T3 0.1.13 starts Claude Code with `CLAUDE_CODE_ENTRYPOINT=t3-code`, and that is in every
   record. A `claude -p` that an agent under T3 starts inherits it and is therefore not shown. For codex the client name
   T3 sends was not found, so an `originator` that starts with `t3` counts, and for every agent a session waits two

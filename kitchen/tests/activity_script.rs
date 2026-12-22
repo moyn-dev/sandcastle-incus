@@ -1242,6 +1242,25 @@ fn a_codex_command_runs_until_it_ends_not_until_the_first_wait() {
 }
 
 #[test]
+fn what_a_codex_command_prints_does_not_keep_it_running() {
+    let home = Home::empty("codex-says-running");
+    let id = home.rollout("codex-0.174-slow.jsonl");
+    let path = home.0.join(".codex/sessions/2026/12/22/rollout-codex-0.174-slow.jsonl");
+    let meta = fs::read_to_string(&path).unwrap().lines().next().unwrap().to_owned();
+    let record = |second: u32, payload: Value| {
+        json!({"timestamp": format!("2026-12-22T10:00:{second:02}Z"), "type": "response_item", "payload": payload})
+            .to_string()
+    };
+    let call =
+        json!({"type": "function_call", "name": "exec_command", "call_id": "c1", "arguments": "{\"cmd\":\"ps\"}"});
+    let output = json!({"type": "function_call_output", "call_id": "c1",
+        "output": "Wall time: 0.1 seconds\nProcess exited with code 0\nOutput:\nProcess running with session ID 77\n"});
+    fs::write(&path, [meta, record(1, call), record(2, output)].join("\n") + "\n").unwrap();
+
+    assert_eq!(signals(&home.activity(), &id)["running"], Value::Null);
+}
+
+#[test]
 fn a_codex_fork_is_its_own_session_and_spends_its_own_tokens() {
     let home = Home::empty("codex-fork");
     let original = home.rollout("codex-0.174-exec.jsonl");
