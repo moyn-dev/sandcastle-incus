@@ -216,6 +216,16 @@ sessions, or its archive, sees its sessions there; nobody else does.
 
 _Avoid_: thread (T3's word for its own sessions), conversation.
 
+## Working thread
+
+A T3 thread whose agent works now: its run is queued, starting or running, or
+the thread waits on its own background tasks (subagents, background commands,
+monitors), which T3 lists as pending while its own run reads as completed. A
+watched pull request is not such a task: it waits on reviewers and CI. A
+thread that waits for a person is a waiting thread instead, whatever else it
+holds pending. The Dashboard, `box_status`, `attention` and Cleanup's check
+for a Box in use all count a working thread as work.
+
 ## Turn
 
 One model call of a session: one API request. Claude Code writes one record

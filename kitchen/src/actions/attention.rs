@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::actions::agent_sessions::context::{self, Context};
 use crate::actions::github::GitHubSource;
 use crate::actions::redact::Redactor;
-use crate::actions::t3::{self, ThreadState};
+use crate::actions::t3::{self, ThreadState, WaitsOn};
 use crate::actions::{jobs, reach, sc};
 use crate::models::{BoxRecord, User};
 
@@ -30,6 +30,8 @@ pub struct T3Thread {
     /// What a waiting thread asks the person.
     pub asks: Option<String>,
     pub since: Option<String>,
+    #[serde(default)]
+    pub waits_on: WaitsOn,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -250,6 +252,7 @@ async fn read(record: &BoxRecord) -> laravel::Result<Option<Snapshot>> {
             since: thread.since.map(|since| known.text(&since)),
             title: known.text(&thread.title),
             state: thread.state,
+            waits_on: thread.waits_on,
             id: thread.id,
         })
         .collect();

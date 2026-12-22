@@ -102,7 +102,8 @@ async fn attention_caches_only_redacted_snapshots_and_respects_reach(app: Applic
     let shell = json!({"threads":[
         {"id":"plan","status":"completed","hasActionableProposedPlan":true,"title":"Review"},
         {"id":"ask","status":"running","pendingRuntimeRequest":{"kind":"user_input","id":"request","blocking":true},"title":"Ask","since":"2026-12-01T10:00:00Z","request":"Allow ghp_0123456789abcdefghijABCDEFGHIJ0123?"},
-        {"id":"parent","title":"parent","status":"waiting","blockedOnThreadWait":true},{"id":"run","title":"run","status":"running"},{"id":"done","title":"done","status":"idle"}
+        {"id":"parent","title":"parent","status":"waiting","blockedOnThreadWait":true},{"id":"run","title":"run","status":"running"},{"id":"done","title":"done","status":"idle"},
+        {"id":"tasks","title":"tasks","status":"completed","pendingBackgroundTasks":[{"kind":"subagent"},{"kind":"command"}]}
     ]});
     let processes = process::fake()
         .with("sc ls --json *", json!({"listings":[{"entries":entries}]}).to_string())
@@ -138,7 +139,7 @@ async fn attention_caches_only_redacted_snapshots_and_respects_reach(app: Applic
     let status = call_tool(&app, "box_status", json!({"box":"ada-demo-1"})).await;
     assert_eq!(
         status["t3"],
-        json!({"state":"running","linked_devices":1,"waiting":2,"working":2,"settled":1})
+        json!({"state":"running","linked_devices":1,"waiting":2,"working":3,"settled":1})
     );
     for name in ["list_threads", "show_thread", "start_thread", "send", "handoff_thread"] {
         let mut args = json!({"box":"bob-restricted-1"});

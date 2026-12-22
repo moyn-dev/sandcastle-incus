@@ -733,6 +733,43 @@ async fn a_box_whose_activity_cannot_be_read_is_kept(app: Application) -> larave
 }
 
 #[laravel::test(app = acting_app)]
+async fn a_box_whose_thread_waits_on_background_tasks_is_in_use(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
+    bobs_box(&app, 400 * DAY).await?;
+    let at = ago(300 * DAY).to_string();
+    let shell = |tasks: Value| {
+        Some(format!(
+            "Sessions: \nT3: threads\n{}\n",
+            json!({ "threads": [{ "status": "completed", "createdAt": at, "latestUserMessageAt": at,
+                "pendingBackgroundTasks": tasks }] })
+        ))
+    };
+    let project = Project::with("running", "Work: clean\n", shell(json!([{"kind": "subagent"}])));
+    let processes = sc(&project);
+
+    run_now(&app).await?;
+    assert_eq!(ran(&processes, "sc stop"), 0);
+    let alice = alice(&app).await;
+    app.get("/cleanup")
+        .with_cookies_from(&alice)
+        .await
+        .assert_inertia()
+        .equals("boxes.0.action", "keep")
+        .equals("boxes.0.why", "an agent is working on it")
+        .etc();
+
+    // Once the tasks are done the thread is settled, and so the Box is stopped, as any idle one.
+    project.change(BOX, |machine| machine.activity = shell(json!([])));
+    app.travel((2 * DAY).hours());
+    run_now(&app).await?;
+    app.travel((2 * DAY).hours());
+    let run = run_now(&app).await?;
+    assert_eq!(run.summary.as_deref(), Some("1 Box: 1 stopped."));
+
+    Ok(())
+}
+
+#[laravel::test(app = acting_app)]
 async fn a_box_is_stopped_only_once_nobody_used_it_for_the_idle_time(app: Application) -> laravel::Result<()> {
     app.freeze_time();
     let start = Timestamp::from(laravel::now());

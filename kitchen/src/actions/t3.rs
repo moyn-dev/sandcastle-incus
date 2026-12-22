@@ -33,6 +33,48 @@ pub struct Thread {
     pub request: Option<String>,
     #[serde(skip)]
     pub since: Option<String>,
+    /// The background work the thread waits on; all zero for a thread that waits on none.
+    #[serde(skip)]
+    pub waits_on: WaitsOn,
+}
+
+/// The background tasks a thread waits on, counted by what they are. Nothing else of a task is read.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WaitsOn {
+    pub subagents: usize,
+    pub commands: usize,
+    pub other: usize,
+}
+
+/// T3 lists a watched pull request as a pending task too, but that waits on people (reviews, CI), not on
+/// the thread's own work, so it makes no thread working. T3's own client tells them apart the same way.
+const PULL_REQUEST_WATCH: &str = "pull-request-watch:";
+
+/// The thread's pending background tasks that are its own work.
+fn own_tasks(thread: &Value) -> impl Iterator<Item = &Value> {
+    thread["pendingBackgroundTasks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|task| {
+            !task["taskId"]
+                .as_str()
+                .is_some_and(|id| id.starts_with(PULL_REQUEST_WATCH))
+        })
+}
+
+impl WaitsOn {
+    fn of(thread: &Value) -> Self {
+        let mut waits = Self::default();
+        for task in own_tasks(thread) {
+            match task["kind"].as_str() {
+                Some("subagent") => waits.subagents += 1,
+                Some("command") => waits.commands += 1,
+                _ => waits.other += 1,
+            }
+        }
+        waits
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +152,7 @@ pub(crate) fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
 
-fn parse(output: &str) -> Option<State> {
+pub fn parse(output: &str) -> Option<State> {
     let line = |prefix| output.lines().find_map(|line| line.strip_prefix(prefix));
     let pairings = serde_json::from_str(line("Pairings: ")?).ok()?;
     let sessions: Vec<Value> = serde_json::from_str(line("Devices: ")?).ok()?;
@@ -141,6 +183,7 @@ fn parse(output: &str) -> Option<State> {
             state: thread_state(thread)?,
             request: thread["request"].as_str().map(str::to_owned),
             since: thread["since"].as_str().map(str::to_owned),
+            waits_on: WaitsOn::of(thread),
         });
     }
     Some(State {
@@ -162,10 +205,15 @@ fn device_label(client: &Value, label: &str) -> String {
     }
 }
 
-fn thread_state(thread: &Value) -> Option<ThreadState> {
+/// A thread's state from a T3 thread, as the shell answers it or as `t3.sh` projects it.
+pub(crate) fn thread_state(thread: &Value) -> Option<ThreadState> {
     let status = thread["status"].as_str()?;
     if !thread["pendingRuntimeRequest"].is_null() || thread["hasActionableProposedPlan"] == true {
         return Some(ThreadState::Waiting);
+    }
+    // A thread that waits on its own subagents, commands or monitors works, whatever its run says.
+    if own_tasks(thread).next().is_some() {
+        return Some(ThreadState::Working);
     }
     // A parent blocked on another thread needs no answer from the person.
     let activity = thread["activityRunStatus"].as_str().unwrap_or(status);
@@ -219,6 +267,107 @@ Threads: {"threads":[]}"#).unwrap();
         ] {
             assert_eq!(thread_state(&fields), Some(expected), "{fields}");
         }
+    }
+
+    const COMMAND: &str = include_str!("../../tests/fixtures/t3-shell/command.json");
+    const SUBAGENT: &str = include_str!("../../tests/fixtures/t3-shell/subagent.json");
+    const SETTLED: &str = include_str!("../../tests/fixtures/t3-shell/settled.json");
+    const WATCH: &str = include_str!("../../tests/fixtures/t3-shell/watch.json");
+
+    /// The Box's real shell answer, read as the Kitchen reads what `t3.sh` prints.
+    fn read(shell: &str) -> Vec<Thread> {
+        parse(&format!(
+            "Pairings: []\nDevices: []\nThreads: {}",
+            shell.replace('\n', " ")
+        ))
+        .unwrap()
+        .threads
+    }
+
+    fn deliver(threads: &[Thread]) -> &Thread {
+        threads.iter().find(|thread| thread.title == "Deliver #526").unwrap()
+    }
+
+    #[test]
+    fn a_thread_waiting_on_its_background_tasks_is_working() {
+        for (shell, waits_on) in [
+            (
+                COMMAND,
+                WaitsOn {
+                    commands: 2,
+                    ..WaitsOn::default()
+                },
+            ),
+            (
+                SUBAGENT,
+                WaitsOn {
+                    subagents: 1,
+                    ..WaitsOn::default()
+                },
+            ),
+            (SETTLED, WaitsOn::default()),
+            (WATCH, WaitsOn::default()),
+        ] {
+            let threads = read(shell);
+            let main = deliver(&threads);
+            let expected = if waits_on == WaitsOn::default() {
+                ThreadState::Settled
+            } else {
+                ThreadState::Working
+            };
+            assert_eq!(main.state, expected);
+            assert_eq!(main.waits_on, waits_on);
+            for thread in threads.iter().filter(|thread| thread.title != "Deliver #526") {
+                assert_eq!(thread.state, ThreadState::Settled, "{}", thread.title);
+                assert_eq!(thread.waits_on, WaitsOn::default());
+            }
+        }
+    }
+
+    #[test]
+    fn a_person_waited_for_comes_before_background_tasks() {
+        let mut shell: Value = serde_json::from_str(COMMAND).unwrap();
+        for (field, value) in [
+            ("pendingRuntimeRequest", json!({"kind": "approval"})),
+            ("hasActionableProposedPlan", json!(true)),
+        ] {
+            let thread = shell["threads"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|thread| thread["title"] == "Deliver #526")
+                .unwrap();
+            thread[field] = value;
+            assert_eq!(thread_state(thread), Some(ThreadState::Waiting), "{field}");
+        }
+    }
+
+    #[test]
+    fn a_watched_pull_request_is_no_work_of_the_thread() {
+        let watch = json!({"kind": "monitor", "taskId": "pull-request-watch:github.com/acme/app#7"});
+        let thread = json!({"status": "completed", "pendingBackgroundTasks": [watch]});
+        assert_eq!(thread_state(&thread), Some(ThreadState::Settled));
+        assert_eq!(WaitsOn::of(&thread), WaitsOn::default());
+
+        let monitor = json!({"kind": "monitor", "taskId": "b7x2k9"});
+        let thread = json!({"status": "completed", "pendingBackgroundTasks": [watch, monitor]});
+        assert_eq!(thread_state(&thread), Some(ThreadState::Working));
+        assert_eq!(WaitsOn::of(&thread).other, 1);
+    }
+
+    #[test]
+    fn every_kind_of_task_counts_and_beats_a_waiting_run() {
+        let thread = json!({"status": "waiting", "pendingBackgroundTasks": [
+            {"kind": "subagent"}, {"kind": "subagent"}, {"kind": "command"}, {"kind": "monitor"}, {}]});
+        assert_eq!(thread_state(&thread), Some(ThreadState::Working));
+        assert_eq!(
+            WaitsOn::of(&thread),
+            WaitsOn {
+                subagents: 2,
+                commands: 1,
+                other: 2
+            }
+        );
     }
 
     #[test]

@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use crate::actions::launch::BoxName;
 use crate::actions::sc;
+use crate::actions::t3::{self, ThreadState};
 
 /// Prints when an agent transcript was last written, then asks the Box's own T3 for its threads
 /// with a token that may only read them and is valid five minutes. The token never leaves the
@@ -29,10 +30,6 @@ case ${answer##*$'\n'} in
   *) echo "T3: unknown" ;;
 esac
 "#;
-
-/// A thread's states in which an agent works. `waiting` is not one: that thread waits for a
-/// person, who may not come.
-const WORKING: [&str; 4] = ["queued", "preparing", "starting", "running"];
 
 /// The times of a thread that say a person or an agent did something there.
 const STAMPS: [&str; 5] = [
@@ -120,10 +117,8 @@ fn threads(answer: &str) -> Option<(bool, Option<Timestamp>)> {
     let mut working = false;
     let mut last: Option<Timestamp> = None;
     for thread in threads {
-        working |= thread
-            .get("status")
-            .and_then(Value::as_str)
-            .is_some_and(|status| WORKING.contains(&status));
+        // `waiting` for a person is not work: that person may not come.
+        working |= t3::thread_state(thread) == Some(ThreadState::Working);
         for stamp in STAMPS {
             let at = thread
                 .get(stamp)
@@ -138,4 +133,47 @@ fn threads(answer: &str) -> Option<(bool, Option<Timestamp>)> {
     }
 
     Some((working, last))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn said(shell: &str) -> Seen {
+        parse(&format!("Sessions: \nT3: threads\n{}\n", shell.replace('\n', " ")))
+    }
+
+    #[test]
+    fn a_thread_waiting_on_background_tasks_is_work_and_one_without_is_not() {
+        assert_eq!(
+            said(include_str!("../../../tests/fixtures/t3-shell/command.json")),
+            Seen::Working
+        );
+        assert_eq!(
+            said(include_str!("../../../tests/fixtures/t3-shell/subagent.json")),
+            Seen::Working
+        );
+        assert!(matches!(
+            said(include_str!("../../../tests/fixtures/t3-shell/settled.json")),
+            Seen::Last(Some(_), None)
+        ));
+        assert!(matches!(
+            said(include_str!("../../../tests/fixtures/t3-shell/watch.json")),
+            Seen::Last(Some(_), None)
+        ));
+    }
+
+    #[test]
+    fn a_run_paused_for_a_person_or_a_watched_pull_request_is_not_work() {
+        let at = "2026-12-22T09:00:00Z";
+        for thread in [
+            json!({"status": "running", "pendingRuntimeRequest": {"kind": "approval"}, "createdAt": at}),
+            json!({"status": "completed", "createdAt": at, "pendingBackgroundTasks": [
+                {"kind": "monitor", "taskId": "pull-request-watch:github.com/acme/app#7"}]}),
+        ] {
+            let shell = json!({ "threads": [thread] }).to_string();
+            assert!(matches!(said(&shell), Seen::Last(Some(_), None)), "{shell}");
+        }
+    }
 }

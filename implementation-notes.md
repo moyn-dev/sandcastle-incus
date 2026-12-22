@@ -13973,3 +13973,29 @@ skills were always overwritten in place; that behaviour stays, and a user's extr
 
 **Why.** `t3_thread_launch` with a file's content is the one tool every agent in T3 reaches, and the file outside
 the checkout survives the old thread. Copying whole directories lets a Box skill gain reference files later.
+
+## 2026-12-22: a thread waiting on background tasks is working (#526)
+
+T3 reports a thread that waits on its own subagents, background commands or
+monitors as `status: completed` with `pendingBackgroundTasks`, so the Kitchen
+showed a busy Box as settled. Decisions not in the issue:
+
+- A pending task wins over every activity, `waiting` included, but not over a
+  pending request or proposed plan: a person's question still comes first.
+- Any entry counts, whatever its `kind`. `t3.sh` sends only `kind`; the Kitchen
+  keeps only counts (`WaitsOn`: subagents, commands, other) for the Dashboard line
+  "waiting on 2 subagents and 1 command".
+- Cleanup now uses `t3::thread_state` on the raw shell answer instead of its own
+  status list, so one rule serves both. Its `waiting` still counts as not in use,
+  because that thread waits for a person.
+- A watched pull request is not the thread's own work. T3 0.1.13 lists each
+  `watch_pull_request` as a pending task of kind `monitor` whose `taskId` starts
+  with `pull-request-watch:`, and keeps it until the PR merges or is unwatched,
+  which can be days of waiting on reviewers. Counting it would keep Cleanup from
+  ever stopping such a Box. T3's own client tells the two apart by that prefix,
+  so `t3::own_tasks` and `t3.sh` do too; a Monitor of the agent's still counts.
+- Cleanup used to count `status: running` as work even with a pending request.
+  With the shared rule a run paused for a person's answer is Waiting, which
+  Cleanup has always treated as not in use, like a `waiting` thread.
+- Alternative considered: a separate `Waiting-on-tasks` state. Rejected: every
+  count and the Dashboard dots would need a fourth state for the same meaning.

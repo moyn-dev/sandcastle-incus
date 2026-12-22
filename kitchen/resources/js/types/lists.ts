@@ -107,6 +107,8 @@ export interface DashboardThread {
     /** What a waiting thread asks, redacted. */
     question: string | null;
     asked_at: string | null;
+    /** The background work a working thread waits on. */
+    waits_on: { subagents: number; commands: number; other: number };
     /** From the Box's activity samples; `null` for a thread they have not seen yet. */
     detail: ThreadDetail | null;
     /** Its context and cost per turn from the index of the Box's capture (#524); absent until the index read its session. */

@@ -220,6 +220,18 @@ function toolLine(tool: NonNullable<ThreadDetail['last_tool']>): string {
     return tool.text.startsWith(tool.name) ? tool.text : `${word}: ${tool.text}`;
 }
 
+/** "waiting on 2 subagents and 1 command", or `null` for a thread that waits on nothing. */
+function waitsLine(waits: DashboardThread['waits_on']): string | null {
+    const parts = [
+        [waits.subagents, 'subagent'],
+        [waits.commands, 'command'],
+        [waits.other, 'other task'],
+    ]
+        .filter(([count]) => count)
+        .map(([count, noun]) => `${count} ${noun}${count === 1 ? '' : 's'}`);
+    return parts.length ? `waiting on ${parts.join(' and ')}` : null;
+}
+
 /**
  * A running Box's T3 threads as the Kitchen last read them (#462): a dot and title per thread, the question a waiting
  * one asks or the newest tool of another, its agent and last activity; a disclosure opens a table of them all. Stale
@@ -294,12 +306,17 @@ function ThreadLines({ threads }: { threads: BoxThreads }) {
                                         asks: “{thread.question}”
                                     </span>
                                 ) : (
-                                    tool && (
+                                    (tool && (
                                         <span className="block truncate text-xs text-muted" title={toolLine(tool)}>
                                             <code className="bg-transparent p-0">{toolLine(tool)}</code>
                                             {tool.failed && <span className="text-bad"> failed</span>}
                                         </span>
-                                    )
+                                    )) ||
+                                    (thread.state === 'working' && waitsLine(thread.waits_on) && (
+                                        <span className="block truncate text-xs text-muted">
+                                            {waitsLine(thread.waits_on)}
+                                        </span>
+                                    ))
                                 )}
                                 {thread.context && <ContextLine context={thread.context} />}
                             </span>
