@@ -2,7 +2,7 @@
 //! of the index and one session (`docs/session-insights.md`, "A session counts once"): the
 //! native row has the turns, tokens and cost, the thread's row the title and the modes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::pricing;
 use crate::models::{Agent, AgentSession, Tested, Via};
@@ -20,7 +20,8 @@ pub struct Counted {
 }
 
 /// The sessions of `rows`, each T3 thread merged into the session it runs on, in the order of
-/// `rows`. Of several threads on one session, the one active last is kept.
+/// `rows`. Of several threads on one session, the one active last is kept. A thread that only shows
+/// a subagent whose own file is among the rows is that subagent's.
 pub fn counted(rows: Vec<AgentSession>) -> Vec<Counted> {
     let (threads, natives): (Vec<_>, Vec<_>) = rows
         .into_iter()
@@ -68,9 +69,64 @@ pub fn counted(rows: Vec<AgentSession>) -> Vec<Counted> {
             )),
         }
     }
+    leave_out_shown_subagents(&mut found);
     found.sort_by_key(|(at, _)| *at);
 
     found.into_iter().map(|(_, counted)| counted).collect()
+}
+
+/// How T3 names the thread it makes for a subagent that an agent started with its own tool.
+const SUBAGENT_THREAD: &str = "thread:subagent:";
+
+/// Takes out each thread that shows a subagent of an agent without naming it, when the session its
+/// parent runs on has subagents' files of its own: the same work is in them. Its child threads then
+/// belong to its parent.
+fn leave_out_shown_subagents(found: &mut Vec<(usize, Counted)>) {
+    let with_subagents: HashSet<(u64, String)> = found
+        .iter()
+        .filter(|(_, counted)| counted.session.agent != Agent::T3)
+        .filter_map(|(_, counted)| Some((counted.session.archive_id, counted.session.parent_key.clone()?)))
+        .collect();
+    // By each thread, the native session it runs on, or its parent does.
+    let mut runs_on: HashMap<(u64, String), usize> = HashMap::new();
+    for (at, (_, counted)) in found.iter().enumerate() {
+        if counted.session.agent != Agent::T3 {
+            let archive = counted.session.archive_id;
+            runs_on.extend(counted.thread_keys.iter().map(|key| ((archive, key.clone()), at)));
+        }
+    }
+    let mut shown: HashSet<usize> = HashSet::new();
+    // Once more for each level of subagents of subagents.
+    loop {
+        let before = shown.len();
+        for at in 0..found.len() {
+            let row = &found[at].1.session;
+            let unnamed =
+                row.agent == Agent::T3 && row.native_key.is_none() && row.session_key.starts_with(SUBAGENT_THREAD);
+            if !unnamed || shown.contains(&at) {
+                continue;
+            }
+            let of_parent = row.parent_key.clone().map(|parent| (row.archive_id, parent));
+            let Some(&native) = of_parent.and_then(|parent| runs_on.get(&parent)) else {
+                continue;
+            };
+            let session = &found[native].1.session;
+            if with_subagents.contains(&(session.archive_id, session.session_key.clone())) {
+                let key = row.session_key.clone();
+                runs_on.insert((row.archive_id, key.clone()), native);
+                found[native].1.thread_keys.push(key);
+                shown.insert(at);
+            }
+        }
+        if shown.len() == before {
+            break;
+        }
+    }
+    let mut at = 0;
+    found.retain(|_| {
+        at += 1;
+        !shown.contains(&(at - 1))
+    });
 }
 
 impl Counted {

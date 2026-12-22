@@ -91,6 +91,8 @@ export interface TaskView {
     /** Archives the session index has not read yet, of `archives`. */
     unread: number;
     archives: number;
+    /** The numbers, the funnel and the weeks also count tasks of Boxes this admin cannot see. */
+    counts_others: boolean;
     /** GitHub did not answer, so some tasks count by their sessions' own record alone. */
     github_failed: boolean;
 }

@@ -8,7 +8,11 @@ What the Kitchen measures of agent sessions, live and archived, and what each nu
 - **Unknown is not zero.** A signal an agent does not record is `None` in Rust, `null` in JSON and "not available" on
   a page. It takes no part in an average.
 - **A session counts once.** A T3 thread and the Claude Code or Codex session it runs on (`native_key`, same archive)
-  are one session. The native row gives turns, tokens and cost. The T3 row gives title, permission and plan mode.
+  are one session. So are the thread that T3 makes for a subagent of Claude Code's own Agent tool and the subagent's
+  file. T3 names the subagent; where it does not, the thread is left out when the parent's session has subagents' files.
+  The native row gives turns, tokens and cost. The T3 row gives title, permission and plan mode.
+- **What a fork copied is not counted.** A forked Claude Code session starts with a copy of the other's records. It
+  starts at its first own record, and one without any is no session.
 - **People are never compared.** No total, table, filter default or export groups by launcher. The existing `launcher`
   filter of the session list stays.
 - **No text of a session is stored in an insight** without the archive's `Redactor`. Commands and file names in a
@@ -103,6 +107,9 @@ session's word that a pull request was merged counts no more.
 A pull request belongs to an issue when it comes from the branch of the issue's Boxes, or from that branch followed by
 a dash. Checks that the Kitchen may not read are unknown, not failed. The Kitchen asks about a pull request that is
 not final for as long as it is not, at least once a week.
+
+A Kitchen admin's numbers, stages and weeks count every shared Box while no filter is chosen. A filtered number, a
+comparison and a list have only what the admin sees.
 
 Whether a person may know an outcome is GitHub's word on the repository now. Without an answer their sessions' own
 record counts, and the page says so.

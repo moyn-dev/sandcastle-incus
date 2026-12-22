@@ -455,3 +455,338 @@ async fn an_admins_own_box_opens_nothing_of_a_repository_they_cannot_read(app: A
 
     Ok(())
 }
+
+/// The tables of a T3 whose threads are `threads`, instead of the fixture's.
+fn t3_with(threads: &[String]) -> String {
+    let drop = "DELETE FROM orchestration_v2_projection_threads; DELETE FROM orchestration_v2_projection_turn_items;";
+    let provider = "CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, \
+                    thread_id TEXT, provider TEXT, status TEXT, updated_at TEXT, payload_json TEXT);";
+
+    format!("{drop}{provider}{}", threads.concat())
+}
+
+fn ago(minutes: i64) -> String {
+    (Timestamp::from(laravel::now()) - minutes.minutes()).to_string()
+}
+
+/// A thread with one prompt and one `cargo test` that failed. `task` is Claude Code's own ID of the
+/// subagent that the thread shows, as T3 records it.
+fn thread(id: &str, native: Option<&str>, parent: Option<&str>, task: Option<&str>) -> String {
+    let mut payload = json!({"modelSelection": {"model": "claude-opus-5-5"}, "lineage": {"parentThreadId": null}});
+    if let Some(parent) = parent {
+        payload["lineage"] = json!({"parentThreadId": parent, "relationshipToParent": "subagent"});
+    }
+    if let Some(task) = task {
+        let node = format!("node:provider:claudeAgent:native-item:task%3A{task}");
+        payload["forkedFrom"] = json!({"type": "node", "nodeId": node});
+    }
+    let mut sql = format!(
+        "INSERT INTO orchestration_v2_projection_threads VALUES ('{id}','{id}','claudeAgent','{0}','{0}','{payload}');",
+        ago(60)
+    );
+    if let Some(native) = native {
+        sql += &format!(
+            "INSERT INTO orchestration_v2_projection_provider_threads VALUES ('p{id}','{id}','claudeAgent','idle','{}','{}');",
+            ago(1),
+            json!({"nativeThreadRef": {"nativeId": native}})
+        );
+    }
+
+    sql + &format!(
+        "INSERT INTO orchestration_v2_projection_turn_items VALUES \
+         ('u{id}','{id}',1,'user_message','completed','{}','{}'), \
+         ('c{id}','{id}',2,'command_execution','failed','{}','{}');",
+        ago(50),
+        json!({"createdBy": "user", "text": "go"}),
+        ago(48),
+        json!({"input": "cargo test", "output": "x"})
+    )
+}
+
+/// One model call of a million tokens in, $4, that runs `cargo test`, and its result.
+fn call(id: &str, minutes: i64, fails: bool) -> Vec<Value> {
+    vec![
+        json!({"type": "assistant", "timestamp": ago(minutes), "message": {"id": format!("msg_{id}"), "role": "assistant",
+            "model": "claude-opus-5-5", "stop_reason": "tool_use",
+            "content": [{"type": "tool_use", "id": format!("t{id}"), "name": "Bash", "input": {"command": "cargo test"}}],
+            "usage": {"input_tokens": 1_000_000, "output_tokens": 0}}}),
+        json!({"type": "user", "timestamp": ago(minutes - 1), "message": {"role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": format!("t{id}"), "is_error": fails, "content": "x"}]}}),
+    ]
+}
+
+fn said(text: &str, minutes: i64) -> Vec<Value> {
+    vec![json!({"type": "user", "timestamp": ago(minutes), "message": {"role": "user", "content": text}})]
+}
+
+fn file(records: &[Vec<Value>]) -> Vec<u8> {
+    let lines: Vec<String> = records.concat().iter().map(|record| format!("{record}\n")).collect();
+
+    lines.concat().into_bytes()
+}
+
+/// Lena's task #7 with these files in its archive, every session of it said to be merged.
+async fn indexed(app: &Application, disk: &storage::FakeDisk, files: &[(&str, Vec<u8>)]) -> laravel::Result<Value> {
+    let lena = sign_in(app, &lena()).await;
+    let mut archive = deleted_archive("lena", "kitchen", 7).await?;
+    keep(disk, &mut archive, &tar_of(files)).await?;
+    index::run(10).await?;
+    index::run(10).await?;
+    laravel::db::query!("UPDATE agent_sessions SET pull_merged = 1")
+        .update()
+        .await?;
+
+    Ok(tasks(app, &lena, "").await)
+}
+
+#[laravel::test(app = simulated_app)]
+async fn an_agents_own_subagent_in_a_thread_counts_once(app: Application) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
+    // With what names the subagent, without it, and a thread whose subagent has no file.
+    for (task, subagent_file, failures, cost) in [
+        (Some("a1"), true, 1, Some(8.0)),
+        (None, true, 1, Some(8.0)),
+        (Some("gone"), true, 2, None),
+        (None, false, 1, None),
+    ] {
+        let sql = t3_with(&[
+            thread("t", Some("s-1"), None, None),
+            thread("thread:subagent:1", None, Some("t"), task),
+        ]);
+        let mut files = vec![
+            (CLAUDE_PATH, file(&[said("go", 50), call("1", 49, false)])),
+            (T3_PATH, t3_database_then(&sql).await),
+        ];
+        if subagent_file {
+            files.push((SUBAGENT_PATH, file(&[said("go", 49), call("2", 49, true)])));
+        }
+
+        let found = indexed(&app, &disk, &files).await?;
+
+        let case = format!("{task:?} {subagent_file}");
+        assert_eq!(found["calls"][0]["name"], "cargo test", "{case}");
+        assert_eq!(found["calls"][0]["failures"], failures, "{case}");
+        assert_eq!(found["numbers"]["cost_usd_per_merged"], json!(cost), "{case}");
+        Archive::query().delete().await?;
+        AgentSession::query().delete().await?;
+        AgentSessionCall::query().delete().await?;
+    }
+
+    Ok(())
+}
+
+/// Claude Code's fork of a session starts with a copy of its records.
+#[laravel::test(app = simulated_app)]
+async fn what_a_fork_copied_counts_for_nothing(app: Application) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
+    let base = || {
+        [
+            said("Fix the parser", 50),
+            call("1", 49, true),
+            call("2", 45, true),
+            call("3", 43, true),
+        ]
+        .concat()
+    };
+    let copied: Vec<Value> = base()
+        .into_iter()
+        .map(|mut record| {
+            record["forkedFrom"] = json!({"sessionId": "s-1", "messageUuid": "u"});
+            record["permissionMode"] = json!("plan");
+            record
+        })
+        .collect();
+    let title = vec![json!({"type": "custom-title", "customTitle": "The parser (fork)", "sessionId": "s-2"})];
+    let mode = vec![json!({"type": "permission-mode", "permissionMode": "default", "sessionId": "s-3"})];
+    let own = [said("Now the lexer", 20), call("4", 19, false)].concat();
+    let dir = |name: &str| CLAUDE_PATH.replace("s-1", name);
+    let (named, plain, untouched) = (dir("s-2"), dir("s-4"), dir("s-3"));
+
+    let found = indexed(
+        &app,
+        &disk,
+        &[
+            (CLAUDE_PATH, file(&[base()])),
+            (&named, file(&[copied.clone(), title.clone(), own.clone()])),
+            (&plain, file(&[copied.clone(), own])),
+            (&untouched, file(&[copied, title, mode])),
+        ],
+    )
+    .await?;
+
+    let rows = AgentSession::query()
+        .order_by(AgentSession::session_key.asc())
+        .get()
+        .await?;
+    let keys: Vec<(&str, Option<&str>)> = rows
+        .iter()
+        .map(|row| (row.session_key.as_str(), row.title.as_deref()))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            ("s-1", Some("Fix the parser")),
+            ("s-2", Some("The parser (fork)")),
+            ("s-4", Some("Now the lexer"))
+        ],
+        "a fork nobody used is no session"
+    );
+    let fork = &rows[1];
+    assert_eq!(
+        (fork.turns, fork.prompts, fork.tool_calls, fork.tool_errors),
+        (1, 1, 1, 0)
+    );
+    assert_eq!((fork.input_tokens, fork.duration_seconds), (1_000_000, 120));
+    assert_eq!((fork.loops, rows[0].loops), (Some(0), Some(1)));
+    assert_eq!(
+        (fork.plan_mode, fork.model_seconds.map(|s| s < 200)),
+        (None, Some(true))
+    );
+    assert_eq!(found["numbers"]["cost_usd_per_merged"], 12.0 + 4.0 + 4.0);
+    assert_eq!(
+        (&found["calls"][0]["calls"], &found["calls"][0]["failures"]),
+        (&json!(3), &json!(3))
+    );
+
+    Ok(())
+}
+
+/// What an admin gets with and without a Box of someone else that they cannot see: only the totals
+/// without a filter may tell them that it is there.
+#[laravel::test(app = admin_app)]
+async fn a_hidden_box_changes_nothing_an_admin_can_name(app: Application) -> laravel::Result<()> {
+    const TOTALS: [&str; 7] = [
+        "numbers",
+        "funnel",
+        "trend",
+        "repository_sessions",
+        "unread",
+        "archives",
+        "counts_others",
+    ];
+    app.freeze_second();
+    let ada = sign_in(&app, &ada()).await;
+    let bob_page = sign_in(&app, &bob()).await;
+    let mut own = worked(&read_archive("ada", "other", 1).await?, "a").await?;
+    update!(own {
+        loops: 1_i64,
+        tested: Tested::NotRun
+    })
+    .await?;
+    create!(AgentSessionCall {
+        agent_session_id: own.id,
+        name: "cargo test",
+        calls: 4_i64,
+        failures: 3_i64,
+    })
+    .await?;
+    // Out of every range, on an issue the hidden Box works on now.
+    let mut old = worked(&read_archive("ada", "past", 3).await?, "a").await?;
+    let long_ago = Timestamp::from(laravel::now()) - 2400.hours();
+    update!(old {
+        started_at: long_ago,
+        ended_at: long_ago
+    })
+    .await?;
+    worked(&read_archive("ada", "kitchen", 4).await?, "a").await?;
+
+    let mut queries = vec![String::new()];
+    for filter in [
+        "task_size=small",
+        "task_size=medium",
+        "task_size=large",
+        "task_size=unknown",
+        "task_agent=mixed",
+        "task_agent=unknown",
+        "task_agent=Claude%20Code",
+        "task_agent=Codex",
+        "task_repo=moyn-dev/other",
+        "task_repo=moyn-dev/past",
+        "task_repo=moyn-dev/kitchen",
+        "task_repo=moyn-dev/other&task_size=small",
+        "task_repo=moyn-dev/other&task_agent=Codex",
+        "weeks=2",
+        "weeks=4",
+        "effort=low",
+        "agent=codex",
+        "via=direct",
+        "tested=not_run",
+        "loops=yes",
+        "outcome=merged",
+        "repo=moyn-dev/other",
+        "q=hidden",
+    ] {
+        queries.push(filter.to_owned());
+    }
+    for by in ["agent", "model", "plan", "permission", "via", "size"] {
+        queries.push(format!("compare={by}"));
+        queries.push(format!("compare={by}&task_size=unknown"));
+    }
+    let page = async |query: &str| -> (Value, Value, String) {
+        let page = app.get(format!("/stats?{query}")).with_cookies_from(&ada).await;
+        page.assert_ok();
+        let prop = |name: &str| page.assert_inertia().prop(name).expect("a prop").clone();
+        let mut named = prop("tasks");
+        let mut totals = json!({});
+        for field in TOTALS {
+            totals[field] = named[field].take();
+        }
+        for name in ["sessions", "rebuilds", "filters", "github_error"] {
+            named[name] = prop(name);
+        }
+        let csv = app
+            .get(format!("/stats/sessions/export.csv?{query}"))
+            .with_cookies_from(&ada)
+            .await;
+        (named, totals, csv.text().to_string())
+    };
+    let mut before = Vec::new();
+    for query in &queries {
+        before.push(page(query).await);
+    }
+
+    for (repo, number) in [("other", 1), ("other", 2), ("past", 3)] {
+        let mut hidden = worked(&read_archive("bob", repo, number).await?, "hidden").await?;
+        update!(hidden {
+            agent: Agent::Codex,
+            effort: "low",
+            models: r#"["gpt-5.5"]"#,
+            permission_mode: "danger-full-access",
+            plan_mode: true,
+            via: Via::T3,
+            tested: Tested::Failed,
+            loops: 5_i64,
+        })
+        .await?;
+        create!(AgentSessionCall {
+            agent_session_id: hidden.id,
+            name: "go test",
+            calls: 9_i64,
+            failures: 9_i64,
+        })
+        .await?;
+        outcome(
+            repo,
+            40 + number,
+            &format!("issues/{number}"),
+            PullState::Merged,
+            30 * number as i64,
+        )
+        .await?;
+    }
+    assert_eq!(counts(&tasks(&app, &bob_page, "").await).0, 3, "Bob sees his own");
+
+    for (query, (named, totals, csv)) in queries.iter().zip(before) {
+        let (named_now, totals_now, csv_now) = page(query).await;
+        assert_eq!(named_now, named, "{query:?}");
+        assert_eq!(csv_now, csv, "{query:?}");
+        if query.contains("task_") {
+            assert_eq!(totals_now, totals, "{query:?}");
+        }
+    }
+    let all = tasks(&app, &ada, "").await;
+    assert_eq!(counts(&all), (4, 3), "the totals without a filter count them");
+    assert_eq!(all["counts_others"], true, "and the page says so");
+
+    Ok(())
+}

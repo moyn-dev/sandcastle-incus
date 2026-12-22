@@ -405,6 +405,12 @@ export default function WhatWorks({ view }: { view: TaskView }) {
                     ? 'Boxes launched for a whole repository are not counted.'
                     : `${count(view.repository_sessions, 'session')} of Boxes launched for a whole repository ${view.repository_sessions === 1 ? 'is' : 'are'} not counted here.`}
             </p>
+            {view.counts_others && (
+                <p className="text-xs text-muted">
+                    The numbers, the stages and the weeks also count shared Boxes that you cannot see. With a filter,
+                    and in the comparison and the lists, only the Boxes that you see count.
+                </p>
+            )}
             {view.github_failed && (
                 <p role="alert" className="text-sm text-bad">
                     GitHub did not answer, so for some repositories only what the sessions recorded counts.

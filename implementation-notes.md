@@ -14193,3 +14193,16 @@ the operator authorized that change. Decisions not in the request:
 - **A closed pull request that opens again** is found when a run starts, not when it is recorded. One statement then
   covers the webhook, the Box list and a row left behind by a crash.
 - **Simulated GitHub's trouble covers "may this person read it" too**, so a test can tell a refusal from an outage.
+- **A Claude Code subagent in T3 is joined by the node T3 made its thread from** (`forkedFrom`, `task%3A<id>`), which is
+  the ID in the name of the subagent's file. An older T3 may not name it, so such a thread is left out where the
+  parent's session has subagents' files. The Dashboard shows no context for these threads, as before.
+- **An admin's comparison leaves hidden Boxes out, also without a filter.** Its groups name agents and models. The tiles
+  above it can then have more tasks than the table, and the page says why.
+
+Known and left for an issue of its own:
+
+- The refresh asks about the 5 newest pull requests of an issue. An older one that is still open keeps its last state.
+- The name of a tool that is no shell, and of an MCP server, is stored as the agent wrote it, when it looks like a name.
+- The App has no `checks` permission.
+- "What fails most" says "3 of 12 calls", where 12 has only the calls of sessions in which that call failed at least once:
+  the index stores no others. The share that failed looks higher than it is.

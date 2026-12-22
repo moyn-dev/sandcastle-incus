@@ -104,7 +104,8 @@ pub async fn of_threads(record: &BoxRecord) -> laravel::Result<HashMap<String, C
     let sessions = sessions_of(&capture).await?;
     let natives: HashMap<&str, &AgentSession> = sessions
         .iter()
-        .filter(|session| has_turns(session))
+        // A Claude Code subagent has no context a person could hand off.
+        .filter(|session| has_turns(session) && !(session.agent == Agent::Claude && session.parent_key.is_some()))
         .map(|session| (session.session_key.as_str(), session))
         .collect();
 

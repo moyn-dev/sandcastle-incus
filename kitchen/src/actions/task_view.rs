@@ -3,9 +3,9 @@
 //!
 //! Who sees what follows `stats_view::overview`. A person's numbers come from the archives of
 //! [`Visible`] alone. A Kitchen admin's also count the other Boxes whose audience admits others,
-//! without naming one of their sessions, repositories or calls: with a repository chosen they count
-//! nowhere, and what is said of one session comes from what the admin sees alone. Another person's
-//! launcher-alone Box counts nowhere. Nobody's numbers are grouped by person.
+//! in the [`Totals`] and only without a filter: a filter, a comparison or a list would tell what one of
+//! them is. Another person's launcher-alone Box counts nowhere. Nobody's numbers are grouped by
+//! person.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -51,9 +51,8 @@ pub struct TaskView {
     pub agents: Vec<String>,
     pub sizes: Vec<String>,
 
-    pub numbers: Numbers,
-    pub funnel: Funnel,
-    pub trend: Vec<Week>,
+    #[serde(flatten)]
+    pub totals: Totals,
     pub comparison: Vec<Group>,
     /// The groups mix task sizes: the size with the most tasks, to compare alone.
     pub compare_size: Option<Size>,
@@ -63,15 +62,25 @@ pub struct TaskView {
     pub calls: Vec<FailingCall>,
     pub reading: Vec<Reading>,
 
+    /// The numbers, the funnel and the weeks also count tasks of Boxes the person cannot see.
+    pub counts_others: bool,
+    /// GitHub did not say whether the person may read a repository, so for its tasks only the
+    /// sessions' own record counts.
+    pub github_failed: bool,
+}
+
+/// The numbers that name nothing. Without a filter a Kitchen admin's count every shared Box.
+#[derive(Debug, Serialize)]
+pub struct Totals {
+    pub numbers: Numbers,
+    pub funnel: Funnel,
+    pub trend: Vec<Week>,
     /// Sessions in the range of Boxes launched for a whole repository: in no number here.
     pub repository_sessions: usize,
     /// Archives and captures the index has not read as it reads them now, of `archives`. What they
     /// hold is missing or unknown in the numbers.
     pub unread: u64,
     pub archives: usize,
-    /// GitHub did not say whether the person may read a repository, so for its tasks only the
-    /// sessions' own record counts.
-    pub github_failed: bool,
 }
 
 /// A session worth reading, with the rules that say so.
@@ -111,64 +120,52 @@ pub async fn of(viewer: &mut Viewer<'_>, visible: &mut Visible, query: &TaskQuer
         agent: chosen(&query.task_agent),
         size: chosen(&query.task_size),
     };
-    let mut archive_ids = visible.archive_ids();
-    // An admin learns nothing of a repository by naming it.
-    if filters.repository.is_none() && viewer.user.can(KitchenPolicy::administer, ()).await? {
-        archive_ids.extend(counted_for_an_admin(visible).await?);
-    }
+    // Everything that names or lists something, and every filtered number, comes from what the person
+    // sees. Only the totals without a filter also have what an admin does not see.
+    let archive_ids = visible.archive_ids();
     let sessions = counted(rows(&archive_ids, from).await?);
     let in_range = |session: &Counted| task_stats::started(session).is_some_and(|at| at >= from);
-    let seen = |session: &Counted| visible.source(session.session.archive_id).is_some();
-
     let mut repositories: BTreeMap<String, String> = BTreeMap::new();
-    for session in sessions.iter().filter(|session| seen(session)) {
+    for session in sessions.iter().filter(|session| in_range(session)) {
         let name = format!("{}/{}", session.session.owner, session.session.repo);
         repositories.entry(name.to_lowercase()).or_insert(name);
     }
-    let repository_sessions = sessions
-        .iter()
-        .filter(|session| in_range(session) && task_stats::TaskKey::of(session).is_none())
-        .filter(|session| {
-            let row = &session.session;
-            filters
-                .repository
-                .as_ref()
-                .is_none_or(|name| format!("{}/{}", row.owner, row.repo).eq_ignore_ascii_case(name))
-        })
-        .count();
-
-    let branches: HashMap<u64, String> = Archive::query()
-        .filter(Archive::id.is_in(&archive_ids))
-        .get()
-        .await?
-        .into_iter()
-        .map(|archive| (archive.id, archive.branch))
-        .collect();
     let pulls = task_outcomes::of_repositories(&sessions.iter().map(repository_of).collect()).await?;
     let (readable, github_failed) = readable(viewer, visible, &sessions, &pulls).await?;
-    let told = |pulls: &[PullOutcome], repositories: &HashSet<(String, String)>| -> Vec<PullOutcome> {
-        pulls
-            .iter()
-            .filter(|pull| repositories.contains(&(pull.owner.clone(), pull.repo.clone())))
-            .cloned()
-            .collect()
-    };
-    // How far the task of a shown session came, by what the person sees alone.
-    let theirs: Vec<Counted> = sessions.iter().filter(|session| seen(session)).cloned().collect();
-    let stages: HashMap<u64, Stage> = task_stats::tasks(theirs, &branches, &told(&pulls, &readable))
-        .iter()
-        .flat_map(|task| task.sessions.iter().map(|session| (session.session.id, task.stage)))
-        .collect();
-    let mut counted_in = readable;
-    counted_in.extend(sessions.iter().filter(|session| !seen(session)).map(repository_of));
-    let pulls = told(&pulls, &counted_in);
-    let all: Vec<Task> = task_stats::tasks(sessions, &branches, &pulls)
-        .into_iter()
-        .filter(|task| task.at >= from)
-        .collect();
-    let every: Vec<&Task> = all.iter().collect();
-    let tasks: Vec<&Task> = every.iter().copied().filter(|task| filters.admits(task)).collect();
+    let repository_sessions = repository_sessions(&sessions, from, filters.repository.as_deref());
+    let every = tasks_of(sessions, &archive_ids, &readable, from).await?;
+    let tasks: Vec<&Task> = every.iter().filter(|task| filters.admits(task)).collect();
 
+    let filtered = filters.repository.is_some() || filters.agent.is_some() || filters.size.is_some();
+    let others = match !filtered && viewer.user.can(KitchenPolicy::administer, ()).await? {
+        true => counted_for_an_admin(visible).await?,
+        false => Vec::new(),
+    };
+    let totals = if others.is_empty() {
+        Totals::of(&tasks, weeks, now, repository_sessions, &archive_ids).await?
+    } else {
+        let all_ids: Vec<u64> = archive_ids.iter().chain(&others).copied().collect();
+        let sessions = counted(rows(&all_ids, from).await?);
+        let mut known = readable;
+        known.extend(
+            sessions
+                .iter()
+                .filter(|session| visible.source(session.session.archive_id).is_none())
+                .map(repository_of),
+        );
+        let repository_sessions = self::repository_sessions(&sessions, from, None);
+        let all = tasks_of(sessions, &all_ids, &known, from).await?;
+        Totals::of(
+            &all.iter().collect::<Vec<_>>(),
+            weeks,
+            now,
+            repository_sessions,
+            &all_ids,
+        )
+        .await?
+    };
+
+    let every: Vec<&Task> = every.iter().collect();
     let words = |by| {
         task_stats::compare(&every, by)
             .into_iter()
@@ -181,7 +178,7 @@ pub async fn of(viewer: &mut Viewer<'_>, visible: &mut Visible, query: &TaskQuer
     let shown: Vec<(&Task, &Counted)> = tasks
         .iter()
         .flat_map(|task| task.sessions.iter().map(move |session| (*task, session)))
-        .filter(|(_, session)| visible.source(session.session.archive_id).is_some() && in_range(session))
+        .filter(|(_, session)| in_range(session))
         .collect();
 
     Ok(TaskView {
@@ -190,25 +187,76 @@ pub async fn of(viewer: &mut Viewer<'_>, visible: &mut Visible, query: &TaskQuer
         repositories: repositories.into_values().collect(),
         agents: words(Dimension::Agent),
         sizes: words(Dimension::Size),
-        numbers: Numbers::of(&tasks),
-        funnel: task_stats::funnel(&tasks),
-        trend: task_stats::weekly(&tasks, weeks, now),
+        totals,
         comparison: task_stats::compare(&tasks, compare),
         compare_size,
         few_tasks: task_stats::FEW_TASKS,
         small_lines: task_stats::SMALL_LINES,
         medium_lines: task_stats::MEDIUM_LINES,
         calls: failing_calls(visible, &shown).await?,
-        reading: reading(visible, &shown, &stages).await?,
-        repository_sessions,
-        unread: index::unread_among(&archive_ids).await?,
-        archives: archive_ids.len(),
+        reading: reading(visible, &shown).await?,
+        counts_others: !others.is_empty(),
         github_failed,
         repository: filters.repository,
         agent: filters.agent,
         size: filters.size,
         compare,
     })
+}
+
+impl Totals {
+    async fn of(
+        tasks: &[&Task],
+        weeks: i64,
+        now: Timestamp,
+        repository_sessions: usize,
+        archive_ids: &[u64],
+    ) -> laravel::Result<Self> {
+        Ok(Self {
+            numbers: Numbers::of(tasks),
+            funnel: task_stats::funnel(tasks),
+            trend: task_stats::weekly(tasks, weeks, now),
+            repository_sessions,
+            unread: index::unread_among(archive_ids).await?,
+            archives: archive_ids.len(),
+        })
+    }
+}
+
+/// The tasks of these sessions in the range, with the outcomes kept of `repositories`.
+async fn tasks_of(
+    sessions: Vec<Counted>,
+    archive_ids: &[u64],
+    repositories: &HashSet<(String, String)>,
+    from: Timestamp,
+) -> laravel::Result<Vec<Task>> {
+    let branches: HashMap<u64, String> = Archive::query()
+        .filter(Archive::id.is_in(archive_ids))
+        .get()
+        .await?
+        .into_iter()
+        .map(|archive| (archive.id, archive.branch))
+        .collect();
+    let pulls = task_outcomes::of_repositories(repositories).await?;
+
+    Ok(task_stats::tasks(sessions, &branches, &pulls)
+        .into_iter()
+        .filter(|task| task.at >= from)
+        .collect())
+}
+
+/// The sessions in the range of Boxes launched for a whole repository, of `repository` alone when
+/// one is chosen.
+fn repository_sessions(sessions: &[Counted], from: Timestamp, repository: Option<&str>) -> usize {
+    sessions
+        .iter()
+        .filter(|session| task_stats::started(session).is_some_and(|at| at >= from))
+        .filter(|session| task_stats::TaskKey::of(session).is_none())
+        .filter(|session| {
+            let row = &session.session;
+            repository.is_none_or(|name| format!("{}/{}", row.owner, row.repo).eq_ignore_ascii_case(name))
+        })
+        .count()
 }
 
 /// The archives and captures a Kitchen admin does not see and whose sessions count in their totals:
@@ -387,11 +435,11 @@ async fn failing_calls(visible: &mut Visible, shown: &[(&Task, &Counted)]) -> la
     Ok(top)
 }
 
-async fn reading(
-    visible: &mut Visible,
-    shown: &[(&Task, &Counted)],
-    stages: &HashMap<u64, Stage>,
-) -> laravel::Result<Vec<Reading>> {
+async fn reading(visible: &mut Visible, shown: &[(&Task, &Counted)]) -> laravel::Result<Vec<Reading>> {
+    let stages: HashMap<u64, Stage> = shown
+        .iter()
+        .map(|(task, session)| (session.session.id, task.stage))
+        .collect();
     let mut readings = Vec::new();
     for (session, flags) in task_stats::worth_reading(shown.iter().map(|(_, session)| *session)) {
         let row = &session.session;
@@ -404,7 +452,7 @@ async fn reading(
             repository: format!("{}/{}", row.owner, row.repo),
             target_kind: row.target_kind.clone(),
             target_number: row.target_number,
-            stage: stages.get(&row.id).copied().unwrap_or(Stage::Launched),
+            stage: stages[&row.id],
             started_at: row.started_at,
             flags,
         });
