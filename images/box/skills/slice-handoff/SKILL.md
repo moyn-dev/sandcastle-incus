@@ -39,8 +39,8 @@ A thread's main agent runs this skill. A subagent at a boundary finishes its bri
 
 3. **Start the next thread**. The user asked for it: the Box installs this skill as the user's standing request
    for a new thread at each slice boundary. Use T3's MCP tool `t3_thread_launch` (Claude Code lists it
-   deferred as `mcp__t3-code__t3_thread_launch`: load it with the tool search first). Pass a `title` naming the issue and the
-   slice, and as `message` the handoff file's content, followed by the line
+   deferred as `mcp__t3-code__t3_thread_launch`: load it with the tool search first). Pass a `title` naming the
+   issue and the slice, and as `message` the handoff file's content, followed by the line
    `This thread continues from <path of the handoff>. Take the next step.`
    Omit `projectId`, the model and the modes, so the thread inherits them. When this thread runs in a worktree, pass
    `workspaceStrategy: {"type": "existing_worktree", "worktreePath": "<the worktree>"}`.

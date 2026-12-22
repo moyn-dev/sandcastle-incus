@@ -21,9 +21,10 @@ time and learns nothing it acts on. A **quiet wait** wakes the thread once: when
   `grep -E --line-buffered 'PASS|FAIL|exit [0-9]+'`, and never a progress line.
 - **Long waits go to a subagent.** CI, e2e, a deploy and its follow-up check, anything past a few minutes: hand it
   to a subagent with the command, the success and failure conditions, and the order to report one result
-  (passed, or the failure with its log lines). The subagent runs its blocking call in the foreground, with the longest
-  timeout its harness allows (Claude Code: 10 minutes), again after a timeout until the end: a subagent that sends the call to the background stops early and wakes the main thread
-  with a note that it is still waiting. The main thread waits for that one report.
+  (passed, or the failure with its log lines). The subagent runs its blocking call in the foreground, with the
+  longest timeout its harness allows (Claude Code: 10 minutes), again after a timeout until the end: a subagent that
+  sends the call to the background stops early and wakes the main thread with a note that it is still waiting. The
+  main thread waits for that one report.
 - **Wake for a decision.** The main thread acts only on a result that changes its next step: green goes on, red
   gets fixed. Progress, percentages and partial logs stay in the waiter.
 
