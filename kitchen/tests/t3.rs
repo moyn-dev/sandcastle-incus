@@ -175,6 +175,26 @@ async fn handoff_thread_reports_what_the_box_could_not_do(app: Application) -> l
     );
     drop(failing);
 
+    let halfway = process::fake().with("sc ls*", RUNNING).with(
+        "sc connect*",
+        process::result()
+            .output("{\"error\":\"The new thread was started, but the handoff stopped before the old thread settled.\",\"thread\":\"thr-new\"}\n")
+            .exit_code(1),
+    );
+    let failed = threads::call(&record, "handoff_thread", &json!({"thread":"abc"}))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (failed.status().as_u16(), failed.to_string()),
+        (
+            502,
+            "The new thread was started, but the handoff stopped before the old thread settled. \
+             The new thread is thr-new: use it, do not hand the thread off again."
+                .to_owned()
+        )
+    );
+    drop(halfway);
+
     let silent = process::fake()
         .with("sc ls*", RUNNING)
         .with("sc connect*", "bash: t3: command not found\n");

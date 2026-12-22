@@ -11,8 +11,9 @@
 set -eo pipefail
 # bash -s reads the script from stdin: the block is read whole before a command could read stdin.
 {
+  # After the fork the new thread exists: a failure names it, so nobody hands the thread off twice.
   fail() {
-    jq -nc --arg e "$1" '{error: $e}'
+    jq -nc --arg e "$1" --arg t "${new:-}" '{error: $e} + if $t == "" then {} else {thread: $t} end'
     exit 1
   }
   origin=http://127.0.0.1:3773
@@ -46,7 +47,7 @@ set -eo pipefail
       };' "$origin" "$ticket" "$1" "$2"
   }
   dispatch() { rpc orchestration.dispatchCommand "$(jq -c --arg c "$(uuid)" '. + {commandId: $c}' <<<"$1")" >/dev/null; }
-  uuid() { node -e 'console.log(crypto.randomUUID())'; }
+  uuid() { cat /proc/sys/kernel/random/uuid; }
 
   old=$(curl -fs -m 8 -H "Authorization: Bearer $token" -H 'x-t3-orchestration-protocol: 2' \
     "$origin/api/orchestration/threads/$(jq -rn --arg t "$thread" '$t | @uri')") || fail "No such thread."
@@ -68,6 +69,7 @@ set -eo pipefail
   new=$(uuid)
   dispatch "$(jq -nc --arg s "$thread" --arg t "$new" '{type: "thread.fork", createdBy: "user", creationSource: "web",
     sourceThreadId: $s, targetThreadId: $t, sourcePoint: {type: "latest_stable"}}')"
+  trap 'fail "The new thread was started, but the handoff stopped before the old thread settled."' ERR
   dispatch "$(jq -c --arg t "$new" --arg i "$twin" '{type: "thread.model-selection.set", threadId: $t,
     modelSelection: (. + {instanceId: $i})}' <<<"$selection")"
   # The fork resolves its context transfer on its first message.

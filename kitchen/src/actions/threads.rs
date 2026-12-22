@@ -148,7 +148,11 @@ async fn handoff(record: &BoxRecord, thread: &str, note: &str, known: &Redactor)
         .filter(Value::is_object)
         .ok_or_else(|| laravel::abort_with(502, "The Box did not hand the thread off."))?;
     if let Some(error) = answer["error"].as_str() {
-        return Err(laravel::abort_with(502, known.text(error)));
+        let error = match answer["thread"].as_str() {
+            Some(started) => format!("{error} The new thread is {started}: use it, do not hand the thread off again."),
+            None => error.to_owned(),
+        };
+        return Err(laravel::abort_with(502, known.text(&error)));
     }
     redact(&mut answer, known);
     Ok(answer)

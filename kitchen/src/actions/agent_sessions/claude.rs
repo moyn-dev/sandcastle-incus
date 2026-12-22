@@ -172,9 +172,14 @@ impl Reader {
     }
 
     pub fn finish(mut self) -> Option<Parsed> {
-        self.parsed
-            .events
-            .extend(self.turns.drain(..).map(|(at, turn)| Event::new(at, What::Turn(turn))));
+        self.parsed.events.extend(
+            self.turns
+                .drain(..)
+                // Claude Code's own `<synthetic>` records, such as an API error, carry a usage of
+                // nothing: no model call sent them.
+                .filter(|(_, turn)| turn.context() > 0 || turn.output > 0)
+                .map(|(at, turn)| Event::new(at, What::Turn(turn))),
+        );
         if self.parsed.events.is_empty() {
             return None;
         }

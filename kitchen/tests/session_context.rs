@@ -421,15 +421,19 @@ async fn the_statistics_page_lists_rebuilds_and_the_export_carries_turns_for_who
         .with_cookies_from(&lena)
         .await
         .text();
-    let header: Vec<&str> = csv.lines().next().unwrap().split(',').collect();
-    let column = header
-        .iter()
-        .position(|name| *name == "peak_context_tokens")
-        .expect("a column");
+    let header = csv.lines().next().unwrap();
+    assert!(
+        header.ends_with(
+            ",notes,prompt_texts,turns,context_tokens,peak_context_tokens,cache_read_tokens,\
+         cache_write_tokens,rebuilds,last_turn_cost_usd,turn_cost_usd,over_200k_share"
+        ),
+        "the turn columns follow prompt_texts, so the columns before them keep their places: {header}"
+    );
+    // A record's prompt texts may hold commas and line breaks; its last nine cells are numbers.
     assert!(
         csv.lines()
             .skip(1)
-            .any(|line| line.split(',').nth(column) == Some("210005")),
+            .any(|line| line.rsplit(',').nth(6) == Some("210005")),
         "{csv}"
     );
     let mcp = ok(&app, "lena", "session_export", json!({"min_peak_context": 200_000})).await;

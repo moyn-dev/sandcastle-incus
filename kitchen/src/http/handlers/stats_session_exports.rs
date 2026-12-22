@@ -52,7 +52,7 @@ pub async fn csv(
     session: Session,
     Query(filters): Query<SessionFilters>,
 ) -> laravel::Result<Download> {
-    const COLUMNS: [&str; 39] = [
+    const COLUMNS: [&str; 30] = [
         "id",
         "agent",
         "box_id",
@@ -83,6 +83,10 @@ pub async fn csv(
         "verdict",
         "title",
         "notes",
+    ];
+    // The turn columns follow `prompt_texts`, so a reader of the columns before #524 by position
+    // reads what it read.
+    const TURN_COLUMNS: [&str; 9] = [
         "turns",
         "context_tokens",
         "peak_context_tokens",
@@ -93,30 +97,29 @@ pub async fn csv(
         "turn_cost_usd",
         "over_200k_share",
     ];
-    let mut csv = COLUMNS.join(",") + ",prompt_texts\n";
+    let mut csv = COLUMNS.join(",") + ",prompt_texts," + &TURN_COLUMNS.join(",") + "\n";
     for Exported {
         row, prompts, notes, ..
     } in exported(GitHubSource::Session(&session), &user, &filters).await?
     {
         let object = serde_json::to_value(&row)?;
-        let mut cells: Vec<String> = COLUMNS
-            .iter()
-            .map(|column| match (column, &object[column]) {
-                (&"notes", _) => cell(notes.as_deref().unwrap_or_default()),
-                (_, Value::Null) => String::new(),
-                (_, Value::String(text)) => cell(text),
-                (_, Value::Array(items)) => cell(
-                    &items
-                        .iter()
-                        .map(|item| item.as_str().map_or_else(|| item.to_string(), str::to_owned))
-                        .collect::<Vec<_>>()
-                        .join(";"),
-                ),
-                (_, other) => cell(&other.to_string()),
-            })
-            .collect();
+        let value = |column: &&str| match (column, &object[*column]) {
+            (&"notes", _) => cell(notes.as_deref().unwrap_or_default()),
+            (_, Value::Null) => String::new(),
+            (_, Value::String(text)) => cell(text),
+            (_, Value::Array(items)) => cell(
+                &items
+                    .iter()
+                    .map(|item| item.as_str().map_or_else(|| item.to_string(), str::to_owned))
+                    .collect::<Vec<_>>()
+                    .join(";"),
+            ),
+            (_, other) => cell(&other.to_string()),
+        };
+        let mut cells: Vec<String> = COLUMNS.iter().map(value).collect();
         let texts: Vec<String> = prompts.into_iter().map(|prompt| prompt.text).collect();
         cells.push(cell(&texts.join("\n\n---\n\n")));
+        cells.extend(TURN_COLUMNS.iter().map(value));
         csv.push_str(&cells.join(","));
         csv.push('\n');
     }

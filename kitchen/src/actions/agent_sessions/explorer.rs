@@ -401,8 +401,8 @@ pub struct Rebuilds {
 
 /// The rebuilds of the sessions the filters match among those the person may see, newest first.
 pub async fn rebuilds(visible: &mut Visible, filters: &SessionFilters) -> laravel::Result<Rebuilds> {
-    let ids: Vec<u64> = matching(visible, filters).await?.pluck(AgentSession::id).await?;
-    let query = AgentSessionRebuild::query().filter(AgentSessionRebuild::agent_session_id.is_in(ids));
+    let sessions = matching(visible, filters).await?.select_column(AgentSession::id);
+    let query = AgentSessionRebuild::query().filter(AgentSessionRebuild::agent_session_id.is_in(sessions));
     let total = query.clone().count().await?;
     let found = query
         .order_by(AgentSessionRebuild::at.desc())
