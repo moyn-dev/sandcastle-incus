@@ -236,6 +236,57 @@ async fn a_value_the_kitchen_holds_is_stored_redacted(_app: Application) -> lara
     Ok(())
 }
 
+/// The running command, a failing one and a direct session's title hold what a person typed.
+#[laravel::test(app = simulated_app)]
+async fn the_texts_of_the_signals_are_stored_redacted_and_cut(_app: Application) -> laravel::Result<()> {
+    let user = someone().await?;
+    let machine = recorded(&user, 7).await?.machine;
+    let token = "ghp_0123456789abcdefghijABCDEFGHIJ";
+    let mut printed: Value = serde_json::from_str(
+        r#"{"agents": {}, "tool_calls": 0, "tool_errors": 0, "prompts": 0, "last_prompt": null, "last_tool": null}"#,
+    )
+    .unwrap();
+    printed["threads"] = json!({"s-1": {"title": format!("Use {token}"), "agent": "claude", "direct": true, "signals": {
+        "working": true, "asking": false, "last_record_at": "2026-12-16T19:35:27.281Z",
+        "running": {"at": null, "tool": "Bash", "text": format!("curl -H {token} {}", "x".repeat(1000)), "usual_seconds": 1.6},
+        "failures": {"count": 2, "hash": "0123456789abcdef", "tool": "Bash", "text": format!("echo {token}"), "since": null, "at": null},
+        "effort": null, "permission_mode": format!("mode {token}"), "a_newer_signal": 1,
+    }}});
+    let _processes = process::fake()
+        .with(STATS, stats(json!([running(&machine)])))
+        .with(&connect(&machine), process::result().output(printed.to_string()))
+        .prevent_stray_processes();
+
+    box_usage::sample().await?;
+
+    let rows = activity_rows().await?;
+    let stored = rows[0].threads.clone().expect("threads");
+    assert!(!stored.contains("ghp_"), "{stored}");
+    let latest = box_activity::latest(rows[0].box_id.expect("a Box"))
+        .await?
+        .expect("a sample");
+    assert_eq!(latest.sampled_at, rows[0].sampled_at);
+    let thread = &latest.threads["s-1"];
+    assert!(thread.direct);
+    assert_eq!(thread.title, "Use [secret]");
+    let signals = thread.signals.as_ref().expect("signals");
+    let running = signals.running.as_ref().expect("a running tool");
+    assert!(running.text.as_ref().unwrap().starts_with("curl -H [secret] x"));
+    assert_eq!(running.text.as_ref().unwrap().chars().count(), 300);
+    assert_eq!(running.usual_seconds, Some(2));
+    assert_eq!(
+        signals.failures.as_ref().unwrap().text.as_deref(),
+        Some("echo [secret]")
+    );
+    assert_eq!(signals.permission_mode.as_deref(), Some("mode [secret]"));
+    assert_eq!(
+        (signals.context_tokens, &signals.spent, &signals.effort),
+        (None, &None, &None)
+    );
+
+    Ok(())
+}
+
 /// A thread's tool text is cut after redaction, as the Box-level one is.
 #[laravel::test(app = simulated_app)]
 async fn a_threads_tool_text_is_cut_to_the_text_limit(_app: Application) -> laravel::Result<()> {

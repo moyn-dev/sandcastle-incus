@@ -120,7 +120,69 @@ pub struct ModelTokens {
 /// Agent, then model.
 pub type Models = BTreeMap<String, BTreeMap<String, ModelTokens>>;
 
-/// One T3 thread as stored: the title is redacted.
+/// Tokens by model, each as `[input, cache read, cache write of 5 minutes, of 1 hour, output]`.
+pub type Spent = BTreeMap<String, [i64; 5]>;
+
+/// What a session does now (docs/session-insights.md, "Live health"), as `activity.py` reads it
+/// from the agent's own files or from T3. `None` is a signal the agent does not record, or, for a
+/// time, something that has not happened yet. The texts and names are redacted before storage.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Signals {
+    /// The session's own record says a turn is under way.
+    pub working: bool,
+    /// The agent's question tool is open.
+    pub asking: bool,
+    pub running: Option<RunningTool>,
+    pub last_record_at: Option<Timestamp>,
+    /// When the model last got something to answer: a prompt or a tool's result.
+    pub model_since: Option<Timestamp>,
+    pub failures: Option<FailureRun>,
+    pub edit_at: Option<Timestamp>,
+    pub test_at: Option<Timestamp>,
+    pub commit_at: Option<Timestamp>,
+    pub push_at: Option<Timestamp>,
+    pub context_tokens: Option<i64>,
+    pub context_window: Option<i64>,
+    /// Tokens a turn, on average over the last ten.
+    pub context_growth: Option<i64>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission_mode: Option<String>,
+    pub plan_mode: Option<bool>,
+    pub subagents: usize,
+    /// Since the last commit, or since the session began without one.
+    pub spent: Option<Spent>,
+    pub last_hour: Option<Spent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunningTool {
+    pub at: Option<Timestamp>,
+    pub tool: String,
+    pub text: Option<String>,
+    /// The median of the call's last runs in this Box; `None` before it ran three times.
+    #[serde(default, deserialize_with = "whole_seconds")]
+    pub usual_seconds: Option<i64>,
+}
+
+/// The current run of failures of one call with one error. `hash` names the tool, the input and
+/// the error, whose text never leaves the Box.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailureRun {
+    pub count: u32,
+    pub hash: String,
+    pub tool: String,
+    pub text: Option<String>,
+    pub since: Option<Timestamp>,
+    pub at: Option<Timestamp>,
+}
+
+fn whole_seconds<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<i64>, D::Error> {
+    Ok(Option::<f64>::deserialize(value)?.map(|seconds| seconds.round() as i64))
+}
+
+/// One T3 thread as stored, or a session run without T3: the title is redacted.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Thread {
@@ -132,6 +194,12 @@ pub struct Thread {
     pub last_at: Option<Timestamp>,
     /// The thread's newest tool call: its name and its text, redacted as [`LastTool::text`] is.
     pub last_tool: Option<ThreadTool>,
+    /// A session no T3 thread runs; its key is the agent's own session ID.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub direct: bool,
+    /// `None` for a thread quiet for a day, and in a sample stored before the signals were.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signals: Option<Signals>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -317,12 +385,60 @@ async fn newest_details(box_id: u64) -> laravel::Result<Option<StoredDetails>> {
     Ok(row.as_ref().and_then(StoredDetails::of))
 }
 
-/// The T3 threads of the Box's newest stored activity, by thread ID. Empty when none was stored.
+/// The threads of the Box's newest sample and when it was taken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Latest {
+    pub sampled_at: Timestamp,
+    pub threads: BTreeMap<String, Thread>,
+}
+
+impl Latest {
+    /// Reading the Box has failed since: the signals are as of `sampled_at`, not live.
+    pub fn stale(&self, now: Timestamp) -> bool {
+        now.duration_since(self.sampled_at) > STALE_AFTER
+    }
+}
+
+pub async fn latest(box_id: u64) -> laravel::Result<Option<Latest>> {
+    let newest = BoxActivitySample::query()
+        .filter(BoxActivitySample::box_id.eq(box_id))
+        .order_by(BoxActivitySample::sampled_at.desc())
+        .order_by(BoxActivitySample::id.desc())
+        .first()
+        .await?;
+    let Some(newest) = newest else {
+        return Ok(None);
+    };
+
+    Ok(Some(Latest {
+        sampled_at: newest.sampled_at,
+        threads: threads(box_id).await?,
+    }))
+}
+
+/// The threads of the Box's newest stored activity, by thread ID. Empty when none was stored.
 pub async fn threads(box_id: u64) -> laravel::Result<BTreeMap<String, Thread>> {
     Ok(newest_details(box_id)
         .await?
         .and_then(|details| serde_json::from_str(&details.threads).ok())
         .unwrap_or_default())
+}
+
+fn redacted(mut signals: Signals, redactor: &Redactor) -> Signals {
+    let cut = |text: &str, chars| redactor.text(text).chars().take(chars).collect::<String>();
+    if let Some(running) = &mut signals.running {
+        running.tool = cut(&running.tool, TOOL_NAME_CHARS);
+        running.text = running.text.as_deref().map(|text| cut(text, TEXT_CHARS));
+    }
+    if let Some(failures) = &mut signals.failures {
+        failures.tool = cut(&failures.tool, TOOL_NAME_CHARS);
+        failures.text = failures.text.as_deref().map(|text| cut(text, TEXT_CHARS));
+    }
+    for word in [&mut signals.model, &mut signals.effort, &mut signals.permission_mode] {
+        *word = word.as_deref().map(|word| cut(word, TOOL_NAME_CHARS));
+    }
+
+    signals
 }
 
 fn stored(
@@ -347,6 +463,7 @@ fn stored(
                 tool.name = tool.name.chars().take(TOOL_NAME_CHARS).collect();
                 tool.text = tool.text.as_deref().map(text);
             }
+            thread.signals = thread.signals.map(|signals| redacted(signals, redactor));
             (id, thread)
         })
         .collect();
