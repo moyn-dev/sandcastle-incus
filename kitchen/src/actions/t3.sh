@@ -34,7 +34,8 @@ set -eo pipefail
         elif .latestVisibleMessage.role == "assistant" then .latestVisibleMessage.text
         else null end
       else null end),
-      pendingRuntimeRequest: (.pendingRuntimeRequest | if . then {kind} else null end)
+      pendingRuntimeRequest: (.pendingRuntimeRequest | if . then {kind} else null end),
+      pendingBackgroundTasks: [.pendingBackgroundTasks[]? | {kind}]
     })}')
   printf 'Pairings: %s\nDevices: %s\nThreads: %s\n' "$pairings" "$devices" "$threads"
 } </dev/null 2>/dev/null

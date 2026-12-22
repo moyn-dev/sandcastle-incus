@@ -13,7 +13,7 @@ use crate::actions::box_activity::{self, Thread, ThreadTool};
 use crate::actions::box_list::{self, View};
 use crate::actions::box_stats;
 use crate::actions::pull_status::{self, Checks, PullState};
-use crate::actions::t3::ThreadState;
+use crate::actions::t3::{ThreadState, WaitsOn};
 use crate::actions::visibility::Viewer;
 use crate::models::{BoxId, BoxRecord};
 
@@ -34,6 +34,8 @@ pub struct DashboardThread {
     /// What a waiting thread asks, redacted.
     pub question: Option<String>,
     pub asked_at: Option<String>,
+    /// The background work a working thread waits on.
+    pub waits_on: WaitsOn,
     /// From the Box's newest activity sample; `None` for a thread it has not seen yet.
     pub detail: Option<ThreadDetail>,
 }
@@ -134,6 +136,7 @@ pub async fn threads(record: &BoxRecord) -> laravel::Result<Option<BoxThreads>> 
             state: thread.state,
             question: thread.asks,
             asked_at: thread.since,
+            waits_on: thread.waits_on,
         })
         .collect();
 

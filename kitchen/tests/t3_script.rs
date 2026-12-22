@@ -37,7 +37,7 @@ esac
 const CURL: &str = r#"#!/bin/sh
 case "$*" in
   *"Authorization: Bearer TOKEN"*/api/orchestration/shell)
-    echo '{"threads":[{"id":"t1","title":"Fix","status":"running","updatedAt":"u","pendingRuntimeRequest":{"kind":"user_input","createdAt":"2026-12-19T10:00:00Z"},"latestVisibleMessage":{"role":"assistant","text":"Push?"}}]}' ;;
+    echo '{"threads":[{"id":"t1","title":"Fix","status":"running","updatedAt":"u","pendingRuntimeRequest":{"kind":"user_input","createdAt":"2026-12-19T10:00:00Z"},"latestVisibleMessage":{"role":"assistant","text":"Push?"}},{"id":"t2","title":"Deliver","status":"completed","activityRunStatus":null,"pendingBackgroundTasks":[{"kind":"command","command":"sleep 99 # hidden","id":"task-1"},{"kind":"subagent","prompt":"hidden"}]}]}' ;;
   */api/orchestration/shell) exit 22 ;;
 esac
 "#;
@@ -126,4 +126,22 @@ fn a_failed_t3_call_fails_the_read_with_no_line() {
 
     assert!(!output.status.success());
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "");
+}
+
+#[test]
+fn a_threads_background_tasks_leave_the_box_as_their_kinds_alone() {
+    let dir = BoxDir::new("tasks");
+    let stdout = String::from_utf8(dir.read().stdout).unwrap();
+
+    assert!(!stdout.contains("hidden") && !stdout.contains("task-1"), "{stdout}");
+    let threads = &line(&stdout, "Threads: ")["threads"];
+    assert_eq!(threads[0]["pendingBackgroundTasks"], json!([]));
+    assert_eq!(
+        threads[1]["pendingBackgroundTasks"],
+        json!([{"kind": "command"}, {"kind": "subagent"}])
+    );
+    let state = app::actions::t3::parse(&stdout).unwrap();
+    assert_eq!(state.threads[1].state, app::actions::t3::ThreadState::Working);
+    assert_eq!(state.threads[1].waits_on.commands, 1);
+    assert_eq!(state.threads[1].waits_on.subagents, 1);
 }

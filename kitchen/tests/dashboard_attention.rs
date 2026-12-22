@@ -43,7 +43,8 @@ fn running_thread(id: &str) -> Value {
 fn waiting_and_working() -> String {
     t3(json!([
         asking("ask", "Deploy", "Deploy to production?"),
-        running_thread("run"),
+        {"id": "run", "title": "Thread run", "status": "completed",
+            "pendingBackgroundTasks": [{"kind": "subagent"}, {"kind": "command"}, {"kind": "command"}]},
         {"id": "done", "title": "Done", "status": "idle"},
     ]))
 }
@@ -142,13 +143,13 @@ async fn the_dashboard_shows_the_threads_the_tick_read_and_reaches_no_box(app: A
     assert_eq!(
         threads["threads"][0],
         json!({"title": "Deploy", "state": "waiting", "question": "Deploy to production?",
-            "asked_at": "2026-12-19T10:00:00Z", "detail": {"agent": "claude", "prompts": 1,
+            "asked_at": "2026-12-19T10:00:00Z", "waits_on": {"subagents": 0, "commands": 0, "other": 0}, "detail": {"agent": "claude", "prompts": 1,
             "tool_calls": 3, "tool_errors": 1, "last_at": at,
             "last_tool": {"at": at, "name": "Read", "text": null, "failed": true}}})
     );
     assert_eq!(
         threads["threads"][1],
-        json!({"title": "Thread run", "state": "working", "question": null, "asked_at": null, "detail": null})
+        json!({"title": "Thread run", "state": "working", "question": null, "asked_at": null, "waits_on": {"subagents": 1, "commands": 2, "other": 0}, "detail": null})
     );
     assert_eq!(threads["threads"][2]["state"], "settled");
     let stopped = app
