@@ -87,6 +87,7 @@ That builds the CLI for `linux`/`darwin` × `amd64`/`arm64`, publishes a GitHub 
 - A manual `workflow_dispatch` (or any non-tag run) does a `--snapshot` build and uploads artifacts **without** publishing — use it to smoke-test the pipeline. Locally: `goreleaser release --snapshot --clean`.
 - macOS signing/notarization is **conditional** on the `MACOS_*` repo secrets; absent them, builds ship **unsigned** (the cask self-heals quarantine on install). The tap push needs the `HOMEBREW_TAP_TOKEN` secret (a cross-repo PAT).
 - Homebrew Casks are macOS-only; Linux users take the release tarballs.
+- `mise run release:local` (`scripts/release-local.sh build`) builds the release files in Docker on a Linux amd64 computer and publishes nothing: macOS arm64 and Linux amd64, or all of them with `--all-platforms`. `mise run ci:local` runs the checks of `ci.yml` the same way. It runs the `run:` blocks of `ci.yml` itself, so a new action, job or key there also needs `scripts/release-local/ci-job.py`. `scripts/release-local.sh publish` releases from this computer instead of GitHub; it refuses while the `Release` workflow is enabled. See `docs/usage.html`, "Build a release or run CI in Docker"
 
 ## The Kitchen (`kitchen/`)
 
