@@ -75,3 +75,24 @@ long list leaves out is asked about once more, by name, before it counts as miss
 | tstack | `babysit-pr`, `scripts/pr-wait` | yes | yes | yes |
 
 failures: 0
+
+# Box skills in every agent: the result (#522)
+
+Recorded on the Box of #522 on 2026-12-22, with the four Box skills of `images/box/skills/` copied to
+`~/.claude/skills`, `~/.codex/skills` and `~/.gemini/config/skills` as the step `skill` does. Each agent was asked
+which of `github-access`, `deliver-issue`, `slice-handoff` and `quiet-wait` it can use, with no tool.
+
+| Box skills | Claude Code: direct, T3 | Codex: direct, T3 | agy: direct, T3 |
+|---|---|---|---|
+| github-access, deliver-issue, slice-handoff, quiet-wait | all 4, all 4 | all 4, all 4 | all 4, all 4 |
+
+"Direct" is `claude -p` (2.1.336), `codex exec` (0.174.0) and `agy -p`. "T3" is a new T3 thread per provider: Claude
+Sonnet 5.5, Codex (Claude Sonnet 5.5 through the proxy) and Antigravity Gemini 4 Neon. Codex in T3 named
+`~/.codex/skills/<name>`; Antigravity in T3 named T3's private `GEMINI_HOME`
+(`~/.t3/userdata/providers/antigravity/<hash>/config/skills/<name>`), which links `~/.gemini/config/skills`.
+
+Before this change agy had neither `github-access` nor `deliver-issue`, directly or in T3: the step installed the
+Box skills for Claude Code and Codex only.
+
+Not checked: a mixed-agent Box beyond these six cells, and Codex in T3 on an OpenAI model (the Box's Codex runs on
+the proxy's Claude models).

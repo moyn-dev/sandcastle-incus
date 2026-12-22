@@ -1342,18 +1342,23 @@ fi
 # The platform payload's publish-port tells an agent how to publish a port (ADR-0037); a box outside Sandcastle has
 # no payload. The sandcastle skill (docs/agents/skills/sandcastle, sent in box/skills) goes where
 # `sc skill install` puts it, with the same marker, so an sc on the Box later sees a managed copy. A copy without the
-# marker is someone's own and stays.
-step "skill: publish-port, sandcastle, github-access and deliver-issue for Claude Code, sandcastle, github-access and deliver-issue for Codex"
+# marker is someone's own and stays. The Box skills go whole to Claude Code, Codex and agy, whose user skills are in
+# ~/.gemini/config/skills, for agy alone and agy in T3.
+step "skill: publish-port and sandcastle for Claude Code, sandcastle for Codex, github-access, deliver-issue, slice-handoff and quiet-wait for Claude Code, Codex and agy"
 wrote=''
 skill=/.sc/platform/share/skills/publish-port/SKILL.md
 if [ -r "$skill" ]; then
   mkdir -p "$HOME/.claude/skills/publish-port"
   copy "$skill" "$HOME/.claude/skills/publish-port/SKILL.md"
 fi
-for name in github-access deliver-issue; do
-  for dir in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/$name" "${CODEX_HOME:-$HOME/.codex}/skills/$name"; do
-    mkdir -p "$dir"
-    copy "$home/box/skills/$name/SKILL.md" "$dir/SKILL.md"
+for name in github-access deliver-issue slice-handoff quiet-wait; do
+  for dir in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/$name" "${CODEX_HOME:-$HOME/.codex}/skills/$name" \
+    "$HOME/.gemini/config/skills/$name"; do
+    while IFS= read -r -d '' file; do
+      file=${file#"$home/box/skills/$name/"}
+      mkdir -p "$(dirname "$dir/$file")"
+      copy "$home/box/skills/$name/$file" "$dir/$file"
+    done < <(find "$home/box/skills/$name" -type f -print0)
   done
 done
 skill=$home/box/skills/sandcastle
