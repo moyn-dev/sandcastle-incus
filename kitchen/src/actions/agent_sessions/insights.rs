@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use super::commands::{Outcome, Tests, View};
+use super::commands::{Outcome, Test};
 use super::edits::{self, Edited};
 use super::metrics::Metrics;
 use super::tools::{Output, ToolKind, chars};
@@ -375,7 +375,7 @@ fn loops(events: &[&Event], turns: &[(Option<Timestamp>, &Turn)]) -> Vec<Finding
             What::Tool { id, .. } => {
                 calls.insert(id, event);
             }
-            What::Result { id, error, .. } => {
+            What::Result { id, error, output } => {
                 let Some(Event {
                     at: called_at,
                     what:
@@ -391,9 +391,11 @@ fn loops(events: &[&Event], turns: &[(Option<Timestamp>, &Turn)]) -> Vec<Finding
                     continue;
                 };
                 let Some(error) = error else {
-                    failing.remove(identity);
-                    if outcomes.contains(&Outcome::Commit) {
-                        failing.clear();
+                    if output.succeeded() {
+                        failing.remove(identity);
+                        if outcomes.contains(&Outcome::Commit) {
+                            failing.clear();
+                        }
                     }
                     continue;
                 };
@@ -534,88 +536,70 @@ fn repeated_reads(events: &[&Event]) -> Vec<Finding> {
     found
 }
 
-/// One run of the tests, as far as the record tells how it ended.
-pub(super) struct TestRun<'a> {
-    pub id: &'a str,
-    pub at: Option<Timestamp>,
+/// The newest call that ran tests, or may have.
+struct TestRun<'a> {
+    id: &'a str,
+    at: Option<Timestamp>,
+    /// `None` when its line cannot tell how the tests ended.
+    test: Option<&'a Test>,
     /// `None` while nothing settles how it ended.
-    pub passed: Option<bool>,
-    /// The commands of its line that run tests, each with what is known of it.
-    tests: Vec<(&'a Tests, Option<bool>)>,
-    /// Something in it may have run tests too.
-    unsure: bool,
-    ended: bool,
-    /// The file the output of the whole line is in.
+    passed: Option<bool>,
+    /// Whether it ended well, once it ended.
+    ended: Option<bool>,
+    /// The file Claude Code writes the output of the whole line to.
     printed: Option<&'a str>,
-    /// The calls after it, which may show its output.
-    calls: HashMap<&'a str, &'a ToolKind>,
+    /// Later calls that show the end of a file, or a file from its start.
+    readers: HashMap<&'a str, (&'a str, bool)>,
 }
 
 impl<'a> TestRun<'a> {
-    /// The run `event` starts, if it starts one or may.
-    pub fn started(event: &'a Event) -> Option<Self> {
-        match &event.what {
-            What::Tool {
-                id,
-                kind: ToolKind::Shell(line),
-                ..
-            } if line.maybe || !line.tests.is_empty() => Some(Self {
-                id,
-                at: event.at,
-                passed: None,
-                tests: line.tests.iter().map(|tests| (tests, None)).collect(),
-                unsure: line.maybe,
-                ended: false,
-                printed: None,
-                calls: HashMap::new(),
-            }),
-            _ => None,
+    fn new(id: &'a str, at: Option<Timestamp>, test: Option<&'a Test>) -> Self {
+        Self {
+            id,
+            at,
+            test,
+            passed: None,
+            ended: None,
+            printed: None,
+            readers: HashMap::new(),
         }
     }
 
     /// Notes what `what` says of how the run ended.
-    pub fn note(&mut self, what: &'a What) {
+    fn note(&mut self, what: &'a What) {
+        let Some(test) = self.test.filter(|_| self.passed.is_none()) else {
+            return;
+        };
         match what {
             What::Tool { id, kind, .. } => {
-                self.calls.insert(id, kind);
+                let shows = match kind {
+                    ToolKind::Shell(line) => line.shows.as_deref().map(|file| (file, true)),
+                    ToolKind::Read { file } => Some((file.as_str(), false)),
+                    _ => None,
+                };
+                self.readers.extend(shows.map(|shows| (id.as_str(), shows)));
             }
             What::Result { id, output, .. } | What::Finished { id, output } if id == self.id => {
                 self.printed = self.printed.or(output.file.as_deref());
                 if !output.running {
-                    self.ended = true;
-                    self.settle(|tests| tests.passed(output));
+                    self.ended = Some(output.succeeded());
+                    self.passed = test.passed(output);
                 }
             }
             What::Result { id, output, .. } => {
-                let Some(&call) = self.calls.get(id.as_str()) else {
-                    return;
-                };
-                let (printed, ended) = (self.printed, self.ended);
-                self.settle(|tests| {
-                    let view = tests.view_through(|file| call.view_of(file), printed);
-                    // Read while the tests still run, it can say that one failed, not that all
-                    // passed.
-                    tests.said(output, if ended { view } else { view.min(View::Part) })
-                });
+                if let (Some(well), Some((file, end))) = (self.ended, self.readers.get(id.as_str()))
+                    && (self.printed == Some(file) || test.files.iter().any(|written| written == file))
+                {
+                    self.passed = test.shown(output).filter(|passed| !passed || (well && *end));
+                }
             }
             _ => {}
         }
     }
-
-    fn settle(&mut self, passed: impl Fn(&Tests) -> Option<bool>) {
-        for (tests, known) in &mut self.tests {
-            *known = known.or_else(|| passed(tests));
-        }
-        self.passed = if self.tests.iter().any(|(_, passed)| *passed == Some(false)) {
-            Some(false)
-        } else {
-            (!self.unsure && self.tests.iter().all(|(_, passed)| *passed == Some(true))).then_some(true)
-        };
-    }
 }
 
 /// The last test run after the last edit of code, and the finding it makes. `None` without such an
-/// edit, and when the record does not settle whether the tests ran or how they ended.
+/// edit, and when the record does not settle whether tests ran or how they ended.
 fn tested(events: &[&Event], directory: Option<&str>) -> (Option<Tested>, Option<Finding>) {
     let results: HashMap<&str, (bool, &Output)> = events
         .iter()
@@ -629,56 +613,61 @@ fn tested(events: &[&Event], directory: Option<&str>) -> (Option<Tested>, Option
     let mut run: Option<TestRun> = None;
     // Code elsewhere changed after the run, which may have covered it.
     let mut stale = false;
+    // A call since the last edit is not certain to have run no test.
+    let mut doubt = false;
     for event in events {
-        if let What::Tool { id, kind, files, .. } = &event.what {
-            let result = results.get(id.as_str());
-            if result.is_some_and(|(_, output)| output.refused) {
-                continue;
-            }
-            let edits = match kind {
-                ToolKind::Edit => true,
-                ToolKind::Shell(line) => line.patches,
-                _ => false,
-            };
-            if edits && !result.is_some_and(|(failed, _)| *failed) {
-                match edits::edited(files, directory) {
-                    Edited::Code => {
-                        edited_at = Some(event.at);
-                        edits_since_test += 1;
-                        run = None;
-                    }
-                    Edited::Elsewhere => stale = true,
-                    Edited::NoCode => {}
-                }
-            }
-        }
-        if let Some(started) = TestRun::started(event) {
-            // What may have been a test run and ended well leaves the run before it standing.
-            let ended_well = results
-                .get(started.id)
-                .is_some_and(|(_, output)| output.exit == Some(0));
-            if !started.tests.is_empty() || run.is_none() || !ended_well {
-                edits_since_test = 0;
-                stale = false;
-                run = Some(started);
-                continue;
-            }
-        }
         if let Some(run) = &mut run {
             run.note(&event.what);
+        }
+        let What::Tool { id, kind, files, .. } = &event.what else {
+            continue;
+        };
+        let result = results.get(id.as_str());
+        if result.is_some_and(|(_, output)| output.refused) {
+            continue;
+        }
+        let line = match kind {
+            ToolKind::Shell(line) => Some(line),
+            _ => None,
+        };
+        let edits = *kind == ToolKind::Edit || line.is_some_and(|line| line.patches);
+        if edits && !result.is_some_and(|(failed, _)| *failed) {
+            match edits::edited(files, directory) {
+                Edited::Code => {
+                    edited_at = Some(event.at);
+                    edits_since_test += 1;
+                    run = None;
+                    doubt = false;
+                }
+                Edited::Elsewhere => stale = true,
+                Edited::NoCode => {}
+            }
+        }
+        match line {
+            Some(line) if line.test.is_some() || line.may_test => {
+                edits_since_test = 0;
+                stale = false;
+                run = Some(TestRun::new(id, event.at, line.test.as_ref()));
+            }
+            // The words of a patch are no command's.
+            Some(line) if line.patches => {}
+            Some(line) => {
+                doubt |= !line.no_test || result.is_some_and(|(_, output)| output.report.is_of_tests());
+            }
+            None => doubt |= *kind == ToolKind::Unsure,
         }
     }
     let Some(edited_at) = edited_at else {
         return (None, None);
     };
     let (tested, at) = match run {
-        None => (Tested::NotRun, edited_at),
+        None if !doubt => (Tested::NotRun, edited_at),
         Some(TestRun {
             passed: Some(passed),
             at,
             ..
         }) if !stale => (if passed { Tested::Passed } else { Tested::Failed }, at),
-        Some(_) => return (None, None),
+        _ => return (None, None),
     };
     let kind = match tested {
         Tested::Passed => FindingKind::TestedFinish,

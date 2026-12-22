@@ -231,35 +231,70 @@ fn an_exit_code_of_another_command_proves_nothing_of_a_test() {
         assert_eq!(after(command, "done"), None, "{command}");
     }
     for command in [
-        "cd k && cargo test",
         "set -o pipefail; cargo test 2>&1 | tail -3",
         "set -e\ncargo test\necho done",
         "cargo test && git commit -m x",
+        "exit 0 && cargo test",
+        "cargo test $ARGS",
+    ] {
+        assert_eq!(after(command, "done"), None, "{command}");
+    }
+    for command in [
+        "cd k && cargo test",
+        "cargo fmt && cargo test",
+        "A=b cargo test > /tmp/l 2>&1",
     ] {
         assert_eq!(after(command, "done"), Some(Passed), "{command}");
     }
     assert_eq!(after("cargo test 2>&1 | tail -3", CARGO_OK), Some(Passed));
     assert_eq!(
-        after("cargo test > /tmp/l 2>&1; tail -3 /tmp/l", CARGO_FAILED),
-        Some(Failed)
+        after("cargo test 2>&1 | tee /tmp/l | tail -n 3", CARGO_OK),
+        Some(Passed)
     );
-    assert_eq!(
-        after("cargo test 2>&1 | head -30", CARGO_OK),
-        None,
-        "head hides the end"
-    );
-    assert_eq!(
-        after("cargo test 2>&1 | grep 'result: ok'", CARGO_OK),
-        None,
-        "it hides a failure"
-    );
+    for (command, text) in [
+        ("cargo test > /tmp/l 2>&1; tail -3 /tmp/l", CARGO_FAILED),
+        ("cargo test 2>&1 | head -30", CARGO_OK),
+        ("cargo test 2>&1 | tail -n +3", CARGO_OK),
+        ("cargo test 2>&1 | grep 'result: ok'", CARGO_OK),
+        ("cargo test 2>/dev/null | tail -3", CARGO_OK),
+        ("cat old.log && cargo test | tail -3", CARGO_OK),
+        (
+            "cargo test nothing",
+            "running 0 tests\n\ntest result: ok. 0 passed; 0 failed",
+        ),
+    ] {
+        assert_eq!(after(command, text), None, "{command}");
+    }
+    let logged = |text: &str, shows: &str| {
+        session()
+            .edit()
+            .bash("cargo test > /tmp/l 2>&1", true, "Exit code 101")
+            .bash(shows, false, text)
+            .tested()
+    };
+    assert_eq!(logged(CARGO_FAILED, "tail -20 /tmp/l"), Some(Failed));
+    assert_eq!(logged(CARGO_OK, "tail -20 /tmp/l"), None, "the exit code was not 0");
+    assert_eq!(logged(CARGO_FAILED, "tail -20 /tmp/other"), None);
 }
 
 #[test]
 fn a_failing_line_is_a_failed_test_only_when_the_test_failed_it() {
     let fails = |command: &str, text: &str| session().edit().bash(command, true, text).tested();
 
-    assert_eq!(fails("cargo test", "Exit code 101\nno"), Some(Failed));
+    assert_eq!(
+        fails("cargo test", "Exit code 101\nno"),
+        None,
+        "no sign that a test ran"
+    );
+    assert_eq!(
+        fails("cargo test", "Exit code 101\nrunning 3 tests\nmemory allocation failed"),
+        Some(Failed)
+    );
+    assert_eq!(
+        fails("npm test", &format!("Exit code 1\n{CARGO_OK}\nerror: lint")),
+        Some(Failed),
+        "the script failed, and it ran tests"
+    );
     assert_eq!(
         fails("cargo fmt --check && cargo test", "Exit code 1\nDiff in a.rs"),
         None
@@ -273,7 +308,7 @@ fn a_failing_line_is_a_failed_test_only_when_the_test_failed_it() {
     );
     assert_eq!(
         fails("cargo test && git push", &format!("Exit code 1\n{CARGO_OK}\nrejected")),
-        Some(Passed)
+        None
     );
     assert_eq!(fails("cargo test", "Command timed out after 2m"), None);
     assert_eq!(
@@ -290,22 +325,62 @@ fn a_failing_line_is_a_failed_test_only_when_the_test_failed_it() {
 }
 
 #[test]
-fn a_test_command_in_a_text_is_no_test_run() {
+fn not_run_needs_every_command_to_be_known_and_to_name_no_test() {
     for command in [
-        "git commit -F - <<'EOF'\nfix: it\n\ncargo test\nEOF",
-        "git commit -m \"$(cat <<'EOF'\nIt's fixed (see below)\n\nnpm test && cargo test\nEOF\n)\"",
-        "gh pr create --title x --body \"## Verification\ncargo test\n\"",
-        "cat > notes.md <<EOF\ncargo test\nEOF",
-        "git commit -m 'fix (cargo test passes)'",
-        "echo done # ; cargo test",
-        "grep -rn 'cargo test' docs",
-        "ls tests; test -f Cargo.toml && cat package.json",
-        "cargo test --no-run",
-        "npm list --version",
-        "make checkout",
-        "npm run checkout:build",
+        "git add -A && git commit -m 'fix: it'",
+        "git commit -m \"$(cat <<'EOF'\nIt's fixed (see below)\nEOF\n)\"",
+        "cat > notes.md <<EOF\nhello\nEOF",
+        "echo done # ; as it was",
+        "cargo build 2>&1 | tail -5; git status",
+        "ls src | head -3",
     ] {
         assert_eq!(after(command, "ok"), Some(NotRun), "{command}");
+    }
+    // Each may be harmless, and nothing says so for sure.
+    for command in [
+        "git commit -F - <<'EOF'\nfix: it\n\ncargo test\nEOF",
+        "git commit -m 'fix (cargo test passes)'",
+        "grep -rn 'cargo test' docs",
+        "cargo test --no-run",
+        "make checkout",
+        "npm run build",
+        "./deploy.sh",
+        "echo $(date)",
+        "find . -name a.sh -exec {} +",
+        "git diff --quiet || git add .",
+    ] {
+        assert_eq!(after(command, "ok"), None, "{command}");
+    }
+    assert_eq!(after("cat log", CARGO_OK), None, "a summary out of nowhere");
+    let delegated = session()
+        .edit()
+        .calls("Agent", json!({"prompt": "Look"}))
+        .gives(false, "ok");
+    assert_eq!(delegated.tested(), None, "a subagent may have run them");
+
+    // After a test run, only what may be another one takes the answer away.
+    let then = |command: &str| {
+        session()
+            .edit()
+            .bash("cargo test", false, "ok")
+            .bash(command, false, "ok")
+            .tested()
+    };
+    for command in [
+        "git commit -m \"$(cat <<'EOF'\nfix: it\n\ncargo test passes\nEOF\n)\" && git push",
+        "for f in tests/*; do cat $f; done",
+        "cargo fmt --check",
+        "npm run build",
+    ] {
+        assert_eq!(then(command), Some(Passed), "{command}");
+    }
+    for command in [
+        "ssh host cargo test",
+        "cargo test | grep ok",
+        "$RUN test",
+        "./x.py test",
+    ] {
+        assert_eq!(then(command), None, "{command}");
     }
 }
 
@@ -313,30 +388,38 @@ fn a_test_command_in_a_text_is_no_test_run() {
 fn a_test_run_is_seen_behind_what_stands_around_it() {
     for command in [
         "cargo test --no-run && cargo test",
-        "npm list --version; npm test",
         "mise exec -- cargo test",
         "make -C kitchen test",
         "./scripts/test.sh",
+        "bash scripts/run-tests.sh",
         "node --test",
         "uv run --frozen pytest",
         "npx --yes vitest run",
         "docker compose exec app php artisan test",
         "FOO=1 timeout 60 go test ./...",
         "bash -lc 'cd x && npm run types:check'",
-        "(cd kitchen && cargo test)",
-        "bash <<'E'\nset -e\ncargo test\nE",
         "sudo -u lena env A=b npm run test:unit -- --bail",
         "python3 -m pytest -q",
+        "source .venv/bin/activate && pytest",
         "cd kitchen && mise run kitchen:test",
     ] {
         assert_eq!(after(command, "done"), Some(Passed), "{command}");
     }
-    let conditional = "if cargo test; then echo yes; fi";
-    assert_eq!(after(conditional, "yes"), None, "it ran, and nothing says how it ended");
-    assert_eq!(after(conditional, CARGO_FAILED), Some(Failed));
-    for command in ["ssh host cargo test", "$RUN test", "./x.py test"] {
-        assert_eq!(after(command, "done"), None, "{command} may be a test run");
+    for command in [
+        "npm list --version; npm test",
+        "(cd kitchen && cargo test)",
+        "bash <<'E'\nset -e\ncargo test\nE",
+        "ssh host cargo test",
+        "$RUN test",
+        "./x.py test",
+        "PYTEST_ADDOPTS=--collect-only pytest",
+        "npm run test:watch",
+        "bash /tmp/test.sh",
+    ] {
+        assert_eq!(after(command, "done"), None, "{command}");
     }
+    let conditional = "if cargo test; then echo yes; fi";
+    assert_eq!(after(conditional, CARGO_FAILED), None, "a condition is not interpreted");
 }
 
 #[test]
@@ -346,12 +429,8 @@ fn a_failure_is_read_from_the_runners_own_summary() {
     assert_eq!(after("cargo test | tail -5", passing), Some(Passed));
     for (command, text) in [
         (
-            "npx tsc --noEmit | head",
+            "npx tsc --noEmit | tail",
             "src/a.ts(1,2): error TS2322: Type 'a' is not assignable",
-        ),
-        (
-            "npm run types:check 2>&1 | tail",
-            "src/a.ts(1,2): error TS2322: Type 'a'",
         ),
         ("bundle exec rspec | tail", "12 examples, 1 failure"),
         (
@@ -398,6 +477,8 @@ fn a_merge_that_is_only_armed_is_no_merge() {
 
     assert!(merged(session().bash("gh pr merge 3 --squash", false, "")));
     assert!(!merged(session().bash("gh pr merge 3 --squash --auto", false, "")));
+    assert!(!merged(session().bash("gh pr merge 3 --auto=true", false, "")));
+    assert!(merged(session().bash("gh pr merge 3 --auto=false", false, "")));
     assert!(tool(
         "mcp__t3-code__pull_request_merge",
         json!({"number": 3, "auto": false})
@@ -562,6 +643,169 @@ fn what_codex_is_told_before_a_prompt_is_not_the_agent_at_work() {
     ]);
 
     assert_eq!((facts.model_seconds, facts.waiting_seconds), (Some(10 + 9), Some(301)));
+}
+
+/// The cases two reviews found, each with the answer of the rule: a line is not interpreted, so what
+/// is not one of the known shapes is unknown.
+#[test]
+fn ordinary_commands_that_fooled_a_reader_of_shell() {
+    let vitest_then_eslint = " Test Files  4 passed (4)\n      Tests  9 passed (9)\n\n/w/a.ts\n  1:1  error  no-undef";
+    let timed_out = format!("Exit code 143\nCommand timed out after 2m 0s\n{CARGO_OK}");
+    let cases: [(&str, bool, &str); 45] = [
+        // Wrongly passed.
+        ("cargo test", true, &timed_out),
+        ("timeout 600 cargo test 2>&1 | tail -20", false, CARGO_OK),
+        ("cargo test 2>&1 | grep 'test result'", false, CARGO_OK),
+        (
+            "set -euo pipefail; set +e; cargo test > l; rc=$?; set -e; echo rc=$rc",
+            false,
+            "rc=101",
+        ),
+        (
+            "make test | tail",
+            false,
+            "test result: ok. 3 passed; 0 failed\nmake: *** [Makefile:2: test] Error 1",
+        ),
+        ("npm run check | tail", false, vitest_then_eslint),
+        ("npm run check; cargo test", false, CARGO_OK),
+        ("cargo llvm-cov report", false, "TOTAL 90%"),
+        ("jest --clearCache", false, "Cleared /tmp/jest"),
+        ("nox -l", false, "* tests"),
+        ("pytest --fixtures", false, "cache -- .../cacheprovider.py"),
+        ("just --show test", false, "test:\n    cargo test"),
+        // Wrongly not run.
+        ("ssh host 'cargo test'", false, "ok"),
+        ("incus exec box -- bash -lc 'cargo test'", false, "ok"),
+        ("kubectl exec p -- sh -c 'npm test'", false, "ok"),
+        ("script -qc 'cargo test'", false, "ok"),
+        ("bash -eo pipefail -c 'cargo test | tee l'", false, "ok"),
+        ("npm run -w packages/a test", true, "Exit code 1\nno"),
+        ("npm -w packages/a test", true, "Exit code 1\nno"),
+        ("python3.12 -m pytest", false, "ok"),
+        ("$PYTHON -m pytest", false, "ok"),
+        ("poetry run test", false, "ok"),
+        ("php -d memory_limit=-1 artisan test", false, "ok"),
+        ("cargo insta test", false, "ok"),
+        ("op run -- cargo test", false, "ok"),
+        ("xargs pytest", false, "ok"),
+        ("flock l pytest", false, "ok"),
+        ("nix develop -c vitest", false, "ok"),
+        // Wrongly failed.
+        (
+            "python3 -m pytest",
+            true,
+            "Exit code 1\n/usr/bin/python3: No module named pytest",
+        ),
+        (
+            "cargo test",
+            true,
+            "Exit code 101\nerror: could not find `Cargo.toml` in `/w` or any parent directory",
+        ),
+        (
+            "docker compose exec app pytest",
+            true,
+            "Exit code 1\nservice \"app\" is not running",
+        ),
+        (
+            "docker exec app pytest",
+            true,
+            "Exit code 1\nError response from daemon: No such container: app",
+        ),
+        ("uv run pytest", true, "Exit code 2\nerror: Failed to spawn: `pytest`"),
+        (
+            "cat missing && cargo test",
+            true,
+            "Exit code 1\ncat: missing: No such file or directory",
+        ),
+        ("V=$(false) && cargo test", true, "Exit code 1"),
+        // What the same reviews took for granted.
+        ("cargo test || true", false, CARGO_FAILED),
+        ("! cargo test", false, CARGO_FAILED),
+        ("(cargo test)", false, CARGO_OK),
+        ("cargo test; true", false, CARGO_OK),
+        ("npm test | tail -5", false, " Test Files  4 passed (4)"),
+        ("cargo test --list", false, "a: test"),
+        (
+            "go test ./... | tail -3",
+            false,
+            "ok  \tx.com/a\t0.1s\nok  \tx.com/b\t0.2s\nFAIL",
+        ),
+        ("go test ./...", false, "?   \tx.com/a\t[no test files]"),
+        ("make test", false, "make: 'test' is up to date."),
+        (
+            "cargo test",
+            true,
+            "Exit code 101\nerror: could not compile `a` (lib test) due to 1 previous error",
+        ),
+    ];
+    for (command, failed, text) in cases {
+        assert_eq!(
+            session().edit().bash(command, failed, text).tested(),
+            None,
+            "{command}: {text}"
+        );
+    }
+    assert_eq!(
+        session()
+            .edit()
+            .bash("go test ./... > /tmp/l 2>&1 &", false, "")
+            .bash("tail /tmp/l", false, "ok  \texample.com/a\t0.1s")
+            .tested(),
+        None,
+        "nothing says that it ended"
+    );
+    assert_eq!(
+        after("npm run -w packages/a test", "ok"),
+        Some(Passed),
+        "npm's exit code is the script's"
+    );
+}
+
+#[test]
+fn an_outcome_needs_a_call_that_ended_by_itself() {
+    let pushed = |session: Session| session.read().0.pushed_branch;
+    let push = || session().calls("Bash", json!({"command": "git push"}));
+
+    assert!(pushed(push().gives(false, "")));
+    assert!(!pushed(push()), "no end on record");
+    assert!(!pushed(push().gives(false, STARTED)), "it still runs");
+    assert!(pushed(push().gives(false, STARTED).notified("completed (exit code 0)")));
+    assert!(!pushed(
+        push().gives(false, STARTED).notified("failed with exit code 1")
+    ));
+    assert!(!pushed(push().gives(true, "Exit code 143\nCommand timed out after 2m")));
+    let interrupted = push().record(json!({"type": "user", "toolUseResult": {"interrupted": true},
+        "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": ""}]}}));
+    assert!(!pushed(interrupted));
+
+    let shell = |id: &str, command: &str| {
+        json!({"type": "function_call", "name": "exec_command", "call_id": id,
+            "arguments": json!({"cmd": command}).to_string()})
+    };
+    let output = |id: &str, text: &str| json!({"type": "function_call_output", "call_id": id, "output": text});
+    let edit = |id: &str| {
+        json!({"type": "custom_tool_call", "name": "apply_patch", "call_id": id,
+            "input": "*** Begin Patch\n*** Update File: a.rs\n*** End Patch"})
+    };
+    for (text, expected) in [
+        ("aborted by user after 3.2s", (false, None)),
+        ("Wall time: 3.2 seconds\naborted by user", (false, None)),
+        (
+            "Chunk ID: a\nProcess exited with code 0\nOutput:\n",
+            (true, Some(Passed)),
+        ),
+        ("no word of an exit", (true, None)),
+    ] {
+        let (metrics, facts) = rollout(&[
+            ("00:01", "response_item", edit("c1")),
+            ("00:02", "response_item", output("c1", "Exit code: 0\nSuccess.")),
+            ("00:03", "response_item", shell("c2", "git push")),
+            ("00:04", "response_item", output("c2", text)),
+            ("00:05", "response_item", shell("c3", "cargo test")),
+            ("00:06", "response_item", output("c3", text)),
+        ]);
+        assert_eq!((metrics.pushed_branch, facts.tested), expected, "{text}");
+    }
 }
 
 #[test]

@@ -175,7 +175,7 @@ impl Event {
 impl What {
     /// A tool call, with its input as one line and in full.
     pub fn tool(id: &str, name: &str, shown: String, whole: &Value) -> Self {
-        let kind = ToolKind::of(name, &shown, whole);
+        let kind = ToolKind::of(name, &shown);
 
         Self::Tool {
             id: id.to_owned(),
@@ -190,6 +190,19 @@ impl What {
             },
             kind,
             input: shown,
+        }
+    }
+
+    /// The end of a call that did not end by itself: interrupted or cancelled. It neither failed nor
+    /// succeeded.
+    pub fn stopped(id: &str, text: &str) -> Self {
+        Self::Result {
+            id: id.to_owned(),
+            error: None,
+            output: Output {
+                stopped: true,
+                ..Output::of(false, None, text)
+            },
         }
     }
 

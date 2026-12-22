@@ -14161,3 +14161,29 @@ the operator authorized that change. Decisions not in the request:
 - **Retries use the same identity as loops**, so two different failed edits of one file are no retry.
 - **Prose and scratch files need no test.** An edit of code in another directory is not an edit of the session, but it
   makes a standing "passed" or "failed" unknown: agents work in a second checkout, and the run may have been there.
+
+## 2026-12-22: a command line is not interpreted, it is proved or unknown
+
+- **Why the premise changed.** Two reviews in a row broke the classification with ordinary commands, and each fix added
+  cases. All of them rested on one premise: that any shell line can be interpreted. It cannot: `set +e`, `$(false) &&`,
+  `| tail` after a killed runner and `ssh host '..'` each need another rule, and the next review finds the next one. Now one
+  shape of a line can prove `passed` or `failed`, a list of harmless programs can prove `not_run`, and the rest is
+  unknown. An unusual construct is noticed, not understood.
+- **The syntax tree is gone.** `shell.rs` is one loop with its own stack over the bytes, so no line can overflow the
+  worker's stack or take quadratic time. A line with more than 1,000 commands or 64 open brackets has no commands and is
+  doubtful.
+- **`"$(cat <<'EOF' .. EOF)"` is a text, not a substitution.** Claude Code writes nearly every commit message so. Without
+  this exception each commit after a test run would look like a possible test run.
+- **What may be a test run needs a test word and an unknown program.** For `not_run` either one is enough to say unknown.
+  After a test run both are needed, else `npm run build` or a commit message about tests would take every answer away.
+- **Options are listed by what is plain, not by what runs nothing.** `--list`, `--fixtures`, `--clearCache` and `-l` came one
+  by one. An option outside the list now needs the runner's own summary as proof.
+- **`a && cargo test && git commit` is unknown**, although exit code 0 proves the tests there. The rule takes the runner's
+  exit code only at the end of a chain, and was not widened here.
+- **A compile error is unknown, not failed:** no test ran.
+- **What the real sessions of one Box showed.** None of about 120 command lines that ran tests has the proving shape. All of
+  them join commands with `;` or a new line (`export PATH=..; cargo test > log 2>&1; grep .. log`), and most look at the
+  result through `grep`. So `tested` is mostly unknown for agents that work so. Taking `;` before a runner would be sound
+  for its exit code; that is a change of the rule, for the owner of the contract.
+- **An edit through the shell is still not seen** (`sed -i`, `python3 - <<EOF`), so a "passed" can be older than such an
+  edit. Agents on this Box edit mostly that way.

@@ -226,7 +226,10 @@ impl Reader {
                     };
                     push(What::tool(field("call_id"), &name, input, &whole(&payload)));
                     if field("type") == "local_shell_call" && !field("status").is_empty() {
-                        push(What::result(field("call_id"), field("status") == "failed", None, ""));
+                        push(match field("status") {
+                            "incomplete" => What::stopped(field("call_id"), ""),
+                            status => What::result(field("call_id"), status == "failed", None, ""),
+                        });
                     }
                 }
                 "function_call_output" | "custom_tool_call_output" => push(What::result(
@@ -581,7 +584,7 @@ mod tests {
 {"timestamp":"2026-12-22T19:00:06Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c1","output":"Exit code: 0\nOutput:\nSuccess."}}
 {"timestamp":"2026-12-22T19:00:08Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"cargo test\"}","call_id":"c2"}}
 {"timestamp":"2026-12-22T19:00:18Z","type":"response_item","payload":{"type":"function_call_output","call_id":"c2","output":"Chunk ID: 6463eb\nWall time: 10 seconds\nProcess running with session ID 54416\nOutput:\n"}}
-{"timestamp":"2026-12-22T19:00:30Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"c2","status":"failed","exit_code":101}}}
+{"timestamp":"2026-12-22T19:00:30Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"c2","status":"failed","exit_code":101,"aggregated_output":"running 1 test\n"}}}
 {"timestamp":"2026-12-22T19:00:31Z","type":"response_item","payload":{"type":"function_call","namespace":"mcp__github","name":"create_pull_request","arguments":"{}","call_id":"c3"}}
 {"timestamp":"2026-12-22T19:00:32Z","type":"response_item","payload":{"type":"function_call_output","call_id":"c3","output":"{}"}}
 {"timestamp":"2026-12-22T19:00:33Z","type":"event_msg","payload":{"type":"task_complete"}}

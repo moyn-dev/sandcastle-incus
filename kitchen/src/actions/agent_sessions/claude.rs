@@ -98,7 +98,19 @@ impl Reader {
             Some("summary") => self.summary = text("summary").map(str::to_owned),
             Some("pr-link") => found.push(What::PullRequest),
             Some("cost-state") => found.extend(record.get("totalCostUSD").and_then(Value::as_f64).map(What::Cost)),
-            Some("user" | "assistant") => self.message(&record, at, &mut found),
+            Some("user" | "assistant") => {
+                self.message(&record, at, &mut found);
+                // What Claude Code knows of the call beside the text it gave the model.
+                let told = record.get("toolUseResult");
+                let told = |name: &str| told.and_then(|told| told.get(name));
+                for what in &mut found {
+                    if let What::Result { output, .. } = what {
+                        output.stopped |= told("interrupted").and_then(Value::as_bool) == Some(true);
+                        output.running |= told("backgroundTaskId").is_some_and(Value::is_string);
+                        output.exit = output.exit.filter(|_| !output.running);
+                    }
+                }
+            }
             Some("system") if text("subtype") == Some("compact_boundary") => found.push(What::Compaction),
             Some("attachment") => found.extend(
                 record
@@ -177,12 +189,16 @@ impl Reader {
                             tool_input(block.get("input")),
                             block.get("input").unwrap_or(&Value::Null),
                         )),
-                        "tool_result" => found.push(What::result(
-                            field("tool_use_id"),
-                            block.get("is_error").and_then(Value::as_bool) == Some(true),
-                            None,
-                            &block.get("content").map(json_text).unwrap_or_default(),
-                        )),
+                        "tool_result" => {
+                            let failed = block.get("is_error").and_then(Value::as_bool) == Some(true);
+                            found.push(What::result(
+                                field("tool_use_id"),
+                                failed,
+                                // Claude Code marks every other exit code as an error.
+                                (!failed).then_some(0),
+                                &block.get("content").map(json_text).unwrap_or_default(),
+                            ));
+                        }
                         _ => {}
                     }
                 }
@@ -299,12 +315,12 @@ fn finished(text: &str) -> Option<What> {
         .and_then(|summary| summary.rsplit_once("exit code "))
         .and_then(|(_, code)| code.trim_end_matches(')').parse().ok());
 
+    let mut output = Output::of(failed, exit, "");
+    output.stopped |= failed && exit.is_none();
+
     Some(What::Finished {
         id: tag("tool-use-id")?.to_owned(),
-        output: Output {
-            exit,
-            ..Output::of(failed || exit.is_none(), exit, "")
-        },
+        output,
     })
 }
 

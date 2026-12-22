@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::Value;
 
-use super::commands::{Line, Outcome, View, same_file};
+use super::commands::{Line, Outcome};
 use super::runners::Report;
 
 /// What a tool call does, as far as an insight tells calls apart.
@@ -18,19 +18,19 @@ pub enum ToolKind {
     Shell(Box<Line>),
     /// Changes a file.
     Edit,
-    /// Reads a file, and how much of it.
-    Read {
-        file: String,
-        view: View,
-    },
+    /// Reads a file.
+    Read { file: String },
     /// Asks the person something and waits for the answer.
     Question,
+    /// Certainly runs no command.
     Other,
+    /// May run commands of its own: a subagent, a skill, a server's tool.
+    Unsure,
 }
 
 impl ToolKind {
-    /// The kind of a call of `name`, whose input is `shown` as one line and `whole` in full.
-    pub fn of(name: &str, shown: &str, whole: &Value) -> Self {
+    /// The kind of a call of `name`, whose input is `shown` as one line.
+    pub fn of(name: &str, shown: &str) -> Self {
         let lower = name.to_ascii_lowercase();
         // The tool's own name, without the server or namespace before it.
         let own = mcp_tool(&lower).map_or(lower.as_str(), |(_, tool)| tool);
@@ -51,31 +51,71 @@ impl ToolKind {
                 return Self::Edit;
             }
             "read" | "read_file" | "view_file" if !shown.trim().is_empty() => {
-                return Self::Read {
-                    file: shown.to_owned(),
-                    view: match whole.get("limit") {
-                        Some(_) => View::Part,
-                        None => View::Whole,
-                    },
-                };
+                return Self::Read { file: shown.to_owned() };
             }
             _ => {}
         }
-        if !is_shell(name) {
-            return Self::Other;
+        if is_shell(name) {
+            return Self::Shell(Box::new(Line::of(shown)));
         }
 
-        Self::Shell(Box::new(Line::of(shown)))
-    }
-
-    /// How much this call shows of `file`.
-    pub fn view_of(&self, file: &str) -> View {
-        match self {
-            Self::Shell(line) => line.view_of(file),
-            Self::Read { file: read, view } if same_file(read, file) => *view,
-            _ => View::Nothing,
+        if runs_nothing(&lower, own) {
+            Self::Other
+        } else {
+            Self::Unsure
         }
     }
+}
+
+/// Whether a tool only reads, notes, waits or talks to a service. Any other may run commands.
+fn runs_nothing(name: &str, own: &str) -> bool {
+    const TOOLS: [&str; 26] = [
+        "enterplanmode",
+        "glob",
+        "grep",
+        "grep_search",
+        "list_dir",
+        "list_directory",
+        "ls",
+        "read",
+        "read_file",
+        "search_file_content",
+        "taskcreate",
+        "taskget",
+        "tasklist",
+        "taskoutput",
+        "taskstop",
+        "taskupdate",
+        "todoread",
+        "todowrite",
+        "toolsearch",
+        "update_plan",
+        "view_file",
+        "view_image",
+        "web_fetch",
+        "web_search",
+        "webfetch",
+        "websearch",
+    ];
+    const OF_T3: [&str; 14] = [
+        "ci_logs",
+        "comment_on_issue",
+        "create_issue",
+        "html_",
+        "link_",
+        "list_",
+        "orchestrator_capabilities",
+        "pull_request_",
+        "read_",
+        "send_to_user",
+        "t3_background_wait",
+        "t3_thread_read",
+        "unwatch_",
+        "watch_",
+    ];
+    let of_t3 = matches!(mcp_tool(name), Some(("t3-code" | "t3_code", _)));
+
+    TOOLS.contains(&own) || (of_t3 && OF_T3.iter().any(|start| own.starts_with(start)))
 }
 
 /// Whether a tool runs command lines.
@@ -137,6 +177,11 @@ static EXIT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)\A(?:Error: )?(?:Exit code:?|Command exited with code) (-?\d+)|^Process exited with code (-?\d+)")
         .unwrap()
 });
+/// Something else than the command ended it.
+static STOPPED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?mi)^\W*(?:error: )?(?:command timed out|command was aborted|aborted by user|\[?request interrupted)")
+        .unwrap()
+});
 static PRINTED_TO: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:Output is being written to|Full output saved to): (\S+)").unwrap());
 
@@ -147,7 +192,9 @@ pub struct Output {
     pub chars: i64,
     /// The command still runs: how it ends is not in this result.
     pub running: bool,
-    /// The exit code of the whole command line. `None` when it is not known.
+    /// It did not end by itself: interrupted, cancelled, timed out.
+    pub stopped: bool,
+    /// The exit code of the whole command line. `None` when it is not known; never 0 by default.
     pub exit: Option<i64>,
     /// The person did not let the call run.
     pub refused: bool,
@@ -160,6 +207,7 @@ pub struct Output {
 }
 
 impl Output {
+    /// `exit` is the exit code the record has beside the text, which else may say it.
     pub fn of(failed: bool, exit: Option<i64>, text: &str) -> Self {
         let start: String = text.chars().take(1000).collect();
         let running = start.starts_with("Command running in background with ID")
@@ -173,10 +221,8 @@ impl Output {
         Self {
             chars: chars(text),
             running,
-            exit: exit
-                .or_else(told)
-                .or((!failed && !running).then_some(0))
-                .filter(|_| !running),
+            stopped: STOPPED.is_match(&start),
+            exit: exit.or_else(told).filter(|_| !running),
             refused: failed && start.starts_with("The user doesn't want to"),
             cut: start.trim_start().starts_with("<persisted-output>"),
             file: PRINTED_TO
@@ -184,6 +230,11 @@ impl Output {
                 .map(|found| found[1].trim_end_matches('.').to_owned()),
             report: Report::of(text),
         }
+    }
+
+    /// The call ended by itself, and nothing says that it failed.
+    pub fn succeeded(&self) -> bool {
+        !(self.running || self.stopped || self.refused) && self.exit.is_none_or(|code| code == 0)
     }
 }
 
@@ -259,50 +310,74 @@ mod tests {
 
     #[test]
     fn each_agents_tools_are_told_apart() {
-        let kind = |name: &str, input: &str| ToolKind::of(name, input, &Value::Null);
         for (name, input, tests) in [
             ("Bash", "ls", false),
             ("command_execution", "go test ./...", true),
             ("run_command", "cat note.txt", false),
             ("shell", "bash -lc cargo test", true),
         ] {
-            let ToolKind::Shell(line) = kind(name, input) else {
+            let ToolKind::Shell(line) = ToolKind::of(name, input) else {
                 panic!("{name} is a shell");
             };
-            assert_eq!(!line.tests.is_empty(), tests, "{name} {input}");
+            assert_eq!(line.test.is_some(), tests, "{name} {input}");
         }
-        let ToolKind::Shell(line) = kind("exec_command", "apply_patch <<'E'\n*** Begin Patch\nE\ncargo test") else {
+        let ToolKind::Shell(line) = ToolKind::of("exec_command", "apply_patch <<'E'\n*** Begin Patch\nE\n") else {
             panic!("a shell");
         };
-        assert!(line.patches && line.tests.len() == 1);
+        assert!(line.patches && !line.may_test);
         for (name, input) in [
             ("Edit", "/work/a.rs"),
             ("file_change", "a.rs"),
             ("apply_patch", "*** Begin Patch"),
         ] {
-            assert_eq!(kind(name, input), ToolKind::Edit, "{name}");
-        }
-        for name in ["Read", "read_file"] {
-            assert_eq!(kind(name, "/work/a.rs").view_of("a.rs"), View::Whole, "{name}");
+            assert_eq!(ToolKind::of(name, input), ToolKind::Edit, "{name}");
         }
         for name in ["AskUserQuestion", "mcp__t3-code__request_secret"] {
-            assert_eq!(kind(name, "{}"), ToolKind::Question, "{name}");
+            assert_eq!(ToolKind::of(name, "{}"), ToolKind::Question, "{name}");
         }
-        assert_eq!(kind("Grep", "cargo test"), ToolKind::Other);
+        for name in [
+            "Grep",
+            "WebFetch",
+            "mcp__t3-code__link_pull_request",
+            "t3-code.pull_request_read",
+        ] {
+            assert_eq!(ToolKind::of(name, "cargo test"), ToolKind::Other, "{name}");
+        }
+        for name in [
+            "Agent",
+            "Skill",
+            "subagent",
+            "mcp__t3-code__delegate_task",
+            "mcp__x__read_file_and_run",
+        ] {
+            assert_eq!(ToolKind::of(name, "{}"), ToolKind::Unsure, "{name}");
+        }
     }
 
     #[test]
     fn an_output_says_how_its_command_ended() {
         let of = |failed, text: &str| Output::of(failed, None, text);
 
-        assert_eq!(of(false, "done").exit, Some(0));
+        assert_eq!(of(false, "done").exit, None, "an unknown exit is never 0");
         assert_eq!(of(true, "Exit code 101\nno").exit, Some(101));
         assert_eq!(of(true, "Error: Exit code 2").exit, Some(2));
-        assert_eq!(of(true, "Command timed out").exit, None);
+        assert_eq!(
+            of(false, "Command exited with code 0.\n\nCommand output:").exit,
+            Some(0)
+        );
         assert_eq!(
             of(true, "Chunk ID: a\nProcess exited with code 3\nOutput:").exit,
             Some(3)
         );
+        for text in [
+            "Exit code 143\nCommand timed out after 2m 0s",
+            "aborted by user after 3.2s",
+            "Wall time: 3.2 seconds\naborted by user",
+            "[Request interrupted by user for tool use]",
+        ] {
+            let output = of(false, text);
+            assert!(output.stopped && !output.succeeded(), "{text}");
+        }
         assert!(
             of(
                 false,
@@ -318,6 +393,7 @@ mod tests {
             (started.running, started.exit, started.file.as_deref()),
             (true, None, Some("/tmp/b1.output"))
         );
+        assert!(!started.succeeded());
     }
 
     #[test]
