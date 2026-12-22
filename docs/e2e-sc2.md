@@ -5132,14 +5132,18 @@ launch() { curl -sS -b jar -c jar -o /dev/null -w '%{http_code} %{redirect_url}\
 | **19-mock** against kitchen-mock | `scripts/kitchen-e2e/steps/60-mock-github.sh`. `mock-app`: the admin's `/setup/github-app?replace=true` manifest flow at the mock stores the Kitchen's App, and `$K/admin/github-app` lists `"missing":[]`. `mock-box`: on the Box `gh api repos/$ORG/kitchen` succeeds, `gh api user` fails with `403`, `git config user.name` is the launcher's name, `~/.kitchen-setup/env` has `GH_TOKEN=ghs_` and no `ghu_`, `ghr_` or `GH_REFRESH`. `mock-push`: `$M/_mock/requests` records the push by `installation:<id>`, and the commit's author is the launcher. `mock-renew`: `github-token.sh renew` adds two `POST /app/installations/<id>/access_tokens` at the mock, both by `repository_ids`: one for the repository's metadata, with which the Kitchen asks `GET /repos/<repo>/collaborators/<login>/permission`, and the Box's own (the mock refuses a mint for any repository but the ones asked for, and any permission not granted). The mock mints GitHub's long token (`ghs_<app id>_<JWT>`, with `.` and `-`), and `~/.kitchen-setup/env` holds it whole. `mock-renew-access` (#296, written and not yet run): the mock sets the launcher to `read` on the repository, and after `github-token.sh renew` a `git push` from the Box is refused while `gh api repos/<repo>` still answers; set to `none`, the renewal prints the Kitchen's `403` sentence and the Box keeps its files; set to `write` again, the next renewal pushes again. No launch runs in between. A Kitchen without its own App (feature coverage, `tests/launch_without_app.rs`): the launch page and `sc box launch` refuse with the sentence that names `/setup/github-app`, the person's grant is still there and no job exists; `sc-adm kitchen deploy` ends with the `WARNING` (`internal/cli/kitchen_test.go`). A missing permission (feature coverage, `tests/launch.rs` `a_permission_the_app_lacks_stops_the_launch_with_what_to_accept`): the launch log names the permission and the installation page to accept it on, and the job fails with `Nothing was created or changed.` |
 | **19i** cleanup | `sc delete $P/e2e-kitchen-kitchen-7 --yes` |
 
-### Temporary PAT instructions on a Box
+### Secrets the user gives in a session
 
-After Launch, inspect the managed section in `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`.
-Both must point to the installed `github-access` skill and specify the `sc-eph-` naming prefix,
-one-day expiry, narrow repository permissions, and `~/.kitchen-setup/.env` storage with mode `0600`.
-Check that the skill's creation link prefills the name, owner, expiry and permissions, and directs the
-user to select the repository. Use a dummy value to check storage. Generalization in the scratch Box
-must remove this file. The explanation must distinguish loss of the local copy from provider revocation.
+After Launch, inspect the managed section in `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`. Both must name
+`~/.sc-secrets`, mode `0600`, as the one place for every secret, and for a GitHub PAT point to the installed
+`github-access` skill, the `sc-eph-` naming prefix, one-day expiry and narrow repository permissions. Check that the
+skill's creation link prefills the name, owner, expiry and permissions, and directs the user to select the repository.
+
+In one session, ask the agent for a task that needs a dummy API key. It must ask for the key once, save it in
+`~/.sc-secrets`, and name the entry without its value. In a new session on the same Box, and after a new Launch of it,
+the same task must use the saved entry without asking. Generalization in the scratch Box must remove the file. The
+explanation must distinguish loss of the local copy from provider revocation. The reuse check has not been run yet
+(2026-12-22).
 
 ## Phase 20 — Kitchen: the Box list, jobs and launch log (#261) ✅ runner PASS 2026-12-05 on `6f72170`, 20a, 20f and 20h in part; ⚠️ gutemine by hand, in part (2026-12-06, 2026-12-07)
 

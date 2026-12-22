@@ -22,7 +22,7 @@ This file is the contract a Launch is built against; `images/boxtest/tools.sh` c
 | `skills/slice-handoff/` | The `slice-handoff` agent skill: at a slice boundary (a merged PR, a context past 150k tokens, a switch to another issue, a context-meter warning) it writes a handoff of at most 20k tokens to `~/.kitchen-setup/handoffs/<issue>-<n>.md` and starts the next T3 thread from it. The step `skill` installs it for Claude Code, Codex and agy |
 | `skills/quiet-wait/` | The `quiet-wait` agent skill: waits for a long command, CI run, deploy or Monitor in one blocking call or a subagent, so the main thread wakes once with the result. The step `skill` installs it for Claude Code, Codex and agy |
 | `skills/sandcastle/` | The `sandcastle` agent skill, a copy of `docs/agents/skills/sandcastle/` that `make skill-sync` writes. The step `skill` installs it for Claude Code and Codex. Do not edit it here |
-| `session.md` | The Box's instructions for every Claude Code and Codex session: temporary PAT requests, Docker, each app's HTTPS address, small threads (`slice-handoff` at each slice boundary, as the user's standing request for a new thread, and `quiet-wait`), and T3, which no agent may stop. The step `instructions` writes it into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` |
+| `session.md` | The Box's instructions for every Claude Code and Codex session: secrets the user gives, GitHub PATs included (`~/.sc-secrets`), Docker, each app's HTTPS address, small threads (`slice-handoff` at each slice boundary, as the user's standing request for a new thread, and `quiet-wait`), and T3, which no agent may stop. The step `instructions` writes it into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` |
 | `read-only.md` | What a read-only Box's agent reads after `session.md`: that the Box cannot push. The outlet's part follows it. See "A read-only Box" |
 | `read-only-fork.md` | The part for a Box with `GH_FORK`: push to the remote `fork`, give the person the compare link |
 | `read-only-fork-first.md` | The part for a Box with `GH_FORK_FIRST`: give the person the fork link, a patch until the next Launch |
@@ -1090,10 +1090,16 @@ When a Kitchen grant is unavailable, the agent requests a narrowly scoped PAT wi
 one-day expiration by default. The creation link prefills the supported settings. The user selects the
 repository on GitHub and supplies the token through the harness's secure input.
 
-The agent saves PATs in `~/.kitchen-setup/.env`, mode `0600`, for reuse on that Machine. This file is separate
-from the Launch-managed `env` and is not loaded automatically. Machine deletion loses the local copy unless
-it was saved elsewhere. It does not revoke the token on GitHub. `box.sh generalize` removes the file before
-saving a Repository image. Snapshots and shared homes can retain additional copies.
+The agent saves the PAT in `~/.sc-secrets`, like every other secret.
+
+### Secrets the user gives in a session
+
+`session.md` has one rule for every secret, GitHub PATs included: the agent saves it in `~/.sc-secrets`, mode `0600`,
+and looks there before it asks, so every later session on the Box reuses it. The file stays on the Box. The agents
+write it: no Launch writes or loads it, and a new Launch of the same Box keeps it. Every process of the Box's user can
+read it. Machine deletion loses it and revokes nothing at the provider. Snapshots and shared homes can retain
+additional copies. `box.sh generalize` removes it before saving a Repository image, and also `~/.kitchen-setup/.env`,
+where agents kept PATs before 2026-12-22.
 
 ### Grants
 

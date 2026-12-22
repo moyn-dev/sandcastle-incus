@@ -1085,6 +1085,9 @@ for f in .claude/CLAUDE.md .codex/AGENTS.md; do
   check "$f tells the agent to take each app's origin from sc-port url" 'sc-port url "$port"' cat "$lb/$f"
   check "$f tells the agent never to stop T3, which ends its own session (#488)" "Never stop, restart or kill \`kitchen-t3.service\`,
 \`kitchen-t3-keep.target\` or the \`t3\` process" cat "$lb/$f"
+  check "$f tells the agent to look for a secret before it asks for one" "Look there before you ask for one" cat "$lb/$f"
+  check "$f has one place for every secret, on the Box" "goes in \`~/.sc-secrets\`, and
+stays on this Box" cat "$lb/$f"
   check "$f tells a test of a Box script to leave the Box's systemd alone" "Leaving the variable out is not enough" cat "$lb/$f"
 done
 printf 'my own line\n%s\n' "$(cat "$lb/.claude/CLAUDE.md")" > "$lb/.claude/CLAUDE.md"
@@ -1749,7 +1752,8 @@ for f in .claude/projects/foo/s.jsonl .claude/history.jsonl .claude/todos/t.json
   .codex/log/codex.log .codex/auth.json .codex/state_5.sqlite .bash_history .zsh_history .python_history \
   .node_repl_history .lesshst .config/gh/hosts.yml .t3/runtime/versions/v .kitchen-setup/github-refresh \
   .kitchen-setup/.env .kitchen-setup/ghcr-login .kitchen-setup/env.new .kitchen-setup/github-renewal .kitchen-setup/jot-token \
-  .config/incus/client.crt .config/incus/client.key .config/incus/config.yml .config/incus/servercerts/other.crt; do
+  .config/incus/client.crt .config/incus/client.key .config/incus/config.yml .config/incus/servercerts/other.crt \
+  .sc-secrets; do
   echo secret > "$lb/$f"
 done
 mkdir -p "$lb/.kitchen-setup/github-grants" "$lb/.kitchen-setup/kitchen-mcp"
@@ -1786,7 +1790,7 @@ for f in .kitchen-setup/.env .kitchen-setup/github-renewal .kitchen-setup/github
   .kitchen-setup/github-grants .kitchen-setup/repository .t3/userdata .claude/projects .claude/history.jsonl .claude/todos .claude/shell-snapshots .claude/statsig \
   .claude.json .claude/.credentials.json .codex/sessions .codex/history.jsonl .codex/log .codex/auth.json \
   .codex/state_5.sqlite .bash_history .zsh_history .python_history .node_repl_history .lesshst .config/gh/hosts.yml \
-  .config/incus; do
+  .config/incus .sc-secrets; do
   [ ! -e "$lb/$f" ] || left+=" $f"
 done
 exact "generalize leaves none of the Launch's secrets, records, sessions or histories" "" echo "$left"
