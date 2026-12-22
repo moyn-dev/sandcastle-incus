@@ -71,13 +71,19 @@ sampler that stopped makes no agent stalled. The limits are constants in one pla
 checked against archived sessions.
 
 **The same call** is the same tool with the same input; for a shell, the same command line. Other calls may come between
-two failures, such as an edit. **The same error** ignores durations, times of day, addresses and process numbers. The
-error is compared by its hash and never leaves the Box.
+two failures, such as an edit. **The same error** ignores durations, times of day, addresses, process numbers and the
+header codex puts before an output. The error is compared by its hash and never leaves the Box. A session's failures are
+its own and those of its subagents that still run. A commit by any of them ends the runs of all.
+
+**A tool runs** until its result, its turn's end or the next prompt. A codex command that outlives its first wait runs
+until the command itself ends.
 
 **The usual time** of a call is the median of its last 20 runs in this Box, by tool, or for a shell by the first words of
 the command (`cargo test`). A call that ran fewer than 3 times has none, and is never slow.
 
-A direct session has no one to say that its agent was killed. It is shown for 2 hours after its last record.
+A direct session has no one to say that its agent was killed. It is shown for 2 hours after its last record. On a Box
+with T3, a session that T3 started, or that began less than 2 minutes ago, is not taken for a direct one before T3 names
+it, and none is while T3's list of its sessions cannot be read.
 
 What a thread **spent** is an estimate from list prices, its subagents included: in the last hour (the burn rate), and
 since the last commit, or since it began when it has none. Without a price for one of its models it is not known.

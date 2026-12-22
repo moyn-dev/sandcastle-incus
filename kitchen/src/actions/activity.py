@@ -15,6 +15,9 @@ session no T3 thread runs is a thread of its own, marked `direct`.
 Transcripts grow to hundreds of MB, so ~/.cache/kitchen/activity.json remembers how
 far each transcript was read and what it summed to; a run reads appended lines only. A session
 that was quiet for a day keeps only its sums there, and is read again in full if it goes on.
+
+The counters (tokens, tool calls, errors, prompts) never depend on the signals: each record is
+counted first, and whatever the signals run into costs the signals of that record or session.
 """
 
 import hashlib
@@ -32,8 +35,13 @@ from pathlib import Path
 
 HOME = Path.home()
 CACHE_PATH = HOME / ".cache" / "kitchen" / "activity.json"
-CACHE_VERSION = 3
-TEXT_LIMIT = 200
+CACHE_VERSION = 4
+# The Kitchen redacts a text and only then cuts it to the 300 characters it stores, so it needs the
+# text well past them: a secret this cut goes through is one it cannot recognize, and it drops the
+# end of a text as long as this (`box_activity::SENT_CHARS`). Long enough for a key or a token with
+# the command around it. A Box's 200 threads with a text this long each are under a megabyte, and
+# almost every command is far shorter.
+TEXT_LIMIT = 4000
 # Claude Code writes one record per content block, all with the same message id and
 # usage. They are adjacent, so the newest ids of a transcript are enough to dedupe
 # across the boundary between two runs.
@@ -55,6 +63,7 @@ MAX_OPEN = 50
 MAX_T3_ITEMS = 1000
 # A run of identical failures is current while its last failure is among this many calls.
 FAILURE_CALLS = 20
+MAX_FAILURES = 100
 CONTEXTS = 10
 # Cost inputs of the last hour, in steps of five minutes.
 SPEND_STEP = 300
@@ -80,13 +89,54 @@ NOT_TOOLS = (
 )
 
 
-def one_line(text, first_line=False):
+def cut(text, first_line=False):
+    """A text as it was written, which is how the Kitchen knows a secret in it. The Kitchen
+    redacts it and puts it on one line."""
     if not isinstance(text, str):
         return None
     if first_line:
         text = next((line for line in text.splitlines() if line.strip()), "")
-    text = " ".join(text.split())
-    return text[:TEXT_LIMIT] or None
+    return text.strip()[:TEXT_LIMIT] or None
+
+
+def number(value):
+    """A count, 0 for anything that is none."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value < 2**53:
+        return 0
+    return int(value)
+
+
+def printable(value):
+    """`value` with every text valid Unicode: JSON can carry half of a surrogate pair, which the
+    Kitchen's reader refuses together with everything around it."""
+    if isinstance(value, str):
+        return value.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    if isinstance(value, dict):
+        return {printable(key): printable(entry) for key, entry in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [printable(entry) for entry in value]
+    return value
+
+
+def guarded(work, *args):
+    """Runs `work` for the signals: what it raises costs what it was to give, nothing else."""
+    try:
+        return work(*args)
+    except Exception:
+        return None
+
+
+def parsed(text):
+    """The JSON of a text, `None` for none, too deep a nesting included."""
+    try:
+        return json.loads(text)
+    except (TypeError, ValueError, RecursionError):
+        return None
+
+
+def parsed_object(text):
+    value = parsed(text)
+    return value if isinstance(value, dict) else {}
 
 
 # --- signals: what one session does now ----------------------------------------------
@@ -151,6 +201,13 @@ NOISE = re.compile(
     r"\b\d+(?:\.\d+)?\s?(?:ms|s|secs?|seconds?|m|mins?|minutes?)\b|\b\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?\b|0x[0-9a-fA-F]+"
     r"|\(\d{3,}\)|\bpid \d+|-[0-9a-f]{16}\b"
 )
+# The lines codex puts before a command's output, all but the exit code (found in codex 0.174.0).
+CODEX_HEADER = re.compile(
+    r"^(?:Chunk ID|Wall time|Process running with session ID|Original token count|Total output lines|Duration"
+    r"|Warning: truncated output)\b"
+)
+CODEX_CUT = re.compile(r"\d+ (?:tokens|chars) truncated")
+ERROR_LIMIT = 40000
 PROGRESS = re.compile(r"^\s*(?:Compiling|Checking|Finished|Running|Blocking|Downloading|Downloaded|Updating|Locking)\b")
 
 
@@ -230,7 +287,13 @@ def call_input(args):
 
 
 def error_digest(text):
-    lines = {NOISE.sub("#", line).strip() for line in text.splitlines() if not PROGRESS.match(line)}
+    if len(text) > ERROR_LIMIT:
+        text = text[: ERROR_LIMIT // 2] + "\n" + text[-ERROR_LIMIT // 2 :]
+    lines = {
+        NOISE.sub("#", CODEX_CUT.sub("#", line)).strip()
+        for line in text.splitlines()
+        if not PROGRESS.match(line) and not CODEX_HEADER.match(line)
+    }
     return digest(*sorted(lines - {""}))
 
 
@@ -245,8 +308,10 @@ def fresh_state():
         "tool": None,
         "open": {},
         "fails": {},
+        "first": None,
         "last": None,
         "since": None,
+        "host": None,
         "working": False,
         "edit": None,
         "test": None,
@@ -283,14 +348,18 @@ class Durations:
 
 def record_at(state, at):
     state["last"] = later(state["last"], at)
+    if at is not None and (state["first"] is None or at < state["first"]):
+        state["first"] = at
 
 
 def prompted(state, at, text):
+    # An agent that was killed left its calls without an end; none of them runs now.
+    state["open"] = {}
     state["prompts"] += 1
     state["working"] = True
     state["since"] = at or state["since"]
     if state["title"] is None:
-        state["title"] = one_line(text, first_line=True)
+        state["title"] = cut(text, first_line=True)
 
 
 def called(state, at, call_id, tool, args, turn=None):
@@ -312,11 +381,11 @@ def called(state, at, call_id, tool, args, turn=None):
         does += ["commit", "push"]
     state["calls"] += 1
     state["working"] = True
-    state["tool"] = {"at": at, "name": tool[:TEXT_LIMIT], "text": one_line(text), "failed": False, "id": call_id}
+    state["tool"] = {"at": at, "name": tool[:TEXT_LIMIT], "text": cut(text), "failed": False, "id": call_id}
     state["open"][call_id] = {
         "at": at,
         "tool": tool[:TEXT_LIMIT],
-        "text": one_line(text),
+        "text": cut(text),
         "head": head(tool, command),
         "key": digest(tool, same),
         "does": does,
@@ -330,32 +399,42 @@ def ended(state, at, call_id, failed, error, durations):
     call = state["open"].pop(call_id, None)
     state["working"] = True
     state["since"] = at or state["since"]
+    if call is None:
+        return
     if failed:
         state["errors"] += 1
     if state["tool"] and state["tool"]["id"] == call_id:
         state["tool"]["failed"] = failed
         state["tool"]["at"] = at or state["tool"]["at"]
-    if call is None:
-        return
     if at is not None and call["at"] is not None and at >= call["at"] and call["tool"] not in QUESTIONS:
         durations.add(call["head"], (at - call["at"]) / 1000)
     fails = state["fails"]
+    seen = fails.pop(call["key"], None)
     if failed:
-        seen, of = fails.pop(call["key"], None), error_digest(error)
+        of = error_digest(error)
         if not seen or seen["error"] != of:
-            seen = {"error": of, "count": 0, "since": at}
-        seen.update(count=seen["count"] + 1, at=at, call=state["calls"], tool=call["tool"], text=call["text"])
+            seen = {"error": of, "times": []}
+        # Each time is kept, since a commit elsewhere in the session ends what came before it.
+        seen["times"] = (seen["times"] + [at or state["last"] or 0])[-MAX_FAILURES:]
+        seen.update(call=state["calls"], tool=call["tool"], text=call["text"])
         fails[call["key"]] = seen
-    else:
-        fails.pop(call["key"], None)
     for key in [k for k, seen in fails.items() if state["calls"] - seen["call"] >= FAILURE_CALLS]:
         del fails[key]
     for what in call["does"]:
         # A failing test run is still a test run; a failed edit, commit or push changed nothing.
         if what == "test" or not failed:
             state[what] = later(state[what], at)
-            if what == "commit":
-                fails.clear()
+
+
+def failure_run(family, commit):
+    """The longest run of failures since the last commit, as (key, run, times)."""
+    runs = []
+    for one in family:
+        for key, seen in one["fails"].items():
+            times = [at for at in seen["times"] if commit is None or at > commit]
+            if times:
+                runs.append((key, seen, times))
+    return max(runs, key=lambda run: (len(run[2]), run[2][-1]), default=None)
 
 
 def turn_over(state):
@@ -386,11 +465,11 @@ def signals_of(state, children, durations):
         key=lambda call: call["at"] or 0,
         default=None,
     )
-    failure = max(
-        ((seen, key) for one in family for key, seen in one["fails"].items()),
-        key=lambda found: (found[0]["count"], found[0]["at"] or 0),
-        default=None,
-    )
+    quiet = (NOW - 600) * 1000
+    at_work = [child for child in children if child["working"] and (child["last"] or 0) >= quiet]
+    commit = later(*(one["commit"] for one in family))
+    # A subagent that ended took its failures with it.
+    failure = failure_run([state] + at_work, commit)
     spent, recent = {}, {}
     oldest = int(NOW) // SPEND_STEP - SPEND_STEPS
     for one in family:
@@ -401,7 +480,6 @@ def signals_of(state, children, durations):
                 for model, kinds in by_model.items():
                     add_kinds(recent, model, kinds)
     contexts = state["contexts"]
-    quiet = (NOW - 600) * 1000
     return {
         "working": state["working"],
         "asking": any(call["tool"] in QUESTIONS for call in state["open"].values()),
@@ -416,16 +494,16 @@ def signals_of(state, children, durations):
         "model_since": iso(state["since"]),
         "failures": failure
         and {
-            "count": failure[0]["count"],
-            "hash": digest(failure[1], failure[0]["error"]),
-            "tool": failure[0]["tool"],
-            "text": failure[0]["text"],
-            "since": iso(failure[0]["since"]),
-            "at": iso(failure[0]["at"]),
+            "count": len(failure[2]),
+            "hash": digest(failure[0], failure[1]["error"]),
+            "tool": failure[1]["tool"],
+            "text": failure[1]["text"],
+            "since": iso(failure[2][0]),
+            "at": iso(failure[2][-1]),
         },
         "edit_at": iso(later(*(one["edit"] for one in family))),
         "test_at": iso(later(*(one["test"] for one in family))),
-        "commit_at": iso(later(*(one["commit"] for one in family))),
+        "commit_at": iso(commit),
         "push_at": iso(later(*(one["push"] for one in family))),
         "context_tokens": contexts[-1] if contexts else None,
         "context_window": state["window"],
@@ -434,7 +512,7 @@ def signals_of(state, children, durations):
         "effort": state["effort"],
         "permission_mode": state["permission"],
         "plan_mode": state["plan"],
-        "subagents": sum(1 for child in children if child["working"] and (child["last"] or 0) >= quiet),
+        "subagents": len(at_work),
         "spent": spent,
         "last_hour": recent,
     }
@@ -443,19 +521,27 @@ def signals_of(state, children, durations):
 # --- incremental JSONL transcripts -------------------------------------------------
 
 
+def out_of_time():
+    return time.time() - NOW > READ_SECONDS
+
+
 def read_appended(path, entry, fresh, handle):
-    """Feed the complete lines appended since `entry` was saved to `handle`."""
+    """Feed the complete lines appended since `entry` was saved to `handle`. Returns the entry,
+    whether it read a line, and whether it read them all."""
     st = os.stat(path)
     if (
         not isinstance(entry, dict)
         or entry.get("inode") != st.st_ino
         or not isinstance(entry.get("offset"), int)
         or st.st_size < entry["offset"]
-        or ("state" not in entry and st.st_size != entry["offset"])
+        # Only its sums were kept, for the size it had.
+        or ("state" not in entry and st.st_size != entry.get("size"))
     ):
         entry = fresh()
         entry["inode"] = st.st_ino
-    offset = entry["offset"]
+    if "state" not in entry:
+        return entry, False, True
+    offset, whole = entry["offset"], True
     with open(path, "rb") as f:
         f.seek(offset)
         for line in f:
@@ -463,10 +549,12 @@ def read_appended(path, entry, fresh, handle):
                 break
             offset += len(line)
             handle(entry, line)
-            if time.time() - NOW > READ_SECONDS:
+            if out_of_time():
+                whole = offset >= st.st_size
                 break
-    entry["offset"] = offset
-    return entry
+    moved = offset != entry["offset"]
+    entry["offset"], entry["size"] = offset, st.st_size
+    return entry, moved, whole
 
 
 def add_tokens(models, model, tokens_in, tokens_out, cached):
@@ -492,27 +580,41 @@ def claude_line(entry, line, durations, spending):
         if found:
             record_at(state, ms(found[-1].decode("ascii", "replace")))
         return
-    try:
-        record = json.loads(line)
-    except ValueError:
-        return
+    record = parsed(line)
     if not isinstance(record, dict):
         return
+    used_tokens = None
+    if record.get("type") == "assistant" and isinstance(record.get("message"), dict):
+        used_tokens = claude_usage(entry, record["message"])
+    guarded(claude_record, state, record, used_tokens, durations, spending)
+
+
+def claude_record(state, record, used_tokens, durations, spending):
     at = ms(record.get("timestamp"))
     record_at(state, at)
+    if isinstance(record.get("entrypoint"), str):
+        state["host"] = record["entrypoint"][:TEXT_LIMIT]
     kind, message = record.get("type"), record.get("message")
     if kind == "custom-title":
-        state["title"] = one_line(record.get("customTitle")) or state["title"]
+        state["title"] = cut(record.get("customTitle")) or state["title"]
     elif kind == "user" and isinstance(message, dict):
         claude_user(state, record, message, at, durations)
     elif kind == "assistant" and isinstance(message, dict):
-        claude_usage(entry, message, at, spending)
+        if used_tokens:
+            model, context, repeated, grown = used_tokens
+            state["model"] = model or state["model"]
+            used(state, context, repeated)
+            guarded(spend, state, at, model, grown, spending)
         if isinstance(record.get("effort"), str):
             state["effort"] = record["effort"][:TEXT_LIMIT]
         if record.get("isApiErrorMessage") is True:
             turn_over(state)
             return
         claude_reply(state, message, at)
+
+
+# What Claude Code writes as the person's: a command of its own and a shell line, with their output.
+NO_PROMPT = ("<local-command-", "<command-name>", "<command-message>", "<bash-input>", "<bash-stdout>", "<bash-stderr>")
 
 
 def claude_user(state, record, message, at, durations):
@@ -535,7 +637,10 @@ def claude_user(state, record, message, at, durations):
             text = block["text"].lstrip()
             if text.startswith("[Request interrupted"):
                 turn_over(state)
-            elif text and not text.startswith(("<local-command-", "<command-name>", "<command-message>")):
+            elif text.startswith("<task-notification>"):
+                # Its background work ended: the agent goes on, and no person asked for it.
+                state["working"], state["since"] = True, at or state["since"]
+            elif text and not text.startswith(NO_PROMPT):
                 prompted(state, at, text)
 
 
@@ -553,19 +658,20 @@ def claude_reply(state, message, at):
         state["working"] = True
 
 
-def claude_usage(entry, message, at, spending):
+def claude_usage(entry, message):
+    """Counts the tokens of a record's model call. Returns (model, context, whether the call was
+    counted before, what grew), `None` for a record without tokens."""
     msg_id, usage = message.get("id"), message.get("usage")
     if not isinstance(msg_id, str) or not isinstance(usage, dict):
-        return
-    written = int(usage.get("cache_creation_input_tokens") or 0)
-    split = usage.get("cache_creation")
-    hour = int(split.get("ephemeral_1h_input_tokens") or 0) if isinstance(split, dict) else 0
+        return None
+    written, split = number(usage.get("cache_creation_input_tokens")), usage.get("cache_creation")
+    hour = min(written, number(split.get("ephemeral_1h_input_tokens"))) if isinstance(split, dict) else 0
     now = [
-        int(usage.get("input_tokens") or 0),
-        int(usage.get("cache_read_input_tokens") or 0),
-        max(0, written - hour),
+        number(usage.get("input_tokens")),
+        number(usage.get("cache_read_input_tokens")),
+        written - hour,
         hour,
-        int(usage.get("output_tokens") or 0),
+        number(usage.get("output_tokens")),
     ]
     tail = OrderedDict((row[0], row[1:]) for row in entry["tail"])
     repeated = msg_id in tail
@@ -578,12 +684,8 @@ def claude_usage(entry, message, at, spending):
     while len(tail) > CLAUDE_TAIL:
         tail.popitem(last=False)
     entry["tail"] = [[i] + row for i, row in tail.items()]
-    if any(now):
-        # Claude Code's own `<synthetic>` records carry a usage of nothing and no model.
-        state = entry["state"]
-        state["model"] = model or state["model"]
-        used(state, sum(tail[msg_id][:4]), repeated)
-        spend(state, at, model, grown, spending)
+    # Claude Code's own `<synthetic>` records carry a usage of nothing.
+    return (model, sum(tail[msg_id][:4]), repeated, grown) if any(now) else None
 
 
 def used(state, context, repeated=False):
@@ -599,36 +701,53 @@ def fresh_codex():
 CODEX_EXIT = re.compile(r"^(?:Exit code:|Process exited with code)\s*(-?\d+)", re.M)
 
 
+CODEX_RUNS_ON = re.compile(r"^Process running with session ID (\d+)", re.M)
+
+
 def codex_failed(output):
     """Whether a tool's output says it failed, and its text."""
-    if isinstance(output, str):
-        try:
-            parsed = json.loads(output)
-        except ValueError:
-            parsed = output
-    else:
-        parsed = output
-    if not isinstance(parsed, dict):
-        text = parsed if isinstance(parsed, str) else json.dumps(parsed)
+    value = parsed(output) if isinstance(output, str) else output
+    if not isinstance(value, dict):
+        text = output if isinstance(output, str) else json.dumps(output)
         found = CODEX_EXIT.search(text)
         return bool(found and int(found.group(1))), text
-    text = parsed.get("output") if isinstance(parsed.get("output"), str) else json.dumps(parsed, sort_keys=True)
-    metadata = parsed.get("metadata")
+    text = value.get("output") if isinstance(value.get("output"), str) else json.dumps(value, sort_keys=True)
+    metadata = value.get("metadata")
     if isinstance(metadata, dict) and isinstance(metadata.get("exit_code"), int):
         return metadata["exit_code"] != 0, text
     found = CODEX_EXIT.search(text)
-    return parsed.get("success") is False or bool(found and int(found.group(1))), text
+    return value.get("success") is False or bool(found and int(found.group(1))), text
 
 
 def codex_line(entry, line, durations, spending):
-    try:
-        record = json.loads(line)
-    except ValueError:
-        return
+    record = parsed(line)
     if not isinstance(record, dict):
         return
-    state, payload = entry["state"], record.get("payload")
-    at = ms(record.get("timestamp"))
+    payload = record.get("payload")
+    grown = None
+    if isinstance(payload, dict):
+        if record.get("type") == "turn_context" and isinstance(payload.get("model"), str):
+            entry["model"] = payload["model"]
+        elif record.get("type") == "event_msg" and payload.get("type") == "token_count":
+            grown = codex_tokens(entry, payload.get("info"))
+    guarded(codex_record, entry["state"], record, entry["model"], grown, durations, spending)
+
+
+def codex_tokens(entry, info):
+    """Counts the growth of the session's running total, for the model of the newest
+    turn_context. Returns whether it grew."""
+    total = info.get("total_token_usage") if isinstance(info, dict) else None
+    if not isinstance(total, dict):
+        return False
+    now = [number(total.get(k)) for k in ("input_tokens", "output_tokens", "cached_input_tokens")]
+    grown = [max(0, a - b) for a, b in zip(now, entry["total"])]
+    add_tokens(entry["models"], entry["model"], *grown)
+    entry["total"] = now
+    return any(grown)
+
+
+def codex_record(state, record, model, grown, durations, spending):
+    at, payload = ms(record.get("timestamp")), record.get("payload")
     record_at(state, at)
     if not isinstance(payload, dict):
         return
@@ -636,41 +755,86 @@ def codex_line(entry, line, durations, spending):
     if kind == "session_meta":
         codex_session(state, payload)
     elif kind == "turn_context":
-        codex_context(entry, payload)
+        codex_context(state, payload)
     elif kind == "event_msg":
         if what == "token_count":
-            codex_tokens(entry, payload.get("info"), at, spending)
+            codex_spent(state, at, model, payload.get("info"), grown, spending)
         elif what == "user_message" and isinstance(payload.get("message"), str):
-            prompted(state, at, payload["message"])
+            codex_prompted(state, at, what, payload["message"])
+        elif what == "item_completed" and isinstance(payload.get("item"), dict):
+            codex_item(state, at, payload["item"], durations)
+        elif what == "thread_settings_applied":
+            settings = payload.get("thread_settings")
+            work = settings.get("collaboration_mode") if isinstance(settings, dict) else None
+            effort = work["settings"].get("reasoning_effort") if isinstance(work, dict) and isinstance(work.get("settings"), dict) else None
+            if isinstance(effort, str):
+                state["effort"] = effort[:TEXT_LIMIT]
         elif what in ("task_started", "turn_started"):
             state.update(open={}, working=True, since=at or state["since"])
-            if isinstance(payload.get("model_context_window"), int):
-                state["window"] = payload["model_context_window"]
+            if isinstance(payload.get("collaboration_mode_kind"), str):
+                state["plan"] = payload["collaboration_mode_kind"] == "plan"
+            state["window"] = number(payload.get("model_context_window")) or state["window"]
         elif what in ("task_complete", "turn_complete", "turn_aborted"):
             turn_over(state)
-    elif kind == "response_item":
-        call_id = payload.get("call_id")
-        if not isinstance(call_id, str):
+    elif kind == "response_item" and isinstance(payload.get("call_id"), str):
+        codex_call(state, at, what, payload["call_id"], payload, durations)
+
+
+def codex_call(state, at, what, call_id, payload, durations):
+    if what == "local_shell_call":
+        called(state, at, call_id, "local_shell", payload.get("action"))
+        if payload.get("status") in ("completed", "failed"):
+            ended(state, at, call_id, payload["status"] == "failed", "", durations)
+    elif what in ("function_call", "custom_tool_call"):
+        name, args = str(payload.get("name") or what), payload.get("arguments", payload.get("input"))
+        value = parsed(args) if isinstance(args, str) else args
+        value = value if isinstance(value, dict) else {}
+        if name == "write_stdin":
+            # It waits on a command that runs already: that one is the call.
+            state["calls"] += 1
+            state["waits"] = {"id": call_id, "on": str(value.get("session_id"))}
             return
-        if what == "local_shell_call":
-            called(state, at, call_id, "local_shell", payload.get("action"))
-            if payload.get("status") in ("completed", "failed"):
-                ended(state, at, call_id, payload["status"] == "failed", "", durations)
-        elif what in ("function_call", "custom_tool_call"):
-            args = payload.get("arguments", payload.get("input"))
-            try:
-                parsed = json.loads(args) if isinstance(args, str) else args
-            except ValueError:
-                parsed = args
-            called(state, at, call_id, str(payload.get("name") or what), parsed if isinstance(parsed, dict) else args)
-        elif what in ("function_call_output", "custom_tool_call_output"):
-            failed, error = codex_failed(payload.get("output"))
-            ended(state, at, call_id, failed, error, durations)
+        called(state, at, call_id, name, value or args)
+    elif what in ("function_call_output", "custom_tool_call_output"):
+        failed, error = codex_failed(payload.get("output"))
+        runs_on = CODEX_RUNS_ON.search(error[:ERROR_LIMIT])
+        waits = state.get("waits")
+        if waits and waits["id"] == call_id:
+            # A codex that writes no CommandExecution item ends the command here.
+            call_id = next((i for i, call in state["open"].items() if call.get("session") == waits["on"]), None)
+            if call_id is None or runs_on or not CODEX_EXIT.search(error):
+                state["since"] = at or state["since"]
+                return
+        elif runs_on and call_id in state["open"]:
+            state["open"][call_id]["session"] = runs_on.group(1)
+            return
+        ended(state, at, call_id, failed, error, durations)
+
+
+def codex_item(state, at, item, durations):
+    kind = item.get("type")
+    if kind == "UserMessage":
+        said = [part["text"] for part in item.get("content") or [] if isinstance(part, dict) and isinstance(part.get("text"), str)]
+        codex_prompted(state, at, kind, "\n".join(said))
+    elif kind == "CommandExecution" and item.get("id") in state["open"] and isinstance(item.get("exit_code"), int):
+        output = item.get("aggregated_output")
+        ended(state, at, item["id"], item["exit_code"] != 0, output if isinstance(output, str) else "", durations)
+
+
+def codex_prompted(state, at, told_by, text):
+    # A codex may write a prompt in more than one kind of record: the first kind counts.
+    state["told_by"] = state.get("told_by") or told_by
+    if state["told_by"] == told_by:
+        prompted(state, at, text)
 
 
 def codex_session(state, payload):
-    if isinstance(payload.get("id"), str):
-        state["id"] = payload["id"]
+    # A fork that copies the history has the original's session_meta after its own.
+    if state["id"] or not isinstance(payload.get("id"), str):
+        return
+    state["id"] = payload["id"]
+    if isinstance(payload.get("originator"), str):
+        state["host"] = payload["originator"][:TEXT_LIMIT]
     source = payload.get("source")
     agent = source.get("subagent") if isinstance(source, dict) else None
     spawn = agent.get("thread_spawn") if isinstance(agent, dict) else None
@@ -678,10 +842,9 @@ def codex_session(state, payload):
         state["parent"] = spawn["parent_thread_id"]
 
 
-def codex_context(entry, payload):
-    state = entry["state"]
+def codex_context(state, payload):
     if isinstance(payload.get("model"), str):
-        entry["model"] = state["model"] = payload["model"]
+        state["model"] = payload["model"][:TEXT_LIMIT]
     if isinstance(payload.get("effort"), str):
         state["effort"] = payload["effort"][:TEXT_LIMIT]
     sandbox = payload.get("sandbox_policy")
@@ -694,23 +857,17 @@ def codex_context(entry, payload):
         state["plan"] = work == "plan"
 
 
-def codex_tokens(entry, info, at, spending):
-    # Each token_count event carries the session's running total; its increase belongs to the
-    # model of the newest turn_context.
-    total = info.get("total_token_usage") if isinstance(info, dict) else None
-    if not isinstance(total, dict):
+def codex_spent(state, at, model, info, grown, spending):
+    if not isinstance(info, dict):
         return
-    state = entry["state"]
-    now = [int(total.get(k) or 0) for k in ("input_tokens", "output_tokens", "cached_input_tokens")]
-    grown = [max(0, a - b) for a, b in zip(now, entry["total"])]
-    add_tokens(entry["models"], entry["model"], *grown)
-    entry["total"] = now
-    if isinstance(info.get("model_context_window"), int):
-        state["window"] = info["model_context_window"]
+    state["window"] = number(info.get("model_context_window")) or state["window"]
+    # The last call's own tokens: a fork's running total begins with the original's.
     last = info.get("last_token_usage")
-    if any(grown) and isinstance(last, dict):
-        used(state, int(last.get("input_tokens") or 0))
-    spend(state, at, entry["model"], [max(0, grown[0] - grown[2]), grown[2], 0, 0, grown[1]], spending)
+    if not grown or not isinstance(last, dict):
+        return
+    tokens_in, cached = number(last.get("input_tokens")), number(last.get("cached_input_tokens"))
+    used(state, tokens_in)
+    spend(state, at, model, [max(0, tokens_in - cached), cached, 0, 0, number(last.get("output_tokens"))], spending)
 
 
 def merge_models(into, models):
@@ -718,30 +875,41 @@ def merge_models(into, models):
         add_tokens(into, model, a, b, c)
 
 
+UNREAD = []
+
+
 def transcripts(pattern_root, glob, old, fresh, handle, durations):
     """Sum the transcripts under `pattern_root`; return (sessions, models, cache, live states)."""
     new, sessions, models, live = {}, 0, {}, []
     if not pattern_root.is_dir():
         return 0, models, new, live
+    progress = False
     for path in sorted(pattern_root.glob(glob)):
         key, spending = str(path), []
-        if time.time() - NOW > READ_SECONDS:
-            # Kept as it was: the next run reads on.
+        if progress and out_of_time():
+            # Kept as it was: the next run reads on. Each run reads some of one file at least.
+            UNREAD.append(key)
             if key in old:
                 new[key] = old[key]
             continue
         try:
-            entry = read_appended(path, old.get(key), fresh, lambda e, line: handle(e, line, durations, spending))
+            entry, moved, whole = read_appended(path, old.get(key), fresh, lambda e, line: handle(e, line, durations, spending))
         except OSError:
             continue
+        except Exception:
+            # Its entry is of no use: the next run begins the file anew, and the others count now.
+            continue
+        progress = progress or moved
         new[key] = entry
         sessions += 1
         merge_models(models, entry["models"])
         state = entry.get("state")
-        if state is None:
+        if not whole:
+            UNREAD.append(key)
+        if state is None or not whole:
             continue
         if (state["last"] or 0) < (NOW - LIVE_SECONDS) * 1000:
-            for name in [name for name in entry if name not in ("inode", "offset", "models")]:
+            for name in [name for name in entry if name not in ("inode", "offset", "size", "models")]:
                 del entry[name]
             continue
         oldest = int(NOW) // SPEND_STEP - SPEND_STEPS
@@ -780,7 +948,7 @@ def claude(old, durations):
         state["id"] = path.stem
         if "subagents" in parts:
             state["parent"] = parts[parts.index("subagents") - 1]
-    return found[:3] + (families(found[3]),)
+    return found[:3] + (guarded(families, found[3]) or {},)
 
 
 def codex(old, durations):
@@ -788,7 +956,7 @@ def codex(old, durations):
     found = transcripts(root, "**/rollout-*.jsonl", old, fresh_codex, codex_line, durations)
     for path, state, _ in found[3]:
         state["id"] = state["id"] or path.stem
-    return found[:3] + (families(found[3]),)
+    return found[:3] + (guarded(families, found[3]) or {},)
 
 
 # --- agy: protobuf in SQLite --------------------------------------------------------
@@ -846,7 +1014,7 @@ def agy_usage(blob):
     if usage is None:
         return 0, 0, 0
     counts = {f: v for f, wire, v in pb_fields(usage) if wire == 0}
-    return counts.get(2, 0) + counts.get(5, 0), counts.get(3, 0), counts.get(5, 0)
+    return number(counts.get(2)) + number(counts.get(5)), number(counts.get(3)), number(counts.get(5))
 
 
 def agy_db(path, live):
@@ -866,10 +1034,7 @@ def agy_db(path, live):
                 add_tokens(models, model, *usage)
         state = None
         if live:
-            try:
-                state = agy_state(conn, path.stem)
-            except sqlite3.Error:
-                pass
+            state = guarded(agy_state, conn, path.stem)
         return models, state
     finally:
         conn.close()
@@ -898,7 +1063,7 @@ def agy_state(conn, session):
     for status, payload, error in conn.execute("SELECT status, step_payload, error_details FROM steps ORDER BY idx"):
         try:
             agy_step(state, status, payload or b"", error or b"", spending)
-        except (ValueError, IndexError, TypeError):
+        except Exception:
             continue
     for at, model, kinds in spending:
         if state["commit"] is None or (at is not None and at > state["commit"]):
@@ -918,9 +1083,9 @@ def agy_step(state, status, payload, error, spending):
     usage = pb_message(meta, 9) if meta is not None else None
     if usage is not None:
         counts = {f: v for f, wire, v in pb_fields(usage) if wire == 0}
-        fresh_in, cached = counts.get(2, 0), counts.get(5, 0)
+        fresh_in, cached = number(counts.get(2)), number(counts.get(5))
         used(state, fresh_in + cached)
-        spend(state, at, state["model"], [fresh_in, cached, 0, 0, counts.get(3, 0)], spending)
+        spend(state, at, state["model"], [fresh_in, cached, 0, 0, number(counts.get(3))], spending)
     said, reply = pb_message(payload, 19), pb_message(payload, 20)
     answers = pb_message(meta, 4) if meta is not None else None
     if said is not None:
@@ -930,11 +1095,7 @@ def agy_step(state, status, payload, error, spending):
         state["open"] = {}
         calls = [value for f, wire, value in pb_fields(reply) if f == 7 and wire == 2]
         for call in calls:
-            try:
-                args = json.loads(pb_text(call, 3) or "")
-            except ValueError:
-                args = None
-            called(state, at, pb_text(call, 1) or "", pb_text(call, 2) or "", args)
+            called(state, at, pb_text(call, 1) or "", pb_text(call, 2) or "", parsed(pb_text(call, 3) or ""))
         if not calls:
             turn_over(state)
     elif answers is not None:
@@ -995,21 +1156,21 @@ def agy(old, durations):
 
 def tool_text(kind, payload):
     if kind == "command_execution":
-        return one_line(payload.get("input"))
+        return cut(payload.get("input"))
     if kind == "file_change":
-        return one_line(payload.get("fileName"))
+        return cut(payload.get("fileName"))
     if kind == "subagent":
-        return one_line(payload.get("prompt"), first_line=True)
+        return cut(payload.get("prompt"), first_line=True)
     if kind == "dynamic_tool":
         name = payload.get("toolName") or ""
         args = payload.get("input")
         if isinstance(args, dict):
             for k in ("file_path", "command", "pattern", "url", "query", "path"):
                 if isinstance(args.get(k), str):
-                    return one_line("%s %s" % (name, args[k]))
-        return one_line(name)
+                    return cut("%s %s" % (name, args[k]))
+        return cut(name)
     for k in ("input", "fileName", "toolName", "query", "title", "prompt"):
-        text = one_line(payload.get(k))
+        text = cut(payload.get(k))
         if text:
             return text
     return None
@@ -1017,42 +1178,56 @@ def tool_text(kind, payload):
 
 def item_text(kind, payload_json):
     """What a turn item did, in one line, as the Box-level last tool shows it."""
-    try:
-        payload = json.loads(payload_json)
-    except (TypeError, ValueError):
-        return None
+    payload = parsed(payload_json)
     return tool_text(kind, payload) if isinstance(payload, dict) else None
+
+
+NATIVE_ID = re.compile(r'"nativeId"\s*:\s*"([^"\\]+)"')
+# T3 names itself to Claude Code (CLAUDE_CODE_ENTRYPOINT is t3-code) and to codex (its client).
+T3_HOST = "t3"
+# It records a session a moment after the agent began it.
+T3_RECORDS_WITHIN = 120
 
 
 class T3Sessions:
     """What T3 records of its threads beside their turn items: which native session each runs
-    on, its modes, its context and its running subagents. A table or a column an older T3 lacks
-    is nothing recorded."""
+    on, its modes, its context and its running subagents. A column an older T3 lacks is nothing
+    recorded, and a row that cannot be read costs that row. Raises when the sessions themselves
+    cannot be read, for then nothing tells T3's sessions from those run without it."""
 
     def __init__(self, conn):
         self.conn = conn
         self.threads, self.native, self.known = {}, {}, set()
         self.context, self.windows, self.subagents, self.running = {}, {}, {}, set()
-        for thread, runtime, interaction, active, selection in self.rows(
-            "SELECT thread_id, runtime_mode, interaction_mode, active_provider_thread_id, "
-            "json_extract(payload_json, '$.modelSelection') FROM orchestration_v2_projection_threads"
+        for thread, runtime, interaction, active, payload in self.rows(
+            "SELECT thread_id, runtime_mode, interaction_mode, active_provider_thread_id, payload_json "
+            "FROM orchestration_v2_projection_threads"
         ):
-            self.threads[thread] = (runtime, interaction, active, self.parsed(selection))
-        for ref, thread, native, usage in self.rows(
-            "SELECT provider_thread_id, thread_id, json_extract(payload_json, '$.nativeThreadRef.nativeId'), "
-            "json_extract(payload_json, '$.contextUsage') "
+            selection = parsed_object(payload).get("modelSelection")
+            words = [word if isinstance(word, str) else None for word in (runtime, interaction, active)]
+            self.threads[thread] = (*words, selection if isinstance(selection, dict) else {})
+        for ref, thread, payload in conn.execute(
+            "SELECT provider_thread_id, thread_id, payload_json "
             "FROM orchestration_v2_projection_provider_threads ORDER BY updated_at"
         ):
-            if isinstance(native, str) and native:
-                self.known.add(native)
-                active = self.threads.get(thread, (None, None, None, {}))[2]
-                # The active provider thread's, else the newest one's.
-                if ref == active or self.native.get(thread, (None, None))[0] != active or active is None:
-                    self.native[thread] = (ref, native)
-                    self.context[thread] = self.parsed(usage)
+            row = parsed_object(payload)
+            native = row.get("nativeThreadRef")
+            native = native.get("nativeId") if isinstance(native, dict) else None
+            if not row and isinstance(payload, str):
+                # A torn row still says whose session it is.
+                native = next(iter(NATIVE_ID.findall(payload)), None)
+            if not isinstance(native, str) or not native:
+                continue
+            self.known.add(native)
+            active = self.threads.get(thread, (None, None, None, {}))[2]
+            # The active provider thread's, else the newest one's.
+            if ref == active or active is None or self.native.get(thread, (None, None))[0] != active:
+                self.native[thread] = (ref, native)
+                usage = row.get("contextUsage")
+                self.context[thread] = usage if isinstance(usage, dict) else {}
         for thread, usage in self.context.items():
-            model, window = self.model(thread), usage.get("maxTokens")
-            if model and isinstance(window, int):
+            model, window = self.model(thread), number(usage.get("maxTokens"))
+            if model and window:
                 self.windows[model] = window
         for thread, count in self.rows(
             "SELECT thread_id, COUNT(*) FROM orchestration_v2_projection_subagents WHERE status = 'running' GROUP BY thread_id"
@@ -1069,13 +1244,13 @@ class T3Sessions:
         except sqlite3.OperationalError:
             return []
 
-    @staticmethod
-    def parsed(text):
-        try:
-            value = json.loads(text)
-        except (TypeError, ValueError):
-            return {}
-        return value if isinstance(value, dict) else {}
+    def runs(self, key, state):
+        """Whether the session is T3's: it names it, or it is likely to in a moment."""
+        return (
+            key in self.known
+            or (state["host"] or "").startswith(T3_HOST)
+            or (state["first"] or 0) > (NOW - T3_RECORDS_WITHIN) * 1000
+        )
 
     def model(self, thread):
         model = self.threads.get(thread, (None, None, None, {}))[3].get("model")
@@ -1098,7 +1273,7 @@ class T3Sessions:
         rows = self.rows_of(thread)
         own = Durations({})
         for item, kind, status, updated, payload in reversed(rows):
-            at, payload = ms(updated), self.parsed(payload)
+            at, payload = ms(updated), parsed_object(payload)
             record_at(state, at)
             if kind == "user_message":
                 if payload.get("createdBy") != "agent":
@@ -1151,27 +1326,28 @@ class T3Sessions:
         signals["model"] = signals["model"] or self.model(thread)
         signals["subagents"] = max(signals["subagents"], self.subagents.get(thread, 0))
         usage = self.context.get(thread, {})
-        if signals["context_tokens"] is None and isinstance(usage.get("usedTokens"), int):
-            signals["context_tokens"] = usage["usedTokens"]
-        if signals["context_window"] is None and isinstance(usage.get("maxTokens"), int):
-            signals["context_window"] = usage["maxTokens"]
-        if signals["context_window"] is None:
-            signals["context_window"] = self.windows.get(signals["model"])
+        signals["context_tokens"] = signals["context_tokens"] or number(usage.get("usedTokens")) or None
+        signals["context_window"] = (
+            signals["context_window"] or number(usage.get("maxTokens")) or self.windows.get(signals["model"])
+        )
         return signals
 
 
 def direct_threads(native, t3_sessions, durations):
-    """The sessions no T3 thread runs, as threads of their own, the newest first."""
+    """The sessions no T3 thread runs, as threads of their own, the newest first. `t3_sessions` is
+    `None` on a Box without T3."""
     found = [
         (key, agent, state, children)
         for key, (agent, state, children) in native.items()
-        if (state["prompts"] or state["calls"] or state["contexts"]) and not (t3_sessions and key in t3_sessions.known)
+        if (state["prompts"] or state["calls"] or state["contexts"]) and not (t3_sessions and t3_sessions.runs(key, state))
     ]
     found.sort(key=lambda one: (-(one[2]["last"] or 0), one[0]))
     threads = {}
     for key, agent, state, children in found[:MAX_DIRECT]:
         tool = state["tool"]
-        signals = signals_of(state, children, durations)
+        signals = guarded(signals_of, state, children, durations)
+        if signals is None:
+            continue
         if signals["context_window"] is None and t3_sessions:
             signals["context_window"] = t3_sessions.windows.get(signals["model"])
         threads[key] = {
@@ -1188,6 +1364,22 @@ def direct_threads(native, t3_sessions, durations):
     return threads
 
 
+def t3_signals(conn, threads, native, durations):
+    """Gives T3's `threads` their signals and returns the sessions run without it."""
+    sessions = T3Sessions(conn)
+    for thread_id, thread in threads.items():
+        signals = guarded(sessions.signals, thread_id, thread["last_at"], native, durations)
+        if signals:
+            thread["signals"] = signals
+    # A conversation of agy that T3 runs under another id would show twice.
+    if any(
+        thread["agent"] == "antigravity" and sessions.native.get(thread_id, (None, None))[1] not in native
+        for thread_id, thread in threads.items()
+    ):
+        sessions.known.update(key for key, (agent, _, _) in native.items() if agent == "agy")
+    return direct_threads(native, sessions, durations)
+
+
 def empty_t3():
     return {
         "tool_calls": 0,
@@ -1202,19 +1394,22 @@ def empty_t3():
 
 
 def t3(native, durations):
-    """The T3 part of the answer, and what T3 says of its sessions (`None` without T3)."""
+    """The T3 part of the answer, and the sessions run without T3, which only T3's own list of its
+    sessions can tell: none when it cannot be read."""
     path = HOME / ".t3" / "userdata" / "statev2.sqlite"
     result = empty_t3()
     if not path.is_file():
-        return result, None
+        return result, guarded(direct_threads, native, None, durations) or {}
     conn = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
+    conn.text_factory = lambda text: text.decode("utf-8", "replace")
     try:
         table = "orchestration_v2_projection_turn_items"
         not_tools = ",".join("?" * len(NOT_TOOLS))
         is_tool = "type NOT IN (%s)" % not_tools
         # A prompt is what a person sent. A subagent's task prompt (createdBy agent)
         # is already counted as its `subagent` tool call.
-        is_prompt = "type = 'user_message' AND COALESCE(json_extract(payload_json, '$.createdBy'), '') <> 'agent'"
+        valid = "CASE WHEN json_valid(payload_json) THEN payload_json END"
+        is_prompt = "type = 'user_message' AND COALESCE(json_extract(%s, '$.createdBy'), '') <> 'agent'" % valid
         calls, errors, prompts = conn.execute(
             "SELECT COALESCE(SUM(%s), 0), COALESCE(SUM(%s AND status = 'failed'), 0), COALESCE(SUM(%s), 0) FROM %s"
             % (is_tool, is_tool, is_prompt, table),
@@ -1223,23 +1418,23 @@ def t3(native, durations):
         result.update(tool_calls=calls, tool_errors=errors, prompts=prompts)
 
         row = conn.execute(
-            "SELECT updated_at, json_extract(payload_json, '$.text') FROM %s WHERE rowid = "
-            "(SELECT rowid FROM %s WHERE %s ORDER BY updated_at DESC LIMIT 1)" % (table, table, is_prompt)
+            "SELECT updated_at, json_extract(%s, '$.text') FROM %s WHERE rowid = "
+            "(SELECT rowid FROM %s WHERE %s ORDER BY updated_at DESC LIMIT 1)" % (valid, table, table, is_prompt)
         ).fetchone()
-        if row:
-            result["last_prompt"] = {"at": row[0], "text": one_line(row[1], first_line=True)}
+        if row and ms(row[0]) is not None:
+            result["last_prompt"] = {"at": row[0], "text": cut(row[1], first_line=True) or ""}
 
         row = conn.execute(
             "SELECT type, status, updated_at, payload_json FROM %s WHERE rowid = "
             "(SELECT rowid FROM %s WHERE %s ORDER BY updated_at DESC LIMIT 1)" % (table, table, is_tool),
             NOT_TOOLS,
         ).fetchone()
-        if row:
+        if row and ms(row[2]) is not None:
             kind, status, at, payload = row
-            result["last_tool"] = {"at": at, "kind": kind, "text": item_text(kind, payload), "failed": status == "failed"}
+            result["last_tool"] = {"at": at, "kind": kind, "text": item_text(kind, payload) or "", "failed": status == "failed"}
 
         # The tool name: a dynamic tool's own name, else the item type.
-        name = "CASE WHEN type = 'dynamic_tool' THEN COALESCE(json_extract(payload_json, '$.toolName'), type) ELSE type END"
+        name = "CASE WHEN type = 'dynamic_tool' THEN COALESCE(json_extract(%s, '$.toolName'), type) ELSE type END" % valid
         for thread_id, t_calls, t_errors, t_prompts, last_at, title, provider in conn.execute(
             "SELECT a.*, t.title, t.default_provider FROM ("
             "SELECT thread_id, SUM(%s) AS calls, SUM(%s AND status = 'failed') AS errors, SUM(%s) AS prompts, "
@@ -1250,12 +1445,12 @@ def t3(native, durations):
             NOT_TOOLS + NOT_TOOLS,
         ):
             result["threads"][thread_id] = {
-                "title": one_line(title) or "",
+                "title": cut(title) or "",
                 "agent": provider,
                 "tool_calls": t_calls,
                 "tool_errors": t_errors,
                 "prompts": t_prompts,
-                "last_at": last_at,
+                "last_at": last_at if ms(last_at) is not None else None,
                 "last_tool": None,
             }
 
@@ -1271,6 +1466,8 @@ def t3(native, durations):
                 % (name, table, is_tool, ",".join("?" * len(ids))),
                 NOT_TOOLS + tuple(ids),
             ):
+                if ms(at) is None:
+                    continue
                 result["threads"][thread_id]["last_tool"] = {
                     "at": at,
                     "name": tool,
@@ -1285,12 +1482,6 @@ def t3(native, durations):
         ):
             result["tools"][tool] = {"calls": t_calls, "errors": t_errors}
 
-        sessions = T3Sessions(conn)
-        for thread_id, thread in result["threads"].items():
-            signals = sessions.signals(thread_id, thread["last_at"], native, durations)
-            if signals:
-                thread["signals"] = signals
-
         # Only when, what and where: the tool's input can hold secrets.
         result["errors"] = [
             {"at": at, "tool": tool, "thread": thread_id}
@@ -1300,11 +1491,8 @@ def t3(native, durations):
                 NOT_TOOLS,
             )
         ]
-        # A conversation of agy that T3 runs under another id would show twice.
-        if any(t["agent"] == "antigravity" and thread_id in sessions.threads and sessions.native.get(thread_id, (None, None))[1] not in native
-               for thread_id, t in result["threads"].items()):
-            sessions.known.update(key for key, (agent, _, _) in native.items() if agent == "agy")
-        return result, sessions
+        result["errors"] = [failed for failed in result["errors"] if ms(failed["at"]) is not None]
+        return result, guarded(t3_signals, conn, result["threads"], native, durations) or {}
     finally:
         conn.close()
 
@@ -1314,8 +1502,8 @@ def t3(native, durations):
 
 def load_cache():
     try:
-        cache = json.loads(CACHE_PATH.read_text())
-        if isinstance(cache, dict) and cache.get("version") == CACHE_VERSION:
+        cache = parsed_object(CACHE_PATH.read_text())
+        if cache.get("version") == CACHE_VERSION:
             return cache
     except (OSError, ValueError):
         pass
@@ -1345,7 +1533,7 @@ def main():
     for name, scan in (("claude", claude), ("codex", codex), ("agy", agy)):
         try:
             sessions, by_model, entries, live = scan(section(cache, name), durations)
-        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
+        except Exception:
             continue
         new_cache[name] = entries
         native.update((key, (name, state, children)) for key, (state, children) in live.items())
@@ -1359,15 +1547,15 @@ def main():
             }
     new_cache["durations"] = durations.runs
     save_cache(new_cache)
-    if time.time() - NOW > READ_SECONDS:
+    if UNREAD:
         sys.exit("activity: not everything was read yet; the next run goes on")
 
     try:
-        activity, t3_sessions = t3(native, durations)
+        activity, direct = t3(native, durations)
     except sqlite3.Error:
-        activity, t3_sessions = empty_t3(), None
-    activity["threads"].update(direct_threads(native, t3_sessions, durations))
-    print(json.dumps(dict(agents=agents, models=models, **activity), separators=(",", ":")))
+        activity, direct = empty_t3(), {}
+    activity["threads"].update(direct)
+    print(json.dumps(printable(dict(agents=agents, models=models, **activity)), separators=(",", ":")))
 
 
 if __name__ == "__main__":

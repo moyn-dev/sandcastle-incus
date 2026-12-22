@@ -138,11 +138,11 @@ fn of_a_box(claude: &[Model], codex: &[Model]) -> Value {
         "tool_calls": 5,
         "tool_errors": 2,
         "prompts": 1,
-        "last_prompt": {"at": "2026-12-16T19:00:00.000Z", "text": "Fix the failing test"},
+        "last_prompt": {"at": "2026-12-16T19:00:00.000Z", "text": "Fix   the failing test"},
         "last_tool": {
             "at": "2026-12-16T19:00:11.000Z",
             "kind": "command_execution",
-            "text": "cd /work && cargo clippy --all-targets -- -D warnings",
+            "text": "cd /work &&\n  cargo   clippy --all-targets -- -D warnings",
             "failed": true,
         },
         "threads": {
@@ -151,7 +151,7 @@ fn of_a_box(claude: &[Model], codex: &[Model]) -> Value {
             "thr-b": {"title": "Review the diff", "agent": "codex", "tool_calls": 1, "tool_errors": 0, "prompts": 0, "last_at": "2026-12-16T19:00:10.000Z",
                 "last_tool": {"at": "2026-12-16T19:00:05.000Z", "name": "subagent", "text": "Review the diff", "failed": false}},
             "thr-gone": {"title": "", "agent": null, "tool_calls": 1, "tool_errors": 1, "prompts": 0, "last_at": "2026-12-16T19:00:12.000Z",
-                "last_tool": {"at": "2026-12-16T19:00:11.000Z", "name": "command_execution", "text": "cd /work && cargo clippy --all-targets -- -D warnings", "failed": true}},
+                "last_tool": {"at": "2026-12-16T19:00:11.000Z", "name": "command_execution", "text": "cd /work &&\n  cargo   clippy --all-targets -- -D warnings", "failed": true}},
         },
         "tools": {
             "command_execution": {"calls": 2, "errors": 1},
@@ -298,7 +298,7 @@ fn an_old_cache_is_rebuilt_not_trusted() {
 }
 
 /// A thread's newest tool call is a tool's, not a later message, error or request; with its name and
-/// the one line of text the Box-level last tool shows, which the Kitchen redacts before it stores it.
+/// the text the Box-level last tool shows, which the Kitchen redacts before it stores it.
 #[test]
 fn each_thread_names_its_newest_tool_with_its_text() {
     let report = Home::of_a_box("thread-tools").activity();
@@ -700,7 +700,7 @@ fn a_codex_session_reports_its_signals() {
 fn a_session_under_a_t3_thread_is_reported_once_under_the_thread() {
     let home = Home::empty("under-t3");
     home.write(LIVE, &[prompt(60, "Go"), calls(50, "a", "Bash", bash("cargo test"), 0)]);
-    home.write(".claude/projects/-work/other.jsonl", &[prompt(40, "Alone")]);
+    home.write(".claude/projects/-work/other.jsonl", &[prompt(400, "Alone")]);
     let item = json!({"createdBy": "user", "text": "Go"});
     home.t3(&format!(
         "INSERT INTO orchestration_v2_projection_threads VALUES ('thr', 'Fix it', 'claudeAgent', 'full-access', 'default', 'pt-2',
@@ -838,7 +838,9 @@ fn a_quiet_session_keeps_only_its_sums_and_is_read_again_when_it_goes_on() {
     let cache: Value =
         serde_json::from_str(&fs::read_to_string(home.0.join(".cache/kitchen/activity.json")).unwrap()).unwrap();
     let entry = cache["claude"].as_object().unwrap().values().next().unwrap();
-    assert_eq!(entry.as_object().unwrap().len(), 3, "{entry}");
+    let mut kept: Vec<&String> = entry.as_object().unwrap().keys().collect();
+    kept.sort();
+    assert_eq!(kept, ["inode", "models", "offset", "size"]);
     assert_eq!(home.activity(), before);
 
     home.records(
@@ -853,10 +855,8 @@ fn a_quiet_session_keeps_only_its_sums_and_is_read_again_when_it_goes_on() {
     );
 }
 
-#[test]
-fn a_first_read_that_runs_out_of_time_goes_on_in_the_next_run() {
-    let home = Home::empty("out-of-time");
-    home.write(LIVE, &[prompt(60, "Go"), calls(50, "a", "Bash", bash("cargo test"), 0)]);
+/// Runs the script with no time to read: it gives up after the first line it reads.
+fn hurried(home: &Home) {
     let script = fs::read_to_string(SCRIPT).unwrap();
     let hurried = script.replace("READ_SECONDS = 12", "READ_SECONDS = -1");
     assert_ne!(script, hurried);
@@ -867,6 +867,540 @@ fn a_first_read_that_runs_out_of_time_goes_on_in_the_next_run() {
         .unwrap();
     assert!(!output.status.success(), "a part of the numbers is no sample");
     assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn a_read_that_runs_out_of_time_goes_on_where_it_stopped_also_in_an_old_file() {
+    let day = 24 * 3600;
+    let home = Home::empty("out-of-time");
+    home.write(
+        LIVE,
+        &[
+            prompt(day + 100, "Go"),
+            calls(day + 90, "a", "Bash", bash("cargo test"), 0),
+            calls(day + 80, "b", "Bash", bash("cargo test"), 0),
+            calls(day + 70, "c", "Bash", bash("cargo test"), 0),
+        ],
+    );
+    let offset = || {
+        let cache = fs::read_to_string(home.0.join(".cache/kitchen/activity.json")).unwrap();
+        let cache: Value = serde_json::from_str(&cache).unwrap();
+        cache["claude"].as_object().unwrap().values().next().unwrap()["offset"]
+            .as_u64()
+            .unwrap()
+    };
+    let mut read = 0;
+    for _ in 0..3 {
+        hurried(&home);
+        assert!(offset() > read, "each run reads on");
+        read = offset();
+    }
+    assert_eq!(home.activity()["models"]["claude"]["claude-opus-5-5"]["output"], 30);
+}
+
+/// A crash can leave half a line at the end of a file for good.
+#[test]
+fn an_old_file_that_ends_in_half_a_line_is_not_read_again_each_run() {
+    let home = Home::empty("half-a-line");
+    home.write(LIVE, &[calls(25 * 3600, "a", "Bash", bash("cargo test"), 0)]);
+    home.append(LIVE, "{\"type\":");
+    let first = home.activity();
+    let cache = home.0.join(".cache/kitchen/activity.json");
+    // Were the file read again, its real tokens would come back.
+    let text = fs::read_to_string(&cache).unwrap();
+    fs::write(&cache, text.replace("[1001,10,1000]", "[1001,77,1000]")).unwrap();
+    assert_eq!(first["models"]["claude"]["claude-opus-5-5"]["output"], 10);
+    assert_eq!(home.activity()["models"]["claude"]["claude-opus-5-5"]["output"], 77);
+}
+
+// --- what one odd value may cost ----------------------------------------------------------------
+
+#[test]
+fn a_lone_surrogate_leaves_text_that_serde_reads() {
+    let home = Home::empty("surrogate");
+    let line = |record: Value| record.to_string().replace("BROKEN", "\\ud83d");
+    home.write(LIVE, &[]);
+    home.append(LIVE, &format!("{}\n", line(prompt(60, "Fix BROKEN now"))));
+    home.append(
+        LIVE,
+        &format!("{}\n", line(calls(50, "a", "Bash", bash("echo BROKEN"), 0))),
+    );
+    // `activity` parses the output with serde_json, as the Kitchen does.
+    let report = home.activity();
+    assert_eq!(report["models"]["claude"]["claude-opus-5-5"]["output"], 10);
+    assert_eq!(report["threads"]["live"]["title"], "Fix \u{fffd} now");
+    assert_eq!(signals(&report, "live")["running"]["text"], "echo \u{fffd}");
+}
+
+#[test]
+fn an_output_nested_too_deep_costs_no_sample_and_is_not_met_twice() {
+    let home = Home::empty("nested");
+    let path = ".codex/sessions/2026/12/22/rollout-x.jsonl";
+    let at =
+        |seconds: i64, kind: &str, payload: Value| json!({"timestamp": ago(seconds), "type": kind, "payload": payload});
+    home.write(
+        path,
+        &[
+            at(60, "session_meta", json!({"id": "cx"})),
+            at(50, "response_item", json!({"type": "function_call", "name": "exec_command", "call_id": "a", "arguments": "[".repeat(200_000)})),
+            at(40, "response_item", json!({"type": "function_call_output", "call_id": "a", "output": "[".repeat(200_000)})),
+            at(30, "event_msg", json!({"type": "token_count", "info": {"total_token_usage": {"input_tokens": 7, "output_tokens": 1}}})),
+        ],
+    );
+    let nested = format!(
+        "{{\"timestamp\":\"{}\",\"payload\":{}{}}}\n",
+        ago(20),
+        "[".repeat(200_000),
+        "]".repeat(200_000)
+    );
+    home.append(path, &nested);
+    let report = home.activity();
+    assert_eq!(report["agents"]["codex"], json!({"input": 7, "output": 1}));
+    assert_eq!(report["threads"]["cx"]["tool_calls"], 1);
     assert!(home.0.join(".cache/kitchen/activity.json").is_file());
-    assert_eq!(home.activity()["threads"]["live"]["tool_calls"], 1);
+    assert_eq!(home.activity()["agents"], report["agents"]);
+}
+
+#[test]
+fn a_usage_that_is_no_number_costs_that_number_alone() {
+    let home = Home::empty("no-number");
+    let mut odd = calls(50, "a", "Bash", bash("ls"), 0);
+    odd["message"]["usage"]["cache_creation"] =
+        json!({"ephemeral_1h_input_tokens": "many", "ephemeral_5m_input_tokens": {}});
+    let mut huge = calls(45, "b", "Bash", bash("ls"), 0);
+    huge["message"]["usage"]["input_tokens"] = json!(1e300);
+    home.write(
+        LIVE,
+        &[prompt(60, "Go"), odd, huge, calls(40, "c", "Bash", bash("ls"), 0)],
+    );
+    let report = home.activity();
+    assert_eq!(
+        report["agents"]["claude"],
+        json!({"input": 1001 + 1000 + 1001, "output": 30})
+    );
+    assert_eq!(signals(&report, "live")["working"], true);
+}
+
+/// The counters from before the signals hold whatever the signals run into.
+#[test]
+fn signals_that_fail_leave_every_counter() {
+    let home = Home::of_a_box("signals-fail");
+    home.write(LIVE, &[prompt(60, "Go"), calls(50, "a", "Bash", bash("ls"), 0)]);
+    let whole = home.activity();
+    let script = fs::read_to_string(SCRIPT).unwrap();
+    for broken in [
+        "def called(",
+        "def prompted(",
+        "def signals_of(",
+        "def families(",
+        "def spend(",
+        "def ended(",
+        "def agy_state(",
+        "class T3Sessions",
+    ] {
+        let fresh = Home::of_a_box("signals-fail-again");
+        fresh.write(LIVE, &[prompt(60, "Go"), calls(50, "a", "Bash", bash("ls"), 0)]);
+        // The definition is replaced by one that always raises.
+        let name = broken
+            .trim_start_matches("def ")
+            .trim_start_matches("class ")
+            .trim_end_matches('(');
+        let hurt = script.replace(
+            "\nif __name__ ==",
+            &format!("\ndef broken(*args):\n    raise RuntimeError('odd')\n\n\n{name} = broken\n\nif __name__ =="),
+        );
+        let output = Command::new("python3")
+            .args(["-c", &hurt])
+            .env("HOME", &fresh.0)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{broken}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        for key in [
+            "agents",
+            "models",
+            "tool_calls",
+            "tool_errors",
+            "prompts",
+            "last_prompt",
+            "last_tool",
+            "tools",
+            "errors",
+        ] {
+            assert_eq!(report[key], whole[key], "{broken} costs {key}");
+        }
+        for thread in ["thr-a", "thr-b", "thr-gone"] {
+            assert_eq!(
+                report["threads"][thread]["tool_calls"], whole["threads"][thread]["tool_calls"],
+                "{broken}"
+            );
+        }
+        assert!(fresh.0.join(".cache/kitchen/activity.json").is_file(), "{broken}");
+    }
+}
+
+/// The Kitchen redacts a text before it cuts it to what it stores, so it gets more than it stores.
+#[test]
+fn a_text_is_sent_as_written_and_cut_far_past_what_the_kitchen_stores() {
+    let home = Home::empty("long-text");
+    let command = format!("curl  \\\n  -d {}", "x".repeat(5_000));
+    home.write(
+        LIVE,
+        &[
+            prompt(60, &"p".repeat(5_000)),
+            calls(50, "a", "Bash", bash(&command), 0),
+        ],
+    );
+    let report = home.activity();
+    let thread = &report["threads"]["live"];
+    let running = signals(&report, "live")["running"]["text"].as_str().unwrap().to_owned();
+    assert!(
+        running.starts_with("curl  \\\n  -d xxx"),
+        "not joined into one line: {}",
+        &running[..30]
+    );
+    for text in [
+        thread["title"].as_str().unwrap(),
+        thread["last_tool"]["text"].as_str().unwrap(),
+        &running,
+    ] {
+        assert_eq!(text.chars().count(), 4_000);
+    }
+}
+
+// --- the same failure, and whose it is ----------------------------------------------------------
+
+fn failing(at: i64, id: &str) -> [Value; 2] {
+    [
+        calls(at, id, "Bash", bash("cargo test"), 0),
+        result(at - 5, id, Some("boom")),
+    ]
+}
+
+const SUBAGENT: &str = ".claude/projects/-work/live/subagents/agent-a1.jsonl";
+
+#[test]
+fn a_subagent_that_ended_leaves_no_failures_to_its_session() {
+    let home = Home::empty("subagent-ended");
+    home.write(
+        LIVE,
+        &[
+            prompt(900, "Go"),
+            calls(890, "s", "Agent", json!({"prompt": "Test it"}), 0),
+        ],
+    );
+    home.write(SUBAGENT, &[prompt(880, "Test it")]);
+    for (n, at) in [800, 700, 120].into_iter().enumerate() {
+        home.records(SUBAGENT, &failing(at, &format!("t{n}")));
+    }
+    assert_eq!(
+        signals(&home.activity(), "live")["failures"]["count"],
+        3,
+        "it loops while it runs"
+    );
+    home.records(SUBAGENT, &[says(100, "end")]);
+    assert_eq!(signals(&home.activity(), "live")["failures"], Value::Null);
+}
+
+#[test]
+fn a_commit_of_the_session_ends_the_failure_runs_of_its_subagents() {
+    let home = Home::empty("subagent-commit");
+    home.write(LIVE, &[prompt(900, "Go")]);
+    home.write(SUBAGENT, &[prompt(880, "Test it")]);
+    for (n, at) in [800, 700, 120].into_iter().enumerate() {
+        home.records(SUBAGENT, &failing(at, &format!("t{n}")));
+    }
+    home.records(
+        LIVE,
+        &[
+            calls(400, "c", "Bash", bash("git commit -am x"), 0),
+            result(399, "c", None),
+        ],
+    );
+    let run = signals(&home.activity(), "live")["failures"].clone();
+    assert_eq!(run["count"], 1, "one failure since the commit");
+    assert_eq!(run["since"], ago(115));
+    home.records(
+        LIVE,
+        &[
+            calls(60, "d", "Bash", bash("git commit -am y"), 0),
+            result(59, "d", None),
+        ],
+    );
+    assert_eq!(signals(&home.activity(), "live")["failures"], Value::Null);
+}
+
+impl Home {
+    /// A rollout codex 0.174.0 wrote (against a stand-in model), brought forward to end 30 seconds ago.
+    fn rollout(&self, fixture: &str) -> String {
+        let text = fs::read_to_string(Path::new(FIXTURES).join(fixture)).unwrap();
+        let records: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        let at = |record: &Value| {
+            record["timestamp"]
+                .as_str()
+                .unwrap()
+                .parse::<laravel::time::Timestamp>()
+                .unwrap()
+        };
+        let forward = laravel::time::Timestamp::now().as_second() - 30 - at(records.last().unwrap()).as_second();
+        let moved: Vec<Value> = records
+            .into_iter()
+            .map(|mut record| {
+                let moved = at(&record) + laravel::time::SignedDuration::from_secs(forward);
+                record["timestamp"] = json!(format!("{moved:.3}"));
+                record
+            })
+            .collect();
+        let path = format!(".codex/sessions/2026/12/22/rollout-{fixture}");
+        self.write(&path, &moved);
+        moved[0]["payload"]["id"].as_str().unwrap().to_owned()
+    }
+}
+
+#[test]
+fn a_real_codex_rollout_gives_its_prompt_and_one_run_of_failures() {
+    let home = Home::empty("codex-real");
+    let id = home.rollout("codex-0.174-exec.jsonl");
+    let report = home.activity();
+    let thread = &report["threads"][&id];
+    assert_eq!(
+        (&thread["title"], &thread["prompts"]),
+        (&json!("first prompt"), &json!(1))
+    );
+    assert_eq!((&thread["tool_calls"], &thread["tool_errors"]), (&json!(3), &json!(3)));
+    let now = signals(&report, &id);
+    assert_eq!(now["failures"]["count"], 3);
+    assert_eq!(now["plan_mode"], false);
+    assert_eq!(now["context_window"], 258_400);
+    assert_eq!(now["working"], false);
+}
+
+/// The header codex puts before a command's output differs each time: a random chunk id, the time
+/// it took, a session id, token counts.
+#[test]
+fn the_header_of_a_codex_output_is_no_part_of_the_error() {
+    let home = Home::empty("codex-header");
+    let at =
+        |seconds: i64, payload: Value| json!({"timestamp": ago(seconds), "type": "response_item", "payload": payload});
+    let mut records = vec![json!({"timestamp": ago(900), "type": "session_meta", "payload": {"id": "cx"}})];
+    for (n, chunk) in ["19bec4", "2d0cc1", "afbde4", "00ff00", "123456", "abcdef"]
+        .iter()
+        .enumerate()
+    {
+        let n64 = n as i64;
+        records.push(at(800 - 100 * n64, json!({"type": "function_call", "name": "exec_command", "call_id": chunk, "arguments": "{\"cmd\":\"make x\"}"})));
+        let output = format!(
+            "Warning: truncated output (original token count: {n}000)\nTotal output lines: {n}0\n\nChunk ID: {chunk}\nWall time: {n}.0060 seconds\nProcess exited with code 2\nOriginal token count: {n}7\nOutput:\nboom …{n}5 tokens truncated… end\n"
+        );
+        records.push(at(
+            790 - 100 * n64,
+            json!({"type": "function_call_output", "call_id": chunk, "output": output}),
+        ));
+    }
+    home.write(".codex/sessions/2026/12/22/rollout-x.jsonl", &records);
+    assert_eq!(signals(&home.activity(), "cx")["failures"]["count"], 6);
+}
+
+/// Codex answers a long command early, with a session to wait on; its end comes under the first call.
+#[test]
+fn a_codex_command_runs_until_it_ends_not_until_the_first_wait() {
+    let home = Home::empty("codex-slow");
+    let id = home.rollout("codex-0.174-slow.jsonl");
+    let report = home.activity();
+    let now = signals(&report, &id);
+    assert_eq!(now["failures"]["count"], 3, "{now}");
+    assert_eq!(now["failures"]["tool"], "exec_command");
+    assert_eq!(now["running"], Value::Null);
+    let cache: Value =
+        serde_json::from_str(&fs::read_to_string(home.0.join(".cache/kitchen/activity.json")).unwrap()).unwrap();
+    for seconds in cache["durations"]
+        .as_object()
+        .unwrap()
+        .values()
+        .flat_map(|runs| runs.as_array().unwrap())
+    {
+        assert!(
+            seconds.as_f64().unwrap() > 2.5,
+            "the whole command, not its first half second: {cache}"
+        );
+    }
+
+    // Before its end, the command is what runs, and the wait on it is not.
+    let path = ".codex/sessions/2026/12/22/rollout-codex-0.174-slow.jsonl";
+    let text = fs::read_to_string(home.0.join(path)).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let last_wait = lines.iter().rposition(|line| line.contains("write_stdin")).unwrap();
+    fs::remove_file(home.0.join(path)).unwrap();
+    fs::write(home.0.join(path), lines[..=last_wait].join("\n") + "\n").unwrap();
+    let running = signals(&home.activity(), &id)["running"].clone();
+    assert_eq!(running["tool"], "exec_command");
+    assert!(running["text"].as_str().unwrap().contains("sleep 3"));
+}
+
+#[test]
+fn a_codex_fork_is_its_own_session_and_spends_its_own_tokens() {
+    let home = Home::empty("codex-fork");
+    let original = home.rollout("codex-0.174-exec.jsonl");
+    let fork = home.rollout("codex-0.174-fork.jsonl");
+    let report = home.activity();
+    assert_eq!(report["threads"].as_object().unwrap().len(), 2);
+    assert_eq!(report["threads"][&fork]["title"], "fork goes on");
+    // 500, 600, 700 and 800 tokens; the running total it starts with is the original's.
+    assert_eq!(
+        signals(&report, &fork)["spent"],
+        json!({"gpt-5.5": [2560, 40, 0, 0, 20]})
+    );
+    assert_eq!(
+        signals(&report, &original)["spent"],
+        json!({"gpt-5.5": [960, 40, 0, 0, 20]})
+    );
+
+    // A codex that copies the history has the original's session_meta after the fork's own.
+    let meta = |id: &str| json!({"timestamp": ago(60), "type": "session_meta", "payload": {"id": id}});
+    home.write(".codex/sessions/2026/12/22/rollout-copy.jsonl", &[
+        meta("copy"),
+        meta(&original),
+        json!({"timestamp": ago(50), "type": "event_msg", "payload": {"type": "user_message", "message": "Copied"}}),
+    ]);
+    let report = home.activity();
+    assert_eq!(report["threads"]["copy"]["title"], "Copied");
+    assert_eq!(report["threads"][&original]["title"], "first prompt");
+}
+
+// --- what starts and ends a turn ------------------------------------------------------------------
+
+#[test]
+fn a_shell_line_of_the_person_starts_no_turn() {
+    let home = Home::empty("bash-input");
+    home.write(LIVE, &[prompt(900, "Go"), says(890, "end")]);
+    for text in [
+        "<bash-input>ls</bash-input>",
+        "<bash-stdout>a</bash-stdout><bash-stderr></bash-stderr>",
+        "<bash-stderr>x</bash-stderr>",
+    ] {
+        home.records(LIVE, &[prompt(800, text)]);
+    }
+    let report = home.activity();
+    assert_eq!(report["threads"]["live"]["prompts"], 1);
+    assert_eq!(signals(&report, "live")["working"], false);
+}
+
+#[test]
+fn a_new_prompt_ends_the_call_a_killed_agent_left_open() {
+    let home = Home::empty("resumed");
+    home.write(
+        LIVE,
+        &[prompt(5000, "Go"), calls(4900, "a", "Bash", bash("sleep 9999"), 0)],
+    );
+    assert_eq!(signals(&home.activity(), "live")["running"]["text"], "sleep 9999");
+    home.records(LIVE, &[prompt(20, "Go on")]);
+    let now = signals(&home.activity(), "live");
+    assert_eq!((&now["running"], &now["working"]), (&Value::Null, &json!(true)));
+}
+
+// --- which sessions run without T3 ----------------------------------------------------------------
+
+fn native_row(row: &str, native: &str) -> String {
+    format!(
+        "INSERT INTO orchestration_v2_projection_provider_threads VALUES ('{row}', '{row}', '{}', '{native}');",
+        ago(1)
+    )
+}
+
+fn direct(report: &Value) -> Vec<String> {
+    let mut ids: Vec<String> = report["threads"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(_, thread)| thread["direct"] == true)
+        .map(|(id, _)| id.clone())
+        .collect();
+    ids.sort();
+    ids
+}
+
+#[test]
+fn a_malformed_row_of_t3_costs_only_itself() {
+    let home = Home::empty("t3-malformed");
+    for id in ["live", "torn", "alone"] {
+        home.write(
+            &format!(".claude/projects/-work/{id}.jsonl"),
+            &[prompt(900, id), prompt(60, id)],
+        );
+    }
+    home.t3(&format!(
+        "INSERT INTO orchestration_v2_projection_threads VALUES ('a', 'A', 'claudeAgent', 'full-access', 'default', 'a', '{{broken');
+         {}{}
+         INSERT INTO orchestration_v2_projection_turn_items VALUES ('i1', 'a', 'user_message', 'completed', '{}', '{{\"text\":\"Go\"}}'),
+           ('i2', 'a', 'user_message', 'completed', '{}', '{{broken');",
+        native_row("a", r#"{"nativeThreadRef":{"nativeId":"live"}}"#),
+        native_row("b", r#"{"nativeThreadRef":{"nativeId":"torn"},"#),
+        ago(60),
+        ago(50),
+    ));
+    let report = home.activity();
+    assert_eq!(direct(&report), ["alone"], "{report}");
+    assert_eq!(signals(&report, "a")["working"], true, "the thread keeps its session");
+    assert_eq!(report["prompts"], 2);
+}
+
+#[test]
+fn no_session_is_direct_while_t3s_sessions_cannot_be_read() {
+    let home = Home::empty("t3-unreadable");
+    home.write(LIVE, &[prompt(900, "Go"), prompt(60, "Go")]);
+    home.t3("DROP TABLE orchestration_v2_projection_provider_threads;");
+    assert_eq!(direct(&home.activity()), [""; 0]);
+
+    let home = Home::empty("t3-locked");
+    home.write(LIVE, &[prompt(900, "Go"), prompt(60, "Go")]);
+    home.t3(&native_row("a", r#"{"nativeThreadRef":{"nativeId":"live"}}"#));
+    let mut lock = Command::new("python3")
+        .args(["-c", "import sqlite3, sys, time\nc = sqlite3.connect(sys.argv[1])\nc.execute('BEGIN EXCLUSIVE')\nprint('held', flush=True)\ntime.sleep(60)"])
+        .arg(home.0.join(".t3/userdata/statev2.sqlite"))
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut held = [0; 4];
+    std::io::Read::read_exact(lock.stdout.as_mut().unwrap(), &mut held).unwrap();
+    let report = home.activity();
+    lock.kill().unwrap();
+    lock.wait().unwrap();
+    assert_eq!(direct(&report), [""; 0]);
+    assert_eq!(
+        report["agents"]["claude"]["input"], 0,
+        "the agents' own files still count"
+    );
+    assert_eq!(
+        direct(&home.activity()),
+        [""; 0],
+        "and once it can be read, T3 names it"
+    );
+}
+
+/// T3 starts Claude Code with `CLAUDE_CODE_ENTRYPOINT=t3-code`, and records a session a moment after it began.
+#[test]
+fn a_session_t3_has_not_recorded_yet_is_not_shown_as_direct() {
+    let home = Home::empty("t3-not-yet");
+    let from = |at: i64, entrypoint: &str| {
+        let mut record = prompt(at, "Go");
+        record["entrypoint"] = json!(entrypoint);
+        record
+    };
+    home.write(".claude/projects/-work/of-t3.jsonl", &[from(900, "t3-code")]);
+    home.write(".claude/projects/-work/young.jsonl", &[prompt(30, "Go")]);
+    home.write(".claude/projects/-work/typed.jsonl", &[from(900, "cli")]);
+    home.t3("");
+    assert_eq!(direct(&home.activity()), ["typed"]);
+
+    let without_t3 = Home::empty("no-t3-young");
+    without_t3.write(LIVE, &[prompt(30, "Go")]);
+    assert_eq!(
+        direct(&without_t3.activity()),
+        ["live"],
+        "a Box without T3 has no one else to name it"
+    );
 }
