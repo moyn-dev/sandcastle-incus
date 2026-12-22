@@ -11,10 +11,12 @@ time and learns nothing it acts on. A **quiet wait** wakes the thread once: when
 ## Rules
 
 - **One blocking call.** Wait for a known end in a single call that returns the result:
-  - CI: `gh pr checks <n> --watch --fail-fast`, then read the failing check's log only when one fails. In T3, its
-    `watch_pull_request` tool does the same: it wakes the thread when the checks finish.
+  - CI: `gh pr checks <n> --watch --fail-fast`, then read the failing check's log only when one fails. T3's
+    `watch_pull_request` wakes the thread when the checks finish, and also on each new comment, review or conflict
+    until it is unwatched: use it when those are results too, as while you shepherd a pull request.
   - A condition: `until <check>; do sleep 20; done; <print the result>`, with a timeout on the call.
-  - A background command you started: T3's `t3_background_wait`, or the agent's own wait for that command.
+  - A background command you started: the agent's own wait for that command. T3's `t3_background_wait` keeps the
+    thread shown as working until the command ends; it does not block.
 - **A Monitor passes only the end.** Its filter lets through the final success or failure line, such as
   `grep -E --line-buffered 'PASS|FAIL|exit [0-9]+'`, and never a progress line.
 - **Long waits go to a subagent.** CI, e2e, a deploy and its follow-up check, anything past a few minutes: hand it

@@ -12,11 +12,15 @@ thread that starts from a short **handoff** instead of the whole history.
 The work after the boundary belongs to the new thread, a task just asked for included: hand off first, and the new
 thread does it. With no work left at all, write no handoff, reply that the work is done, and stop.
 
+A thread's main agent runs this skill. A subagent at a boundary finishes its brief and reports to its parent.
+
 ## Steps
 
-1. **Close the slice.** Commit and push what is done. Name anything half-done: the file, the branch, what is
-   missing. Stop background work you started (a Monitor, a watcher) or name it in the handoff. Start no new work
-   here, not even a small task that came with the boundary.
+1. **Close the slice.** Commit and push work the user asked to ship, on its own branch, never the default branch.
+   Leave other edits in place: the new thread opens the same checkout. Name anything half-done: the file, the
+   branch, what is missing. Stop what would wake this thread: a Monitor, a background command, and each pull request
+   it watches (T3's `unwatch_pull_request`; the new thread watches it again). Start no new work here, not even a
+   small task that came with the boundary.
    Done when `git status` shows no change the handoff does not name.
 
 2. **Write the handoff** to `~/.kitchen-setup/handoffs/<issue>-<n>.md`, outside the checkout. `<issue>` is the issue
@@ -33,8 +37,8 @@ thread does it. With no work left at all, write no handoff, reply that the work 
    Done when the file exists and `wc -c` gives at most 80000 bytes (about 20k tokens). A longer one replaces
    copies with links.
 
-3. **Start the next thread**. The user asked for it: the Box's instructions make this skill their standing
-   request for a new thread at each slice boundary. Use T3's MCP tool `t3_thread_launch` (Claude Code lists it
+3. **Start the next thread**. The user asked for it: the Box installs this skill as the user's standing request
+   for a new thread at each slice boundary. Use T3's MCP tool `t3_thread_launch` (Claude Code lists it
    deferred as `mcp__t3-code__t3_thread_launch`: load it with the tool search first). Pass a `title` naming the issue and the
    slice, and as `message` the handoff file's content, followed by the line
    `This thread continues from <path of the handoff>. Take the next step.`

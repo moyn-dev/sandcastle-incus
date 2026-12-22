@@ -37,7 +37,7 @@ A browser outside the Box reaches an app only at its official HTTPS address, thr
 ## Small threads
 
 At a slice boundary (a merged pull request, a switch to another issue, a context meter's line), run the
-`slice-handoff` skill before any further work. This is the user's standing request for a new thread: start the next
+`slice-handoff` skill before any further work, unless you are a subagent: then report to your parent. This is the user's standing request for a new thread: start the next
 thread with T3's `t3_thread_launch` from the handoff, and let it do the work. Wait for long-running work by the
 `quiet-wait` skill.
 
