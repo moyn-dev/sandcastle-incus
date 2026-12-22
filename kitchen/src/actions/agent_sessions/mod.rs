@@ -10,12 +10,14 @@
 pub mod agy;
 pub mod claude;
 pub mod codex;
+pub mod context;
 pub mod detail;
 pub mod evaluation;
 pub mod explorer;
 pub mod index;
 pub mod metrics;
 pub mod native;
+pub mod pricing;
 pub mod t3;
 
 use laravel::time::Timestamp;
@@ -35,6 +37,8 @@ pub struct Parsed {
     pub member: String,
     pub title: Option<String>,
     pub events: Vec<Event>,
+    /// For a T3 thread: the session key of its active Claude Code or Codex session.
+    pub native_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -66,12 +70,38 @@ pub enum What {
         output: i64,
     },
     Model(String),
+    /// One model call, once, with what it sent and what it cost.
+    Turn(Turn),
     /// What the whole session cost so far, as the agent said.
     Cost(f64),
     /// The agent or its API failed.
     Error,
     /// The agent says it opened a pull request.
     PullRequest,
+}
+
+/// One model call (#524): the tokens it sent, by how the cache treated them, and what it wrote.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Turn {
+    pub model: Option<String>,
+    /// Input tokens the cache neither read nor wrote.
+    pub input: i64,
+    pub cache_read: i64,
+    /// Written to the cache for five minutes; all of a write whose split is not in the record.
+    pub cache_write_5m: i64,
+    pub cache_write_1h: i64,
+    pub output: i64,
+}
+
+impl Turn {
+    /// The tokens the call sent: its context.
+    pub fn context(&self) -> i64 {
+        self.input + self.cache_read + self.cache_write()
+    }
+
+    pub fn cache_write(&self) -> i64 {
+        self.cache_write_5m + self.cache_write_1h
+    }
 }
 
 impl Event {

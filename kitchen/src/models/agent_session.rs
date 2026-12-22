@@ -74,6 +74,29 @@ pub struct AgentSession {
     pub verdict: Option<Verdict>,
     pub evaluated_at: Option<Timestamp>,
     pub indexed_at: Timestamp,
+    /// Model calls (#524). Codex writes no cache, so its sessions have no cache writes and no
+    /// rebuilds; agy's and T3's rows have no turns.
+    #[default]
+    pub turns: i64,
+    /// The last turn's context: the tokens it sent, cached or not.
+    #[default]
+    pub context_tokens: i64,
+    #[default]
+    pub peak_context_tokens: i64,
+    #[default]
+    pub cache_read_tokens: i64,
+    #[default]
+    pub cache_write_tokens: i64,
+    /// How many [`AgentSessionRebuild`]s the session has.
+    #[default]
+    pub rebuilds: i64,
+    /// From the list prices (`agent_sessions::pricing`), `None` without a priced turn.
+    pub last_turn_cost_usd: Option<f64>,
+    pub turn_cost_usd: Option<f64>,
+    /// The share of the cost spent on turns with a context over 200,000 tokens.
+    pub over_200k_share: Option<f64>,
+    /// For a T3 thread: the session key of its active Claude Code or Codex session.
+    pub native_key: Option<String>,
 }
 
 impl AgentSession {
@@ -152,4 +175,16 @@ pub struct AgentSessionPrompt {
     pub ordinal: i64,
     pub at: Option<Timestamp>,
     pub text: String,
+}
+
+/// A turn of an indexed session that built the cache again (#524), replaced whenever the session
+/// is read again.
+#[model(table = "agent_session_rebuilds")]
+pub struct AgentSessionRebuild {
+    pub id: u64,
+    pub agent_session_id: u64,
+    pub at: Option<Timestamp>,
+    pub context_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub seconds_since_previous: Option<i64>,
 }

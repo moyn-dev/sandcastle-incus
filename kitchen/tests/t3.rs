@@ -121,3 +121,94 @@ async fn wait_stops_after_two_minutes_and_a_stopped_box_never_connects(app: Appl
     assert!(stopped.ran().iter().all(|cmd| cmd.command().starts_with("sc ls ")));
     Ok(())
 }
+
+/// The script's answer in a live handoff on T3 0.1.13 (#524).
+const HANDOFF: &str = r#"{"thread":"73b56c44-deb2-4759-844c-d1d2cb1949a6","from":"mcp:0e4961e5-f326-459a-945d-437cdf59d2ac","link":"https://app.t3.codes/threads/e510fa94-e867-494b-9be4-27d7a3995722/73b56c44-deb2-4759-844c-d1d2cb1949a6"}"#;
+
+#[laravel::test(app = simulated_app)]
+async fn handoff_thread_hands_the_box_its_script_with_the_thread_and_note(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &Person::new("bob")).await;
+    let (record, _) = launched_box("bob", "kitchen", 7).await?;
+    let processes = process::fake()
+        .with("sc ls*", RUNNING)
+        .with("sc connect -q */bob-kitchen-7 -- *bash -s*", format!("{HANDOFF}\n"))
+        .prevent_stray_processes();
+    let thread = "mcp:0e4961e5-f326-459a-945d-437cdf59d2ac";
+    let note = "It's done: $(date)\n`next`";
+    let args = json!({"thread":thread,"note":note});
+    let answer = threads::call(&record, "handoff_thread", &args).await?;
+    assert_eq!(answer, serde_json::from_str::<serde_json::Value>(HANDOFF)?);
+
+    // The Box's bash reads the thread and the note as they were given.
+    let sent = processes
+        .ran()
+        .into_iter()
+        .find(|cmd| cmd.command().contains(" connect "))
+        .unwrap();
+    let script = String::from_utf8_lossy(sent.input().unwrap_or_default()).into_owned();
+    assert!(script.ends_with(include_str!("../src/actions/handoff.sh")));
+    let lines = script.strip_suffix(include_str!("../src/actions/handoff.sh")).unwrap();
+    let read = os::Command::new("bash")
+        .arg("-c")
+        .arg(format!("{lines}printf '%s\\0%s' \"$thread\" \"$note\""))
+        .output()?;
+    assert_eq!(String::from_utf8(read.stdout)?, format!("{thread}\0{note}"));
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn handoff_thread_reports_what_the_box_could_not_do(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &Person::new("bob")).await;
+    let (record, _) = launched_box("bob", "kitchen", 7).await?;
+    let failing = process::fake().with("sc ls*", RUNNING).with(
+        "sc connect*",
+        process::result()
+            .output("{\"error\":\"No such thread.\"}\n")
+            .exit_code(1),
+    );
+    let failed = threads::call(&record, "handoff_thread", &json!({"thread":"gone"}))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (failed.status().as_u16(), failed.to_string()),
+        (502, "No such thread.".to_owned())
+    );
+    drop(failing);
+
+    let halfway = process::fake().with("sc ls*", RUNNING).with(
+        "sc connect*",
+        process::result()
+            .output("{\"error\":\"The new thread was started, but the handoff stopped before the old thread settled.\",\"thread\":\"thr-new\"}\n")
+            .exit_code(1),
+    );
+    let failed = threads::call(&record, "handoff_thread", &json!({"thread":"abc"}))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (failed.status().as_u16(), failed.to_string()),
+        (
+            502,
+            "The new thread was started, but the handoff stopped before the old thread settled. \
+             The new thread is thr-new: use it, do not hand the thread off again."
+                .to_owned()
+        )
+    );
+    drop(halfway);
+
+    let silent = process::fake()
+        .with("sc ls*", RUNNING)
+        .with("sc connect*", "bash: t3: command not found\n");
+    let failed = threads::call(&record, "handoff_thread", &json!({"thread":"abc"}))
+        .await
+        .unwrap_err();
+    assert_eq!(failed.status().as_u16(), 502);
+    drop(silent);
+
+    let flag = process::fake().with("sc ls*", RUNNING);
+    let refused = threads::call(&record, "handoff_thread", &json!({"thread":"--help"}))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.status().as_u16(), 422);
+    assert!(flag.ran().iter().all(|cmd| !cmd.command().contains(" connect ")));
+    Ok(())
+}

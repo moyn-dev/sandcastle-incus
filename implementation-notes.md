@@ -13839,6 +13839,64 @@ migration) or a walk of the disk on a page load. Left as a known gap in the ADR'
 compressed size (152 MB raw, 21 MB compressed). The Box had no Rust toolchain; rustup installed 1.100.1 per
 `kitchen/rust-toolchain.toml` in the user's home.
 
+## 2026-12-22 — Turns, context and cache rebuilds in the session index (#524, workstream A)
+
+**A price prefix ends before a digit.** The design says "longest prefix wins". Taken literally,
+`claude-fable-5-20260101` (a dated id) would match `claude-fable-5-2` and get 5.2's price. `pricing::of`
+takes a prefix only when the next character of the id is not a digit, so a dated id falls back to its family
+and `claude-opus-50` matches nothing. Alternative: a table of exact ids, which a new dated id would miss.
+
+**A Codex turn is a `token_count` whose total grew.** Codex repeats `token_count` with the same totals; each
+repeat carries the same `last_token_usage`. The reader pushes a `Turn` only where it pushes a `Usage` (the
+total grew), so a repeat is not a second turn. The fixture `codex.jsonl` gained `last_token_usage` and one
+repeated count; its totals are unchanged.
+
+**The T3 provider threads are added in the test, not the shared fixture.** `t3.sql` stays the shape of an
+older T3 (no `orchestration_v2_projection_provider_threads`), which proves that a database without the table
+reads as before (`native_key` `NULL`); `tests/session_turns.rs` adds the table with `t3_database_then`.
+
+**Turn tests in their own file.** `tests/session_turns.rs` beside `tests/session_index.rs` (600 lines already),
+with the fixture `claude-turns.jsonl` built in the recorded shape of a real Claude Code transcript
+(per-block records sharing `message.id`, `cache_creation.ephemeral_1h_input_tokens`).
+
+**Toolchain.** This Box had no Rust; `mise exec rust@1.100.1` installed it through rustup, matching
+`kitchen/rust-toolchain.toml`. `kitchen/node_modules` was installed with `npm ci` for `kitchen:check`.
+
+## 2026-12-22 — Context, cost per turn and rebuilds on the Dashboard, MCP and the Statistics page (#524, workstreams B and D)
+
+**"The Box page" is the Box's card on the Dashboard.** The Kitchen has no page per Box that lists its threads;
+the card's thread lines and **Threads table** (fed by the row status, `dashboard::threads`) are where a running
+Box's T3 threads show. Each `DashboardThread` gained `context`, left out (not `null`) for a thread whose
+session the index has not read, so the field is additive and the old shape of the row status still holds.
+
+**`as_of` is the capture's time, else the index's.** A thread's numbers are those of the capture the index read.
+When the index has read the archive's current tar (`indexed_sha256 = tar_sha256`), `as_of` is the capture's
+`captured_at` (a deleted Box's `deleted_at`); otherwise the index is behind and `as_of` is the session row's
+`indexed_at`. Alternative: always `indexed_at`, which reads newer than the data by up to 5 minutes of index lag.
+
+**Large context is a list of its own, not a variant of the waiting items.** The brief preferred a variant of an
+existing enum. The only enum near it is `ThreadState` (waiting, working, settled), and a large context is
+orthogonal to it: a working thread can be large. Turning `waiting` into a list of tagged items would change the
+shape of MCP's `attention` and the Dashboard's `attention.waiting`, which the compatibility rule forbids. So
+`attention` gained `large_context` beside `waiting`, in MCP and in the Dashboard prop, and the summary tiles are
+unchanged. A thread that waits and is large shows in both.
+
+**`box_stats` gained `sessions`, not a per-thread field.** `stats.threads` comes from the activity samples, and
+the context comes from the session index, read 15 minutes apart. `sessions` lists each Claude Code and Codex
+session with turns (subagents left out) with the T3 thread that runs on it, so a session run without T3 shows
+too.
+
+**The export's rebuild list is `rebuild_turns`.** The row already has `rebuilds`, the count, as the index column
+has it; the list of each rebuild's `at`, `context_tokens`, `cache_write_tokens` and `seconds_since_previous` takes
+another name rather than change the count's type. CSV gains the turn columns after `notes`, before
+`prompt_texts`, so the existing columns keep their places; the rebuilds are in the JSONL only.
+
+**The rebuild list shows the newest 100 of the filtered sessions.** `explorer::rebuilds` plucks the ids of the
+sessions the explorer's filters match among those `Visible::of` admits, so it has the list's access and filters;
+`total` counts them all. Alternative: page it like the sessions, which no one asked for yet.
+
+**`min_over_200k_share` has a maximum.** MCP's schema checker read only `minimum` for numbers; it now also reads
+`maximum`, so `2` is refused like a negative cost.
 ## 2026-12-22 — #523: the context meter for Codex and agy
 
 **Codex's trust through `codex app-server`.** Codex skips a user hook until its definition is trusted, and records

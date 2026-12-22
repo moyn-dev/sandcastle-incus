@@ -4,6 +4,8 @@ use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use super::sessions::newest_deleted;
+use crate::actions::agent_sessions::context::{self, SessionContext};
+use crate::actions::archives;
 use crate::actions::box_list::{self, View};
 use crate::actions::box_stats::Range;
 use crate::actions::boxes::launchers_box;
@@ -15,7 +17,7 @@ use crate::actions::{jobs, launch, pairing, reach, stop};
 use crate::config::github::GitHub;
 use crate::config::herdr::Herdr;
 use crate::http::handlers::{box_list::listing, cli_jobs, cli_launches, cli_me};
-use crate::models::{Archive, BoxId, JobState, User};
+use crate::models::{Archive, BoxId, BoxRecord, JobState, User};
 
 const SOURCE: GitHubSource<'static> = GitHubSource::Mcp;
 
@@ -52,6 +54,7 @@ pub(super) async fn call(user: &User, name: &str, args: &Value) -> laravel::Resu
                 "state": subject.state,
                 "range": range.as_str(),
                 "stats": stats,
+                "sessions": session_contexts(&subject).await?,
             }))
         }
         "launch_box" => launch(user, args).await,
@@ -94,6 +97,24 @@ pub(super) async fn call(user: &User, name: &str, args: &Value) -> laravel::Resu
             Ok(json!({"job":job.id, "kind":job.kind, "machine":job.machine}))
         }
         _ => Err(laravel::abort(404)),
+    }
+}
+
+/// Each session's context and cost per turn (#524), from the index of the Box's capture or, for a
+/// deleted Box, of the archive its statistics are read through.
+async fn session_contexts(subject: &stats_view::Subject) -> laravel::Result<Vec<SessionContext>> {
+    let archive = match (subject.archive, subject.box_id) {
+        (Some(id), _) => Archive::find(id).await?,
+        (None, Some(id)) => match BoxRecord::find(id).await? {
+            Some(record) => archives::capture_of(&record).await?,
+            None => None,
+        },
+        (None, None) => None,
+    };
+
+    match archive {
+        Some(archive) => context::of_archive(&archive).await,
+        None => Ok(Vec::new()),
     }
 }
 

@@ -29,6 +29,7 @@ pub async fn call(record: &BoxRecord, name: &str, args: &Value) -> laravel::Resu
         "show_thread" => show(thread()?),
         "start_thread" => start(args),
         "send" => send(thread()?, args),
+        "handoff_thread" => return handoff(record, thread()?, args["note"].as_str().unwrap_or(""), &known).await,
         _ => return Err(laravel::abort_with(422, "Unknown thread command.")),
     };
     let mut input = String::new();
@@ -119,6 +120,42 @@ IFS= read -r line && printf '%s' "$line" > "$schema" || exit 1
         );
     }
     command
+}
+
+/// Hands a thread off to a new one that starts from T3's summary of it (`handoff.sh`).
+async fn handoff(record: &BoxRecord, thread: &str, note: &str, known: &Redactor) -> laravel::Result<Value> {
+    let script = format!(
+        "thread={}\nnote={}\n{}",
+        quoted(thread),
+        quoted(note),
+        include_str!("handoff.sh")
+    );
+    let result = sc::connect(&record.name()?, "bash -s")?
+        .input(script)
+        .timeout(60.seconds())
+        .run()
+        .await;
+    // sc collapses the script's status: its last JSON line tells.
+    let mut answer = result
+        .ok()
+        .and_then(|result| {
+            result
+                .output()
+                .lines()
+                .rev()
+                .find_map(|line| serde_json::from_str::<Value>(line).ok())
+        })
+        .filter(Value::is_object)
+        .ok_or_else(|| laravel::abort_with(502, "The Box did not hand the thread off."))?;
+    if let Some(error) = answer["error"].as_str() {
+        let error = match answer["thread"].as_str() {
+            Some(started) => format!("{error} The new thread is {started}: use it, do not hand the thread off again."),
+            None => error.to_owned(),
+        };
+        return Err(laravel::abort_with(502, known.text(&error)));
+    }
+    redact(&mut answer, known);
+    Ok(answer)
 }
 
 fn quoted(word: &str) -> String {

@@ -16,7 +16,7 @@ mod summary;
 mod t3_hub;
 mod user;
 
-pub use agent_session::{Agent, AgentSession, AgentSessionPrompt, Verdict};
+pub use agent_session::{Agent, AgentSession, AgentSessionPrompt, AgentSessionRebuild, Verdict};
 pub use archive::Archive;
 pub use box_activity_sample::{BoxActivitySample, BoxActivitySampleRow};
 pub use box_record::{BoxId, BoxPolicy, BoxRecord, LaunchResult, PendingSecret, StoredSiblings, TargetState, Work};

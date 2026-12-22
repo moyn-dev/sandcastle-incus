@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use laravel::time::Timestamp;
 use serde::Serialize;
 
+use crate::actions::agent_sessions::context::{self, Context};
 use crate::actions::attention::{self, Snapshot, State};
 use crate::actions::box_activity::{self, Thread, ThreadTool};
 use crate::actions::box_list::{self, View};
@@ -36,6 +37,10 @@ pub struct DashboardThread {
     pub asked_at: Option<String>,
     /// From the Box's newest activity sample; `None` for a thread it has not seen yet.
     pub detail: Option<ThreadDetail>,
+    /// Its context and cost per turn, from the index of the Box's capture (#524). Left out for a
+    /// thread whose session the index has not read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<Context>,
 }
 
 #[derive(Debug, Serialize)]
@@ -71,6 +76,8 @@ impl From<Thread> for ThreadDetail {
 pub struct Attention {
     pub summary: Summary,
     pub waiting: Vec<Waiting>,
+    /// Threads whose context is large now (#524), the largest first.
+    pub large_context: Vec<LargeContext>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -91,6 +98,17 @@ pub struct Waiting {
     pub question: String,
     pub asked_at: Option<String>,
     /// Whether the person may open the Box's T3 and its terminal.
+    pub can_reach: bool,
+}
+
+/// A running Box's thread whose context is over [`LARGE_CONTEXT`](crate::actions::agent_sessions::metrics::LARGE_CONTEXT)
+/// tokens: each turn sends all of it again, so a fresh thread would cost less.
+#[derive(Debug, Serialize)]
+pub struct LargeContext {
+    pub box_id: BoxId,
+    pub machine: String,
+    pub thread_title: String,
+    pub context: Context,
     pub can_reach: bool,
 }
 
@@ -125,11 +143,13 @@ pub async fn threads(record: &BoxRecord) -> laravel::Result<Option<BoxThreads>> 
     };
     let observed_at = Some(snapshot.observed_at);
     let mut details = box_activity::threads(record.id).await?;
+    let mut contexts = context::of_threads(record).await?;
     let threads = snapshot
         .threads
         .into_iter()
         .map(|thread| DashboardThread {
             detail: details.remove(&thread.id).map(ThreadDetail::from),
+            context: contexts.remove(&thread.id),
             title: thread.title,
             state: thread.state,
             question: thread.asks,
@@ -149,6 +169,7 @@ pub async fn threads(record: &BoxRecord) -> laravel::Result<Option<BoxThreads>> 
 pub async fn attention(viewer: &mut Viewer<'_>) -> laravel::Result<Attention> {
     let mut summary = Summary::default();
     let mut waiting = Vec::new();
+    let mut large_context = Vec::new();
     let mut failing = BTreeSet::new();
     for (record, access) in box_list::seen(viewer, View::Mine).await? {
         if let Some(activity) = box_activity::of(record.id).await? {
@@ -166,6 +187,18 @@ pub async fn attention(viewer: &mut Viewer<'_>) -> laravel::Result<Attention> {
         summary.boxes_running += 1;
         let count = |state| snapshot.threads.iter().filter(|thread| thread.state == state).count();
         summary.working += count(ThreadState::Working);
+        let mut contexts = context::of_threads(&record).await?;
+        for thread in &snapshot.threads {
+            if let Some(context) = contexts.remove(&thread.id).filter(Context::is_large) {
+                large_context.push(LargeContext {
+                    box_id: record.box_id(),
+                    machine: record.machine.clone(),
+                    thread_title: thread.title.clone(),
+                    context,
+                    can_reach: access.can_reach(),
+                });
+            }
+        }
         if count(ThreadState::Waiting) == 0 {
             continue;
         }
@@ -193,5 +226,11 @@ pub async fn attention(viewer: &mut Viewer<'_>) -> laravel::Result<Attention> {
         (a.asked_at.is_none(), &a.asked_at, a.box_id.0).cmp(&(b.asked_at.is_none(), &b.asked_at, b.box_id.0))
     });
 
-    Ok(Attention { summary, waiting })
+    large_context.sort_by_key(|large| std::cmp::Reverse(large.context.context_tokens));
+
+    Ok(Attention {
+        summary,
+        waiting,
+        large_context,
+    })
 }

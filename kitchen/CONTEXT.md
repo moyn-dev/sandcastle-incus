@@ -216,6 +216,47 @@ sessions, or its archive, sees its sessions there; nobody else does.
 
 _Avoid_: thread (T3's word for its own sessions), conversation.
 
+## Turn
+
+One model call of a session: one API request. Claude Code writes one record
+per content block of a call, all with the same message id and usage; the call
+is one turn. The **context** of a turn is the tokens it sent: its uncached
+input, what it read from the cache and what it wrote to the cache. A session's
+**context** is its last turn's, its **peak context** the largest. A **large
+context** is more than 200,000 tokens. A turn's **cost** is from the list
+prices of its model; a model without a price has none.
+
+A **rebuild** is a turn that is not the session's first, that writes more than
+half of its context to the cache, while the context did not shrink: the cache
+had expired or was dropped, and the whole conversation was sent again at the
+write price. A compaction shrinks the context, so it is no rebuild.
+
+Codex reports no cache writes, so a Codex session has no rebuilds, and its
+models have no price, so it has no cost per turn. An agy conversation and a T3
+thread have no turns; a T3 thread names the Claude Code or Codex session it
+runs on, which has them.
+
+A running Box's thread whose context is large is listed as **large context**
+beside the threads that wait for the person, on the Dashboard and in MCP's
+`attention`: every turn sends all of it again, so a fresh thread would cost
+less. Its numbers are those of the Box's last capture the index read.
+
+_Avoid_: request, message (a turn has many), cache miss.
+
+## Handoff
+
+Replacing a T3 thread whose context grew large with a new thread that starts
+from T3's summary of it (`full_thread_summary`) instead of its whole context.
+MCP's `handoff_thread` does it. The new thread runs the same agent and model,
+takes the note as its first message, and T3 links it to the old thread
+(`lineage.parentThreadId`), which settles. T3 summarizes only when the new
+thread's provider instance differs from the old one's, so the new thread runs
+on the old instance's **handoff twin**, `<instance>-handoff`, an instance of
+the same driver created once on the Box; a twin's thread hands off back to its
+base instance.
+
+_Avoid_: fork (T3's copy of the whole conversation), compaction.
+
 ## Launcher access
 
 Who may launch, who may see a Box and who may reach it is decided by GitHub, not

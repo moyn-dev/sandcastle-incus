@@ -1,6 +1,7 @@
 import type { DashboardAttention as Attention } from '@/types/lists';
 import BoxIcon, { iconButton } from './BoxIcon';
 import TerminalLink from './TerminalLink';
+import { turnCost } from './statsFormat';
 import When from './When';
 
 /** 1234 as 1.2k, 3456789 as 3.5M. */
@@ -27,7 +28,7 @@ function Tile({ n, label, tone = '' }: { n: number | string; label: string; tone
  * first, each with a link into its Box's T3 and its terminal for whoever may reach it.
  */
 export default function DashboardAttention({ attention }: { attention: Attention }) {
-    const { summary, waiting } = attention;
+    const { summary, waiting, large_context: large } = attention;
     return (
         <section aria-label="Attention" className="mb-6 space-y-4">
             <div className="flex flex-wrap gap-3" aria-live="polite">
@@ -90,6 +91,47 @@ export default function DashboardAttention({ attention }: { attention: Attention
                     </ul>
                 )}
             </div>
+            {large.length > 0 && (
+                <div>
+                    <h2 className="mb-2 text-sm font-semibold tracking-wide text-muted uppercase">Large context</h2>
+                    <p className="mb-2 text-xs text-muted">
+                        These threads send more than 200k tokens with every turn. A fresh thread would cost less.
+                    </p>
+                    <ul className="space-y-2.5">
+                        {large.map((thread) => (
+                            <li
+                                key={`${thread.box_id}-${thread.context.session}`}
+                                className="grid gap-x-4 gap-y-1 rounded-xl border border-l-4 border-border border-l-orange-300 bg-card px-4 py-3 sm:grid-cols-[minmax(0,1fr)_auto]"
+                            >
+                                <div className="text-xs text-muted">
+                                    <code className="rounded bg-code px-1.5 py-0.5 text-accent">{thread.box_id}</code>{' '}
+                                    {thread.machine} · thread <b className="text-fg">{thread.thread_title}</b> ·{' '}
+                                    {thread.context.agent} · as of <When at={thread.context.as_of} />
+                                </div>
+                                <div className="text-sm tabular-nums sm:col-start-1">
+                                    context {compact(thread.context.context_tokens)}
+                                    {thread.context.turn_cost_usd !== null &&
+                                        ` · ${turnCost(thread.context.turn_cost_usd)} a turn, last ${turnCost(thread.context.last_turn_cost_usd)}`}
+                                </div>
+                                {thread.can_reach && (
+                                    <div className="flex items-center gap-1.5 sm:col-start-2 sm:row-span-2 sm:row-start-1">
+                                        <a
+                                            href={`/boxes/${thread.machine}/t3/open`}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            title="Open in T3"
+                                            aria-label={`Open ${thread.machine} in T3`}
+                                            className={iconButton}
+                                        >
+                                            <BoxIcon name="open" />
+                                        </a>
+                                    </div>
+                                )}
+                            </li>
+                        ))}
+                    </ul>
+                </div>
+            )}
         </section>
     );
 }

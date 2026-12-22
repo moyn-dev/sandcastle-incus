@@ -474,6 +474,7 @@ pub fn parse(path: &str, steps: &[Step]) -> Option<Parsed> {
         member: path.to_owned(),
         title: None,
         events: Vec::new(),
+        native_key: None,
     };
     let mut model = None;
     for step in steps {

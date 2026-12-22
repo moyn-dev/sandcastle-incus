@@ -26,6 +26,8 @@ const EXPORT_FIELDS: &[&str] = &[
     "max_tokens",
     "min_cost",
     "max_cost",
+    "min_peak_context",
+    "min_over_200k_share",
     "outcome",
     "errors",
     "rating",
@@ -50,6 +52,8 @@ const SEARCH_FIELDS: &[&str] = &[
     "max_tokens",
     "min_cost",
     "max_cost",
+    "min_peak_context",
+    "min_over_200k_share",
     "outcome",
     "errors",
     "rating",
@@ -105,7 +109,7 @@ const TOOLS: &[Tool] = &[
     ),
     tool(
         "box_stats",
-        "Show a Box's statistics over a range (1h, 6h, 24h, 7d or 30d, default 24h): CPU, memory, disk and network I/O, tokens per model, tool calls, threads and failed tool calls, as buckets with gaps as null and totals. Reads stored samples only.",
+        "Show a Box's statistics over a range (1h, 6h, 24h, 7d or 30d, default 24h): CPU, memory, disk and network I/O, tokens per model, tool calls, threads and failed tool calls, as buckets with gaps as null and totals. Reads stored samples only. sessions: each Claude Code or Codex session's context (tokens of its last turn and peak), cache reads and writes, cache rebuilds and cost per turn (average and last, at list prices; null when unpriced), with the T3 thread it runs on and as_of, the capture the session index read (captures run every 15 minutes).",
         &["box"],
         &["range"],
     ),
@@ -148,7 +152,7 @@ const TOOLS: &[Tool] = &[
     ),
     tool(
         "search_sessions",
-        "Search every agent session you may see, of running Boxes and archived sessions of deleted Boxes, with the Statistics page's filters and full-text search over prompts (q); 50 a page. Each row has the session's metrics and read, the box, session and agent that read_session and session_prompts take.",
+        "Search every agent session you may see, of running Boxes and archived sessions of deleted Boxes, with the Statistics page's filters and full-text search over prompts (q); 50 a page. Each row has the session's metrics (turns: model calls; context_tokens: the last turn's context, peak_context_tokens the largest; cache_read_tokens, cache_write_tokens; rebuilds: turns that wrote most of an unshrunk context to the cache again; turn_cost_usd and last_turn_cost_usd at list prices; over_200k_share: the share of the cost spent on turns over 200,000 tokens) and read, the box, session and agent that read_session and session_prompts take.",
         &[],
         SEARCH_FIELDS,
     ),
@@ -160,7 +164,7 @@ const TOOLS: &[Tool] = &[
     ),
     tool(
         "session_export",
-        "Export the sessions search_sessions' filters match, archived sessions of deleted Boxes included, as JSONL: one redacted session a line with its metrics and prompts, at most 5000.",
+        "Export the sessions search_sessions' filters match, archived sessions of deleted Boxes included, as JSONL: one redacted session a line with its metrics (search_sessions' turn fields included), prompts and rebuild_turns (each rebuild's at, context_tokens, cache_write_tokens and seconds_since_previous), at most 5000.",
         &[],
         EXPORT_FIELDS,
     ),
@@ -179,8 +183,14 @@ const TOOLS: &[Tool] = &[
         &["wait", "schema"],
     ),
     tool(
+        "handoff_thread",
+        "Hand a T3 thread off to a new thread that starts from T3's summary of it instead of its whole context, for a thread whose context grew large. The new thread runs the same agent and model on a twin T3 provider instance (<instance>-handoff, created once; a twin's thread hands off back to its base) and takes note as its first message, or a request to continue. The old thread settles; T3 links the two. Answers the new thread's ID (thread), the old one's (from) and the new one's T3 link.",
+        &["box", "thread"],
+        &["note"],
+    ),
+    tool(
         "attention",
-        "Find threads waiting for you across running Boxes you can reach.",
+        "Find threads waiting for you across running Boxes you can reach, and in large_context the threads whose context is over 200,000 tokens, from the session index of the Box's last capture (as_of).",
         &[],
         &[],
     ),
@@ -216,6 +226,12 @@ impl Tool {
                 json!({"type":"integer","minimum":0,"description":"Input and output tokens."})
             }
             "min_cost" | "max_cost" => json!({"type":"number","minimum":0,"description":"US dollars."}),
+            "min_peak_context" => {
+                json!({"type":"integer","minimum":0,"description":"Tokens: sessions whose largest context reached this."})
+            }
+            "min_over_200k_share" => {
+                json!({"type":"number","minimum":0,"maximum":1,"description":"0 to 1: sessions that spent at least this share of their cost on turns with a context over 200,000 tokens."})
+            }
             "schema" => json!({"type":"object"}),
             "view" => json!({"type":"string","enum":["mine","others","deleted"]}),
             "range" => json!({"type":"string","enum":["1h","6h","24h","7d","30d"]}),
@@ -227,7 +243,7 @@ impl Tool {
             "rating" => json!({"type":"string","enum":["1","2","3","4","5","rated","unrated"]}),
             "verdict" => json!({"type":"string","enum":["yes","partly","no","evaluated","unevaluated"]}),
             "sort" => {
-                json!({"type":"string","enum":["started","duration","tokens","cost","prompts","tool_calls","errors","rating","box"]})
+                json!({"type":"string","enum":["started","duration","tokens","cost","prompts","tool_calls","errors","rating","box","peak_context","over_200k_share"]})
             }
             "dir" => json!({"type":"string","enum":["asc","desc"]}),
             "repo" => json!({"type":"string","minLength":1,"description":"owner/name"}),
@@ -257,7 +273,9 @@ impl Tool {
                     Some("integer") => value
                         .as_u64()
                         .is_some_and(|n| rule["minimum"].as_u64().is_none_or(|min| n >= min)),
-                    Some("number") => value.as_f64().is_some_and(|n| n >= 0.0),
+                    Some("number") => value
+                        .as_f64()
+                        .is_some_and(|n| n >= 0.0 && rule["maximum"].as_f64().is_none_or(|max| n <= max)),
                     Some("object") => value.is_object(),
                     Some("string") => {
                         value.as_str().is_some_and(|s| !s.trim().is_empty())
@@ -282,7 +300,7 @@ impl Tool {
         let args = &args;
         match self.name {
             "attention" => attention::waiting(user).await,
-            "list_threads" | "show_thread" | "start_thread" | "send" => {
+            "list_threads" | "show_thread" | "start_thread" | "send" | "handoff_thread" => {
                 let record = reach::find_box(GitHubSource::Mcp, user, args["box"].as_str().unwrap()).await?;
                 threads::call(&record, self.name, args).await
             }

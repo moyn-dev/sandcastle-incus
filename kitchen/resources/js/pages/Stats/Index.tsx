@@ -2,6 +2,7 @@ import { Link } from '@inertiajs/react';
 import { useMemo, useState } from 'react';
 
 import RangeSwitcher from '@/components/RangeSwitcher';
+import RebuildList from '@/components/RebuildList';
 import SessionExplorer from '@/components/SessionExplorer';
 import { bytes, compact, percent } from '@/components/statsFormat';
 import When from '@/components/When';
@@ -31,6 +32,7 @@ export default function Index({
     filters,
     agent_names,
     storage_bytes,
+    rebuilds,
 }: StatsIndexPage) {
     const [sort, setSort] = useState<SortKey>('tokens');
     const sorted = useMemo(() => {
@@ -202,6 +204,8 @@ export default function Index({
                 range={range}
                 storageBytes={storage_bytes}
             />
+
+            <RebuildList listing={rebuilds} />
 
             <p className="mt-6">
                 <Link href="/">Back to the Dashboard</Link>

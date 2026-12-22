@@ -21,12 +21,13 @@ use crate::actions::archives;
 use crate::actions::pull_status::{BoxStatus, PullState};
 use crate::actions::redact::Redactor;
 use crate::actions::session_store;
-use crate::models::{AgentSession, AgentSessionPrompt, Archive, BoxRecord, TargetState};
+use crate::models::{AgentSession, AgentSessionPrompt, AgentSessionRebuild, Archive, BoxRecord, TargetState};
 
 /// Raise it when what the index derives changes: every archive is read again.
 /// 2: agy's conversations (#468).
 /// 3: every archive's session store (`session_store`, #519).
-pub const CURRENT_INDEX_VERSION: i64 = 3;
+/// 4: turns, context, cache rebuilds (#524).
+pub const CURRENT_INDEX_VERSION: i64 = 4;
 
 /// How many archives a scheduled run reads.
 pub const BATCH: u64 = 10;
@@ -455,6 +456,16 @@ async fn write(archive: &Archive, found: &mut [Parsed], known: &Redactor, merged
                         pull_seconds: metrics.pull_seconds,
                         member: &parsed.member,
                         indexed_at: now,
+                        turns: metrics.turns,
+                        context_tokens: metrics.context_tokens,
+                        peak_context_tokens: metrics.peak_context_tokens,
+                        cache_read_tokens: metrics.cache_read_tokens,
+                        cache_write_tokens: metrics.cache_write_tokens,
+                        rebuilds: metrics.rebuilds.len() as i64,
+                        last_turn_cost_usd: metrics.last_turn_cost_usd,
+                        turn_cost_usd: metrics.turn_cost_usd,
+                        over_200k_share: metrics.over_200k_share,
+                        native_key: parsed.native_key.clone(),
                     })
                     .await?;
                     session
@@ -493,6 +504,16 @@ async fn write(archive: &Archive, found: &mut [Parsed], known: &Redactor, merged
                         pull_seconds: metrics.pull_seconds,
                         member: &parsed.member,
                         indexed_at: now,
+                        turns: metrics.turns,
+                        context_tokens: metrics.context_tokens,
+                        peak_context_tokens: metrics.peak_context_tokens,
+                        cache_read_tokens: metrics.cache_read_tokens,
+                        cache_write_tokens: metrics.cache_write_tokens,
+                        rebuilds: metrics.rebuilds.len() as i64,
+                        last_turn_cost_usd: metrics.last_turn_cost_usd,
+                        turn_cost_usd: metrics.turn_cost_usd,
+                        over_200k_share: metrics.over_200k_share,
+                        native_key: parsed.native_key.clone(),
                     })
                     .await?
                 }
@@ -512,6 +533,21 @@ async fn write(archive: &Archive, found: &mut [Parsed], known: &Redactor, merged
                     ordinal: ordinal as i64,
                     at: at,
                     text: known.text(text).chars().take(PROMPT_CHARS).collect::<String>(),
+                })
+                .await?;
+            }
+
+            AgentSessionRebuild::query()
+                .filter(AgentSessionRebuild::agent_session_id.eq(session.id))
+                .delete()
+                .await?;
+            for rebuild in &metrics.rebuilds {
+                create!(AgentSessionRebuild {
+                    agent_session_id: session.id,
+                    at: rebuild.at,
+                    context_tokens: rebuild.context_tokens,
+                    cache_write_tokens: rebuild.cache_write_tokens,
+                    seconds_since_previous: rebuild.seconds_since_previous,
                 })
                 .await?;
             }
@@ -587,6 +623,10 @@ pub async fn forget(archive_id: u64) -> laravel::Result<()> {
         .await?;
     AgentSessionPrompt::query()
         .filter(AgentSessionPrompt::agent_session_id.is_in(&ids))
+        .delete()
+        .await?;
+    AgentSessionRebuild::query()
+        .filter(AgentSessionRebuild::agent_session_id.is_in(&ids))
         .delete()
         .await?;
     AgentSession::query()

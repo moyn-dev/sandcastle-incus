@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::Value;
 
-use super::{Event, Parsed, TITLE_CHARS, What, first_line, time, tool_input};
+use super::{Event, Parsed, TITLE_CHARS, Turn, What, first_line, time, tool_input};
 use crate::actions::transcript::{Entry, EntryKind};
 use crate::models::Agent;
 
@@ -36,6 +36,8 @@ pub struct Reader {
     parsed: Parsed,
     /// The session's running token total, whose growth is what each count adds.
     total: (i64, i64),
+    /// The model of the latest `turn_context`, for the turns after it.
+    model: Option<String>,
     /// A rollout repeats a prompt as a `response_item`; it counts once, from its `event_msg`,
     /// unless the file has none.
     replayed_prompts: Vec<Event>,
@@ -57,8 +59,10 @@ impl Reader {
                 member: path.to_owned(),
                 title: None,
                 events: Vec::new(),
+                native_key: None,
             },
             total: (0, 0),
+            model: None,
             replayed_prompts: Vec::new(),
             told_prompt: false,
         })
@@ -71,6 +75,7 @@ impl Reader {
         let at = time(record.get("timestamp").and_then(Value::as_str));
         let payload = record.get("payload").cloned().unwrap_or(Value::Null);
         let field = |name: &str| payload.get(name).and_then(Value::as_str).unwrap_or_default();
+        let model = &mut self.model;
         let mut push = |what| self.parsed.events.push(Event::new(at, what));
 
         match record.get("type").and_then(Value::as_str) {
@@ -81,6 +86,7 @@ impl Reader {
             }
             Some("turn_context") => {
                 if !field("model").is_empty() {
+                    *model = Some(field("model").to_owned());
                     push(What::Model(field("model").to_owned()));
                 }
             }
@@ -105,6 +111,19 @@ impl Reader {
                                 input: grown.0,
                                 output: grown.1,
                             });
+                            // A count that did not grow repeats the turn before.
+                            if let Some(last) = payload.pointer("/info/last_token_usage") {
+                                let count = |name: &str| last.get(name).and_then(Value::as_i64).unwrap_or(0);
+                                let cached = count("cached_input_tokens");
+                                push(What::Turn(Turn {
+                                    model: model.clone(),
+                                    input: (count("input_tokens") - cached).max(0),
+                                    cache_read: cached,
+                                    cache_write_5m: 0,
+                                    cache_write_1h: 0,
+                                    output: count("output_tokens"),
+                                }));
+                            }
                         }
                     }
                 }
@@ -355,6 +374,49 @@ mod tests {
         assert!(metrics.pushed_branch);
         assert_eq!(metrics.errors, 1);
         assert_eq!(metrics.cost_usd, None);
+    }
+
+    #[test]
+    fn each_token_count_that_grew_is_one_turn_without_cache_writes_or_a_price() {
+        let parsed = parse(PATH, lines()).expect("a session");
+
+        let turns: Vec<&Turn> = parsed
+            .events
+            .iter()
+            .filter_map(|event| match &event.what {
+                What::Turn(turn) => Some(turn),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            turns,
+            [
+                &Turn {
+                    model: Some("gpt-5.5".into()),
+                    input: 15_722,
+                    output: 39,
+                    ..Turn::default()
+                },
+                &Turn {
+                    model: Some("gpt-5.5".into()),
+                    input: 113,
+                    cache_read: 15_719,
+                    output: 5,
+                    ..Turn::default()
+                },
+            ],
+            "a repeated count is no turn, and cached input is read from the cache"
+        );
+
+        let metrics = metrics::of(&parsed.events);
+        assert_eq!((metrics.input_tokens, metrics.output_tokens), (31554, 44));
+        assert_eq!(metrics.turns, 2);
+        assert_eq!((metrics.context_tokens, metrics.peak_context_tokens), (15_832, 15_832));
+        assert_eq!((metrics.cache_read_tokens, metrics.cache_write_tokens), (15_719, 0));
+        assert!(metrics.rebuilds.is_empty());
+        assert_eq!(metrics.last_turn_cost_usd, None);
+        assert_eq!(metrics.turn_cost_usd, None);
+        assert_eq!(metrics.over_200k_share, None);
     }
 
     #[test]

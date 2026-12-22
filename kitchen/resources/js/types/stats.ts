@@ -155,6 +155,28 @@ export interface StatsIndexPage {
     agent_names: Agent[];
     /** What every archive and capture takes in the Kitchen's storage, compressed. */
     storage_bytes: number;
+    /** The cache rebuilds of the sessions the filters match (#524). */
+    rebuilds: RebuildListing;
+}
+
+/** A turn that wrote most of an unshrunk context to the cache again. */
+export interface RebuildRow {
+    at: string | null;
+    context_tokens: number;
+    cache_write_tokens: number;
+    seconds_since_previous: number | null;
+    session_id: number;
+    href: string;
+    agent: Agent;
+    title: string | null;
+    box_id: string | null;
+    machine: string;
+}
+
+export interface RebuildListing {
+    total: number;
+    /** The newest 100. */
+    rebuilds: RebuildRow[];
 }
 
 export type Agent = 'claude' | 'codex' | 't3' | 'agy';
@@ -175,6 +197,8 @@ export type SessionFilterName =
     | 'max_tokens'
     | 'min_cost'
     | 'max_cost'
+    | 'min_peak_context'
+    | 'min_over_200k_share'
     | 'outcome'
     | 'errors'
     | 'rating'
@@ -226,6 +250,18 @@ export interface SessionRow {
     pull_seconds: number | null;
     rating: number | null;
     verdict: Verdict | null;
+    /** Model calls (#524). */
+    turns: number;
+    /** The last turn's context. */
+    context_tokens: number;
+    peak_context_tokens: number;
+    cache_read_tokens: number;
+    cache_write_tokens: number;
+    rebuilds: number;
+    last_turn_cost_usd: number | null;
+    turn_cost_usd: number | null;
+    /** The share of the cost spent on turns with a context over 200,000 tokens. */
+    over_200k_share: number | null;
     snippet: SnippetPart[] | null;
 }
 

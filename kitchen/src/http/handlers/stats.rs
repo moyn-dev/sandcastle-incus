@@ -36,10 +36,11 @@ pub async fn index(
         let overview = stats_view::overview(&mut viewer, range).await?;
         let mut visible = Visible::of(&mut viewer).await?;
         let listing = explorer::list(&mut visible, &filters).await?;
-        laravel::Result::Ok((overview, listing))
+        let rebuilds = explorer::rebuilds(&mut visible, &filters).await?;
+        laravel::Result::Ok((overview, listing, rebuilds))
     }
     .await;
-    let (overview, listing) = match found {
+    let (overview, listing, rebuilds) = match found {
         Err(error) if needs_token(&error) && is_inertia(&request) => {
             let back = request
                 .uri()
@@ -64,6 +65,7 @@ pub async fn index(
             others => overview.others,
             github_error => viewer.github_error(),
             sessions => listing,
+            rebuilds => rebuilds,
             filters => filters.shown(),
             agent_names => Agent::ALL,
             storage_bytes => archives::stored_bytes().await?,
