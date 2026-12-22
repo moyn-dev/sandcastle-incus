@@ -810,15 +810,24 @@ proxy_out() {
   fi
 }
 
-# The context meter (README.md, "The context meter"): box/bin/context-meter as a hook of Claude Code, after each
-# tool call and each prompt, in the user's settings beside the user's own hooks. A hook whose command ends in
-# box/bin/context-meter claude is the Box's: it is replaced, every other hook stays. Claude Code's autoCompactWindow
-# is set to box/context-meter.conf's, unless it holds a value the Box did not write, recorded in
-# ~/.kitchen-setup/claude-compact-window.
+# The context meter (README.md, "The context meter"): box/bin/context-meter as a hook of each agent on the Box, in
+# the user's hooks file beside the user's own hooks: Claude Code's and Codex's after each tool call and each prompt,
+# agy's before each model call. A hook whose command ends in box/bin/context-meter <agent> is the Box's: it is
+# replaced, every other hook stays. Claude Code's autoCompactWindow is set to box/context-meter.conf's, unless it holds
+# a value the Box did not write, recorded in ~/.kitchen-setup/claude-compact-window.
+# meter_hooks <agent> <a> <b>   jq: the input's Claude-style .hooks with the Box's hook for <agent> once per event,
+# where $a + $b puts it: ($m, $rest) first, ($rest, $m) last.
+meter_hooks() {
+  # shellcheck disable=SC2016 # $c is jq's
+  printf '(.[0] // {}) | reduce ("PostToolUse", "UserPromptSubmit") as $e (.;
+    [(.hooks[$e] // [])[] | .hooks |= map(select((.command // "") | endswith("/box/bin/context-meter %s") | not))
+      | select(.hooks != [])] as $rest | [{hooks: [{type: "command", command: $c}]}] as $m | .hooks[$e] = %s + %s)' \
+    "$1" "$2" "$3"
+}
 meter_step() {
   local settings=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json given=$home/claude-compact-window was window new
-  local claude_compact_window=''
-  step "meter: box/bin/context-meter tells Claude Code from 150k tokens of context to hand off"
+  local claude_compact_window='' codex_hooks=${CODEX_HOME:-$HOME/.codex}/hooks.json agy_hooks=$HOME/.gemini/config/hooks.json
+  step "meter: box/bin/context-meter tells Claude Code, Codex and agy from 150k tokens of context to hand off"
   wrote=''
   # shellcheck disable=SC1091 # box/context-meter.conf, beside box.sh
   . "$home/box/context-meter.conf"
@@ -827,13 +836,9 @@ meter_step() {
   [[ $was =~ ^[0-9]+$ ]] || was=null
   mkdir -p "${settings%/*}"
   new=$(mktemp)
-  # shellcheck disable=SC2016 # $c, $w and $was are jq's
+  # shellcheck disable=SC2016 # $w and $was are jq's
   if { cat "$settings" 2>/dev/null || true; } | jq -s --arg c "$home/box/bin/context-meter claude" \
-    --argjson w "$window" --argjson was "$was" '(.[0] // {})
-    | reduce ("PostToolUse", "UserPromptSubmit") as $e (.;
-        .hooks[$e] = [(.hooks[$e] // [])[]
-          | .hooks |= map(select((.command // "") | endswith("/box/bin/context-meter claude") | not))
-          | select(.hooks != [])] + [{hooks: [{type: "command", command: $c}]}])
+    --argjson w "$window" --argjson was "$was" "$(meter_hooks claude '$rest' '$m')"'
     | if $w != null and (.autoCompactWindow == null or .autoCompactWindow == $was) then .autoCompactWindow = $w
       else . end' > "$new" 2>/dev/null; then
     put "$settings" < "$new"
@@ -845,8 +850,79 @@ meter_step() {
   else
     echo "!! $settings is not a JSON object, so it is left alone and Claude Code runs without the context meter"
   fi
+  # Codex runs a user's hook only once it is trusted, see codex_trust. Trust holds for the hook's place in the file,
+  # so the Box's goes first: hooks the user adds after it leave it trusted.
+  if command -v codex >/dev/null; then
+    mkdir -p "${codex_hooks%/*}"
+    # shellcheck disable=SC2016 # $m and $rest are jq's
+    if { cat "$codex_hooks" 2>/dev/null || true; } | jq -s --arg c "$home/box/bin/context-meter codex" \
+      "$(meter_hooks codex '$m' '$rest')" > "$new" 2>/dev/null; then
+      put "$codex_hooks" < "$new"
+      codex_trust "/box/bin/context-meter codex" ||
+        echo "!! Codex could not list or trust the context meter's hooks, so Codex runs without the context meter"
+    else
+      echo "!! $codex_hooks is not a JSON object, so it is left alone and Codex runs without the context meter"
+    fi
+  fi
+  # agy names each hook: the Box's is kitchen-context-meter, before each model call. agy in T3 finds the file through
+  # box/bin/agy.
+  if command -v agy >/dev/null; then
+    mkdir -p "${agy_hooks%/*}"
+    # shellcheck disable=SC2016 # $c is jq's
+    if { cat "$agy_hooks" 2>/dev/null || true; } | jq -s --arg c "$home/box/bin/context-meter agy" \
+      '(.[0] // {}) + {"kitchen-context-meter": {PreInvocation: [{type: "command", command: $c}]}}' > "$new" 2>/dev/null
+    then
+      put "$agy_hooks" < "$new"
+    else
+      echo "!! $agy_hooks is not a JSON object, so it is left alone and agy runs without the context meter"
+    fi
+  fi
   rm -f "$new"
   [ -n "$wrote" ] || already
+}
+# codex_rpc <id> <method> <params>   a request to codex_trust's codex app-server; its result goes to got. Not in a
+# command substitution: the coprocess's pipes are not there.
+codex_rpc() {
+  local line
+  printf '%s\n' "$(jq -nc --argjson i "$1" --arg m "$2" --argjson p "$3" '{id: $i, method: $m, params: $p}')" \
+    >&"${codex[1]}" || return 1
+  while IFS= read -r -t 30 line <&"${codex[0]}"; do
+    got=$(jq -c --argjson i "$1" 'select(.id == $i) | .result // empty' <<<"$line" 2>/dev/null) || return 1
+    [ -z "$got" ] || return 0
+  done
+  return 1
+}
+# codex_trust <suffix>   trusts the user's Codex hooks whose command ends in <suffix>. Codex runs a hook that is not
+# managed only once its definition is trusted: config.toml's [hooks.state."<key>"] holds the trusted_hash, where key
+# names the file and the hook's place in it. codex app-server lists each hook with its key and current hash
+# (hooks/list) and writes config.toml (config/value/write), so the hashes are Codex's own. Trusts nothing else, and
+# writes nothing when the hooks are trusted. Names what it trusted, and sets wrote.
+codex_trust() {
+  local list state
+  got=''
+  coproc codex { exec codex app-server 2>/dev/null; }
+  if codex_rpc 1 initialize '{"clientInfo": {"name": "box.sh", "version": "1"}}' &&
+    printf '{"method": "initialized"}\n' >&"${codex[1]}" &&
+    codex_rpc 2 hooks/list "$(jq -nc --arg d "$HOME" '{cwds: [$d]}')"; then
+    list=$got
+    state=$(jq -c --arg s "$1" '[.data[].hooks[] | select(.source == "user" and (.command // "" | endswith($s))
+      and .trustStatus != "trusted") | {key, value: {trusted_hash: .currentHash}}] | from_entries' <<<"$list") || state=''
+    if [ "$state" = '{}' ] || [ -z "$state" ]; then
+      :
+    elif codex_rpc 3 config/value/write "$(jq -nc --argjson v "$state" \
+      '{keyPath: "hooks.state", mergeStrategy: "upsert", value: $v}')"; then
+      echo "codex: trusted the context meter's $(jq length <<<"$state") hooks in $(jq -r .filePath <<<"$got")"
+      wrote=1
+    else
+      state=''
+    fi
+  else
+    state=''
+  fi
+  # shellcheck disable=SC2154 # coproc sets it
+  kill "$codex_PID" 2>/dev/null || true
+  wait "$codex_PID" 2>/dev/null || true
+  [ -n "$state" ]
 }
 
 # A Repository image is the saved disk of a Box a Launch set up (docs/spec/box-caches.md, part B), and every Box made
@@ -1310,7 +1386,7 @@ t3_settings_write() {
 }
 # A proxy-url of - is an install without a model proxy: the agents sign in on their own, and agent.env stays empty.
 proxy_step() {
-  local rest
+  local rest top
   wrote=''
   if [ "$proxy" = - ]; then
     step "proxy: none, Claude Code, Codex and agy sign in on their own"
@@ -1334,9 +1410,12 @@ GOOGLE_GEMINI_BASE_URL=$proxy
 ENV
   mkdir -p "$HOME/.codex" "${agy_settings%/*}"
   rest=$(codex_rest)
+  # The proxy's table before the rest's tables, so what Codex adds at the end, as the context meter's trust, stays in
+  # place. The rest's top-level keys stay before the first table.
   {
     printf 'model_provider = "proxy"\n\n'
-    [ -z "$rest" ] || printf '%s\n\n' "$rest"
+    top=$(awk '/^\[/ { exit } { print }' <<<"$rest")
+    [ -z "$top" ] || printf '%s\n\n' "$top"
     cat <<TOML
 [model_providers.proxy]
 name = "model proxy"
@@ -1345,6 +1424,8 @@ wire_api = "responses"
 requires_openai_auth = false
 env_key = "PROXY_API_KEY"
 TOML
+    rest=$(awk '/^\[/ { table = 1 } table' <<<"$rest")
+    [ -z "$rest" ] || printf '\n%s\n' "$rest"
   } | put "$HOME/.codex/config.toml"
   # A settings file that is not JSON stays as it is: the Launch goes on, and agy keeps its own provider.
   rest=$(mktemp)
