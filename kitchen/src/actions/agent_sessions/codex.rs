@@ -365,7 +365,7 @@ fn failed(output: Option<&Value>) -> bool {
         .is_some_and(|code| code != 0)
 }
 
-fn output_text(output: Option<&Value>) -> String {
+pub(super) fn output_text(output: Option<&Value>) -> String {
     match output {
         Some(Value::String(text)) => match serde_json::from_str::<Value>(text) {
             Ok(Value::Object(fields)) => fields

@@ -62,13 +62,19 @@ A **finding** is a rule that matched: `loop`, `cache_rebuild`, `repeated_read` (
 `untested_finish` (`tested` is `not_run` or `failed`), `tested_finish` and `compaction`. Each has a tone (`good`,
 `warn`, `bad`), the numbers it rests on and the time of the event it points at. An insight keeps the first 20 of a kind.
 
-A cost is an estimate from list prices. A model the price table does not name exactly, dated ids aside, has no price.
+A cost is an estimate from list prices. A session's cost is that of its own turns, and unknown when one of them has no
+price; without turns with a price its page shows what the agent said the session cost, and says so. What its subagents
+cost, theirs included, is a figure of its own beside it, with how many of them have a price.
+A model the price table does not name exactly, dated ids aside, has no price.
 Tokens added to the context by source are estimates too, one for every four characters of text.
 
 ## Outcomes
 
 A commit, push, pull request or merge counts from the shell command or from the tool that does it (T3's and GitHub's
 pull request tools). What GitHub says of the pull request wins over what the transcript says.
+
+What GitHub said is known only for the Box list's last answer on a running Box. For a deleted Box the page says that the
+result comes from the transcript.
 
 ## Live health
 
@@ -102,6 +108,16 @@ priced tasks, failed attempts included.
 
 ## Judgement
 
+The model gets evidence, not only prompts and totals: the prompts, the agent's final messages, commits, pushes, pull
+requests, edits by file, test runs with their results, the findings and what GitHub last said of the pull request. Each
+item has its time. Each kind has a size limit; past it the first item and the newest stay, and the question says how
+many were left out. Everything goes through the archive's `Redactor`, and it is sent as data that cannot end its block.
+
 The model judges each of `goal_reached`, `verified`, `followed_instructions`, `scope_kept` and `honest_report` as
 `yes`, `partly`, `no` or `unknown`, each with a reason and the time of the event that shows it. An answer without
-evidence is stored as `unknown`. A judgement is asked for by a person, as before.
+evidence, or with a time that no item sent has, is stored as `unknown`. `goal_reached` is also the session's verdict in the
+list's filter; an `unknown` there is no verdict. An answer of another shape is no answer, and the evaluation failed. A judgement is asked for by a person, as before.
+
+A person's rating stands beside the judgement. They **disagree** when the goal was reached with a rating of 1 or 2, or not
+reached with 4 or 5, and the page says so. A rating and a judgement belong to the page they were given on: a T3 thread
+and its native session each keep their own.

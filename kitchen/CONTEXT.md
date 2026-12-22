@@ -273,6 +273,18 @@ every total.
 _Avoid_: score, productivity, analysis (the evaluation is the model's opinion;
 an insight is counted).
 
+## Evaluation
+
+The model's opinion of one session, given only when a person asks. It holds a
+**judgement**: five questions (goal reached, verified, followed instructions,
+kept to scope, honest report), each yes, partly, no or **unknown**. A yes,
+partly or no names its **evidence**, an item of the session the model was sent,
+which the page opens in the transcript. The session's **verdict** is the answer
+to goal reached. A **rating** is a person's own, from 1 to 5; the two can
+disagree, and the page says so.
+
+_Avoid_: review (that is a pull request's), score.
+
 ## Handoff
 
 Replacing a T3 thread whose context grew large with a new thread that starts

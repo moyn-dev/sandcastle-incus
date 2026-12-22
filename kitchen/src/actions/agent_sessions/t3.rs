@@ -140,7 +140,7 @@ impl Item {
     }
 
     /// What a tool gave back, as text.
-    fn output(&self) -> String {
+    pub(super) fn output(&self) -> String {
         ["output", "result"]
             .iter()
             .filter_map(|name| self.payload.get(*name))
