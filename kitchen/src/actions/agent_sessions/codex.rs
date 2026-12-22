@@ -8,7 +8,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::Value;
 
-use super::{Event, Parsed, TITLE_CHARS, Turn, What, first_line, time, tool_input};
+use super::tools::chars;
+use super::{Event, Parsed, Signals, TITLE_CHARS, Turn, What, changed, first_line, time, tool_input};
 use crate::actions::transcript::{Entry, EntryKind};
 use crate::models::Agent;
 
@@ -42,6 +43,8 @@ pub struct Reader {
     /// unless the file has none.
     replayed_prompts: Vec<Event>,
     told_prompt: bool,
+    effort: Option<String>,
+    permission: Option<String>,
 }
 
 impl Reader {
@@ -60,11 +63,18 @@ impl Reader {
                 title: None,
                 events: Vec::new(),
                 native_key: None,
+                ran_on: Vec::new(),
+                signals: Signals {
+                    spans: true,
+                    ..Signals::default()
+                },
             },
             total: (0, 0),
             model: None,
             replayed_prompts: Vec::new(),
             told_prompt: false,
+            effort: None,
+            permission: None,
         })
     }
 
@@ -76,12 +86,17 @@ impl Reader {
         let payload = record.get("payload").cloned().unwrap_or(Value::Null);
         let field = |name: &str| payload.get(name).and_then(Value::as_str).unwrap_or_default();
         let model = &mut self.model;
-        let mut push = |what| self.parsed.events.push(Event::new(at, what));
+        let signals = &mut self.parsed.signals;
+        let events = &mut self.parsed.events;
+        let mut push = |what| events.push(Event::new(at, what));
 
         match record.get("type").and_then(Value::as_str) {
             Some("session_meta") => {
                 if let Some(id) = payload.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()) {
                     self.parsed.key = id.to_owned();
+                }
+                if !field("cli_version").is_empty() {
+                    push(What::Version(field("cli_version").to_owned()));
                 }
             }
             Some("turn_context") => {
@@ -89,7 +104,20 @@ impl Reader {
                     *model = Some(field("model").to_owned());
                     push(What::Model(field("model").to_owned()));
                 }
+                if changed(&mut self.effort, field("effort")) {
+                    push(What::Effort(field("effort").to_owned()));
+                }
+                let word = |path: &str| payload.pointer(path).and_then(Value::as_str);
+                if let Some(sandbox) = word("/sandbox_policy/type")
+                    && changed(&mut self.permission, sandbox)
+                {
+                    push(What::Permission(sandbox.to_owned()));
+                }
+                if let Some(mode) = word("/collaboration_mode/mode") {
+                    push(What::Plan(mode == "plan"));
+                }
             }
+            Some("compacted") => push(What::Compaction),
             Some("event_msg") => match field("type") {
                 "user_message" => {
                     if !field("message").trim().is_empty() {
@@ -97,7 +125,40 @@ impl Reader {
                         self.told_prompt = true;
                     }
                 }
-                "agent_message" | "agent_reasoning" => push(What::Said),
+                "agent_message" | "agent_reasoning" => push(What::Said { chars: 0 }),
+                "task_started" | "turn_started" => {
+                    (signals.turn_ends, signals.interruptions) = (true, true);
+                    if let Some(mode) = payload.get("collaboration_mode_kind").and_then(Value::as_str) {
+                        push(What::Plan(mode == "plan"));
+                    }
+                }
+                "task_complete" | "turn_complete" => {
+                    (signals.turn_ends, signals.interruptions) = (true, true);
+                    push(What::TurnEnd);
+                }
+                "turn_aborted" => {
+                    (signals.turn_ends, signals.interruptions) = (true, true);
+                    push(match field("reason") {
+                        "interrupted" => What::Interrupted,
+                        _ => What::TurnEnd,
+                    });
+                }
+                "context_compacted" => push(What::Compaction),
+                // A command that outlives its call ends here; the call's own output only says that
+                // it still runs. A negative code is a command Codex stopped.
+                "item_completed" => {
+                    let item = |path: &str| payload.pointer(path);
+                    if item("/item/type").and_then(Value::as_str) == Some("CommandExecution")
+                        && let Some(id) = item("/item/id").and_then(Value::as_str)
+                        && let Some(code) = item("/item/exit_code").and_then(Value::as_i64)
+                        && code >= 0
+                    {
+                        push(What::Finished {
+                            id: id.to_owned(),
+                            error: code != 0,
+                        });
+                    }
+                }
                 "error" | "stream_error" => push(What::Error),
                 "token_count" => {
                     let total = payload.pointer("/info/total_token_usage");
@@ -136,25 +197,28 @@ impl Reader {
                         self.replayed_prompts.push(Event::new(at, What::Prompt(said)));
                     }
                 }
-                "message" | "reasoning" => push(What::Said),
+                "message" if field("role") == "assistant" => push(What::Said {
+                    chars: chars(&said_text(&payload)),
+                }),
+                "message" | "reasoning" => push(What::Said { chars: 0 }),
                 "function_call" | "custom_tool_call" | "local_shell_call" => {
                     let (name, input) = call(&payload);
-                    push(What::Tool {
-                        id: field("call_id").to_owned(),
-                        name,
-                        input,
-                    });
+                    // An MCP tool's server is beside its name.
+                    let name = match field("namespace").trim_end_matches('_') {
+                        "" => name,
+                        namespace => format!("{namespace}__{name}"),
+                    };
+                    let size = chars(field("arguments")) + chars(field("input"));
+                    push(What::tool(field("call_id"), &name, input, size));
                     if field("type") == "local_shell_call" && !field("status").is_empty() {
-                        push(What::Result {
-                            id: field("call_id").to_owned(),
-                            error: field("status") == "failed",
-                        });
+                        push(What::result(field("call_id"), field("status") == "failed", ""));
                     }
                 }
-                "function_call_output" | "custom_tool_call_output" => push(What::Result {
-                    id: field("call_id").to_owned(),
-                    error: failed(payload.get("output")),
-                }),
+                "function_call_output" | "custom_tool_call_output" => push(What::result(
+                    field("call_id"),
+                    failed(payload.get("output")),
+                    &output_text(payload.get("output")),
+                )),
                 _ => {}
             },
             _ => {}

@@ -17,7 +17,8 @@ use laravel::db::sqlx::{self, Connection, Row, TypeInfo, ValueRef};
 use laravel::time::Timestamp;
 use serde_json::Value;
 
-use super::{Event, Parsed, TITLE_CHARS, What, first_line, tool_input};
+use super::tools::chars;
+use super::{Event, Parsed, Signals, TITLE_CHARS, What, first_line, tool_input};
 use crate::actions::transcript::{Entry, EntryKind};
 use crate::models::Agent;
 
@@ -475,6 +476,10 @@ pub fn parse(path: &str, steps: &[Step]) -> Option<Parsed> {
         title: None,
         events: Vec::new(),
         native_key: None,
+        ran_on: Vec::new(),
+        // A step carries the time it was made and no end, and no step says that a turn ended or
+        // was cut off.
+        signals: Signals::default(),
     };
     let mut model = None;
     for step in steps {
@@ -497,24 +502,21 @@ pub fn parse(path: &str, steps: &[Step]) -> Option<Parsed> {
             }
             Said::Reply { text, calls } => {
                 if !text.trim().is_empty() {
-                    parsed.events.push(Event::new(read.at, What::Said));
+                    parsed
+                        .events
+                        .push(Event::new(read.at, What::Said { chars: chars(&text) }));
                 }
                 for call in calls {
-                    let input = call.input();
                     parsed.events.push(Event::new(
                         read.at,
-                        What::Tool {
-                            id: call.id,
-                            name: call.tool,
-                            input,
-                        },
+                        What::tool(&call.id, &call.tool, call.input(), chars(&call.arguments)),
                     ));
                 }
             }
-            Said::Result { call, error, .. } => {
+            Said::Result { call, text, error } => {
                 parsed
                     .events
-                    .push(Event::new(read.at, What::Result { id: call.id, error }));
+                    .push(Event::new(read.at, What::result(&call.id, error, &text)));
             }
             Said::Failed(_) => parsed.events.push(Event::new(read.at, What::Error)),
             Said::Nothing => {}

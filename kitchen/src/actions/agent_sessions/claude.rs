@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use laravel::time::Timestamp;
 use serde_json::Value;
 
-use super::{Event, Parsed, TITLE_CHARS, Turn, What, first_line, time, tool_input};
+use super::tools::{chars, json_text};
+use super::{Event, Parsed, Signals, TITLE_CHARS, Turn, What, changed, first_line, time, tool_input};
 use crate::actions::transcript::Session;
 use crate::models::Agent;
 
@@ -27,6 +28,12 @@ pub struct Reader {
     turn_of: HashMap<String, usize>,
     custom_title: Option<String>,
     summary: Option<String>,
+    effort: Option<String>,
+    permission: Option<String>,
+    version: Option<String>,
+    /// The message that ended the agent's turn and where its `TurnEnd` is: a message is one record
+    /// per block, each with the stop reason, and the turn ends with the last of them.
+    ended_by: Option<(String, usize)>,
 }
 
 impl Reader {
@@ -43,12 +50,22 @@ impl Reader {
                 title: None,
                 events: Vec::new(),
                 native_key: None,
+                ran_on: Vec::new(),
+                signals: Signals {
+                    spans: true,
+                    turn_ends: false,
+                    interruptions: true,
+                },
             },
             usage: HashMap::new(),
             turns: Vec::new(),
             turn_of: HashMap::new(),
             custom_title: None,
             summary: None,
+            effort: None,
+            permission: None,
+            version: None,
+            ended_by: None,
         })
     }
 
@@ -59,6 +76,18 @@ impl Reader {
         let text = |name: &str| record.get(name).and_then(Value::as_str);
         let at = time(text("timestamp"));
         let mut found = Vec::new();
+        if changed(&mut self.version, text("version").unwrap_or_default()) {
+            found.extend(self.version.clone().map(What::Version));
+        }
+        if changed(&mut self.effort, text("effort").unwrap_or_default()) {
+            found.extend(self.effort.clone().map(What::Effort));
+        }
+        if changed(&mut self.permission, text("permissionMode").unwrap_or_default())
+            && let Some(mode) = &self.permission
+        {
+            found.push(What::Plan(mode == "plan"));
+            found.push(What::Permission(mode.clone()));
+        }
 
         match text("type") {
             Some("custom-title") => self.custom_title = text("customTitle").map(str::to_owned),
@@ -66,6 +95,14 @@ impl Reader {
             Some("pr-link") => found.push(What::PullRequest),
             Some("cost-state") => found.extend(record.get("totalCostUSD").and_then(Value::as_f64).map(What::Cost)),
             Some("user" | "assistant") => self.message(&record, at, &mut found),
+            Some("system") if text("subtype") == Some("compact_boundary") => found.push(What::Compaction),
+            Some("attachment") => found.extend(
+                record
+                    .get("attachment")
+                    .and_then(|attachment| attachment.get("prompt"))
+                    .and_then(Value::as_str)
+                    .and_then(finished),
+            ),
             _ => {}
         }
 
@@ -78,9 +115,14 @@ impl Reader {
         let flag = |name: &str| record.get(name).and_then(Value::as_bool) == Some(true);
         if flag("isApiErrorMessage") {
             found.push(What::Error);
+            found.push(What::TurnEnd);
             return;
         }
-        if flag("isMeta") || flag("isCompactSummary") {
+        if flag("isCompactSummary") {
+            found.push(What::Compaction);
+            return;
+        }
+        if flag("isMeta") {
             return;
         }
         let user = record.get("type").and_then(Value::as_str) == Some("user");
@@ -113,34 +155,56 @@ impl Reader {
 
         match message.and_then(|message| message.get("content")) {
             Some(Value::String(said)) if user => {
-                if is_prompt(said) {
-                    found.push(What::Prompt(said.clone()));
-                }
+                found.extend(user_text(said));
             }
-            Some(Value::String(_)) => found.push(What::Said),
+            Some(Value::String(said)) => found.push(What::Said { chars: chars(said) }),
             Some(Value::Array(blocks)) => {
                 for block in blocks {
                     let field = |name: &str| block.get(name).and_then(Value::as_str).unwrap_or_default();
                     match field("type") {
-                        "text" if user && is_prompt(field("text")) => {
-                            found.push(What::Prompt(field("text").to_owned()))
-                        }
-                        "text" | "thinking" => found.push(What::Said),
-                        "tool_use" => found.push(What::Tool {
-                            id: field("id").to_owned(),
-                            name: field("name").to_owned(),
-                            input: tool_input(block.get("input")),
+                        "text" if user => found.extend(user_text(field("text"))),
+                        "text" => found.push(What::Said {
+                            chars: chars(field("text")),
                         }),
-                        "tool_result" => found.push(What::Result {
-                            id: field("tool_use_id").to_owned(),
-                            error: block.get("is_error").and_then(Value::as_bool) == Some(true),
-                        }),
+                        "thinking" => found.push(What::Said { chars: 0 }),
+                        "tool_use" => found.push(What::tool(
+                            field("id"),
+                            field("name"),
+                            tool_input(block.get("input")),
+                            block.get("input").map_or(0, |input| chars(&json_text(input))),
+                        )),
+                        "tool_result" => found.push(What::result(
+                            field("tool_use_id"),
+                            block.get("is_error").and_then(Value::as_bool) == Some(true),
+                            &block.get("content").map(json_text).unwrap_or_default(),
+                        )),
                         _ => {}
                     }
                 }
             }
             _ => {}
         }
+        if !user {
+            self.turn_end(message, found);
+        }
+    }
+
+    /// Notes the end of the agent's turn, at the last record of the message that ends it.
+    fn turn_end(&mut self, message: Option<&Value>, found: &mut Vec<What>) {
+        let field = |name: &str| message.and_then(|message| message.get(name)).and_then(Value::as_str);
+        let Some(reason) = field("stop_reason") else {
+            return;
+        };
+        self.parsed.signals.turn_ends = true;
+        if !matches!(reason, "end_turn" | "stop_sequence" | "refusal" | "max_tokens") {
+            return;
+        }
+        let id = field("id").unwrap_or_default();
+        if let Some((_, index)) = self.ended_by.take_if(|(ended_by, _)| ended_by == id) {
+            self.parsed.events.remove(index);
+        }
+        self.ended_by = Some((id.to_owned(), self.parsed.events.len() + found.len()));
+        found.push(What::TurnEnd);
     }
 
     /// Notes a record of the model call `id`: every record of a call carries its usage.
@@ -198,14 +262,43 @@ impl Reader {
     }
 }
 
-/// A user record's text is a person's prompt unless Claude Code wrote it: an interrupt notice or
-/// what a local command printed.
-fn is_prompt(text: &str) -> bool {
-    let text = text.trim_start();
-    !text.is_empty()
-        && !text.starts_with("[Request interrupted")
-        && !text.starts_with("<local-command-stdout>")
-        && !text.starts_with("<local-command-stderr>")
+/// What a user record's text is: a person's prompt unless Claude Code wrote it, which it does for
+/// an interrupt, what a local command printed, and a background task that ended.
+fn user_text(text: &str) -> Option<What> {
+    let start = text.trim_start();
+    if start.starts_with("[Request interrupted") {
+        return Some(What::Interrupted);
+    }
+    if start.starts_with("<task-notification>") {
+        return finished(start);
+    }
+    (!start.is_empty() && !start.starts_with("<local-command-stdout>") && !start.starts_with("<local-command-stderr>"))
+        .then(|| What::Prompt(text.to_owned()))
+}
+
+/// The background command a `<task-notification>` says ended, when it says how.
+fn finished(text: &str) -> Option<What> {
+    if !text.trim_start().starts_with("<task-notification>") {
+        return None;
+    }
+    let tag = |name: &str| {
+        let (_, rest) = text.split_once(&format!("<{name}>"))?;
+        Some(rest.split_once(&format!("</{name}>"))?.0.trim())
+    };
+    let error = match tag("status")? {
+        "completed" => tag("summary").is_some_and(|summary| {
+            summary
+                .rsplit_once("(exit code ")
+                .is_some_and(|(_, code)| !code.starts_with("0)"))
+        }),
+        "failed" => true,
+        _ => return None,
+    };
+
+    Some(What::Finished {
+        id: tag("tool-use-id")?.to_owned(),
+        error,
+    })
 }
 
 /// One file's lines, read for the index.

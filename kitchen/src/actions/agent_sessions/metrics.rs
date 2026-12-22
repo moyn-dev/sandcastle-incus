@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 use laravel::time::Timestamp;
 use regex::Regex;
 
+use super::tools::{is_shell, mcp_tool};
 use super::{Event, Turn, What, pricing};
 
 /// A commit, a push, a pull request opened or merged, by the command line that does it.
@@ -80,8 +81,8 @@ impl Metrics {
 }
 
 /// What a tool call does to the outcome, once it succeeded.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Outcome {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Outcome {
     Commit,
     Push,
     PullCreate,
@@ -99,14 +100,25 @@ pub fn of(events: &[Event]) -> Metrics {
     let mut turns = Turns::default();
 
     for event in events {
+        // What only the insight reads, and no work of the session: its time is not the session's.
+        if matches!(
+            event.what,
+            What::Finished { .. }
+                | What::Compaction
+                | What::Effort(_)
+                | What::Permission(_)
+                | What::Plan(_)
+                | What::Version(_)
+        ) {
+            continue;
+        }
         if let Some(at) = event.at {
             metrics.started_at = Some(metrics.started_at.map_or(at, |first| first.min(at)));
             metrics.ended_at = Some(metrics.ended_at.map_or(at, |last| last.max(at)));
         }
         match &event.what {
             What::Prompt(_) => metrics.prompts += 1,
-            What::Said => {}
-            What::Tool { id, name, input } => {
+            What::Tool { id, name, input, .. } => {
                 metrics.tool_calls += 1;
                 let key = format!("{name}\u{0}{input}");
                 if failed.remove(&key) {
@@ -114,12 +126,12 @@ pub fn of(events: &[Event]) -> Metrics {
                 }
                 calls.insert(id.as_str(), (key, outcomes(name, input), event.at));
             }
-            What::Result { id, error } => {
+            What::Result { id, error, .. } => {
                 ended.insert(id.as_str());
                 let Some((key, outcomes, at)) = calls.get(id.as_str()) else {
                     continue;
                 };
-                if *error {
+                if error.is_some() {
                     metrics.tool_errors += 1;
                     failed.insert(key.clone());
                 } else {
@@ -139,6 +151,7 @@ pub fn of(events: &[Event]) -> Metrics {
             What::Cost(cost) => metrics.cost_usd = Some(*cost),
             What::Error => metrics.errors += 1,
             What::PullRequest => done.push((Outcome::PullCreate, event.at)),
+            _ => {}
         }
     }
     for (id, (_, outcomes, at)) in &calls {
@@ -229,13 +242,18 @@ impl Turns {
     }
 }
 
-/// What a tool call does, when it is a command line.
-fn outcomes(name: &str, input: &str) -> Vec<Outcome> {
-    let name = name.to_ascii_lowercase();
-    let shell = ["bash", "shell", "exec", "command"]
-        .iter()
-        .any(|word| name.contains(word));
-    if !shell {
+/// What a tool call does: a command line by what it runs, and the pull request tools of T3 and
+/// GitHub by their names.
+pub(super) fn outcomes(name: &str, input: &str) -> Vec<Outcome> {
+    let lower = name.to_ascii_lowercase().replace('-', "_");
+    match mcp_tool(&lower) {
+        Some(("t3_code", "pull_request_create")) => return vec![Outcome::PullCreate],
+        Some(("t3_code", "pull_request_merge")) => return vec![Outcome::PullMerge],
+        Some((server, "create_pull_request")) if server.contains("github") => return vec![Outcome::PullCreate],
+        Some((server, "merge_pull_request")) if server.contains("github") => return vec![Outcome::PullMerge],
+        _ => {}
+    }
+    if !is_shell(name) {
         return Vec::new();
     }
 
@@ -260,24 +278,11 @@ mod tests {
     }
 
     fn tool(second: i64, id: &str, name: &str, input: &str) -> Event {
-        Event::new(
-            at(second),
-            What::Tool {
-                id: id.to_owned(),
-                name: name.to_owned(),
-                input: input.to_owned(),
-            },
-        )
+        Event::new(at(second), What::tool(id, name, input.to_owned(), 0))
     }
 
     fn result(second: i64, id: &str, error: bool) -> Event {
-        Event::new(
-            at(second),
-            What::Result {
-                id: id.to_owned(),
-                error,
-            },
-        )
+        Event::new(at(second), What::result(id, error, ""))
     }
 
     #[test]
@@ -337,6 +342,41 @@ mod tests {
         assert_eq!(metrics.commits, 0);
         assert!(metrics.pull_merged);
         assert_eq!(metrics.retries, 0);
+    }
+
+    #[test]
+    fn a_pull_request_tool_counts_in_each_agents_way_of_naming_it() {
+        for (create, merge) in [
+            ("mcp__t3-code__pull_request_create", "mcp__t3-code__pull_request_merge"),
+            ("mcp__t3_code__pull_request_create", "mcp__t3_code__pull_request_merge"),
+            ("t3-code.pull_request_create", "t3-code.pull_request_merge"),
+            ("mcp__github__create_pull_request", "mcp__github__merge_pull_request"),
+            (
+                "mcp__plugin_github_github__create_pull_request",
+                "mcp__plugin_github_github__merge_pull_request",
+            ),
+            ("github.create_pull_request", "github.merge_pull_request"),
+        ] {
+            let done = of(&[
+                tool(0, "a", create, "{}"),
+                result(1, "a", false),
+                tool(2, "b", merge, "{}"),
+                result(3, "b", true),
+            ]);
+
+            assert!(done.pull_opened, "{create}");
+            assert!(!done.pull_merged, "a failed {merge} counts for nothing");
+            assert!(
+                of(&[tool(0, "a", merge, "{}"), result(1, "a", false)]).pull_merged,
+                "{merge}"
+            );
+        }
+        for other in ["mcp__t3-code__pull_request_read", "mcp__jira__create_pull_request"] {
+            assert!(
+                !of(&[tool(0, "a", other, "{}"), result(1, "a", false)]).pull_opened,
+                "{other}"
+            );
+        }
     }
 
     #[test]
