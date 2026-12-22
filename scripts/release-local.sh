@@ -18,7 +18,8 @@
 # its cargo build directories, and Go's build and test cache. Downloads (crates, npm packages, Go modules)
 # and the toolchain image stay.
 #
-# RELEASE_LOCAL_CACHE_PREFIX (default release-local) names the caches and the image.
+# RELEASE_LOCAL_CACHE_PREFIX (default release-local) names the caches and the image. Runs that share a
+# prefix wait for each other.
 #
 # stdout has one line per phase: release-local phase=NAME seconds=N status=ok|cached|failed|canceled|skipped
 # `cached` means that the phase did not run: BuildKit had its result for the same commit.
@@ -121,6 +122,12 @@ start() {
     die "docker buildx is missing: install docker-buildx (Ubuntu) or docker-buildx-plugin (Docker's repository)"
   [ -z "$(git -C "$root" status --porcelain)" ] || note "uncommitted changes are not part of this run"
 
+  # Runs share cargo's build directories, and cargo compares source times with its last build there. A run
+  # that checked out before another one compiled would get the other commit's binary, so the lock comes first.
+  mkdir -p "$HOME/.cache/release-local"
+  exec {lock}>"$HOME/.cache/release-local/$prefix.lock"
+  flock --nonblock "$lock" || { note "waiting for another run with the caches of $prefix"; flock "$lock"; }
+
   work="$(mktemp -d "${TMPDIR:-/tmp}/release-local.XXXXXX")"
   tree="$work/tree"
   out="$root/tmp/release-local/$(git -C "$root" describe --tags --always "$commit")-$1"
@@ -129,6 +136,8 @@ start() {
   mkdir -p "$logs"
   note "$ref is $commit, output in $out"
   started_at="$(now)"
+  # A signal can end the run inside a phase, whose output goes to its log.
+  exec {stdout}>&1
   trap finish EXIT
   trap 'exit 130' INT TERM
 }
@@ -137,7 +146,7 @@ finish() {
   local code=$? status=ok
   trap - EXIT
   [ "$code" = 0 ] || status=failed
-  report total "$(since "$started_at")" "$status"
+  report total "$(since "$started_at")" "$status" >&"$stdout"
   jobs -p | xargs -r kill 2>/dev/null || true
   docker ps -aq --filter "label=release-local.run=$run_id" | xargs -r docker rm -f >/dev/null 2>&1 || true
   rm -rf "$work"
@@ -164,7 +173,7 @@ prepare() {
 
   local started status=ok
   started="$(now)"
-  # Tagged by what it is made from: a run of another ref beside this one must not take the tag away.
+  # Tagged by what it is made from, so that each ref finds its own toolchain.
   image="$prefix-toolchain:$(id -u | cat - "$here/Dockerfile" "$tree"/{go.mod,kitchen/rust-toolchain.toml,scripts/kitchen-toolchain.sh} | sha256sum | cut -c 1-12)"
   buildx --target toolchain --load --tag "$image" >"$logs/image.log" 2>&1 || status=failed
   [ "$status" = failed ] || read -r status _ < <(stage_result "$logs/image.log" toolchain 0)
@@ -274,7 +283,7 @@ ci_job() {
 }
 
 publish() {
-  local refusals=() name missing=() remote state options=()
+  local refusals=() name missing=() remote state released options=()
   resolve_ref
   if [ -z "$all_platforms" ]; then
     note "the release will lack these files, which --all-platforms adds:"
@@ -286,6 +295,13 @@ publish() {
     # An annotated tag has a second line, ^{}, with the commit it points to. It comes last.
     remote="$(git ls-remote "$origin" "refs/tags/$tag" "refs/tags/$tag^{}" | tail -n 1 | cut -f 1)" || remote=""
     [ "$remote" = "$commit" ] || refusals+=("$tag is ${remote:-not there} on $origin, and $commit here")
+    # GoReleaser would replace its files and checksums.txt, and leave files the new checksums do not list.
+    released="$(curl -sS -o /dev/null -w '%{http_code}' "https://api.github.com/repos/$repo/releases/tags/$tag")" || released=unknown
+    case "$released" in
+      404) ;;
+      200) refusals+=("$tag already has a release on GitHub") ;;
+      *) refusals+=("GitHub did not say whether $tag has a release (HTTP $released)") ;;
+    esac
   fi
   for name in GITHUB_TOKEN HOMEBREW_TAP_GITHUB_TOKEN; do
     [ -n "${!name:-}" ] || refusals+=("$name is not set")

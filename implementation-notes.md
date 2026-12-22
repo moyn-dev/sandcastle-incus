@@ -71,6 +71,10 @@ was not tried, because this compiled ring, libsqlite3-sys, mimalloc and zstd at 
 **Sources are touched before cargo runs.** cargo compares source times with its last build in the cache mount. BuildKit
 can hand back sources older than that build, and cargo would then ship another commit's binary.
 
+**One run at a time per cache prefix.** The review proved that two overlapping runs could pass or ship another commit's
+code, because the first can compile after the second checked out. A lock taken before the checkout rules that out for
+every worktree of a user. Separate build directories per run would make every build cold.
+
 **The Kitchen's stages get the tree without `.git`.** A clone's `.git` differs each time, so no layer would ever be
 reused. The script passes the version and the commit instead, and the smoke checks the commit.
 

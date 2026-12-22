@@ -80,7 +80,7 @@ ARG CACHE_PREFIX=release-local
 FROM source AS kitchen-amd64
 RUN --mount=type=cache,id=${CACHE_PREFIX}-cargo-registry,target=/home/build/.cargo,uid=${BUILD_UID},gid=${BUILD_GID} \
     --mount=type=cache,id=${CACHE_PREFIX}-npm,target=/home/build/.npm,uid=${BUILD_UID},gid=${BUILD_GID} \
-    --mount=type=cache,id=${CACHE_PREFIX}-cargo-build-amd64,target=/home/build/cargo-build,uid=${BUILD_UID},gid=${BUILD_GID} \
+    --mount=type=cache,id=${CACHE_PREFIX}-cargo-build-amd64,target=/home/build/cargo-build,sharing=locked,uid=${BUILD_UID},gid=${BUILD_GID} \
     find . -path ./.git -prune -o -type f -exec touch {} + \
   && CARGO_BUILD_BUILD_DIR=/home/build/cargo-build KITCHEN_TARGET=x86_64-unknown-linux-musl \
     KITCHEN_ARCHIVE=kitchen-linux-amd64 scripts/kitchen-build.sh
@@ -126,7 +126,7 @@ ARG CACHE_PREFIX=release-local
 FROM source-arm64 AS kitchen-arm64
 RUN --mount=type=cache,id=${CACHE_PREFIX}-cargo-registry,target=/home/build/.cargo,uid=${BUILD_UID},gid=${BUILD_GID} \
     --mount=type=cache,id=${CACHE_PREFIX}-npm,target=/home/build/.npm,uid=${BUILD_UID},gid=${BUILD_GID} \
-    --mount=type=cache,id=${CACHE_PREFIX}-cargo-build-arm64,target=/home/build/cargo-build,uid=${BUILD_UID},gid=${BUILD_GID} \
+    --mount=type=cache,id=${CACHE_PREFIX}-cargo-build-arm64,target=/home/build/cargo-build,sharing=locked,uid=${BUILD_UID},gid=${BUILD_GID} \
     find . -path ./.git -prune -o -type f -exec touch {} + \
   && CARGO_BUILD_BUILD_DIR=/home/build/cargo-build KITCHEN_TARGET=aarch64-unknown-linux-musl \
     KITCHEN_ARCHIVE=kitchen-linux-arm64 scripts/kitchen-build.sh
