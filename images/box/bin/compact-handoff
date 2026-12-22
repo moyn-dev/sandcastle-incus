@@ -3,7 +3,7 @@
 # thread"). Claude Code takes what it prints as instructions for the summary that replaces the conversation, so the
 # same thread goes on from a handoff.
 cat <<'EOF'
-Write the summary as a handoff to yourself: the work goes on in this same thread, with nothing but this summary. Hold, in this order:
+Write the summary as a handoff to yourself: the work goes on in this same thread, with nothing but this summary. These six sections replace every other list of sections you were given for the summary, such as "Primary Request and Intent". Write these six, with these names, in this order, and no others:
 1. Goal: what the user wants, in one or two sentences, and each instruction or correction of theirs that still holds, in their words.
 2. Checklist: each item with its state, and the evidence for a finished one (test, command and result, link).
 3. Decisions: each choice made and why, one line each, and what was tried and dropped.
