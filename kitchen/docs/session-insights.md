@@ -51,18 +51,33 @@ pull request tools). What GitHub says of the pull request wins over what the tra
 
 ## Live health
 
-Each thread of a running Box has one **health**, decided by one pure function in this order. The first match wins.
+Each thread of a running Box has one **health**, decided by one pure function (`actions::health`) in this order. The
+first match wins. A session run without T3 is a thread too, marked **direct**.
 
 | Health | Rule |
 |---|---|
-| `waiting` | T3 says the thread waits for a person |
-| `looping` | The same call failed 3 times in a row with the same error, with no commit between |
-| `stalled` | Working, no tool runs, no background task is waited on, and nothing was recorded for 10 minutes |
+| `waiting` | T3 says the thread waits for a person. For a direct session, which T3 does not know: the agent's question tool is open |
+| `looping` | The same call failed 3 times in a row with the same error, with no commit between, the last time among the newest 20 calls |
+| `stalled` | Working, a turn is under way in the session's own record, no tool runs, no background task is waited on, and nothing was recorded for 10 minutes |
 | `slow` | A tool has run for more than twice its usual time in this Box, and for 5 minutes or more |
 | `healthy` | Working, and no rule above matches |
 
-A settled thread has no health. A thread whose Box did not answer keeps its last health, marked stale. The limits are
-constants in one place. They are first guesses and are to be checked against archived sessions.
+A settled thread has no health. A thread whose Box did not answer keeps its last health, marked stale, and counts
+nowhere. When only the activity sample is old, the rules that rest on it judge the thread at the time of the sample, so a
+sampler that stopped makes no agent stalled. The limits are constants in one place. They are first guesses and are to be
+checked against archived sessions.
+
+**The same call** is the same tool with the same input; for a shell, the same command line. Other calls may come between
+two failures, such as an edit. **The same error** ignores durations, times of day, addresses and process numbers. The
+error is compared by its hash and never leaves the Box.
+
+**The usual time** of a call is the median of its last 20 runs in this Box, by tool, or for a shell by the first words of
+the command (`cargo test`). A call that ran fewer than 3 times has none, and is never slow.
+
+A direct session has no one to say that its agent was killed. It is shown for 2 hours after its last record.
+
+What a thread **spent** is an estimate from list prices, its subagents included: in the last hour (the burn rate), and
+since the last commit, or since it began when it has none. Without a price for one of its models it is not known.
 
 ## Tasks
 
