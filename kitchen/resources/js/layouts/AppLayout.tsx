@@ -97,11 +97,21 @@ function Badge({ n, label, tone }: { n: number; label: string; tone: string }) {
     );
 }
 
-export default function AppLayout({ children, wide = false }: { children: ReactNode; wide?: boolean }) {
+export default function AppLayout({
+    children,
+    wide = false,
+    warnings: pushed,
+}: {
+    children: ReactNode;
+    wide?: boolean;
+    /** The count a page keeps current itself, as the Dashboard's stream does (#567): the layout then asks for none. */
+    warnings?: number | null;
+}) {
     const { status, user, job_toast, running_jobs, warnings_count } = usePage<SharedProps>().props;
     const { url } = usePage();
     const current = section(url);
-    const warnings = useWarningsCount(warnings_count, !!user);
+    const counted = useWarningsCount(warnings_count, !!user && pushed === undefined);
+    const warnings = pushed === undefined ? counted : pushed;
 
     return (
         <>

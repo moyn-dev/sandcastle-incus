@@ -1,69 +1,65 @@
-import { router, usePoll } from '@inertiajs/react';
-import { useEffect } from 'react';
+import { router } from '@inertiajs/react';
+import { useMemo } from 'react';
 
 import Age from '@/components/Age';
-import { unfinished } from '@/components/BoxJobState';
 import BoxList from '@/components/BoxList';
 import DashboardAttention from '@/components/DashboardAttention';
 import DeletedArchives from '@/components/DeletedArchives';
+import useDashboardStream from '@/hooks/useDashboardStream';
 import useNow from '@/hooks/useNow';
-import usePollWhile from '@/hooks/usePollWhile';
 import AppLayout from '@/layouts/AppLayout';
 import type { ArchiveSummary, ListPage } from '@/types/boxes';
+import type { CardData, Frame, View } from '@/types/dashboard';
 import type { DashboardAttention as Attention, ListedBox } from '@/types/lists';
+import type { SharedProps } from '@/types/shared';
 
-type View = 'active' | 'mine' | 'others' | 'deleted';
-
-interface Props {
+/** The page's frame (#567): every card complete, so nothing is asked per card. */
+interface Props extends SharedProps {
     view: View;
+    protocol: number;
+    /** The Kitchen that served the page: one that answers with another reloads it. */
+    version: string;
+    /** The Kitchen's clock, which the T3 reads are aged from. */
+    now: string;
     /** How many Boxes each view holds; `others` and `deleted` are `null` without a GitHub token. */
     counts: Record<View, number | null>;
     /** When others' Boxes and archives were counted; `null` while their counts are the rows shown or not known. */
     counts_as_of: string | null;
-    boxes: ListedBox[];
+    boxes: CardData[];
     /** The Deleted view: the deleted Boxes whose archives the person may read. */
     archives: ArchiveSummary[];
     /** Set when Sandcastle did not answer, so the states are unknown or old. */
     sandcastle_error: string | null;
     /** When Sandcastle gave the states; `null` before it ever did. */
     states_as_of: string | null;
-    /** The Kitchen asks Sandcastle for the states behind the page. */
-    states_refreshing: boolean;
     github_error: string | null;
     /** Whether herdr links are on. */
     herdr: boolean;
-    /** The person's own Boxes at a glance, reloaded alone every 15 seconds. */
-    attention: Attention;
+    /** The person's own Boxes at a glance; `null` on the Deleted view. */
+    attention: Attention | null;
 }
 
-/** Reloads `attention` and the counts every 15 seconds while the tab is visible and `on` holds, so an idle tab's counts still age. */
-function useAttentionPoll(on: boolean) {
-    const { start, stop } = usePoll(15_000, { only: ['attention', 'counts', 'counts_as_of'] }, { autoStart: false });
-
-    useEffect(() => {
-        const follow = () => (on && document.visibilityState === 'visible' ? start() : stop());
-        follow();
-        document.addEventListener('visibilitychange', follow);
-        return () => {
-            document.removeEventListener('visibilitychange', follow);
-            stop();
-        };
-    }, [on, start, stop]);
+function frameOf(props: Props): Frame {
+    return {
+        protocol: props.protocol,
+        version: props.version,
+        now: props.now,
+        order: props.boxes.map((box) => box.machine),
+        cards: props.boxes,
+        panels: {
+            counts: props.counts,
+            counts_as_of: props.counts_as_of,
+            attention: props.attention,
+            warnings: props.warnings_count ?? null,
+            archives: props.archives,
+            banners: {
+                sandcastle_error: props.sandcastle_error,
+                states_as_of: props.states_as_of,
+                github_error: props.github_error,
+            },
+        },
+    };
 }
-
-/** The props of the Box list, which a poll reloads. */
-const LIST = [
-    'boxes',
-    'counts',
-    'counts_as_of',
-    'archives',
-    'sandcastle_error',
-    'states_as_of',
-    'states_refreshing',
-    'github_error',
-    'running_jobs',
-    'status',
-];
 
 /** States older than this have their age shown: `box_list::STATES_OLD_SECONDS` on the Kitchen. */
 const STATES_OLD_MS = 45_000;
@@ -97,35 +93,6 @@ function CountsAge({ at }: { at: string }) {
     );
 }
 
-/** The props a follow-up reloads: the rows, their states and the counts, read from the Kitchen's cache alone. */
-const STATES = ['boxes', 'counts', 'counts_as_of', 'sandcastle_error', 'states_as_of', 'states_refreshing'];
-/** How often the page reloads its rows while the Kitchen asks Sandcastle for the states behind it: for 36 seconds, past `sc ls`'s 30-second timeout. */
-const FOLLOW_UPS = 12;
-
-/** While the Kitchen asks Sandcastle for the states behind the page, reloads the rows every three seconds, twelve times at most. */
-function useStatesFollowUp(refreshing: boolean) {
-    useEffect(() => {
-        if (!refreshing) return;
-        let left = FOLLOW_UPS;
-        let timer: number | undefined;
-        const follow = () => {
-            timer = window.setTimeout(
-                () =>
-                    router.reload({
-                        only: STATES,
-                        onSuccess: (page) => {
-                            left -= 1;
-                            if (page.props.states_refreshing && left > 0) follow();
-                        },
-                    }),
-                3000,
-            );
-        };
-        follow();
-        return () => window.clearTimeout(timer);
-    }, [refreshing]);
-}
-
 const VIEWS: { view: View; label: string; empty: string }[] = [
     {
         view: 'active',
@@ -147,31 +114,18 @@ function tenantPath(boxes: ListedBox[]): string | null {
     return labels.length >= 2 ? `/${labels[0]}/${labels[1]}` : null;
 }
 
-export default function Dashboard({
-    view,
-    counts,
-    counts_as_of,
-    boxes,
-    archives,
-    sandcastle_error,
-    states_as_of,
-    states_refreshing,
-    github_error,
-    herdr,
-    attention,
-}: Props) {
+export default function Dashboard(props: Props) {
+    const { view, herdr } = props;
+    const frame = useMemo(() => frameOf(props), [props]);
+    const live = useDashboardStream(view, frame);
+    const { counts, counts_as_of, attention, archives, banners } = live.panels;
     const now = useNow();
+    const boxes = useMemo(() => live.order.map((machine) => live.cards[machine]), [live.order, live.cards]);
     const current = VIEWS.find((entry) => entry.view === view) ?? VIEWS[0];
     // Stored counts of others' Boxes age in a tab left open: past five minutes they are not shown.
     const expired = !!counts_as_of && now - new Date(counts_as_of).getTime() >= COUNTS_USABLE_MS;
     const count = (entry: View) => (expired && (entry === 'others' || entry === 'deleted') ? null : counts[entry]);
     const from: ListPage = view === 'active' ? '/' : `/?view=${view}`;
-    usePollWhile(
-        boxes.some((box) => unfinished(box.job)),
-        LIST,
-    );
-    useStatesFollowUp(states_refreshing);
-    useAttentionPoll(view !== 'deleted');
 
     const filter = (
         <div className="flex flex-wrap items-center gap-3">
@@ -198,11 +152,12 @@ export default function Dashboard({
     );
 
     return (
-        <AppLayout wide>
-            {view !== 'deleted' && <DashboardAttention attention={attention} />}
+        <AppLayout wide warnings={live.panels.warnings}>
+            {view !== 'deleted' && attention && <DashboardAttention attention={attention} />}
             <BoxList
                 boxes={view === 'deleted' ? [] : boxes}
                 from={from}
+                expired={live.expired}
                 heading={
                     <div className="flex w-full flex-wrap items-center justify-between gap-3">
                         <h1 className="mb-0">My Boxes</h1>
@@ -210,9 +165,9 @@ export default function Dashboard({
                     </div>
                 }
             >
-                {sandcastle_error && <p role="alert">{sandcastle_error}</p>}
-                {states_as_of && view !== 'deleted' && <StatesAge at={states_as_of} />}
-                {github_error && <p role="alert">{github_error}</p>}
+                {banners.sandcastle_error && <p role="alert">{banners.sandcastle_error}</p>}
+                {banners.states_as_of && view !== 'deleted' && <StatesAge at={banners.states_as_of} />}
+                {banners.github_error && <p role="alert">{banners.github_error}</p>}
                 {view === 'deleted' ? (
                     <DeletedArchives archives={archives} />
                 ) : boxes.length === 0 ? (

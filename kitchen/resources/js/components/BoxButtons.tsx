@@ -3,6 +3,7 @@ import { router } from '@inertiajs/react';
 import type { ListPage } from '@/types/boxes';
 import type { ListedBox, T3Versions } from '@/types/lists';
 import { restartOf, type Confirm } from './BoxChanges';
+import type { VisitOptions } from './useCardAction';
 import BoxIcon, { iconButton } from './BoxIcon';
 import ConnectLinks from './ConnectLinks';
 import SessionsLink from './SessionsLink';
@@ -18,12 +19,14 @@ interface Props {
     from: ListPage;
     /** Opens the relaunch dialog, which posts only when the person confirms (#548). */
     ask: (confirm: Confirm) => void;
+    /** Sends a stop, relaunch or delete so the card follows it (`useCardAction`). */
+    act: (visit: (options: VisitOptions) => void) => void;
 }
 
 /** Relaunches the Box with what its buttons always posted, and `update_t3` only when the person chose the restart. */
-function relaunch(box: ListedBox, from: ListPage, restartT3: boolean) {
+function relaunch(box: ListedBox, from: ListPage, restartT3: boolean, options: VisitOptions) {
     const data = { return: from, machine: box.machine, ...(restartT3 ? { update_t3: true } : {}) };
-    router.post(box.target.path, data, { preserveScroll: true });
+    router.post(box.target.path, data, options);
 }
 
 /** The one Update / relaunch box button of a running Box of the person's own, near the top of its card (#564). */
@@ -33,7 +36,8 @@ export function RelaunchButton({
     busy,
     from,
     ask,
-}: Pick<Props, 'box' | 'busy' | 'from' | 'ask'> & {
+    act,
+}: Pick<Props, 'box' | 'busy' | 'from' | 'ask' | 'act'> & {
     /** The Box's T3 versions, which decide whether the relaunch dialog offers a T3 restart (#552). */
     t3: T3Versions | null;
 }) {
@@ -48,7 +52,7 @@ export function RelaunchButton({
             onClick={() =>
                 ask({
                     label: 'Update / relaunch box',
-                    post: (restartT3) => relaunch(box, from, restartT3),
+                    post: (restartT3) => act((options) => relaunch(box, from, restartT3, options)),
                     restart: restartOf(t3),
                 })
             }
@@ -58,12 +62,12 @@ export function RelaunchButton({
     );
 }
 
-export default function BoxButtons({ box, busy, unused, waiting, open, from, ask }: Props) {
+export default function BoxButtons({ box, busy, unused, waiting, open, from, ask, act }: Props) {
     const running = box.state === 'running';
     const path = `/boxes/${box.machine}`;
     const back = { return: from };
 
-    const launch = (restartT3: boolean) => relaunch(box, from, restartT3);
+    const launch = (restartT3: boolean) => act((options) => relaunch(box, from, restartT3, options));
 
     return (
         <div className="flex flex-wrap items-center gap-1">
@@ -125,7 +129,7 @@ export default function BoxButtons({ box, busy, unused, waiting, open, from, ask
                             aria-label="Stop Box"
                             className={iconButton}
                             disabled={busy}
-                            onClick={() => router.post(`${path}/stop`, back, { preserveScroll: true })}
+                            onClick={() => act((options) => router.post(`${path}/stop`, back, options))}
                         >
                             <BoxIcon name="stop" />
                         </button>
@@ -153,7 +157,7 @@ export default function BoxButtons({ box, busy, unused, waiting, open, from, ask
                                     `Delete ${box.machine}? Its agent sessions are archived first. Commits that are not pushed are lost.`,
                                 )
                             ) {
-                                router.delete(path, { data: back, preserveScroll: true });
+                                act((options) => router.delete(path, { ...options, data: back }));
                             }
                         }}
                     >

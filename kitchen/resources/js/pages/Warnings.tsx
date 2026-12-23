@@ -1,5 +1,5 @@
 import { router, usePoll } from '@inertiajs/react';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 
 import Age from '@/components/Age';
 import ThreadReach from '@/components/ThreadReach';
@@ -29,10 +29,6 @@ function useWarningsPoll() {
             stop();
         };
     }, [start, stop]);
-}
-
-function dismiss(id: number) {
-    router.post('/warnings/dismissals', { warning: id }, { preserveScroll: true });
 }
 
 /** Every warning the person's count counts now, decided by the Kitchen: however many there are. */
@@ -115,7 +111,7 @@ function Since({ warning, at }: { warning: Warning; at: string }) {
     );
 }
 
-function Item({ warning }: { warning: Warning }) {
+function Item({ warning, dismiss }: { warning: Warning; dismiss: (id: number) => void }) {
     const title = warning.pull
         ? warning.pull.title
         : warning.thread_title || (warning.kind === 'failing_pull' ? 'A pull request' : 'Untitled session');
@@ -175,11 +171,49 @@ function Item({ warning }: { warning: Warning }) {
 }
 
 /**
+ * Dismissing takes the warning off the list at once (#567). A dismissal that fails puts it back, with a line that says
+ * so.
+ */
+function useDismissals(warnings: Warning[]) {
+    const [hidden, setHidden] = useState<number[]>([]);
+    const [error, setError] = useState<string | null>(null);
+    const fail = (id: number, message: string) => {
+        setHidden((ids) => ids.filter((hid) => hid !== id));
+        setError(message);
+    };
+    const dismiss = (id: number) => {
+        setError(null);
+        setHidden((ids) => [...ids, id]);
+        router.post(
+            '/warnings/dismissals',
+            { warning: id },
+            {
+                preserveScroll: true,
+                // The page that comes back lists it no more.
+                onSuccess: () => setHidden((ids) => ids.filter((hid) => hid !== id)),
+                onError: () => fail(id, 'The Kitchen did not dismiss the warning.'),
+                onHttpException: () => {
+                    fail(id, 'The Kitchen did not dismiss the warning. Reload the page and try again.');
+                    return false;
+                },
+                onNetworkError: () => {
+                    fail(id, 'The warning was not dismissed: the Kitchen did not answer.');
+                    return false;
+                },
+            },
+        );
+    };
+
+    return { shown: warnings.filter((warning) => !hidden.includes(warning.id)), dismiss, error };
+}
+
+/**
  * The warnings of the person's own Boxes (#551), like an inbox: looping and stalled threads, failing pull requests and
  * large contexts. A dismissed warning stays away until its condition clears and comes back.
  */
-export default function Warnings({ warnings, dismissed }: Props) {
+export default function Warnings({ warnings: all, dismissed }: Props) {
     useWarningsPoll();
+    const { shown: warnings, dismiss, error } = useDismissals(all);
 
     return (
         <AppLayout wide>
@@ -205,6 +239,11 @@ export default function Warnings({ warnings, dismissed }: Props) {
                     )}
                 </div>
             </div>
+            {error && (
+                <p role="alert" className="mb-3 text-sm text-bad">
+                    {error}
+                </p>
+            )}
             <section aria-live="polite" aria-label="Warnings">
                 {warnings.length === 0 ? (
                     <p className="rounded-xl border border-dashed border-border p-7 text-center text-muted">
@@ -213,7 +252,7 @@ export default function Warnings({ warnings, dismissed }: Props) {
                 ) : (
                     <ul className="space-y-2.5">
                         {warnings.map((warning) => (
-                            <Item key={warning.id} warning={warning} />
+                            <Item key={warning.id} warning={warning} dismiss={dismiss} />
                         ))}
                     </ul>
                 )}
