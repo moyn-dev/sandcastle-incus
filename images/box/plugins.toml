@@ -23,6 +23,14 @@ plugin = "mattpocock-skills@mattpocock"
 tag_prefix = "v"
 agy = "git"
 
+# Always-on is off, and so is its ledger: box.sh writes ponytail's defaults (README.md, "The agent plugins").
+[ponytail]
+marketplace = "DietrichGebert/ponytail"
+version = "5.4.0"
+plugin = "ponytail@ponytail"
+tag_prefix = "v"
+agy = "git"
+
 # A set of skills, which is no plugin: box.sh copies each skills/<name>/ of the repository into ~/.claude/skills and
 # ~/.codex/skills, with a marker (README.md, "The agent plugins"). The image build copies it at `commit`, and every
 # Launch at the head of `branch`.

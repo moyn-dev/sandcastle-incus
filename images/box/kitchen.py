@@ -9,11 +9,22 @@ Launch; it writes no file of its own.
   kitchen.py secrets <kitchen-setup.toml>                  a line NAME<TAB>required|optional<TAB>description per secret
   kitchen.py features <kitchen-setup.toml>                 one line per feature: <name> <required|optional>
   kitchen.py box <kitchen-setup.toml>                      on the box: shell assignments for box.sh
-  kitchen.py plugins <plugins.toml> <kitchen-setup.toml>   on the box: the plugins to install, a TAB-separated line each:
+  kitchen.py plugins <plugins.toml> <kitchen-setup.toml> [<packs.json>]
+                                                           on the box: the plugins to install, a TAB-separated line each:
                                                            name, plugin@marketplace, repository, pin, tag prefix, agy
                                                            source; "-" for what a plugin has none of
-  kitchen.py skills <plugins.toml> <kitchen-setup.toml>    on the box: the skill sets to copy, a TAB-separated line
+  kitchen.py skills <plugins.toml> <kitchen-setup.toml> [<packs.json>]
+                                                           on the box: the skill sets to copy, a TAB-separated line
                                                            each: name, repository, branch, pinned commit
+  kitchen.py packs <plugins.toml> <kitchen-setup.toml> <packs.json>
+                                                           on the box: every entry of plugins.toml, a TAB-separated
+                                                           line each: name, on|off, why (default, kitchen-setup.toml or
+                                                           this Box)
+
+<packs.json> is ~/.kitchen-setup/packs.json, which sc-skills writes: {"<name>": "on" | "off"}, the entries someone
+turned on or off on this Box. A choice wins over [agents] plugins; an entry without one follows it. A name plugins.toml
+does not have, a value that is not on or off, and a file that is not such a JSON object are a warning on stderr each
+and no choice. A missing or empty file is no choice.
 
 Every other command reads the file as a branch's setup: [image] is skipped there, whatever it holds, because only
 the default branch's file selects an image. A missing <kitchen-setup.toml> path is read as an empty file. A table or
@@ -32,7 +43,8 @@ kitchen-setup.toml, in the repo; it names what the repo needs, never a value or 
   [secrets.TAILSCALE_AUTH_KEY]
   description = "reusable, pre-authorized"
   required = true
-  [agents]                        # which of box/plugins.toml's entries the box has: pstack, mattpocock-skills, tstack
+  [agents]                        # which of box/plugins.toml's entries the box has: pstack, mattpocock-skills,
+                                  # ponytail, tstack
   plugins = ["pstack"]            # a list of names; [] is none; without the key, all of them
   [github]                        # other repositories of the same owner that the box's token is asked to reach
   repositories = ["studio"]       # names without the owner, at most 16; each only where the launcher may use it
@@ -399,33 +411,76 @@ def registry(path: str) -> dict:
     return entries
 
 
-def wanted(registry_path: str, k: dict) -> list:
-    """The registry's entries the box has: all of them, or the ones [agents] plugins names."""
+def choices(path: str, entries: dict) -> dict:
+    """packs.json: the entries turned on or off on this box, {name: "on" | "off"}. What is wrong in it is a warning and
+    no choice, never a failure: the box then has what the repository asks for."""
+    if not path or not os.path.exists(path):
+        return {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        found = json.loads(text) if text.strip() else {}
+    except (OSError, ValueError) as e:
+        print(f"kitchen.py: {path} could not be read, so no pack is turned on or off on this box: {e}", file=sys.stderr)
+        return {}
+    if not isinstance(found, dict):
+        print(f"kitchen.py: {path} is not a JSON object, so no pack is turned on or off on this box", file=sys.stderr)
+        return {}
+    chosen = {}
+    for name, choice in found.items():
+        if name not in entries:
+            print(f"kitchen.py: {path} names {shown_key(name)}, which plugins.toml does not have", file=sys.stderr)
+        elif choice not in ("on", "off"):
+            print(f"kitchen.py: {path}: {name} must be \"on\" or \"off\", got {choice!r}", file=sys.stderr)
+        else:
+            chosen[name] = choice
+    return chosen
+
+
+def packs(registry_path: str, k: dict, packs_path: str = "") -> list:
+    """Every entry of the registry: (name, entry, on, why). why is "this Box" for a choice in packs.json, else
+    "kitchen-setup.toml" when [agents] plugins names the entries, else "default"."""
     entries = registry(registry_path)
     names = k["plugins"]
     for name in names or []:
         if name not in entries:
             print(f"kitchen.py: [agents] plugins names {name}, which {registry_path} does not have", file=sys.stderr)
-    return [(name, entry) for name, entry in entries.items() if names is None or name in names]
+    chosen = choices(packs_path, entries)
+    found = []
+    for name, entry in entries.items():
+        if name in chosen:
+            found.append((name, entry, chosen[name] == "on", "this Box"))
+        elif names is not None:
+            found.append((name, entry, name in names, "kitchen-setup.toml"))
+        else:
+            found.append((name, entry, True, "default"))
+    return found
 
 
-def plugins(registry_path: str, k: dict) -> None:
-    for name, entry in wanted(registry_path, k):
+def wanted(registry_path: str, k: dict, packs_path: str = "") -> list:
+    """The registry's entries the box has: all of them, or the ones [agents] plugins names, then each choice of
+    packs.json."""
+    return [(name, entry) for name, entry, on, _ in packs(registry_path, k, packs_path) if on]
+
+
+def plugins(registry_path: str, k: dict, packs_path: str = "") -> None:
+    for name, entry in wanted(registry_path, k, packs_path):
         if "skills" not in entry:
             print(name, entry["plugin"], entry["marketplace"], entry["version"], entry.get("tag_prefix") or "-",
                   entry.get("agy") or "-", sep="\t")
 
 
-def skills(registry_path: str, k: dict) -> None:
-    for name, entry in wanted(registry_path, k):
+def skills(registry_path: str, k: dict, packs_path: str = "") -> None:
+    for name, entry in wanted(registry_path, k, packs_path):
         if "skills" in entry:
             print(name, entry["skills"], entry["branch"], entry["commit"], sep="\t")
 
 
 def main(argv: list) -> None:
     command, args = (argv[0], argv[1:]) if argv else ("", [])
-    arity = {"plan": 1, "image": 1, "secrets": 1, "features": 1, "box": 1, "plugins": 2, "skills": 2}
-    if arity.get(command) != len(args):
+    arity = {"plan": (1,), "image": (1,), "secrets": (1,), "features": (1,), "box": (1,), "plugins": (2, 3),
+             "skills": (2, 3), "packs": (3,)}
+    if len(args) not in arity.get(command, ()):
         die(f"usage: see {__file__}")
     if command == "image":
         found, left_out = image(load(args[0], "kitchen-setup.toml"))
@@ -433,13 +488,16 @@ def main(argv: list) -> None:
             print(f"kitchen.py: {warning}", file=sys.stderr)
         print(json.dumps(found, ensure_ascii=False))
         return
-    k = kitchen(args[-1], full=command == "plan")
+    k = kitchen(args[1] if command in ("plugins", "skills", "packs") else args[0], full=command == "plan")
     for warning in k["left_out"]:
         print(f"kitchen.py: {warning}", file=sys.stderr)
     if command == "plugins":
-        plugins(args[0], k)
+        plugins(args[0], k, args[2] if len(args) > 2 else "")
     elif command == "skills":
-        skills(args[0], k)
+        skills(args[0], k, args[2] if len(args) > 2 else "")
+    elif command == "packs":
+        for name, _, on, why in packs(args[0], k, args[2]):
+            print(name, "on" if on else "off", why, sep="\t")
     elif command == "secrets":
         secrets(k)
     elif command == "features":

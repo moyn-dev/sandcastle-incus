@@ -20,6 +20,8 @@
 #                                                         kitchen()
 #   box.sh pair                                           print a T3 pairing link
 #   box.sh compaction                                     only the step compaction, see compaction_step()
+#   box.sh pack <name>                                    only the step plugins, for that entry of box/plugins.toml,
+#                                                         as ~/.kitchen-setup/packs.json has it. sc-skills runs it
 #   box.sh generalize                                     take out what the Launch left (its secrets, the launcher's
 #                                                         git name, T3's state, the agents' sessions, histories,
 #                                                         credentials, the journal) before the Box is saved as a
@@ -332,7 +334,7 @@ try() {
   shift
   plugin_gate || return 1
   wait=$(plugin_wait)
-  out=$(timeout "$wait" "$@" </dev/null 2>&1) && return 0
+  out=$(timeout "$wait" "$@" </dev/null 7>&- 2>&1) && return 0
   rc=$?
   plugin_failed=1
   if [ "$rc" = 124 ]; then
@@ -364,21 +366,58 @@ claude_sync() {
     try "claude plugin install $p_id" claude plugin install "$p_id"
   fi
 }
+# Codex's marketplace is a git one at the tag, or, for a plugin whose entry in the tag's .agents/plugins/marketplace.json
+# has a url source (ponytail's points at its main branch), a local one: the clone of the tag in
+# ~/.kitchen-setup/marketplaces/<marketplace>-<tag>, with that entry's source made "./". A git marketplace at the tag
+# would install main. have is the ref of the git marketplace, "-" for none, or local:<dir>.
 codex_sync() {
-  local have want=${1:--} ref=()
+  local have want=${1:--} ref=() local_dir=$home/marketplaces/$p_mkt-${1:-} codex_local_failed='' d
   [ -z "${1:-}" ] || ref=(--ref "$1")
   have=$(awk -v s="[marketplaces.$p_mkt]" '
     $0 == s { seen = 1; inside = 1; next }
     /^\[/ { inside = 0 }
     inside && /^ref[ ]*=/ { r = $0; sub(/^ref[ ]*=[ ]*"/, "", r); sub(/"$/, "", r) }
-    END { if (seen) print (r == "" ? "-" : r) }' "$HOME/.codex/config.toml" 2>/dev/null || true)
-  if [ "$have" = "$want" ]; then
+    inside && /^source_type[ ]*=[ ]*"local"/ { l = 1 }
+    inside && /^source[ ]*=/ { d = $0; sub(/^source[ ]*=[ ]*"/, "", d); sub(/"$/, "", d) }
+    END { if (seen) print (l ? "local:" d : r == "" ? "-" : r) }' "$HOME/.codex/config.toml" 2>/dev/null || true)
+  if [ "$have" = "local:$local_dir" ] && [ -d "$local_dir" ]; then
+    :
+  elif [ "$have" = "$want" ]; then
     [ "$want" != - ] || try "codex plugin marketplace upgrade $p_mkt" codex plugin marketplace upgrade "$p_mkt" || return 1
+  elif [ "$want" != - ] && codex_local "$1"; then
+    { [ -z "$have" ] || try "codex plugin marketplace remove $p_mkt" codex plugin marketplace remove "$p_mkt"; } &&
+      try "codex plugin marketplace add $local_dir" codex plugin marketplace add "$local_dir" || return 1
+    for d in "$home/marketplaces/$p_mkt"-*; do [ "$d" = "$local_dir" ] || rm -rf "$d"; done
   else
+    [ -z "$codex_local_failed" ] || return 1
     { [ -z "$have" ] || try "codex plugin marketplace remove $p_mkt" codex plugin marketplace remove "$p_mkt"; } &&
       try "codex plugin marketplace add $p_repo" codex plugin marketplace add "$p_repo" "${ref[@]}" || return 1
   fi
   try "codex plugin add $p_id" codex plugin add "$p_id"
+}
+# codex_local <tag>   puts the clone of the tag at local_dir when the plugin's entry there has a url source. Fails when
+# it has none, or the clone failed, which sets codex_local_failed.
+codex_local() {
+  local tmp entry=${p_id%@*} m=.agents/plugins/marketplace.json new
+  codex_local_failed=''
+  mkdir -p "$home/marketplaces"
+  tmp=$(mktemp -d "$home/marketplaces/.new-XXXXXX")
+  if ! try "git clone $p_repo at $1" git clone -q --depth 1 --branch "$1" "https://github.com/$p_repo.git" "$tmp"; then
+    rm -rf "$tmp"
+    codex_local_failed=1
+    return 1
+  fi
+  # shellcheck disable=SC2016 # $p is jq's
+  if ! jq -e --arg p "$entry" 'any(.plugins[]?; .name == $p and (.source | type == "object" and .source == "url"))' \
+    "$tmp/$m" >/dev/null 2>&1; then
+    rm -rf "$tmp"
+    return 1
+  fi
+  # shellcheck disable=SC2016 # $p is jq's
+  new=$(jq --arg p "$entry" '.plugins |= map(if .name == $p then .source = {source: "local", path: "./"} else . end)' "$tmp/$m")
+  printf '%s\n' "$new" > "$tmp/$m"
+  rm -rf "$local_dir"
+  mv "$tmp" "$local_dir"
 }
 # agy_sync <version>   installs the plugin at the release and notes the version. pstack comes from its npm package at
 # that version, which stages the plugin and runs agy plugin install; the other plugins from a shallow clone of the tag.
@@ -406,7 +445,7 @@ ls_remote() {
   out=''
   plugin_gate || return 1
   wait=$(plugin_wait)
-  out=$(timeout "$wait" git ls-remote "https://github.com/$p_repo.git" "$1" </dev/null 2>/dev/null) && rc=0 || rc=$?
+  out=$(timeout "$wait" git ls-remote "https://github.com/$p_repo.git" "$1" </dev/null 7>&- 2>/dev/null) && rc=0 || rc=$?
   if [ "$rc" = 124 ]; then
     plugins_stalled=1
     plugin_failed=1
@@ -422,6 +461,37 @@ latest_tag() {
   ls_remote 'refs/tags/*' || return 1
   latest=$(sed -n "s|.*refs/tags/$p_prefix\([0-9][0-9.]*\)\$|\1|p" <<<"$out" | sort -V | tail -1)
   [ -n "$latest" ]
+}
+# ponytail_defaults   ponytail installed but not always on, and without its ledger: its config.json gets
+# "defaultMode": "off" when it has no defaultMode, and Claude Code's settings.json ledger false for ponytail when it has
+# no ledger. A value already there is the user's and stays; so does a file that is not a JSON object, with a line.
+# Before the install, whether that succeeds or not, so no session starts with ponytail on. Sets changed when it wrote.
+ponytail_defaults() {
+  local cfg=${XDG_CONFIG_HOME:-$HOME/.config}/ponytail/config.json settings=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json new
+  mkdir -p "${cfg%/*}"
+  if [ ! -e "$cfg" ] || ! grep -q '[^[:space:]]' "$cfg"; then
+    jq -n '{defaultMode: "off"}' > "$cfg"
+    echo "ponytail: $cfg written, always-on off"
+    changed=1
+  elif ! new=$(jq -e 'if type != "object" then error elif has("defaultMode") then false else .defaultMode = "off" end' "$cfg" 2>/dev/null); then
+    [ "$new" = false ] || echo "!! $cfg is not a JSON object, so it is left alone and ponytail keeps its own default mode"
+  else
+    printf '%s\n' "$new" > "$cfg"
+    echo "ponytail: $cfg has defaultMode off"
+    changed=1
+  fi
+  [[ " ${present[*]} " == *" claude "* ]] || return 0
+  mkdir -p "${settings%/*}"
+  if new=$({ cat "$settings" 2>/dev/null || true; } | jq -s -e '(.[0] // {}) |
+    if type != "object" then error elif (.pluginConfigs["ponytail@ponytail"].options // {}) | has("ledger") then false
+    else .pluginConfigs["ponytail@ponytail"].options.ledger = false end' 2>/dev/null); then
+    wrote=''
+    put "$settings" <<<"$new"
+    echo "ponytail: Claude Code's ledger is off in $settings"
+    changed=1
+  elif [ "$new" != false ]; then
+    echo "!! $settings is not a JSON object, so ponytail's ledger is left as it is"
+  fi
 }
 # pstack_sheet <harness>   where the harness reads pstack's model configuration
 pstack_sheet() {
@@ -630,42 +700,66 @@ skillset_sync() {
   done
   rm -rf "$tmp"
 }
+# plugins <image|update> [<name>]   with a name, the step for that entry alone (box.sh pack). The step holds
+# ~/.kitchen-setup/plugins.lock, so a Launch and sc-skills never run it at once; it waits for the other one at most its
+# budget. A Launch reads the choices of ~/.kitchen-setup/packs.json (sc-skills) after kitchen-setup.toml's; the image
+# has every entry.
 plugins() {
-  local mode=$1 h present=() list sets all='' all_sets='' before after ref sheet changed='' sheets none_asked='' target
+  local mode=$1 only=${2:-} h present=() list sets all='' all_sets='' before after ref sheet changed='' sheets packs none_asked='' target
   plugin_failed='' plugins_stalled=''
   if [ "$mode" = image ]; then
     plugin_timeout=900
     plugin_budget=86400
     step "plugins: box/plugins.toml's plugins at their pins, for the agents on this Box"
-    sheets=/dev/null
+    sheets=/dev/null packs=/dev/null
   else
     plugin_timeout=${BOX_PLUGIN_TIMEOUT:-90}
     plugin_budget=${BOX_PLUGIN_BUDGET:-300}
-    step "plugins: box/plugins.toml's plugins at their latest release, for the agents on this Box"
-    sheets=$home/kitchen-setup.toml
+    if [ -n "$only" ]; then
+      step "plugins: $only as this Box and kitchen-setup.toml have it, at its latest release, for the agents on this Box"
+    else
+      step "plugins: box/plugins.toml's plugins at their latest release, for the agents on this Box"
+    fi
+    sheets=$home/kitchen-setup.toml packs=$home/packs.json
   fi
   plugins_deadline=$((SECONDS + plugin_budget))
+  mkdir -p "$home"
+  exec 7> "$home/plugins.lock"
+  if ! flock -w "$plugin_budget" 7; then
+    echo "!! another plugin step held $home/plugins.lock for ${plugin_budget}s, so this one is left out"
+    exec 7>&-
+    plugin_failed=1 outcome=failed
+    [ "$mode" != image ] || exit 1
+    return 0
+  fi
   for h in claude codex agy; do ! command -v "$h" >/dev/null || present+=("$h"); done
-  # The second read warns of nothing new: the first printed what kitchen-setup.toml has wrong.
-  if ! list=$(python3 "$home/box/kitchen.py" plugins "$home/box/plugins.toml" "$sheets") ||
-    ! sets=$(python3 "$home/box/kitchen.py" skills "$home/box/plugins.toml" "$sheets" 2>/dev/null); then
+  # The second read warns of nothing new: the first printed what kitchen-setup.toml and packs.json have wrong.
+  if ! list=$(python3 "$home/box/kitchen.py" plugins "$home/box/plugins.toml" "$sheets" "$packs") ||
+    ! sets=$(python3 "$home/box/kitchen.py" skills "$home/box/plugins.toml" "$sheets" "$packs" 2>/dev/null); then
     echo "!! the plugins could not be read, so none is installed, updated or removed"
     plugin_failed=1
     list='' sets=''
-  elif [ -z "$list$sets" ]; then
+  elif [ -z "$list$sets" ] && [ -z "$only" ]; then
     echo "no plugin is asked for"
     none_asked=1
   fi
-  # A Launch also takes out the plugins of the registry that the repository does not list.
+  # A Launch also takes out the plugins of the registry that the repository or this Box leaves out.
   if [ "$mode" != image ] && [ -z "$plugin_failed" ]; then
     all=$(python3 "$home/box/kitchen.py" plugins "$home/box/plugins.toml" /dev/null) || all=''
     all_sets=$(python3 "$home/box/kitchen.py" skills "$home/box/plugins.toml" /dev/null) || all_sets=''
+  fi
+  if [ -n "$only" ]; then
+    list=$(grep "^$only"$'\t' <<<"$list" || true)
+    sets=$(grep "^$only"$'\t' <<<"$sets" || true)
+    all=$(grep "^$only"$'\t' <<<"$all" || true)
+    all_sets=$(grep "^$only"$'\t' <<<"$all_sets" || true)
   fi
   while IFS=$'\t' read -r p_name p_id p_repo p_version p_prefix p_agy; do
     [ -n "$p_name" ] || continue
     [ "$p_prefix" != - ] || p_prefix=''
     p_mkt=${p_id#*@}
     latest=''
+    [ "$p_name" != ponytail ] || [ "${#present[@]}" -eq 0 ] || ponytail_defaults
     if [ "$mode" != image ] && [ "${#present[@]}" -gt 0 ] && ! latest_tag; then
       if [ -z "$plugins_stalled" ]; then
         echo "!! $p_name's releases at $p_repo could not be listed"
@@ -751,6 +845,7 @@ plugins() {
       rm -f "$home/plugins/$h-$p_name"
     done
   done <<<"$all_sets"
+  exec 7>&-
   if [ "$mode" = image ] && [ -n "$plugin_failed" ]; then
     echo "box.sh: a plugin did not install (above)" >&2
     exit 1
@@ -772,6 +867,20 @@ if [ "${1:-}" = plugins ]; then
   plugins update
   end
   exit 0
+fi
+
+# The step plugins for one entry of box/plugins.toml (sc-skills). Exit 1 when a command of it failed: the choice holds,
+# and the next Launch, or this again, tries once more.
+if [ "${1:-}" = pack ]; then
+  one_stream
+  if [ -z "${2:-}" ] || ! python3 "$home/box/kitchen.py" packs "$home/box/plugins.toml" /dev/null /dev/null | cut -f1 | grep -cxF "$2" >/dev/null; then
+    echo "box.sh pack: ${2:-<name>} is not an entry of $home/box/plugins.toml" >&2
+    exit 2
+  fi
+  plugins update "$2"
+  end
+  [ -z "$plugin_failed" ]
+  exit
 fi
 
 # codex_rest   ~/.codex/config.toml without the Launch's part: every top-level model_provider (a second one makes Codex
@@ -912,7 +1021,7 @@ generalize() {
     codex mcp remove kitchen
   fi
   gone "$home"/{.env,github-renewal,github-refresh,jot-token,kitchen-mcp,t3-antigravity-key,ports-opened,t3.log,t3.log.1,ghcr-login} \
-    "$home"/{kitchen-setup.toml,github-token.lock,github-grants,repository} "$home"/*.new
+    "$home"/{kitchen-setup.toml,github-token.lock,github-grants,repository,packs.json,packs.lock,plugins.lock} "$home"/*.new
   # What the user gave the agents in a session (box/session.md, "Secrets").
   gone "$HOME/.sc-secrets"
   [ -n "$removed" ] || already

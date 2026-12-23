@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# skills-live.sh: on a real Box, after a Launch, whether every skill of pstack, mattpocock-skills and tstack is where
-# Claude Code, Codex and agy find it, with the files beside its SKILL.md, and whether each agent uses one skill of each
-# pack. Not part of go test: it runs the agents against the model proxy. Prints a Markdown report on stdout.
+# skills-live.sh: on a real Box, after a Launch, whether every skill of pstack, mattpocock-skills, ponytail and tstack
+# is where Claude Code, Codex and agy find it, with the files beside its SKILL.md, and whether each agent uses one skill
+# of each pack. Not part of go test: it runs the agents against the model proxy. Prints a Markdown report on stdout.
 #
 #   bash images/boxtest/skills-live.sh             files, then the agents' own lists and one skill per pack each
 #   bash images/boxtest/skills-live.sh --files     the files alone, without a model
@@ -12,16 +12,18 @@ out=${SKILLS_LIVE_OUT:-/tmp/skills-live}
 mkdir -p "$out"
 fails=0
 
-# The packs as the Box installed them. Claude Code's copy names the skills: pstack's skills/*/, mattpocock-skills'
-# plugin.json, and tstack's list in the record the Launch keeps.
+# The packs as the Box installed them. Claude Code's copy names the skills: pstack's and ponytail's skills/*/,
+# mattpocock-skills' plugin.json, and tstack's list in the record the Launch keeps.
 claude_path() { jq -r --arg id "$1" '.plugins[$id][0].installPath' "$HOME/.claude/plugins/installed_plugins.json"; }
 codex_path() { find "$HOME/.codex/plugins/cache/$1" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1; }
 pstack_c=$(claude_path pstack@pstack-claude)
 matt_c=$(claude_path mattpocock-skills@mattpocock)
+pony_c=$(claude_path ponytail@ponytail)
 # skill_paths <pack>   one line a skill: name, then its directory relative to the pack's root
 skill_paths() {
   case $1 in
     pstack) for d in "$pstack_c"/skills/*/; do [ -f "$d/SKILL.md" ] && printf '%s\tskills/%s\n' "$(basename "$d")" "$(basename "$d")"; done ;;
+    ponytail) for d in "$pony_c"/skills/*/; do [ -f "$d/SKILL.md" ] && printf '%s\tskills/%s\n' "$(basename "$d")" "$(basename "$d")"; done ;;
     mattpocock-skills) jq -r '.skills[] | sub("^\\./"; "") | "\(split("/")[-1])\t\(.)"' "$matt_c/.claude-plugin/plugin.json" ;;
     tstack) tail -n +2 "$HOME/.kitchen-setup/plugins/claude-tstack" | while read -r n; do printf '%s\t%s\n' "$n" "$n"; done ;;
   esac
@@ -31,12 +33,15 @@ root() {
   case $1/$2 in
     claude/pstack) echo "$pstack_c" ;;
     claude/mattpocock-skills) echo "$matt_c" ;;
+    claude/ponytail) echo "$pony_c" ;;
     claude/tstack) echo "$HOME/.claude/skills" ;;
     codex/pstack) codex_path pstack-claude/pstack ;;
     codex/mattpocock-skills) codex_path mattpocock/mattpocock-skills ;;
+    codex/ponytail) codex_path ponytail/ponytail ;;
     codex/tstack) echo "$HOME/.codex/skills" ;;
     agy/pstack) echo "$HOME/.gemini/config/plugins/pstack" ;;
     agy/mattpocock-skills) echo "$HOME/.gemini/config/plugins/mattpocock-skills" ;;
+    agy/ponytail) echo "$HOME/.gemini/config/plugins/ponytail" ;;
     agy/tstack) echo "$HOME/.gemini/config/skills" ;;
   esac
 }
@@ -68,7 +73,7 @@ t3_dirs() {
     done
 }
 reached=$(t3_dirs | sed 's|/$||' | LC_ALL=C sort -u)
-for pack in pstack mattpocock-skills tstack; do
+for pack in pstack mattpocock-skills ponytail tstack; do
   n=$(skill_paths "$pack" | wc -l)
   row="| $pack | $n |"
   for h in claude codex agy; do
@@ -133,7 +138,7 @@ echo "|---|---:|---|---|---|"
 names() { tr -d '`*' < "$1" | sed -E 's/^[-[:space:]]*//; s/^[a-z-]+://; s/[[:space:]].*//' | LC_ALL=C sort -u; }
 list_prompt='Print the name of every skill available to you, one per line, without any plugin prefix, and nothing else. Do not use any tool.'
 for h in claude codex agy; do ask "$h" list "$list_prompt" > /dev/null; done
-for pack in pstack mattpocock-skills tstack; do
+for pack in pstack mattpocock-skills ponytail tstack; do
   row="| $pack | $(model_invoked claude "$pack" | wc -l) |"
   for h in claude codex agy; do
     want=$(model_invoked "$h" "$pack")
@@ -167,6 +172,10 @@ probe pstack show-me-your-work references/decision-log-template.tsv \
 probe mattpocock-skills tdd mocking.md \
   'Use the tdd skill. Its mocking.md sits beside its SKILL.md. Print the first heading of mocking.md exactly, and nothing else.' \
   'When to Mock'
+# ponytail's skills have no file beside SKILL.md: its first heading stands in.
+probe ponytail ponytail-help SKILL.md \
+  'Use the ponytail-help skill. Print the first Markdown heading of its SKILL.md exactly, without the leading #, and nothing else.' \
+  'Ponytail Help'
 probe tstack babysit-pr scripts/pr-wait \
   'Use the babysit-pr skill. Run its scripts/pr-wait with --help and print the first line of its usage exactly, and nothing else.' \
   'usage: pr-wait [-h]'

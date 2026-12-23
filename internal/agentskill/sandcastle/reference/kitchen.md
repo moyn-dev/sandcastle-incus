@@ -162,6 +162,26 @@ states and your unused link’s expiry. It omits the link itself. Use
 `DELETE /api/cli/boxes/{box}/t3/sessions/{id}` to disconnect one device.
 Both require the same access as pairing and a running Box.
 
+## Skill packs on a Box
+
+Every Box has pstack, mattpocock-skills, ponytail and tstack in Claude Code,
+Codex and agy. On the Box (not from `sc`), `sc-skills` turns one off or on:
+
+```bash
+sc-skills                  # each pack: on/off, why (default, kitchen-setup.toml, this Box), what each agent has
+sc-skills off ponytail     # or: on <pack>
+```
+
+- The choice is in `~/.kitchen-setup/packs.json` and wins over the
+  repository's `[agents] plugins`; every Launch keeps it, also across a new
+  release. Deleting the key gives the pack back to the repository.
+- It installs or removes the pack at once. New sessions get it; tell the user
+  the current session does not.
+- An unknown pack exits 2 with the known names. A failed install exits 1 and
+  keeps the choice for the next Launch.
+- ponytail is installed with always-on off and no usage log; `/ponytail`
+  turns it on for a session.
+
 ## What a relaunch changes
 
 ```bash
@@ -174,7 +194,8 @@ sc box history <box> [--json]                 # what each Launch of the Box chan
   group: Tools, Skill packs, Kitchen skills, Instructions and Box files,
   Repository setup. Each part has a change (`added`, `updated`, `removed`,
   `kept`: someone's own copy that the Launch leaves alone, `off`: the
-  repository's `[agents] plugins` leaves it out, `unknown`, and `runs`: the
+  repository's `[agents] plugins` leaves it out or `sc-skills off` turned it
+  off on the Box, `unknown`, and `runs`: the
   repository's setup runs again, which nobody can predict), old -> new, and a
   note. `--changelog` adds the releases, commits and files between the two
   versions. `--json` prints the Kitchen's whole answer, with the release notes
