@@ -45,7 +45,7 @@ writer's Launch may start from the repository's own image instead, see "Reposito
 - The build machine is an ordinary Machine. In a project with a Project Domain it gets a public hostname and a
   Machine Certificate like any other, so each build orders one certificate.
 - The build machine has `security.nesting`, as a Box has, so the step `docker` finds Docker working.
-- The image holds the apt packages, Docker Engine and Compose v2 among them, the login user's mise tools under `~/.local`, and `~/.kitchen-setup/box` as
+- The image holds the apt packages, Docker Engine, Compose v2 and what T3's built-in browser needs among them, the login user's mise tools under `~/.local`, and `~/.kitchen-setup/box` as
   built. It holds no secret and no repository. A Box made from it installs nothing at Launch, unless the pins
   moved since the build. Then `box.sh` installs what is missing.
 - The tools are in the login user's home on the machine the image was built on. A Box therefore must have the
@@ -578,7 +578,7 @@ caller's `2>&1` does the same for `secrets` and `pair`. Lines a caller parses:
 
 A step that stops the script has no closing line. The steps of the main form, in order: `packages`, `kvm`,
 `docker`, `dhcp`, `sshd`, `tools`, `check`, `github`, `repo`, `kitchen-setup.toml`, `plugins`, `setup`, `proxy`, `shells`, `skill`,
-`instructions`, `compaction`, `t3`, `ports`, `project`, `thread`. `box.sh tools` prints the first seven and then `plugins`. kitchen-setup closed phase 4 as `already` when no step printed
+`instructions`, `compaction`, `t3`, `browser`, `ports`, `project`, `thread`. `box.sh tools` prints the first seven and then `plugins`. kitchen-setup closed phase 4 as `already` when no step printed
 `   done <n>s` or `   failed <n>s`.
 
 Everything T3 prints after `== 5. pairing` can hold a pairing token, as words or as a QR code. Keep none of it in a
@@ -815,6 +815,46 @@ every other key and leaves a file that already has the flag alone, so a second L
 removes `~/.t3/userdata`, and the next Launch writes the flag again. A settings file that is not a JSON object is left
 alone, with the line `!! <file> is not a JSON object, so it is left alone and T3 takes no T3 hub link until it is
 fixed`, and the Launch goes on.
+
+## T3's built-in browser (#561)
+
+T3's built-in browser is a headless Chrome that T3 downloads on first use into
+`~/.t3/tools/chrome-headless-shell/<platform>/<version>/`, about 130 MB. Each T3 version pins its Chrome
+(T3 0.1.17 pins 158.0.8127.88). `t3 browser setup`, which runs as root, readies the host for it in three parts, and
+each part changes something only when that part is missing:
+
+- An AppArmor profile, `/etc/apparmor.d/t3-chrome-headless-shell`, written and loaded only where
+  `/proc/sys/kernel/apparmor_restrict_unprivileged_userns` is `1`. A container Box's kernel does not show that file,
+  and an unprivileged Box makes user namespaces, so Chrome's sandbox works without the profile, with the sandbox on.
+  Nothing on a Box turns the sandbox off (`T3CODE_SERVER_BROWSER_SANDBOX=0`).
+- Chrome's libraries by apt, without recommends, from a list in T3, when `ldd` finds one missing in the first Chrome
+  it finds under `~/.t3/tools`, whichever T3's Chrome that is. Before the first download the setup cannot tell.
+- `fontconfig` and `fonts-liberation`, when `fc-match sans-serif` finds no font. No CJK font: such a page shows boxes.
+
+It writes nothing under `~/.t3`, and a running T3 starts its next Chrome with the new libraries, so it needs no
+restart. Only a font installed while browser tabs are open needs one, and the image has the fonts.
+
+Two places do the same on a Box:
+
+- The step `packages` installs the libraries and fonts of T3 0.1.17's setup, `browser_packages` in `box.sh`,
+  without recommends. The Box image has them, and so has the Kitchen base image (`images/kitchen-base/bootstrap.sh`,
+  whose list `images/boxtest/tools.sh` compares). A new Box needs nothing more, and an older Box gets them at its
+  next Launch. `libgbm1` brings Mesa and LLVM: the list adds about 125 MB to the image, and 12 s to its build. At a
+  Launch a list that does not install is the line `!! the packages of T3's browser did not install: the next Launch
+  tries again`, the step ends `failed`, and the Launch goes on. `box.sh tools`, the image build, stops instead.
+- The step `browser`, after `t3`, runs `~/.t3/runtime/versions/<version>/t3 browser setup --base-dir ~/.t3` for the
+  T3 that serves and for the one installed, each with its own list, as the user first, where it changes nothing.
+  When it says `This needs root`, the step prints what it found, runs it under `sudo`, and as the user again: what
+  is still missing then is a `!!` line. Nothing missing ends the step `already`, in about 3 s; no runtime yet ends
+  it `skipped`. A setup that fails, as the user or as root, is a `!!` line and the step ends `failed`; the Launch
+  goes on. A file under `~/.t3` that the run as root made not the user's goes back to the user; one that was
+  another user's before, such as a worktree's Docker data, stays.
+
+The version in the path comes from T3 and `mise current npm:t3`, not from `box.sh`, so a new T3 needs no change
+here. Two limits remain. The setup checks the first Chrome it finds, so after T3 moves to a new Chrome its missing
+libraries show only once the old Chrome is gone; until then the list in `packages` is what covers the new one. And
+`t3 browser setup` has no flag that prints what it would do, so the step reads its words: a later T3 that says it in
+other words leaves the step `already` while something is missing. Check both when the T3 pin moves.
 
 ## Compaction in the thread
 

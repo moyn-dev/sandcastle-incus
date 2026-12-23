@@ -701,12 +701,25 @@ chmod +x "$lb/stub/sshd"
 {
   stub sudo 'echo "sudo $*" >> "$HOME/calls"
 [ ! -e "$HOME/sudo-asks" ] || { echo "sudo: a password is required" >&2; exit 1; }
-case "$*" in *"journalctl --vacuum"*) [ ! -e "$HOME/journal-fails" ] || exit 1 ;; esac
+case "$*" in
+  *"journalctl --vacuum"*) [ ! -e "$HOME/journal-fails" ] || exit 1 ;;
+  *"apt-get install"*) [ ! -e "$HOME/apt-fails" ] || { echo "E: Unable to fetch some archives"; exit 100; } ;;
+esac
 case $1 in
   tee) mkdir -p "$HOME/root${2%/*}"; cat > "$HOME/root$2" ;;
   sshd) shift; exec sshd "$@" ;;
+  env) case "$*" in *" browser setup "*) exec "$@" ;; esac ;;
+  xargs) tr "\\0" "\\n" >> "$HOME/chowned"; [ ! -e "$HOME/chown-fails" ] || exit 1 ;;
 esac'
-  stub dpkg-query 'for _ in $(seq $(($# - 3))); do echo installed; done'
+  # What under ~/.t3 is not the user's: the lines of $HOME/not-mine, and a directory find cannot read. Else find.
+  stub find 'case "$*" in *"! -uid"*)
+  [ ! -e "$HOME/not-mine" ] || sort "$HOME/not-mine"
+  echo "find: $HOME/.t3/worktrees/w/db: Permission denied" >&2; exit 1 ;;
+esac
+exec "$(PATH=/usr/bin:/bin command -v find)" "$@"'
+  # $HOME/browser-apt-missing: the packages of T3's browser are not installed.
+  stub dpkg-query 'case "$*" in *libnss3*) [ ! -e "$HOME/browser-apt-missing" ] || exit 0 ;; esac
+for _ in $(seq $(($# - 3))); do echo installed; done'
   stub getent 'echo "$2:x:992:"'
   stub loginctl 'echo no'
   # The user units it enabled are lines of $HOME/enabled, the ones it started lines of $HOME/active.
@@ -998,8 +1011,8 @@ jq -n --arg c "$old agy" '{"kitchen-context-meter": {PreInvocation: [{type: "com
   "my-hook": {PostToolUse: [{matcher: "*", hooks: [{type: "command", command: "my-agy-hook.sh"}]}]}}' > "$lb/.gemini/config/hooks.json"
 first=$(launch https://proxy.test)
 steps=$(grep -E '^-- [a-z0-9.-]+: ' <<<"$first" | cut -d: -f1 | xargs)
-check "a Launch runs its steps in order" "-- packages -- kvm -- docker -- dhcp -- sshd -- tools -- check -- github -- repo -- kitchen-setup.toml -- plugins -- setup -- proxy -- shells -- skill -- instructions -- compaction -- t3 -- ports -- project -- thread" echo "$steps"
-check "every step has a closing line" "21 21" echo "$(grep -c '^-- ' <<<"$first") $(grep -cE '^   (done|already|skipped|failed) [0-9]+s$' <<<"$first")"
+check "a Launch runs its steps in order" "-- packages -- kvm -- docker -- dhcp -- sshd -- tools -- check -- github -- repo -- kitchen-setup.toml -- plugins -- setup -- proxy -- shells -- skill -- instructions -- compaction -- t3 -- browser -- ports -- project -- thread" echo "$steps"
+check "every step has a closing line" "22 22" echo "$(grep -c '^-- ' <<<"$first") $(grep -cE '^   (done|already|skipped|failed) [0-9]+s$' <<<"$first")"
 check "a Launch ends with the thread's path" "$(printf 'Thread path: /threads/th-1\n   done ')" echo "$first"
 exact "a Launch exits 0" "rc=0" tail -1 <<<"$first"
 check "the thread asks the agent to read the issue" "t3 thread start . please read issue 12 --title #12 --provider claudeAgent --model claude-opus-5-5" cat "$lb/calls"
@@ -1643,6 +1656,104 @@ mv "$lb/cgroup.outside" "$lb/cgroup"
 echo '{"serverVersion":"0.1.17"}' > "$lb/t3-runs"
 update_t3 1 >/dev/null
 exact "a T3 that runs the installed version is not restarted" "$((restarts_before + 1))" t3_restarts
+# The step browser (#561) runs `t3 browser setup` of each T3 runtime here. A runtime's setup finds the host ready
+# unless $HOME/browser-missing-<version> is there. As the user it then asks for root, and under sudo, which the stub
+# runs, it installs and removes the file. $HOME/browser-fails fails it as the user, $HOME/browser-root-fails as root,
+# and $HOME/browser-root-noop makes the root run end well and change nothing.
+t3_runtime() { # t3_runtime <version>
+  mkdir -p "$lb/.t3/runtime/versions/$1"
+  cat > "$lb/.t3/runtime/versions/$1/t3" <<'SH'
+#!/usr/bin/env bash
+v=$(basename "$(dirname "$0")")
+who=user
+[ -z "${DEBIAN_FRONTEND:-}" ] || who=root
+echo "runtime $v $* in $PWD as $who" >> "$HOME/calls"
+[ ! -e "$HOME/browser-fails" ] || { echo "the setup broke"; exit 3; }
+[ -e "$HOME/browser-missing-$v" ] || { echo "This host is ready for T3's browser."; exit 0; }
+if [ -z "${DEBIAN_FRONTEND:-}" ]; then
+  printf "T3's browser is missing libnss3.so; setup installs them.\n\nThis needs root. Run:\n\n  sudo %s browser setup --base-dir %s\n\n" "$0" "$4"
+  exit 0
+fi
+[ ! -e "$HOME/browser-root-fails" ] || { echo "E: Could not get lock /var/lib/dpkg/lock-frontend"; exit 100; }
+[ -e "$HOME/browser-root-noop" ] || rm "$HOME/browser-missing-$v"
+[ ! -e "$HOME/browser-root-leaves" ] || echo "$4/userdata/made by root" >> "$HOME/not-mine"
+printf "Installed the browser's libraries.\nThis host is ready for T3's browser.\n"
+SH
+  chmod +x "$lb/.t3/runtime/versions/$1/t3"
+}
+browser_line="-- browser: what T3's built-in browser needs on this host, by t3 browser setup"
+check "a Box whose T3 has no runtime yet skips the step browser" "$(printf '%s\n   skipped' "$browser_line")" echo "$first"
+# shellcheck disable=SC2329 # exact calls it
+as_root() { grep -c "sudo env DEBIAN_FRONTEND=noninteractive $lb/.t3/runtime/versions/$1/t3 browser setup --base-dir $lb/.t3" "$lb/calls"; }
+noruntime=$(update_t3 '')
+check "a T3 whose runtime is not there yet is said, and the step skipped" "$(printf '%s\n%s\n   skipped' "$browser_line" "T3 0.1.17 has no runtime in ~/.t3/runtime/versions yet: its first start downloads it, the next Launch sets it up")" echo "$noruntime"
+t3_runtime 0.1.17
+touch "$lb/browser-missing-0.1.17"
+calls_before=$(wc -l < "$lb/calls")
+browser=$(update_t3 '')
+exact "the step browser runs the setup of the T3 that serves as the user, as root, then as the user again" "userrootuser" sh -c "tail -n +$((calls_before + 1)) '$lb/calls' | sed -n 's/^runtime 0.1.17 browser setup --base-dir .* in \\/ as //p'"
+check "it says what the setup finds missing" "$(printf "%s\nT3 0.1.17: T3's browser is missing libnss3.so; setup installs them. \n" "$browser_line")" echo "$browser"
+exact "then runs it as root, once" "1" as_root 0.1.17
+check "which readies the host" "$(printf "This host is ready for T3's browser.\n   done")" echo "$browser"
+exact "and the Launch ends well" "rc=0" tail -1 <<<"$browser"
+exact "the setup left nothing under ~/.t3 to the root, so nothing is chowned" "0" grep -c chown "$lb/calls"
+again=$(update_t3 '')
+check "a second Launch finds the browser set up" "$(printf '%s\n   already' "$browser_line")" echo "$again"
+exact "and runs no setup as root" "1" as_root 0.1.17
+# T3 moves on: 0.1.18 is installed and 0.1.17 still serves. 0.1.18's Chrome needs more.
+t3_runtime 0.1.18
+echo 0.1.18 > "$lb/t3-installed"
+touch "$lb/browser-missing-0.1.18"
+newer=$(update_t3 '')
+check "after T3 moves to a new version, the step sets up the installed T3 too" "$(printf "%s\nT3 0.1.18: T3's browser is missing" "$browser_line")" echo "$newer"
+exact "as root" "1" as_root 0.1.18
+exact "and leaves the T3 that serves, which is set up" "1" as_root 0.1.17
+exact "the path of neither is fixed in box.sh" "0" grep -c "runtime/versions/0\." images/box/box.sh
+touch "$lb/browser-missing-0.1.18" "$lb/browser-root-fails"
+failed=$(update_t3 '')
+check "a setup that fails as root is a warning" "$(printf '%s\n%s\n   failed' "T3 0.1.18: T3's browser is missing libnss3.so; setup installs them. " "!! t3 browser setup of T3 0.1.18 as root failed (exit 100): E: Could not get lock /var/lib/dpkg/lock-frontend")" echo "$failed"
+check "and the Launch goes on" "-- ports: " echo "$failed"
+exact "and ends well" "rc=0" tail -1 <<<"$failed"
+rm "$lb/browser-root-fails" "$lb/browser-missing-0.1.18"
+touch "$lb/browser-fails"
+failed=$(update_t3 '')
+check "a setup that fails as the user is a warning" "$(printf '%s\n%s\n' "!! t3 browser setup of T3 0.1.17 failed (exit 3): the setup broke" "!! t3 browser setup of T3 0.1.18 failed (exit 3): the setup broke")" echo "$failed"
+exact "and the Launch ends well" "rc=0" tail -1 <<<"$failed"
+rm "$lb/browser-fails"
+# A worktree's database is another user's and unreadable; the root run leaves a file of root's behind.
+echo "$lb/.t3/worktrees/w/db" > "$lb/not-mine"
+touch "$lb/browser-missing-0.1.18" "$lb/browser-root-leaves"
+owned=$(update_t3 '')
+check "what the root run left goes back to the user, and an unreadable directory stops nothing" "$(printf "what the setup left under ~/.t3 belongs to %s again\nThis host is ready for T3's browser.\n   done" "$(id -un)")" echo "$owned"
+exact "only what it left, a name with a space too" "$lb/.t3/userdata/madebyroot" cat "$lb/chowned"
+exact "and the Launch ends well" "rc=0" tail -1 <<<"$owned"
+echo "$lb/.t3/worktrees/w/db" > "$lb/not-mine"
+touch "$lb/browser-missing-0.1.18" "$lb/chown-fails"
+owned=$(update_t3 '')
+check "a chown that fails is a warning" "$(printf "!! what the setup left under ~/.t3 is not %s's: %s" "$(id -un)" "$lb/.t3/userdata/made by root")" echo "$owned"
+check "and the step fails, without the setup's ready line" "$(printf "%s\n   failed" "$lb/.t3/userdata/made by root")" echo "$owned"
+rm "$lb/chown-fails" "$lb/browser-root-leaves" "$lb/not-mine" "$lb/chowned"
+touch "$lb/browser-missing-0.1.18" "$lb/browser-root-noop"
+noop=$(update_t3 '')
+check "a root run that leaves something missing is a warning" "!! t3 browser setup of T3 0.1.18 ran as root and still finds the above missing: This host is ready for T3's browser." echo "$noop"
+check "and the step fails" "$(printf "still finds the above missing: This host is ready for T3's browser.\n   failed")" echo "$noop"
+rm "$lb/browser-root-noop" "$lb/browser-missing-0.1.18"
+# words_of <file> <variable>: the words of a list in single quotes, which may span lines, one a line.
+words_of() { awk -v v="$2" 'index($0, v "='"'"'") == 1 { on = 1; $0 = substr($0, length(v) + 3) }
+  on { if (sub(/'"'"'.*/, "")) { print; exit } print }' "$1" | tr -s ' ' '\n' | grep .; }
+exact "box.sh's browser packages are those of the Kitchen base image" "" diff <(words_of images/box/box.sh browser_packages) <(words_of images/kitchen-base/bootstrap.sh browser)
+exact "and the list is not empty" "19" echo "$(words_of images/kitchen-base/bootstrap.sh browser | wc -l)"
+touch "$lb/browser-apt-missing"
+apt=$(update_t3 '')
+check "the step packages installs the browser's packages without recommends, as t3 browser setup does" "sudo env DEBIAN_FRONTEND=noninteractive sh -c apt-get update -q && apt-get install -y -q --no-install-recommends libnss3 " cat "$lb/calls"
+touch "$lb/apt-fails"
+apt=$(update_t3 '')
+check "packages of the browser that fail to install are a warning" "$(printf '%s\n%s\n   failed' "E: Unable to fetch some archives" "!! the packages of T3's browser did not install: the next Launch tries again")" echo "$apt"
+exact "and the Launch ends well" "rc=0" tail -1 <<<"$apt"
+imagefail=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+check "the image build stops instead, so no image lacks them" "$(printf 'box.sh: the packages of T3'"'"'s browser did not install (above)\nrc=1')" echo "$imagefail"
+rm "$lb/apt-fails" "$lb/browser-apt-missing"
+rm -rf "$lb/.t3/runtime"
 rm "$lb/t3-runs" "$lb/t3-installed"
 mv "$lb/stub/sc-port" "$lb/sc-port.off"
 noscport=$(launch https://proxy.test)
@@ -2053,7 +2164,7 @@ touch "$lb/has-setup"
 : > "$lb/calls"
 : > "$lb/.kitchen-setup/env"
 bundled=$(launch https://proxy.test)
-check "a Launch with a tool bundle runs the same steps in the same order" "-- packages -- kvm -- docker -- dhcp -- sshd -- tools -- check -- github -- repo -- kitchen-setup.toml -- plugins -- setup -- proxy -- shells -- skill -- instructions -- compaction -- t3 -- ports -- project" echo "$(grep -E '^-- [a-z0-9.-]+: ' <<<"$bundled" | cut -d: -f1 | xargs)"
+check "a Launch with a tool bundle runs the same steps in the same order" "-- packages -- kvm -- docker -- dhcp -- sshd -- tools -- check -- github -- repo -- kitchen-setup.toml -- plugins -- setup -- proxy -- shells -- skill -- instructions -- compaction -- t3 -- browser -- ports -- project" echo "$(grep -E '^-- [a-z0-9.-]+: ' <<<"$bundled" | cut -d: -f1 | xargs)"
 check "its step tools installs the bundle" "-- tools: the tool bundle v9.9.9 for linux-amd64, offline" echo "$bundled"
 check "with the manifest the Launch sent" "install-bundle install $lb/.kitchen-setup/tool-bundle/manifest.json" cat "$lb/calls"
 exact "and no installer of mise's for the box's pins" "0" sh -c "grep -c -x -e 'mise install in $lb' -e '.*mise.run.*' '$lb/calls'"
