@@ -670,6 +670,10 @@ that then fails, the step `plugins` writes its defaults:
 - With mode `off`, the SessionStart hook writes no rules and the SubagentStart hook exits. `/ponytail` turns it on,
   `stop ponytail` off. Codex runs the same SessionStart hook from the plugin; agy gets the skills (and ponytail's
   commands, as skills) with no hook.
+- **Picked by itself.** Always-on off keeps ponytail's rules out of a session, not its skills. On an ordinary coding
+  task ("make `total()` take a discount"), Codex read `ponytail/SKILL.md` on its own in 3 of 3 runs; Claude Code and
+  agy used no ponytail skill (2026-12-23, ponytail 5.4.0, [docs/box-skills-matrix.md](../../docs/box-skills-matrix.md)).
+  A Box that wants none of that turns ponytail off with `sc-skills off ponytail`.
 - **The mode is one flag per Box**, `~/.claude/.ponytail-active`, not one per thread. A `/ponytail` in one thread
   reaches the subagents of another, and a new session started anywhere on the Box clears the flag (with default
   `off`, ponytail's SessionStart hook does), so one thread's `/ponytail` can end when another thread starts.

@@ -96,3 +96,20 @@ Box skills for Claude Code and Codex only.
 
 Not checked: a mixed-agent Box beyond these six cells, and Codex in T3 on an OpenAI model (the Box's Codex runs on
 the proxy's Claude models).
+
+## All four packs on one Box, with ponytail (#560)
+
+Recorded on the Box of #560 (`thieso2-sandcastle-incus-560`) on 2026-12-23, ponytail 5.4.0 installed beside pstack
+1.0.1, mattpocock-skills 1.3.2 and tstack b4260d8 by `box.sh pack ponytail` from this branch.
+
+- **Sessions start clean.** `claude -p` ran two SessionStart hooks, pstack's and ponytail's, both `success`; ponytail's
+  wrote nothing, and no `~/.claude/.ponytail-active` was left. `codex exec` and `agy -p` started without a hook error.
+  Each agent, asked, found no ponytail rules in its context and listed ponytail's skills.
+- **`/ponytail`** in `claude -p` turned it on (`full` in the flag); the next new session cleared the flag again.
+- **No usage log.** `~/.config/ponytail/` holds only `config.json` (`{"defaultMode": "off"}`); no `band/`.
+- **Codex at the tag.** Codex's cache of ponytail equals the v5.4.0 tag but for the rewritten marketplace file.
+- **On and off.** `sc-skills off ponytail` removed it from all three agents and from `agy-skills.json`; `box.sh plugins`
+  (a Launch's step) then said `already` and left it off; `sc-skills on ponytail` put it back. The same for tstack.
+- **Picked by itself.** Task: "In cart.py, make total() also accept an optional discount percentage (0-100) and apply
+  it to the sum." Codex (proxy model) opened `ponytail/SKILL.md` on its own in 3 of 3 runs. Claude Code (Opus 5.5) used
+  no skill in 2 runs; agy used none in 1 run.

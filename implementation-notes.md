@@ -14519,3 +14519,31 @@ that a following `git log` prints, because after a refused commit it is the one 
 - **The card's T3 age ticks in `Age.tsx`'s format** (`50s ago`, `2m 05s ago`, `T3Age` over `useNow`), because stale
   starts at 45 seconds and `When` says "just now" below a minute, and an age read once per render froze between
   polls. It is the format the thread lines beside it already use. `When` is unchanged for its other users.
+
+## 2026-12-23: all four skill packs, ponytail, and `sc-skills` (#560)
+
+- **The choice lives in `~/.kitchen-setup/packs.json`**, `{"<pack>": "on"|"off"}`, a key only for a pack someone
+  chose. A Launch never sends or deletes it, so it survives a relaunch; `generalize` drops it, as a choice is one Box's.
+  `kitchen.py` applies it after `[agents] plugins`. A bad file, name or value is a warning and counts as no choice:
+  the step never fails on it. An empty file is no choice too (the image passes `/dev/null`). Rejected: a key in
+  `kitchen-setup.toml` (a commit for the whole repository, which the issue wants to avoid).
+- **`box.sh pack <name>` runs the step for one pack**, so a switch does not move the other packs to new releases
+  outside a Launch (the history would then blame the next Launch for it). The step holds `flock -w` on
+  `plugins.lock` (never `-n`; the wait counts against the step's budget), `sc-skills` holds `packs.lock` only for its
+  read-modify-write. The lock is on fd 7, closed for child commands, so a long-lived child cannot hold it.
+- **Codex gets ponytail from a local marketplace of the tag.** ponytail's Codex marketplace, even at v5.4.0, points the
+  plugin at `main`, so `--ref v5.4.0` still installed `main`. For any plugin whose Codex entry has a `url` source,
+  box.sh keeps a clone of the tag in `~/.kitchen-setup/marketplaces/<mkt>-<tag>` with the source rewritten to local.
+  No fallback to the git marketplace when the clone fails: that would install `main`. Costs pstack and
+  mattpocock-skills one extra shallow clone per new release, to find that they need none.
+- **ponytail's defaults are written before each install**, also when it fails, so no session starts in `full` with
+  the ledger on. Only missing keys are written: a config or ledger the user set stays, also after ponytail goes off.
+- **The history marks a pack whose choice changed** between the states before and after a Launch with `turned`
+  (`on`, `off`, `default`), also when its version stayed, and never counts it as a difference: the state before a
+  Launch can be minutes old, so a switch just before a relaunch would otherwise read as the Launch's mistake.
+- **The `off` message says what running sessions see**, checked with the real CLIs: `claude plugin uninstall` keeps
+  the files (`.orphaned_at`), `codex plugin remove`, `agy plugin uninstall` and tstack's removal delete them at once.
+- **Codex picks ponytail by itself** on ordinary coding tasks (3 of 3); recorded, not changed. Turning that off would
+  mean patching ponytail's skill (`allow_implicit_invocation`), which the issue does not ask for; `sc-skills off
+  ponytail` is the lever.
+
