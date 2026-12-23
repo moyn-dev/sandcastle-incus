@@ -3,15 +3,19 @@ use laravel::prelude::*;
 
 use crate::actions::github::GitHubSource;
 use crate::actions::visibility::Viewer;
-use crate::actions::warnings;
+use crate::actions::warnings::{self, Dismiss};
 use crate::models::User;
 
 #[laravel::input]
 #[validate(authenticated)]
 pub struct Dismissal {
-    /// The keys of the warnings to dismiss: one, or every one the page shows.
-    #[validate(required, max_items(500), each(required, max_length(500)))]
+    /// The keys of the warnings to dismiss.
+    #[serde(default)]
+    #[validate(max_items(500), each(required, max_length(500)))]
     keys: Vec<String>,
+    /// Every warning the person has now, in place of `keys`.
+    #[serde(default)]
+    all: bool,
 }
 
 pub async fn store(
@@ -19,7 +23,12 @@ pub async fn store(
     session: Session,
     Valid(form): Valid<Dismissal>,
 ) -> laravel::Result<Redirect> {
-    warnings::dismiss(&mut Viewer::new(GitHubSource::Session(&session), &user), &form.keys).await?;
+    let which = if form.all {
+        Dismiss::All
+    } else {
+        Dismiss::Keys(&form.keys)
+    };
+    warnings::dismiss(&mut Viewer::new(GitHubSource::Session(&session), &user), which).await?;
 
     Ok(Redirect::to("/warnings"))
 }

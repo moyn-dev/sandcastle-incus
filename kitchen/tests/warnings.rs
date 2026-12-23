@@ -210,7 +210,12 @@ async fn the_person_dismisses_one_or_all_for_themselves_alone_and_it_stays_dismi
         .equals("warnings_count", 1)
         .etc();
 
-    dismiss(&app, &ada, &[&shown[0], &shown[1]]).await;
+    // Dismiss all is the Kitchen's: it takes every warning she has now, however many.
+    app.post("/warnings/dismissals")
+        .with_cookies_from(&ada)
+        .json(json!({ "all": true }))
+        .await
+        .assert_redirect_to("/warnings");
     assert_eq!(count(&app, &ada).await, 0);
     app.get("/warnings")
         .with_cookies_from(&ada)
@@ -269,8 +274,8 @@ async fn a_condition_that_clears_and_comes_back_is_a_new_warning_and_a_box_that_
     app.tick("warnings-sweep").await?;
     assert_eq!(WarningDismissal::query().count().await?, 0);
 
-    // It loops again: a new warning, counted.
-    app.travel(1.seconds());
+    // It loops again: a new warning, counted once the count kept for ten seconds is gone.
+    app.travel(11.seconds());
     sampled(record.id, &record.machine, true).await?;
     assert_eq!(count(&app, &ada).await, 2);
     assert!(keys(&app, &ada).await.contains(&looping));
@@ -292,6 +297,95 @@ async fn a_warning_shows_the_threads_title_redacted(app: Application) -> laravel
     page.assert_inertia()
         .equals("warnings.0.thread_title", "Use [secret] now")
         .etc();
+
+    Ok(())
+}
+
+/// `sc ls` lists ada's Boxes 1 and 2 of `moyn-dev/demo` running, whose T3 has no thread.
+fn two_boxes() -> ProcessFake {
+    let entries: Vec<Value> = ["ada-demo-1", "ada-demo-2"]
+        .iter()
+        .map(|name| json!({"name": name, "kind": "machine", "state": "running"}))
+        .collect();
+    process::fake()
+        .with(
+            "sc ls --json *",
+            json!({"listings": [{"path": PROJECT, "entries": entries}]}).to_string(),
+        )
+        .with("sc connect -q */ada-demo-* -- *bash -s*", t3(json!([])))
+        .prevent_stray_processes()
+}
+
+/// Ada works on issues 1 and 2; pull request 5 comes from `issues/1`, and its checks fail when
+/// `failing`.
+fn ada_with_pull(failing: bool) -> Person {
+    let ada = Person::new("ada")
+        .writes("moyn-dev/demo")
+        .issues("moyn-dev/demo#1,moyn-dev/demo#2")
+        .with("heads", "moyn-dev/demo#5=issues/1");
+    if failing {
+        ada.with("failing", "moyn-dev/demo#5")
+    } else {
+        ada
+    }
+}
+
+/// A pull request's warning follows GitHub with no Dashboard open: the background asks about each
+/// running Box with its launcher's token. Its dismissal is no one Box's, so deleting one of two
+/// Boxes that list it keeps it, and it goes once the checks pass (#551).
+#[laravel::test(app = simulated_app)]
+async fn a_failing_pull_request_is_a_warning_without_the_dashboard_and_its_dismissal_outlives_one_of_its_boxes(
+    app: Application,
+) -> laravel::Result<()> {
+    let ada = sign_in(&app, &ada_with_pull(true)).await;
+    let (first, _) = launched_box("ada", "demo", 1).await?;
+    let (second, _) = launched_box("ada", "demo", 2).await?;
+    // Another Box on the same branch: both statuses name pull request 5.
+    laravel::db::query!("UPDATE boxes SET branch = 'issues/1' WHERE id = {second.id}")
+        .update()
+        .await?;
+    let _processes = two_boxes();
+    app.tick("t3-attention").await?;
+    assert_eq!(count(&app, &ada).await, 0, "GitHub was not asked yet");
+
+    app.tick("pull-statuses").await?;
+    app.travel(11.seconds());
+    let shown = keys(&app, &ada).await;
+    assert_eq!(
+        shown.len(),
+        1,
+        "one warning for the pull request of both Boxes: {shown:?}"
+    );
+    assert!(shown[0].starts_with("pull:"), "{shown:?}");
+    assert_eq!(count(&app, &ada).await, 1);
+    dismiss(&app, &ada, &[&shown[0]]).await;
+    assert_eq!(count(&app, &ada).await, 0);
+    let dismissal = WarningDismissal::query().first().await?.expect("dismissed");
+    assert_eq!(dismissal.box_id, None);
+
+    // Deleting one of its Boxes keeps the dismissal: the other still lists it failing.
+    laravel::db::query!("DELETE FROM boxes WHERE id = {first.id}")
+        .update()
+        .await?;
+    app.tick("warnings-sweep").await?;
+    assert_eq!(WarningDismissal::query().count().await?, 1);
+    app.travel(11.seconds());
+    assert_eq!(count(&app, &ada).await, 0, "still dismissed");
+
+    // The checks pass: the background reads it with her newest sign-in, and the sweep forgets it.
+    sign_in(&app, &ada_with_pull(false)).await;
+    app.travel(11.minutes());
+    app.tick("t3-attention").await?;
+    app.tick("pull-statuses").await?;
+    app.tick("warnings-sweep").await?;
+    assert_eq!(WarningDismissal::query().count().await?, 0);
+
+    // They fail again: a new warning.
+    sign_in(&app, &ada_with_pull(true)).await;
+    app.travel(11.minutes());
+    app.tick("t3-attention").await?;
+    app.tick("pull-statuses").await?;
+    assert_eq!(count(&app, &ada).await, 1);
 
     Ok(())
 }

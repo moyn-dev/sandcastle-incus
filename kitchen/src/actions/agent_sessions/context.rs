@@ -24,6 +24,8 @@ pub struct Context {
     /// The last turn's context.
     pub context_tokens: i64,
     pub peak_context_tokens: i64,
+    /// Since which turn of the index's read the context is large; names one occurrence (#551).
+    pub large_since_turn: Option<i64>,
     pub cache_read_tokens: i64,
     pub cache_write_tokens: i64,
     pub rebuilds: i64,
@@ -50,6 +52,7 @@ impl Context {
             turns: session.turns,
             context_tokens: session.context_tokens,
             peak_context_tokens: session.peak_context_tokens,
+            large_since_turn: session.large_since_turn,
             cache_read_tokens: session.cache_read_tokens,
             cache_write_tokens: session.cache_write_tokens,
             rebuilds: session.rebuilds,

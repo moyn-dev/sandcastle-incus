@@ -4,7 +4,7 @@ use laravel::time::ToSpan;
 use laravel::{Application, inertia, model};
 
 use crate::actions::github::GitHubTokenNeeded;
-use crate::actions::{attention, warnings};
+use crate::actions::{attention, pull_status, warnings};
 use crate::config::attention::Attention;
 use crate::config::github::GitHub;
 use crate::http::cli_json;
@@ -52,6 +52,13 @@ pub fn configure() -> ApplicationBuilder {
                 .every(15.seconds(), warnings::sweep)
                 .name("warnings-sweep")
                 .jitter(3.seconds())
+                .when(|host| host.is_server() && laravel::config().section::<Attention>().tick);
+            // Keeps each running Box's pull request status current without an open Dashboard
+            // (#551), with its launcher's token; the Warnings page and its count read it.
+            ticks
+                .every(pull_status::REFRESH_SECONDS.seconds(), pull_status::refresh_running)
+                .name("pull-statuses")
+                .jitter(10.seconds())
                 .when(|host| host.is_server() && laravel::config().section::<Attention>().tick);
         })
         .with_middleware(|middleware, _| {

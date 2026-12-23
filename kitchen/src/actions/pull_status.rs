@@ -14,12 +14,13 @@ use laravel::prelude::*;
 use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
+use crate::actions::attention::{self, State};
 use crate::actions::github::pulls::{self, CheckAnswer, PullAnswer, ReviewAnswer};
 use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, IssueState, Repository};
 use crate::actions::launch::TargetKind;
 use crate::actions::task_outcomes::{self, Learned};
 use crate::actions::visibility::Viewer;
-use crate::models::{BoxRecord, TargetState};
+use crate::models::{BoxRecord, TargetState, User};
 
 /// The server and the queue worker share it, as they share the database.
 const STORE: &str = "database";
@@ -143,6 +144,37 @@ async fn token(viewer: &mut Viewer<'_>) -> laravel::Result<Token> {
 /// The last status GitHub gave for the Box, from the cache alone: GitHub is not asked.
 pub async fn cached(record: &BoxRecord) -> laravel::Result<Option<BoxStatus>> {
     Ok(cache::store(STORE)?.get(&key(record)?).await.unwrap_or(None))
+}
+
+/// How often the background tick `pull-statuses` asks GitHub about each running Box.
+pub const REFRESH_SECONDS: i64 = 120;
+
+/// The background tick (#551): asks GitHub again about each Box the `t3-attention` tick last saw
+/// running, with the token [`GitHubSource::Mcp`] gives for its launcher, so the Warnings page and
+/// its count follow the pull requests without an open Dashboard. A launcher without such a token
+/// is passed over; [`of`] keeps its 20-second reuse and its stale answer when GitHub fails.
+pub async fn refresh_running() -> laravel::Result<()> {
+    for record in BoxRecord::query().get().await? {
+        if !matches!(attention::cached(&record).await?, Some(State::Running(_))) {
+            continue;
+        }
+        let Some(user) = User::find(record.user_id).await? else {
+            continue;
+        };
+        match GitHubSource::Mcp.token(&user).await {
+            Ok(_) => {}
+            Err(error) if error.is::<GitHubTokenNeeded>() => continue,
+            Err(error) => {
+                tracing::info!(machine = %record.machine, %error, "no token to refresh a Box's pull request status");
+                continue;
+            }
+        }
+        if let Err(error) = of(&mut Viewer::new(GitHubSource::Mcp, &user), &record).await {
+            tracing::warn!(machine = %record.machine, %error, "a Box's pull request status was not refreshed");
+        }
+    }
+
+    Ok(())
 }
 
 fn key(record: &BoxRecord) -> laravel::Result<String> {

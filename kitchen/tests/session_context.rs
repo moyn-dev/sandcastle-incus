@@ -13,7 +13,7 @@ use laravel::process::{self, ProcessFake};
 use laravel::storage::{self, FakeDisk};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
-use laravel::time::Timestamp;
+use laravel::time::{Timestamp, ToSpan};
 use serde_json::{Value, json};
 use support::cli::*;
 use support::sessions::*;
@@ -140,6 +140,16 @@ async fn make_large(session_key: &str) -> laravel::Result<()> {
     Ok(())
 }
 
+/// What the index writes of a session whose context is `tokens` now, large since `since` (#551).
+async fn indexed_context(session_key: &str, tokens: i64, since: Option<i64>) -> laravel::Result<()> {
+    laravel::db::query!(
+        "UPDATE agent_sessions SET context_tokens = {tokens}, large_since_turn = {since} WHERE session_key = {session_key}"
+    )
+    .update()
+    .await?;
+    Ok(())
+}
+
 #[laravel::test(app = simulated_app)]
 async fn a_running_threads_context_shows_from_its_captures_index_and_a_large_one_asks_for_attention(
     app: Application,
@@ -199,7 +209,7 @@ async fn a_running_threads_context_shows_from_its_captures_index_and_a_large_one
     );
 
     make_large("s-turns").await?;
-    let key = format!("context:{}:s-turns", record.id);
+    let key = format!("context:{}:s-turns:-", record.id);
     app.get("/warnings")
         .with_cookies_from(&lena)
         .await
@@ -247,6 +257,14 @@ async fn count(app: &Application, person: &TestResponse) -> Value {
         .clone()
 }
 
+async fn dismiss(app: &Application, person: &TestResponse, key: &str) {
+    app.post("/warnings/dismissals")
+        .with_cookies_from(person)
+        .json(json!({"keys": [key]}))
+        .await
+        .assert_redirect_to("/warnings");
+}
+
 /// A dismissed large context stays dismissed while it is large, and once it was compacted and
 /// grows past the limit again it is a new warning (#551).
 #[laravel::test(app = simulated_app)]
@@ -258,15 +276,11 @@ async fn a_large_context_dismissed_comes_back_as_new_once_it_was_compacted_and_g
     let (record, _) = captured_box(&disk).await?;
     let _processes = sandcastle(&record.machine);
     app.tick("t3-attention").await?;
-    make_large("s-turns").await?;
+    indexed_context("s-turns", 250_000, Some(4)).await?;
     assert_eq!(count(&app, &lena).await, 1);
-    let key = format!("context:{}:s-turns", record.id);
+    let key = format!("context:{}:s-turns:4", record.id);
 
-    app.post("/warnings/dismissals")
-        .with_cookies_from(&lena)
-        .json(json!({"keys": [key]}))
-        .await
-        .assert_redirect_to("/warnings");
+    dismiss(&app, &lena, &key).await;
     assert_eq!(count(&app, &lena).await, 0);
     app.tick("warnings-sweep").await?;
     app.get("/warnings")
@@ -278,13 +292,53 @@ async fn a_large_context_dismissed_comes_back_as_new_once_it_was_compacted_and_g
         .equals("warnings_count", 0)
         .etc();
 
-    // Compacted: the warning clears, and the sweep forgets its dismissal.
-    laravel::db::query!("UPDATE agent_sessions SET context_tokens = 30000 WHERE session_key = 's-turns'")
-        .update()
-        .await?;
-    app.tick("warnings-sweep").await?;
-    make_large("s-turns").await?;
+    // Compacted, then grown past the limit again before any sweep ran: a later turn names it.
+    indexed_context("s-turns", 30_000, None).await?;
+    indexed_context("s-turns", 250_000, Some(9)).await?;
+    // The count is kept for ten seconds.
+    app.travel(11.seconds());
     assert_eq!(count(&app, &lena).await, 1, "it grew past the limit again");
+    app.get("/warnings")
+        .with_cookies_from(&lena)
+        .await
+        .assert_inertia()
+        .equals("warnings.0.key", format!("context:{}:s-turns:9", record.id).as_str())
+        .etc();
+
+    Ok(())
+}
+
+/// A large context the activity sample saw first has no turn in its key yet: its dismissal still
+/// covers it once the index names the turn, and not the next occurrence (#551).
+#[laravel::test(app = simulated_app)]
+async fn a_large_context_dismissed_before_the_index_named_its_turn_stays_one_occurrence(
+    app: Application,
+) -> laravel::Result<()> {
+    let lena = signed_in(&app, &lena()).await?;
+    let disk = storage::fake("local")?;
+    let (record, _) = captured_box(&disk).await?;
+    let _processes = sandcastle(&record.machine);
+    app.tick("t3-attention").await?;
+    make_large("s-turns").await?;
+    dismiss(&app, &lena, &format!("context:{}:s-turns:-", record.id)).await;
+    assert_eq!(count(&app, &lena).await, 0);
+
+    indexed_context("s-turns", 250_000, Some(4)).await?;
+    app.travel(11.seconds());
+    assert_eq!(count(&app, &lena).await, 0, "the same occurrence, now named");
+    app.tick("warnings-sweep").await?;
+    let keys: Vec<String> = app::models::WarningDismissal::query()
+        .get()
+        .await?
+        .into_iter()
+        .map(|dismissal| dismissal.key)
+        .collect();
+    assert_eq!(keys, [format!("context:{}:s-turns:4", record.id)]);
+
+    indexed_context("s-turns", 30_000, None).await?;
+    indexed_context("s-turns", 250_000, Some(9)).await?;
+    app.travel(11.seconds());
+    assert_eq!(count(&app, &lena).await, 1, "the next occurrence is new");
 
     Ok(())
 }

@@ -35,6 +35,11 @@ function dismiss(keys: string[]) {
     router.post('/warnings/dismissals', { keys }, { preserveScroll: true });
 }
 
+/** Every warning the person has now, decided by the Kitchen: however many there are. */
+function dismissAll() {
+    router.post('/warnings/dismissals', { all: true }, { preserveScroll: true });
+}
+
 const chips: Record<'failing_pull' | 'large_context', { word: string; tone: string }> = {
     failing_pull: { word: 'Checks failing', tone: 'text-bad' },
     large_context: { word: 'Large context', tone: 'text-warn' },
@@ -183,11 +188,7 @@ export default function Warnings({ warnings, dismissed }: Props) {
                         </span>
                     )}
                     {warnings.length > 0 && (
-                        <button
-                            type="button"
-                            className="px-2.5 py-1 text-sm"
-                            onClick={() => dismiss(warnings.map((warning) => warning.key))}
-                        >
+                        <button type="button" className="px-2.5 py-1 text-sm" onClick={dismissAll}>
                             Dismiss all
                         </button>
                     )}

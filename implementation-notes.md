@@ -14496,8 +14496,8 @@ that a following `git log` prints, because after a refused commit it is the one 
   observation. Both err toward keeping a dismissal. The sweep reads records by `user_id` with no `Viewer`, since a
   person's own Boxes need no GitHub answer.
 - **Keys carry the occurrence.** Looping and stalled keys hold the health's `since`, so a thread that recovers and
-  stalls again gets a new key even if the sweep missed the gap; a large context's key has no time, so its recurrence
-  rests on the sweep (`tests/session_context.rs` proves it).
+  stalls again gets a new key even if the sweep missed the gap. A large context's key holds the turn since which the
+  context is large (see the review entry below).
 - **Dashboard prop.** `attention` is now `{summary, waiting}`; `summary` loses `failing_pulls` and keeps the health
   counts (cheap, and `HealthCounts` is shared with MCP's `box_status`). The working tile shows every working thread:
   before, it subtracted the looping and stalled ones, which had a tile of their own.
@@ -14509,3 +14509,42 @@ that a following `git log` prints, because after a refused commit it is the one 
   `bg-warn text-bg`, which keeps contrast in both themes, with visually hidden text `n warnings not dismissed`; the
   Jobs badge got the same hidden text. The navigation wraps (`flex-wrap`) now that it has six entries, for phone width.
 - **Toolchain.** The Box had no Rust; `scripts/kitchen-toolchain.sh` installed 1.100.1 with rustup in `~/.cargo`.
+
+## 2026-12-23: what the review of the Warnings page found (#551)
+
+- **Pull request status in the background.** `pull_status::cached` was filled only by an open Dashboard's card polls,
+  so the Warnings page missed new failing pull requests and kept fixed ones. The tick `pull-statuses`
+  (`pull_status::refresh_running`, every 2 minutes, gated like `t3-attention`) runs `pull_status::of` for each Box the
+  `t3-attention` cache says runs, with the token `GitHubSource::Mcp` gives its launcher, and passes over a launcher
+  without one. `of` keeps its 20-second reuse and its stale answer on a GitHub failure or rate limit, which it does
+  not store. Rejected: refreshing stopped Boxes too. Each refresh costs GitHub several requests per Box, and a
+  stopped Box's pull request rarely changes; its last status still lists it. Rejected: an age limit on a cached
+  status for the sweep. The cache holds only GitHub's own answers, each replacing the last whole, so what a status
+  does not name was gone at its `checked_at`, however old. An age limit would only keep dismissals of a stopped Box
+  forever.
+- **A large context's occurrence.** The sessions' index now keeps `large_since_turn` (`Metrics`, a nullable column on
+  `agent_sessions`, `CURRENT_INDEX_VERSION` 8): the turn since which the context has been over the limit without a
+  break. A compaction ends the run, so a context that is compacted and grows again between two sweeps gets a later
+  turn and a new key, `context:<record>:<session>:<turn>`. `rebuilds` counts cache rebuilds, not compactions, so it
+  could not be the marker. The activity sample sees a large context about a capture (15 minutes) before the index
+  does, and the sample has no turn. Its key then ends in `:-`, and a dismissal of `:-` covers the `:<turn>` the index
+  names next (`warnings::covers`). The sweep rekeys it to that turn, so it does not cover the next occurrence.
+  Rejected: a key without the marker that the sweep clears (the review's case). Also rejected: keying the sample's
+  occurrence by its own numbers, which the index could not match. A Kitchen upgraded mid-occurrence reads every
+  archive again for version 8, so a context dismissed before that is `:-` and then covered. The migration is still
+  unreleased, so the column went into the same migration as `warning_dismissals`.
+- **One read per Box in the sweep.** `warnings::of_box` reads each cache once (`dashboard::reading`, which now also
+  says whether its activity sample is fresh, from the same sample the threads' health comes from, and
+  `pull_status::cached`). It answers the Box's warnings and what that same read observed. `cleared` decides from
+  that alone, so a Box that starts to answer between two reads cannot clear a dismissal.
+- **A pull request's dismissal is no one Box's.** Its `box_id` is `NULL` (the column is nullable now), so deleting
+  one of two Boxes that list the pull request keeps it. The sweep clears it once every own Box whose status names the
+  pull request's url has a status that is not `stale`, or when no Box names it.
+- **The count is cheap.** `warnings::shown` stores the count of warnings not dismissed for 10 seconds in the `memory`
+  store, under `warnings:count:<user>`. `count` (the shared prop and `/warnings/count`) reads it first, and the
+  Warnings page's own read fills it, so the page counts once. A dismissal and Show them again forget it, so the badge
+  drops at once. A new warning can take up to 10 seconds longer to be counted. Only the server reads and writes the
+  count. Rejected: the `database` store, which would write the shared SQLite file every few seconds per person. The
+  sweep already reads each person's Boxes once per tick.
+- **Dismiss all is the Kitchen's.** `POST /warnings/dismissals` takes `{"all": true}` and dismisses every warning the
+  person has now. `keys` stays bounded at 500.

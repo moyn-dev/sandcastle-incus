@@ -162,13 +162,27 @@ pub struct Row {
 /// Every thread to show of a Box in `state`: T3's, then the sessions run without T3, which the
 /// activity sample alone knows. A thread that is not live says so in `live.stale`.
 pub async fn rows(record: &BoxRecord, state: &State) -> laravel::Result<Vec<Row>> {
+    if matches!(state, State::Stopped) {
+        return Ok(Vec::new());
+    }
+    let now = Timestamp::from(laravel::now());
+    let latest = box_activity::latest(record.id).await?;
+    rows_with(record, state, latest, now).await
+}
+
+/// [`rows`] from an activity sample the caller read, so it can tell from the same read whether
+/// the sample is fresh.
+async fn rows_with(
+    record: &BoxRecord,
+    state: &State,
+    mut latest: Option<Latest>,
+    now: Timestamp,
+) -> laravel::Result<Vec<Row>> {
     let (snapshot, stale) = match state {
         State::Stopped => return Ok(Vec::new()),
         State::Unknown(snapshot) => (snapshot.as_ref(), true),
         State::Running(snapshot) => (Some(snapshot), !recent(snapshot)),
     };
-    let now = Timestamp::from(laravel::now());
-    let mut latest = box_activity::latest(record.id).await?;
     let mut contexts = context::of_threads(record).await?;
     let sampled_at = latest.as_ref().map(|latest| latest.sampled_at);
     let old = latest.as_ref().is_some_and(|latest| latest.stale(now));
@@ -320,6 +334,8 @@ pub async fn threads(record: &BoxRecord) -> laravel::Result<Option<BoxThreads>> 
 pub struct Reading {
     /// T3 answered lately.
     pub t3_answers: bool,
+    /// The activity sampler read the Box lately. The same read as the threads' health.
+    pub sampled: bool,
     pub threads: Vec<DashboardThread>,
 }
 
@@ -329,7 +345,13 @@ pub async fn reading(record: &BoxRecord) -> laravel::Result<Option<Reading>> {
         return Ok(None);
     };
     let t3_answers = matches!(&state, State::Running(snapshot) if recent(snapshot));
-    let threads = rows(record, &state)
+    let now = Timestamp::from(laravel::now());
+    let latest = match state {
+        State::Stopped => None,
+        _ => box_activity::latest(record.id).await?,
+    };
+    let sampled = latest.as_ref().is_some_and(|latest| !latest.stale(now));
+    let threads = rows_with(record, &state, latest, now)
         .await?
         .into_iter()
         .map(|row| row.thread)
@@ -337,7 +359,11 @@ pub async fn reading(record: &BoxRecord) -> laravel::Result<Option<Reading>> {
         .filter(|thread| if thread.direct { !thread.live.stale } else { t3_answers })
         .collect();
 
-    Ok(Some(Reading { t3_answers, threads }))
+    Ok(Some(Reading {
+        t3_answers,
+        sampled,
+        threads,
+    }))
 }
 
 /// The person's own Boxes, launcher-alone ones included: the threads waiting for them, and the

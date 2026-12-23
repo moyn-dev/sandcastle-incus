@@ -36,6 +36,10 @@ pub struct Metrics {
     /// The last turn's context, and the largest.
     pub context_tokens: i64,
     pub peak_context_tokens: i64,
+    /// The turn, counted from 1, since which the context has been larger than [`LARGE_CONTEXT`]
+    /// without a break; `None` while it is not. A compaction ends the run, so a context that grows
+    /// past the limit again gets a later turn: this names one occurrence of a large context.
+    pub large_since_turn: Option<i64>,
     pub cache_read_tokens: i64,
     pub cache_write_tokens: i64,
     pub rebuilds: Vec<Rebuild>,
@@ -209,6 +213,11 @@ impl Turns {
         metrics.turns += 1;
         metrics.context_tokens = context;
         metrics.peak_context_tokens = metrics.peak_context_tokens.max(context);
+        metrics.large_since_turn = match metrics.large_since_turn {
+            _ if context <= LARGE_CONTEXT => None,
+            Some(since) => Some(since),
+            None => Some(metrics.turns),
+        };
         metrics.cache_read_tokens += turn.cache_read;
         metrics.cache_write_tokens += turn.cache_write();
         if let Some((previous_at, previous_context)) = self.previous
@@ -418,6 +427,31 @@ mod tests {
         assert_eq!(metrics.turns, 4);
         assert!(metrics.last_turn_cost_usd.is_some());
         assert_eq!(metrics.over_200k_share, Some(0.0));
+    }
+
+    #[test]
+    fn a_large_context_that_is_compacted_and_grows_again_is_large_since_a_later_turn() {
+        let large = |turns: &[i64]| {
+            let events: Vec<Event> = turns
+                .iter()
+                .enumerate()
+                .map(|(second, &read)| Event::new(at(second as i64), turn("claude-sonnet-4", read, 0)))
+                .collect();
+            of(&events).large_since_turn
+        };
+
+        assert_eq!(large(&[100_000, 150_000]), None);
+        assert_eq!(
+            large(&[100_000, 250_000, 260_000]),
+            Some(2),
+            "large since the second turn"
+        );
+        assert_eq!(large(&[100_000, 250_000, 30_000]), None, "compacted");
+        assert_eq!(
+            large(&[100_000, 250_000, 30_000, 120_000, 240_000]),
+            Some(5),
+            "grown past the limit again: another occurrence"
+        );
     }
 
     #[test]

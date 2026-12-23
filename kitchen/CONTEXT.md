@@ -283,8 +283,10 @@ clears.
 A person **dismisses** a warning for themselves alone, and the dismissal covers
 that occurrence only: when the condition clears and comes back (a thread
 recovers and stalls again, a context is compacted and grows past the limit
-again, a pull request's checks pass and fail again) it is a new warning. A Box
-that does not answer clears nothing. A thread waiting for an answer is no
+again, a pull request's checks pass and fail again) it is a new warning, also
+when it came back before the Kitchen looked in between. A Box that does not
+answer clears nothing, and a pull request's dismissal is not one Box's: deleting
+one of the Boxes that share it keeps it. A thread waiting for an answer is no
 warning: it stays on the Dashboard. A failed Launch is not one either.
 
 _Avoid_: alert, notification, attention (MCP's tool of that name answers more).
