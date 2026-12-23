@@ -10,8 +10,6 @@ import TerminalLink from './TerminalLink';
 
 interface Props {
     box: ListedBox;
-    /** The Box's T3 versions, which decide whether the relaunch dialog offers a T3 restart (#552). */
-    t3: T3Versions | null;
     busy: boolean;
     unused: boolean;
     waiting: boolean;
@@ -22,15 +20,50 @@ interface Props {
     ask: (confirm: Confirm) => void;
 }
 
-export default function BoxButtons({ box, t3, busy, unused, waiting, open, from, ask }: Props) {
+/** Relaunches the Box with what its buttons always posted, and `update_t3` only when the person chose the restart. */
+function relaunch(box: ListedBox, from: ListPage, restartT3: boolean) {
+    const data = { return: from, machine: box.machine, ...(restartT3 ? { update_t3: true } : {}) };
+    router.post(box.target.path, data, { preserveScroll: true });
+}
+
+/** The one Update / relaunch box button of a running Box of the person's own, near the top of its card (#564). */
+export function RelaunchButton({
+    box,
+    t3,
+    busy,
+    from,
+    ask,
+}: Pick<Props, 'box' | 'busy' | 'from' | 'ask'> & {
+    /** The Box's T3 versions, which decide whether the relaunch dialog offers a T3 restart (#552). */
+    t3: T3Versions | null;
+}) {
+    if (!box.mine || box.state !== 'running') return null;
+    return (
+        <button
+            type="button"
+            aria-haspopup="dialog"
+            title="What a relaunch changes, then relaunch"
+            className="rounded-md border border-accent bg-card px-2 py-1 text-xs font-semibold text-accent hover:bg-accent/10 focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-40"
+            disabled={busy}
+            onClick={() =>
+                ask({
+                    label: 'Update / relaunch box',
+                    post: (restartT3) => relaunch(box, from, restartT3),
+                    restart: restartOf(t3),
+                })
+            }
+        >
+            Update / relaunch box
+        </button>
+    );
+}
+
+export default function BoxButtons({ box, busy, unused, waiting, open, from, ask }: Props) {
     const running = box.state === 'running';
     const path = `/boxes/${box.machine}`;
     const back = { return: from };
 
-    function launch(restartT3: boolean) {
-        const data = { ...back, machine: box.machine, ...(restartT3 ? { update_t3: true } : {}) };
-        router.post(box.target.path, data, { preserveScroll: true });
-    }
+    const launch = (restartT3: boolean) => relaunch(box, from, restartT3);
 
     return (
         <div className="flex flex-wrap items-center gap-1">
@@ -97,20 +130,7 @@ export default function BoxButtons({ box, t3, busy, unused, waiting, open, from,
                             <BoxIcon name="stop" />
                         </button>
                     )}
-                    {running ? (
-                        <button
-                            type="button"
-                            aria-haspopup="dialog"
-                            title="What a relaunch changes, then relaunch"
-                            className="rounded-md border border-accent bg-card px-2 py-1 text-xs font-semibold text-accent hover:bg-accent/10 focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-40"
-                            disabled={busy}
-                            onClick={() =>
-                                ask({ label: 'Update / relaunch box', post: launch, restart: restartOf(t3) })
-                            }
-                        >
-                            Update / relaunch box
-                        </button>
-                    ) : (
+                    {!running && (
                         <button
                             title="Start Box (launch again)"
                             aria-label="Start Box"
