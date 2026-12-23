@@ -14462,11 +14462,14 @@ that a following `git log` prints, because after a refused commit it is the one 
 - **What the reviews changed.** Two reviews of the branch (bugs and security, code quality) found no severe bug. Fixed:
   - A done Launch whose read after it got no answer said "Nothing changed". `box_launch_changes.read_after` is now
     stored, not taken from the outcome; the page and `sc` say the Box was not read.
-  - The read after a Launch ran before the job ended, so for up to 30 seconds the Box's one unfinished job refused a new
-    Launch, and a Kitchen restart then ran the whole Launch again. The job now ends first. The price: a crash between
-    the two loses that Launch's history row, never the Launch.
+  - The read after a Launch runs before the job ends, so for up to 30 seconds the Box's one unfinished job refuses a new
+    Launch, and a Kitchen restart in that window runs the Launch again. Kept: a review of the fix that ended the job
+    first found that a quick next Launch then began from the state before the first one and counted its changes twice.
+    Wrong history is worse than a rare, harmless repeat (a Launch repairs a Box).
   - The state rides `t3.sh` in the same 15-second budget, so a slow Box could lose T3's own read. The budget is 30
     seconds when the state rides along. Rejected: a second connection when the state is due (one more `sc connect`).
+    So that a Box that gives no state (it times out, or has no `python3`) does not cost every tick 30 seconds, and
+    with them every other Box's freshness, the tick asks it again only after `READ_EVERY` (`state::asked`).
   - The row status's summary parsed every cached release note on each 45-second poll. Each repository's releases are
     kept a second time without notes for it, and a failed summary is `changes: null`, not a failed status.
   - `sc` printed tags, commit titles and Box-written names as they came. It now replaces control characters other than

@@ -168,10 +168,10 @@ async fn attempt(job: Job, carried: Carried<'_>, waited: Option<Waiting>) -> lar
     match launched {
         Ok(Launched::Done) => {
             log.end(PhaseOutcome::Done).await?;
-            // The job ends first: the read after it must not hold the Box's one unfinished job.
-            let concluded = conclude(&job, End::done()).await;
+            // The read after the Launch comes before the job ends, so no next Launch begins from the
+            // state before this one.
             box_changes::history::launch_ended(&job, begun, LaunchOutcome::Done).await;
-            concluded
+            conclude(&job, End::done()).await
         }
         Ok(Launched::Waits(build)) => {
             let carried = Carried {
@@ -184,10 +184,10 @@ async fn attempt(job: Job, carried: Carried<'_>, waited: Option<Waiting>) -> lar
         }
         Err(Failure::Stopped(stopped)) => {
             log.end(PhaseOutcome::Failed).await?;
-            // The job ends first: the read after it must not hold the Box's one unfinished job.
-            let concluded = conclude(&job, End::failed(stopped.exit, stopped.failure)).await;
+            // The read after the Launch comes before the job ends, so no next Launch begins from the
+            // state before this one.
             box_changes::history::launch_ended(&job, begun, LaunchOutcome::Failed).await;
-            concluded
+            conclude(&job, End::failed(stopped.exit, stopped.failure)).await
         }
         Err(Failure::Error(error)) => {
             log.say(format!("error: {error}")).await?;

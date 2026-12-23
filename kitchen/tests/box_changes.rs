@@ -815,3 +815,36 @@ async fn a_done_launch_whose_box_did_not_answer_says_so_not_that_nothing_changed
     assert_eq!(launch["changes"], json!([]));
     Ok(())
 }
+
+#[laravel::test(app = simulated_app)]
+async fn the_tick_asks_a_box_that_gives_no_state_again_only_after_a_while(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &Person::new("ada")).await;
+    let (record, _) = launched_box("ada", "kitchen", 7).await?;
+    let listing = json!({"listings": [{"path": PROJECT, "entries": [
+        {"name": record.machine, "kind": "machine", "state": "running"}]}]});
+    let processes = process::fake()
+        .with("sc ls --json *", listing.to_string())
+        .with(
+            &format!("sc connect -q */{} -- *bash -s*", record.machine),
+            process::result().output("Pairings: []\nDevices: []\nThreads: {\"threads\": []}\n"),
+        )
+        .prevent_stray_processes();
+    let asks_state = || {
+        processes
+            .ran()
+            .iter()
+            .filter(|run| run.command().contains("bash -s"))
+            .map(|run| String::from_utf8_lossy(run.input().unwrap_or_default()).contains("KITCHEN_BOX_STATE"))
+            .collect::<Vec<_>>()
+    };
+
+    attention::refresh().await?;
+    attention::refresh().await?;
+
+    assert_eq!(
+        asks_state(),
+        [true, false],
+        "a Box that said no state is not asked on the next tick"
+    );
+    Ok(())
+}

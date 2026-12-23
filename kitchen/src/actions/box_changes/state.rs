@@ -153,8 +153,24 @@ pub async fn last(record: &BoxRecord) -> laravel::Result<Option<Observed>> {
     }))
 }
 
+fn asked_key(record: &BoxRecord) -> String {
+    format!("box_state:asked:{}:{}", record.id, record.launched_at)
+}
+
+/// The tick asked for the state now. A Box that gives none, because it timed out or has no
+/// `python3`, is then not asked again on every tick, which would cost each tick its longer budget.
+pub async fn asked(record: &BoxRecord) -> laravel::Result<()> {
+    laravel::cache::store("database")?
+        .put(&asked_key(record), &true, READ_EVERY)
+        .await
+}
+
 /// Whether the tick should ask for the state with T3's this time.
 pub async fn due(record: &BoxRecord) -> laravel::Result<bool> {
+    let store = laravel::cache::store("database")?;
+    if store.get::<bool>(&asked_key(record)).await.unwrap_or(None).is_some() {
+        return Ok(false);
+    }
     let row = RecordedState::query()
         .filter(RecordedState::box_id.eq(record.id))
         .first()

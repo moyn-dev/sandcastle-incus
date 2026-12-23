@@ -275,6 +275,9 @@ pub async fn summary(user: &User, machine: &str, state: &Value) -> laravel::Resu
 async fn read(record: &BoxRecord) -> laravel::Result<Option<Snapshot>> {
     let known = Redactor::of_box(record).await?;
     let with_state = box_changes::state::due(record).await?;
+    if with_state {
+        box_changes::state::asked(record).await?;
+    }
     let (state, box_state) = t3::fetch_with_state(&record.machine, true, with_state).await?;
     if let Some(box_state) = box_state {
         box_changes::state::keep(record, &box_state).await?;
