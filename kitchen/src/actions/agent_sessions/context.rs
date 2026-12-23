@@ -13,6 +13,9 @@ use crate::actions::agent_sessions::metrics::LARGE_CONTEXT;
 use crate::actions::archives;
 use crate::models::{Agent, AgentSession, Archive, BoxRecord};
 
+/// The first index version that keeps `large_since_turn`.
+const LARGE_SINCE_VERSION: i64 = 8;
+
 /// A session's context and cost per turn. Only a session with turns has one: a thread whose
 /// session the index has not read shows nothing, never zeros.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -58,8 +61,10 @@ impl Context {
             peak_context_tokens: session.peak_context_tokens,
             large_since_turn: session.large_since_turn,
             // The index's run of large turns ends at a compaction, so a large last turn without
-            // one was compacted since.
-            compacted: session.context_tokens > LARGE_CONTEXT && session.large_since_turn.is_none(),
+            // one was compacted since. An index from before version 8 kept no run at all.
+            compacted: archive.index_version >= LARGE_SINCE_VERSION
+                && session.context_tokens > LARGE_CONTEXT
+                && session.large_since_turn.is_none(),
             cache_read_tokens: session.cache_read_tokens,
             cache_write_tokens: session.cache_write_tokens,
             rebuilds: session.rebuilds,

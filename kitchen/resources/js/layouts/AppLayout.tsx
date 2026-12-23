@@ -1,4 +1,4 @@
-import { Link, usePage } from '@inertiajs/react';
+import { Link, router, usePage } from '@inertiajs/react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 
 import JobToast from '@/components/JobToast';
@@ -30,7 +30,9 @@ function section(url: string): string {
 /**
  * The number of warnings not dismissed (#551): the page's own prop, then `/warnings/count` every 15 seconds while the tab
  * is visible. A fetch, never a partial reload: on some pages that would run the page's handler, which reaches a Box.
- * Each new prop and each fetch takes the next number of `latest`, and only the answer to the latest fetch is shown: an
+ * Each page response that carries the prop applies it, also when its value is the one before (a poll may have moved the
+ * badge since), and a partial reload that leaves it out keeps the old value in the page, so it applies nothing. Each
+ * applied prop and each fetch takes the next number of `latest`, and only the answer to the latest fetch is shown: an
  * older answer that arrives after a dismissal's new prop would put the old count back.
  */
 function useWarningsCount(initial: number | null | undefined, signedIn: boolean): number | null {
@@ -38,9 +40,26 @@ function useWarningsCount(initial: number | null | undefined, signedIn: boolean)
     const latest = useRef(0);
 
     useEffect(() => {
-        latest.current += 1;
-        setCount(initial ?? null);
-    }, [initial]);
+        const carrying = new Set<string>();
+        const offStart = router.on('start', ({ detail: { visit } }) => {
+            const asked = visit.only.length === 0 || visit.only.includes('warnings_count');
+            if (asked && !visit.except.includes('warnings_count')) carrying.add(visit.id);
+        });
+        const offSuccess = router.on('success', ({ detail: { page, visitId } }) => {
+            if (visitId === undefined || !carrying.has(visitId)) return;
+            const carried = page.props.warnings_count;
+            latest.current += 1;
+            setCount(typeof carried === 'number' ? carried : null);
+        });
+        const offFinish = router.on('finish', ({ detail: { visit } }) => {
+            carrying.delete(visit.id);
+        });
+        return () => {
+            offStart();
+            offSuccess();
+            offFinish();
+        };
+    }, []);
 
     useEffect(() => {
         if (!signedIn) return;

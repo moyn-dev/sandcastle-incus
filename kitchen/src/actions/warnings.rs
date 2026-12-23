@@ -11,12 +11,16 @@
 //!   only threads that count now (`dashboard::reading`) and the last status GitHub gave each Box.
 //! - A present condition with no open row opens one. One whose known marker differs from the
 //!   row's known marker closes that row and opens another. A marker that is not known never splits,
-//!   and the first known one fills it.
+//!   and the first known one fills it. A thread's row never takes the marker of the closed row
+//!   before it: a cache that still names that one says nothing of the new occurrence.
+//! - A pull request opens only from a status checked after its last row closed, so an older
+//!   status of another Box cannot bring a failure back that a newer one saw end.
 //! - An open row whose condition is absent closes only when its Box was observed: T3 answered
 //!   lately (and, for looping and stalled, the activity sample is fresh). A Box that does not
-//!   answer, is stopped or is unknown changes nothing. A pull request's row closes when the
+//!   answer, is stopped or is unknown changes nothing. A pull request's row closes only when the
 //!   freshest status that lists it says its checks do not fail or it is merged or closed, or when
-//!   no status lists it while every Box of its repository has one ([`PullsSeen::observes`]).
+//!   no Box of its repository is left ([`PullsSeen::observes`]). A status lists ten pull requests
+//!   at most, so one that lists it not is no observation: the row is not seen and leaves the count.
 //!   The statuses are the ones the Box cards ask for with the person's own token
 //!   (`pull_status::of`), so a pull request's warning is as fresh as the last card poll.
 //! - A row not seen for [`SHOWN_FOR`] is neither counted nor listed, without being closed: a Box
@@ -265,7 +269,20 @@ pub async fn write(now: Timestamp) -> laravel::Result<()> {
     let records = BoxRecord::query().get().await?;
 
     for record in &records {
-        let seen = observe(record, now).await?;
+        let mut seen = observe(record, now).await?;
+        if !seen.present.is_empty() {
+            let closed = last_closed(Warning::box_id.eq(record.id)).await?;
+            for present in &mut seen.present {
+                // The caches may still name the occurrence that closed, as the index does until
+                // it reads the next capture: that marker is not this occurrence's.
+                if let Some(row) = closed.get(&(present.kind, present.subject.clone()))
+                    && row.marker.is_some()
+                    && row.marker == present.marker
+                {
+                    present.marker = None;
+                }
+            }
+        }
         let rows: Vec<&Warning> = open.iter().filter(|row| row.box_id == Some(record.id)).collect();
         reconcile(record.user_id, Some(record.id), &rows, &seen.present, now, |row| {
             seen.observes(row.kind)
@@ -281,11 +298,21 @@ pub async fn write(now: Timestamp) -> laravel::Result<()> {
         users.entry(row.user_id).or_default();
     }
     for (user_id, records) in users {
-        let seen = observe_pulls(&records).await?;
+        let mut seen = observe_pulls(&records).await?;
         let rows: Vec<&Warning> = open
             .iter()
             .filter(|row| row.user_id == user_id && row.kind == WarningKind::FailingPull)
             .collect();
+        if !seen.present.is_empty() {
+            let closed = last_closed(Warning::user_id.eq(user_id) & Warning::kind.eq(WarningKind::FailingPull)).await?;
+            seen.present.retain(|present| {
+                rows.iter().any(|row| row.subject == present.subject)
+                    || closed
+                        .get(&(present.kind, present.subject.clone()))
+                        .and_then(|row| row.closed_at)
+                        .is_none_or(|closed_at| seen.checked_at[&present.subject] > closed_at)
+            });
+        }
         reconcile(user_id, None, &rows, &seen.present, now, |row| {
             seen.observes(row.subject)
         })
@@ -293,6 +320,23 @@ pub async fn write(now: Timestamp) -> laravel::Result<()> {
     }
 
     Ok(())
+}
+
+/// The latest closed row of each `(kind, subject)` among the rows `which` filters.
+async fn last_closed(which: db::Condition) -> laravel::Result<HashMap<(WarningKind, String), Warning>> {
+    let mut last: HashMap<(WarningKind, String), Warning> = HashMap::new();
+    for row in Warning::query()
+        .filter(which & Warning::closed_at.is_not_null())
+        .get()
+        .await?
+    {
+        let key = (row.kind, row.subject.clone());
+        if last.get(&key).is_none_or(|known| known.closed_at < row.closed_at) {
+            last.insert(key, row);
+        }
+    }
+
+    Ok(last)
 }
 
 /// A condition the caches show now.
@@ -533,28 +577,20 @@ fn subject_of(kind: WarningKind, thread: &dashboard::DashboardThread) -> Option<
 #[derive(Default)]
 struct PullsSeen {
     present: Vec<Present>,
-    /// Each pull request some cached status lists, by lower-case url: the freshest such status
-    /// says how it stands.
-    listed: BTreeSet<String>,
+    /// Each pull request some cached status lists, by lower-case url, with the `checked_at` of
+    /// the freshest such status, which says how it stands.
+    checked_at: BTreeMap<String, Timestamp>,
     /// The repositories of the person's Boxes, lower-case `owner/name`.
     repositories: BTreeSet<String>,
-    /// Those of them with a Box whose status is not cached: it may be the Box a pull request
-    /// came from, still listing it.
-    unknown_repositories: BTreeSet<String>,
 }
 
 impl PullsSeen {
     /// Whether the statuses would show the pull request failing if it did: a status lists it,
-    /// the freshest deciding; or none lists it while every Box of its repository has a status,
-    /// so the Box it came from no longer lists it, or no Box of its repository is left. A status
-    /// of another Box alone never closes it while the one it came from has none.
+    /// the freshest deciding, or no Box of its repository is left. A status that does not list
+    /// it says nothing: it lists ten at most, and another Box's never had it.
     fn observes(&self, url: &str) -> bool {
-        if self.listed.contains(url) {
-            return true;
-        }
-        repository_of(url).is_none_or(|repository| {
-            !self.repositories.contains(&repository) || !self.unknown_repositories.contains(&repository)
-        })
+        self.checked_at.contains_key(url)
+            || repository_of(url).is_none_or(|repository| !self.repositories.contains(&repository))
     }
 }
 
@@ -573,12 +609,11 @@ async fn observe_pulls(records: &[&BoxRecord]) -> laravel::Result<PullsSeen> {
     let mut freshest: BTreeMap<String, (Timestamp, PullStatus)> = BTreeMap::new();
     for record in records {
         let repository = format!("{}/{}", record.owner, record.repo).to_ascii_lowercase();
-        seen.repositories.insert(repository.clone());
+        seen.repositories.insert(repository);
         let Some((status, at)) = pull_status::cached(record)
             .await?
             .and_then(|status| status.checked_at.filter(|_| !status.stale).map(|at| (status, at)))
         else {
-            seen.unknown_repositories.insert(repository);
             continue;
         };
         for pull in status.pulls {
@@ -588,7 +623,7 @@ async fn observe_pulls(records: &[&BoxRecord]) -> laravel::Result<PullsSeen> {
             }
         }
     }
-    for (url, (_, pull)) in freshest {
+    for (url, (at, pull)) in freshest {
         if matches!(pull.state, PullState::Open | PullState::Draft) && pull.checks == Checks::Failing {
             seen.present.push(Present {
                 kind: WarningKind::FailingPull,
@@ -596,7 +631,7 @@ async fn observe_pulls(records: &[&BoxRecord]) -> laravel::Result<PullsSeen> {
                 marker: Some(pull.head_sha),
             });
         }
-        seen.listed.insert(url);
+        seen.checked_at.insert(url, at);
     }
 
     Ok(seen)
@@ -666,23 +701,13 @@ mod tests {
     }
 
     #[test]
-    fn a_pull_request_closes_on_a_status_that_lists_it_or_when_no_box_of_its_repository_may_list_it_unseen() {
+    fn a_pull_request_closes_on_a_status_that_lists_it_or_when_no_box_of_its_repository_is_left() {
         let url = "https://github.com/o/r/pull/5";
         let mut seen = PullsSeen::default();
         seen.repositories.insert("o/r".to_owned());
-        seen.unknown_repositories.insert("o/r".to_owned());
-        assert!(
-            !seen.observes(url),
-            "a Box of its repository has no status: it may be the one that lists it"
-        );
-        seen.listed.insert(url.to_owned());
+        assert!(!seen.observes(url), "no status lists it: not seen");
+        seen.checked_at.insert(url.to_owned(), Timestamp::UNIX_EPOCH);
         assert!(seen.observes(url), "a status lists it");
-        let mut every_box_known = PullsSeen::default();
-        every_box_known.repositories.insert("o/r".to_owned());
-        assert!(
-            every_box_known.observes(url),
-            "every Box of its repository has a status without it"
-        );
         assert!(PullsSeen::default().observes(url), "no Box of its repository is left");
         assert_eq!(repository_of(url).as_deref(), Some("o/r"));
         assert_eq!(repository_of("https://github.com/O/R/pull/5/").as_deref(), Some("o/r"));

@@ -444,3 +444,65 @@ async fn a_recorded_compaction_ends_a_large_context_before_the_next_turn(app: Ap
 
     Ok(())
 }
+
+/// Review 4, finding 3: the sample saw a dismissed large context shrink and grow again while the
+/// index still named the first occurrence's turn. The second occurrence does not take that turn,
+/// so once the index names its own turn it is still the one occurrence, and its dismissal holds.
+#[laravel::test(app = simulated_app)]
+async fn a_context_that_shrinks_and_grows_between_captures_is_one_new_occurrence(
+    app: Application,
+) -> laravel::Result<()> {
+    let lena = signed_in(&app, &lena()).await?;
+    let disk = storage::fake("local")?;
+    let (record, _) = captured_box(&disk).await?;
+    let _processes = sandcastle(&record.machine);
+    app.tick("t3-attention").await?;
+    indexed_context("s-turns", 250_000, Some(4)).await?;
+    app.tick("warnings").await?;
+    let first = listed(&app, &lena).await;
+    assert_eq!(first.len(), 1);
+    dismiss(&app, &lena, first[0]).await;
+
+    sampled_context(&app, &record, 30_000).await?;
+    app.tick("warnings").await?;
+    sampled_context(&app, &record, 250_000).await?;
+    app.tick("warnings").await?;
+    let second = listed(&app, &lena).await;
+    assert_eq!(second.len(), 1, "a new occurrence");
+    assert_ne!(second, first);
+    dismiss(&app, &lena, second[0]).await;
+
+    indexed_context("s-turns", 250_000, Some(9)).await?;
+    app.tick("warnings").await?;
+    assert_eq!(
+        count(&app, &lena).await,
+        0,
+        "the index named the second occurrence's turn"
+    );
+    let rows = app::models::Warning::query().get().await?;
+    assert_eq!(rows.len(), 2, "two occurrences: {rows:?}");
+
+    Ok(())
+}
+
+/// Review 4, finding 4: a session the index read before version 8 has no `large_since_turn`, which
+/// says nothing of a compaction, so its large context is large until the reindex.
+#[laravel::test(app = simulated_app)]
+async fn a_session_indexed_before_version_8_is_large_by_its_tokens(app: Application) -> laravel::Result<()> {
+    let lena = signed_in(&app, &lena()).await?;
+    let disk = storage::fake("local")?;
+    let (record, capture) = captured_box(&disk).await?;
+    let _processes = sandcastle(&record.machine);
+    app.tick("t3-attention").await?;
+    indexed_context("s-turns", 250_000, None).await?;
+    laravel::db::query!("UPDATE archives SET index_version = 7 WHERE id = {capture.id}")
+        .update()
+        .await?;
+
+    let large = ok(&app, "lena", "attention", json!({})).await["large_context"].clone();
+    assert_eq!(large.as_array().map(Vec::len), Some(1), "{large}");
+    app.tick("warnings").await?;
+    assert_eq!(count(&app, &lena).await, 1);
+
+    Ok(())
+}

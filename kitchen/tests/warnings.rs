@@ -733,3 +733,82 @@ async fn another_boxs_status_that_never_listed_a_pull_request_erases_no_dismissa
 
     Ok(())
 }
+
+/// Review 4, finding 1: a card lists ten pull requests at most, so eleven newer ones on the branch
+/// push a pull request whose checks still fail out of the list. Not listed is not seen: its row
+/// stays open, leaves the count, and keeps its dismissal when a status lists it again.
+#[laravel::test(app = simulated_app)]
+async fn a_pull_request_the_cards_list_leaves_out_is_not_seen_and_keeps_its_dismissal(
+    app: Application,
+) -> laravel::Result<()> {
+    let ada = sign_in(&app, &ada_with_pull(true)).await;
+    let (record, _) = launched_box("ada", "demo", 1).await?;
+    let answer: Answer = Arc::new(Mutex::new(t3(json!([]))));
+    let _processes = sandcastle_of(&fleet(&["ada-demo-1"]), &answer);
+    next_round(&app, &ada, &[&record]).await?;
+    let failing = ids(&app, &ada).await;
+    assert_eq!(failing.len(), 1);
+    dismiss(&app, &ada, failing[0]).await.assert_redirect_to("/warnings");
+
+    let heads: Vec<String> = (5..=16).map(|n| format!("moyn-dev/demo#{n}=issues/1")).collect();
+    let crowded = Person::new("ada")
+        .writes("moyn-dev/demo")
+        .issues("moyn-dev/demo#1,moyn-dev/demo#2")
+        .with("heads", &heads.join(","))
+        .with("failing", "moyn-dev/demo#5");
+    let ada = sign_in(&app, &crowded).await;
+    next_round(&app, &ada, &[&record]).await?;
+    let urls: Vec<String> = pull_status::cached(&record)
+        .await?
+        .unwrap()
+        .pulls
+        .iter()
+        .map(|pull| pull.url.clone())
+        .collect();
+    assert!(!urls.iter().any(|url| url.ends_with("/pull/5")), "{urls:?}");
+    assert!(
+        Warning::find(failing[0]).await?.unwrap().closed_at.is_none(),
+        "no status listed it as not failing"
+    );
+    assert_eq!(count(&app, &ada).await, 0);
+
+    // Listed again, still failing: the same occurrence, still dismissed.
+    let ada = sign_in(&app, &ada_with_pull(true)).await;
+    next_round(&app, &ada, &[&record]).await?;
+    assert_eq!(count(&app, &ada).await, 0);
+    let open = open_rows().await?;
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].id, failing[0]);
+
+    Ok(())
+}
+
+/// Review 4, finding 2: Box 1 saw the checks pass and the row closed; Box 2's status, older, still
+/// says they fail. Deleting Box 1 does not bring that older failure back: a pull request opens only
+/// from a status checked after its last occurrence closed.
+#[laravel::test(app = simulated_app)]
+async fn a_failure_older_than_the_pass_that_closed_it_opens_nothing(app: Application) -> laravel::Result<()> {
+    let ada = sign_in(&app, &ada_with_pull(true)).await;
+    let (first, second) = two_boxes_on_one_branch().await?;
+    let answer: Answer = Arc::new(Mutex::new(t3(json!([]))));
+    let _processes = sandcastle_of(&fleet(&["ada-demo-1", "ada-demo-2"]), &answer);
+    next_round(&app, &ada, &[&first, &second]).await?;
+    let failing = ids(&app, &ada).await;
+    assert_eq!(failing.len(), 1);
+
+    let ada = sign_in(&app, &ada_with_pull(false)).await;
+    next_round(&app, &ada, &[&first]).await?;
+    assert!(Warning::find(failing[0]).await?.unwrap().closed_at.is_some());
+
+    first.delete().await?;
+    app.travel(1.minutes());
+    app.tick("warnings").await?;
+    assert_eq!(open_rows().await?.len(), 0, "Box 2's failure is older than the pass");
+
+    // A failure checked after the close is a new occurrence.
+    let ada = sign_in(&app, &ada_with_pull(true)).await;
+    next_round(&app, &ada, &[&second]).await?;
+    assert_eq!(count(&app, &ada).await, 1);
+
+    Ok(())
+}

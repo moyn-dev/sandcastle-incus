@@ -14659,3 +14659,41 @@ This replaces the entries above where they disagree: the tick `pull-statuses`, i
   so `tsc` and the feature test that pins the props are the gates.
 - **Pre-existing, not changed here:** a full `GET /warnings` renders the shared `running_jobs` prop,
   which can ask GitHub, as on every page.
+
+## 2026-12-23: what the fourth review of the Warnings page found (#551)
+
+This replaces the entry above where they disagree: a pull request's row no longer closes when no
+status lists it while every Box of its repository has a status.
+
+- **A pull request's row closes only on a status that lists it as not failing**, or when no Box of
+  the person in its repository is left. A card lists ten pull requests at most (`PULLS`), so newer
+  ones push a still-failing pull request out of every status, and the old rule closed its dismissed
+  row. A row no status lists is not seen: `last_seen_at` stops and it leaves the count after
+  `SHOWN_FOR`, without closing. `PullsSeen` keeps the `checked_at` of the freshest status that lists
+  each url and no longer tracks repositories without a status. Residual: a pull request that leaves
+  every list for good (its branch gets ten newer ones) keeps an open row until its Box is deleted.
+- **A pull request opens only from a status checked after its last row closed.** The closing
+  observation is the closed row's `closed_at`, the tick's `now`, compared with the `checked_at` of
+  the freshest status that lists the url. Rejected: storing the closing status's `checked_at`, which
+  needs a column for a gain of at most one card poll: a failure checked between the pass and the
+  tick that closed the row waits for the next poll. Not generalized to thread kinds: their caches
+  carry no observation time per condition, so it would not be free. The gate applies to `Open`
+  only; a split comes from the status that matched the open row.
+- **A thread's row never takes the marker of the closed row before it.** The sampler can see a
+  context shrink and grow again while the index still names the first occurrence's turn; the new
+  row took that turn, and the reindex's real turn split it into a third occurrence, undoing its
+  dismissal. Now a present marker equal to the latest closed row's marker of the same condition
+  counts as not known: the row opens with `None` and the next different known marker fills it.
+  Applied to the thread kinds only: a pull request's head SHA is always known and that kind has the
+  gate above, so a rerun's failure on the same commit keeps its SHA and a later commit still splits.
+  The tick reads a Box's closed rows only when that Box shows a condition.
+- **A large context is compacted only in an index of version 8 or later** (`LARGE_SINCE_VERSION`
+  in `context.rs`, read from `archives.index_version`). After the upgrade a version-7 row has a
+  `NULL` `large_since_turn`, which said "compacted" and hid still-large threads from MCP's
+  `attention` and the warnings until the reindex.
+- **The badge applies the page's `warnings_count` on every page response that carries it**, keyed
+  by the visit (`router.on('start')` notes the visits whose `only` includes the prop or is empty and
+  whose `except` does not, `success` applies it), not by its value: a prop of `0`, a poll that
+  raised the badge to `1` and a dismissal's new `0` left the badge at `1`. A partial reload without
+  the prop keeps the old value in the page props, so it applies nothing. The sequence rule against
+  older fetches stays. The Kitchen has no frontend test runner, so `tsc` and lint are the gates.
