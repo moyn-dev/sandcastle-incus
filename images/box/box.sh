@@ -1648,7 +1648,8 @@ browser_needs_root() { # browser_needs_root <runtime>: 0 when its setup, run as 
 }
 # not_mine   what under ~/.t3 the login user does not own, one path a line. A worktree's Docker data may be another
 # user's on purpose, so the step gives back only what a root run added.
-not_mine() { find "$HOME/.t3" -xdev ! -uid "$(id -u)" 2>/dev/null | sort; }
+# A directory it cannot read, such as a database's, is no failure.
+not_mine() { { find "$HOME/.t3" -xdev ! -uid "$(id -u)" 2>/dev/null || true; } | sort; }
 browser_step() {
   local v bin out rc runs before added changed='' ran=''
   runs=$(curl -fs -m 3 "http://127.0.0.1:$port/.well-known/t3/environment" | jq -r '.serverVersion // empty' 2>/dev/null || true)
@@ -1680,7 +1681,7 @@ browser_step() {
     elif browser_needs_root "$bin"; then
       echo "!! t3 browser setup of T3 $v ran as root and still finds the above missing: $(tail -1 <<<"$out")"
       outcome=failed
-    else
+    elif [ "$outcome" != failed ]; then
       tail -1 <<<"$out"
     fi
   done

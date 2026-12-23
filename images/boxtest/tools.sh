@@ -686,7 +686,14 @@ case $1 in
   tee) mkdir -p "$HOME/root${2%/*}"; cat > "$HOME/root$2" ;;
   sshd) shift; exec sshd "$@" ;;
   env) case "$*" in *" browser setup "*) exec "$@" ;; esac ;;
+  xargs) tr "\\0" "\\n" >> "$HOME/chowned"; [ ! -e "$HOME/chown-fails" ] || exit 1 ;;
 esac'
+  # What under ~/.t3 is not the user's: the lines of $HOME/not-mine, and a directory find cannot read. Else find.
+  stub find 'case "$*" in *"! -uid"*)
+  [ ! -e "$HOME/not-mine" ] || sort "$HOME/not-mine"
+  echo "find: $HOME/.t3/worktrees/w/db: Permission denied" >&2; exit 1 ;;
+esac
+exec "$(PATH=/usr/bin:/bin command -v find)" "$@"'
   # $HOME/browser-apt-missing: the packages of T3's browser are not installed.
   stub dpkg-query 'case "$*" in *libnss3*) [ ! -e "$HOME/browser-apt-missing" ] || exit 0 ;; esac
 for _ in $(seq $(($# - 3))); do echo installed; done'
@@ -1510,6 +1517,7 @@ if [ -z "${DEBIAN_FRONTEND:-}" ]; then
 fi
 [ ! -e "$HOME/browser-root-fails" ] || { echo "E: Could not get lock /var/lib/dpkg/lock-frontend"; exit 100; }
 [ -e "$HOME/browser-root-noop" ] || rm "$HOME/browser-missing-$v"
+[ ! -e "$HOME/browser-root-leaves" ] || echo "$4/userdata/made by root" >> "$HOME/not-mine"
 printf "Installed the browser's libraries.\nThis host is ready for T3's browser.\n"
 SH
   chmod +x "$lb/.t3/runtime/versions/$1/t3"
@@ -1553,6 +1561,19 @@ failed=$(update_t3 '')
 check "a setup that fails as the user is a warning" "$(printf '%s\n%s\n' "!! t3 browser setup of T3 0.1.17 failed (exit 3): the setup broke" "!! t3 browser setup of T3 0.1.18 failed (exit 3): the setup broke")" echo "$failed"
 exact "and the Launch ends well" "rc=0" tail -1 <<<"$failed"
 rm "$lb/browser-fails"
+# A worktree's database is another user's and unreadable; the root run leaves a file of root's behind.
+echo "$lb/.t3/worktrees/w/db" > "$lb/not-mine"
+touch "$lb/browser-missing-0.1.18" "$lb/browser-root-leaves"
+owned=$(update_t3 '')
+check "what the root run left goes back to the user, and an unreadable directory stops nothing" "$(printf "what the setup left under ~/.t3 belongs to %s again\nThis host is ready for T3's browser.\n   done" "$(id -un)")" echo "$owned"
+exact "only what it left, a name with a space too" "$lb/.t3/userdata/madebyroot" cat "$lb/chowned"
+exact "and the Launch ends well" "rc=0" tail -1 <<<"$owned"
+echo "$lb/.t3/worktrees/w/db" > "$lb/not-mine"
+touch "$lb/browser-missing-0.1.18" "$lb/chown-fails"
+owned=$(update_t3 '')
+check "a chown that fails is a warning" "$(printf "!! what the setup left under ~/.t3 is not %s's: %s" "$(id -un)" "$lb/.t3/userdata/made by root")" echo "$owned"
+check "and the step fails, without the setup's ready line" "$(printf "%s\n   failed" "$lb/.t3/userdata/made by root")" echo "$owned"
+rm "$lb/chown-fails" "$lb/browser-root-leaves" "$lb/not-mine" "$lb/chowned"
 touch "$lb/browser-missing-0.1.18" "$lb/browser-root-noop"
 noop=$(update_t3 '')
 check "a root run that leaves something missing is a warning" "!! t3 browser setup of T3 0.1.18 ran as root and still finds the above missing: This host is ready for T3's browser." echo "$noop"

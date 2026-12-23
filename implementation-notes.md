@@ -14785,5 +14785,6 @@ status lists it while every Box of its repository has a status.
   stops a Launch, as before.
 - **After a run as root, what under `~/.t3` it made not the user's goes back to the user**: the step lists what is
   not the user's before and after, and changes only the difference. A sweep of all of `~/.t3` would take a
-  worktree's Docker data from its container's user (review of #561). The setup writes nothing there today; this is
+  worktree's Docker data from its container's user (review of #561). A directory `find` cannot read, such as a
+  database's, makes `find` exit 1; under `pipefail` that ended the Launch, so the listing ignores it (second review). The setup writes nothing there today; this is
   the issue's guarantee for a later T3.
