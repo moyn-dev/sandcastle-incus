@@ -27,6 +27,21 @@ export interface T3 {
     unused_link: boolean;
     expires_at: string | null;
     links: Links | null;
+    /** When T3 was read: the tick's read for the list (#552), else when this page got the answer. */
+    observed_at: string;
+    /** The Kitchen's read is older than the tick's limit, or the tick's last read failed. */
+    stale: boolean;
+}
+
+/** Failed reads in a row after which the card says T3 is unavailable (#552). */
+export const UNAVAILABLE_AFTER_FAILURES = 3;
+/** Age of the last known state after which the card says T3 is unavailable (#552). */
+export const UNAVAILABLE_AFTER_MS = 2 * 60_000;
+
+/** Whether the card says "T3 unavailable": only after several failed reads in a row, or when what it knows is too old. */
+export function unavailable(failures: number, observedAt: string | null, now: number) {
+    if (failures >= UNAVAILABLE_AFTER_FAILURES) return true;
+    return observedAt !== null && now - Date.parse(observedAt) > UNAVAILABLE_AFTER_MS;
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -66,7 +81,9 @@ function parse(value: unknown, fresh: boolean): T3 | null {
         !Array.isArray(value.threads) ||
         !value.threads.every(thread) ||
         typeof value.unused_link !== 'boolean' ||
-        !nullableString(value.expires_at)
+        !nullableString(value.expires_at) ||
+        (value.observed_at !== undefined && typeof value.observed_at !== 'string') ||
+        (value.stale !== undefined && typeof value.stale !== 'boolean')
     )
         return null;
 
@@ -90,7 +107,14 @@ function parse(value: unknown, fresh: boolean): T3 | null {
         unused_link: value.unused_link,
         expires_at: value.expires_at,
         links: pairing,
+        observed_at: typeof value.observed_at === 'string' ? value.observed_at : new Date().toISOString(),
+        stale: value.stale === true,
     };
+}
+
+/** What is known after a failed read: the last state, without its pairing link and countdown, which may be gone. */
+function failed(last: T3 | null | undefined): T3 | null {
+    return last ? { ...last, unused_link: false, expires_at: null, links: null, stale: true } : null;
 }
 
 export function remaining(state: T3 | null | undefined, now: number) {
@@ -104,6 +128,7 @@ export function remaining(state: T3 | null | undefined, now: number) {
 export function useT3(machine: string, enabled: boolean, open: boolean) {
     const path = `/boxes/${encodeURIComponent(machine)}/t3`;
     const [state, setState] = useState<T3 | null>();
+    const [failures, setFailures] = useState(0);
     const [pending, setPending] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
@@ -113,7 +138,7 @@ export function useT3(machine: string, enabled: boolean, open: boolean) {
         const { signal } = controller;
         let timer: number;
         async function poll() {
-            let next = null;
+            let next: T3 | null = null;
             try {
                 const response = await fetch(open ? `${path}?fresh=1` : path, {
                     signal,
@@ -125,7 +150,9 @@ export function useT3(machine: string, enabled: boolean, open: boolean) {
                 // A failed read must also clear any previously visible link.
             }
             if (signal.aborted) return;
-            setState(next);
+            const read = next;
+            setState((last) => read ?? failed(last));
+            setFailures((n) => (read ? 0 : n + 1));
             timer = window.setTimeout(poll, open ? 5000 : 30000);
         }
         void poll();
@@ -151,6 +178,7 @@ export function useT3(machine: string, enabled: boolean, open: boolean) {
                 setError(record(body) && typeof body.message === 'string' ? body.message : 'Could not update T3.');
             } else {
                 setState(undefined);
+                setFailures(0);
             }
         } catch {
             setError('Could not update T3. Check your connection and try again.');
@@ -162,7 +190,8 @@ export function useT3(machine: string, enabled: boolean, open: boolean) {
     function reset() {
         setError(null);
         setState(undefined);
+        setFailures(0);
     }
 
-    return { state, pending, error, mutate, reset };
+    return { state, failures, pending, error, mutate, reset };
 }

@@ -18,7 +18,7 @@ pub struct State {
     pub versions: Versions,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Device {
     pub id: String,
     pub label: String,
@@ -89,7 +89,7 @@ pub enum ThreadState {
     Settled,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Pairing {
     pub id: String,
     #[serde(alias = "expiresAt")]

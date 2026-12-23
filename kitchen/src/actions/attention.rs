@@ -43,9 +43,41 @@ pub struct Snapshot {
     pub linked_devices: usize,
     #[serde(default)]
     pub versions: Versions,
+    /// The linked devices and the unused pairings, which the Box card's T3 line shows (#552). No
+    /// MCP or `sc` answer has them.
+    #[serde(default)]
+    pub devices: Vec<t3::Device>,
+    #[serde(default)]
+    pub pairings: Vec<t3::Pairing>,
 }
 
 impl Snapshot {
+    /// Read no longer ago than [`STALE_AFTER`].
+    pub fn recent(&self) -> bool {
+        Timestamp::from(laravel::now()) - STALE_AFTER <= self.observed_at
+    }
+
+    /// The snapshot as a T3 read, for the Box card (#552). Its thread titles are redacted.
+    pub fn into_t3(self) -> t3::State {
+        t3::State {
+            devices: self.devices,
+            threads: self
+                .threads
+                .into_iter()
+                .map(|thread| t3::Thread {
+                    id: thread.id,
+                    title: thread.title,
+                    state: thread.state,
+                    request: None,
+                    since: None,
+                    waits_on: thread.waits_on,
+                })
+                .collect(),
+            pairings: self.pairings,
+            versions: self.versions,
+        }
+    }
+
     fn count(&self, state: ThreadState) -> usize {
         self.threads.iter().filter(|thread| thread.state == state).count()
     }
@@ -124,6 +156,21 @@ async fn last(record: &BoxRecord) -> Option<Snapshot> {
         Ok(Some(State::Running(snapshot) | State::Unknown(Some(snapshot)))) => Some(snapshot),
         _ => None,
     }
+}
+
+/// Drops a revoked pairing from the cached snapshot, so the Box card stops counting it down
+/// before the next tick reads the Box (#552).
+pub async fn revoked_pairing(record: &BoxRecord, id: &str) -> laravel::Result<()> {
+    let Some(mut state) = cached(record).await? else {
+        return Ok(());
+    };
+    if let State::Running(snapshot) | State::Unknown(Some(snapshot)) = &mut state
+        && snapshot.pairings.iter().any(|pairing| pairing.id == id)
+    {
+        snapshot.pairings.retain(|pairing| pairing.id != id);
+        put(record, &state, SignedDuration::from_secs(60)).await?;
+    }
+    Ok(())
 }
 
 async fn put(record: &BoxRecord, state: &State, ttl: SignedDuration) -> laravel::Result<()> {
@@ -303,5 +350,7 @@ async fn read(record: &BoxRecord) -> laravel::Result<Option<Snapshot>> {
         threads,
         linked_devices: state.devices.len(),
         versions: state.versions,
+        devices: state.devices,
+        pairings: state.pairings,
     }))
 }

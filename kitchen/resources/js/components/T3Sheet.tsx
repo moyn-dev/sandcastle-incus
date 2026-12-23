@@ -189,7 +189,14 @@ export default function T3Sheet({ id, machine, close, t3, countdown }: Props) {
                     ) : t3.state === null ? (
                         <p role="alert">T3 is unavailable. Retrying…</p>
                     ) : (
-                        <Details state={t3.state} t3={t3} countdown={countdown} />
+                        <>
+                            {t3.failures > 0 && (
+                                <p role="status" className="text-muted">
+                                    T3 did not answer the last read. Retrying…
+                                </p>
+                            )}
+                            <Details state={t3.state} t3={t3} countdown={countdown} />
+                        </>
                     )}
                 </div>
             </div>
