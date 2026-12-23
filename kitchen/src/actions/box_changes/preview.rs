@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::diff;
 use super::sources::{self, Plugin, SkillSet, Tool};
-use super::state::{BoxState, Harness};
+use super::state::{BoxState, Choice, Harness};
 use super::upstream::{Commit, Known, Release};
 use super::{Embedded, embedded};
 use crate::actions::launch::KitchenSetup;
@@ -125,7 +125,13 @@ pub fn build(state: Option<&BoxState>, known: &Known, blobs: &Blobs, detail: boo
     for tool in sources::tools() {
         entries.extend(tool_entry(tool, state, known, detail));
     }
-    let wanted = state.map(wanted_plugins).unwrap_or(Wanted::All);
+    let wanted = state.map_or(
+        Wanted {
+            setup: Setup::All,
+            choices: &NO_CHOICES,
+        },
+        wanted_plugins,
+    );
     for plugin in sources::plugins() {
         entries.extend(plugin_entry(plugin, state, &wanted, known, detail));
     }
@@ -140,8 +146,8 @@ pub fn build(state: Option<&BoxState>, known: &Known, blobs: &Blobs, detail: boo
         change: Change::Runs,
         from: None,
         to: None,
-        note: Some(match &wanted {
-            Wanted::Unreadable => format!("{SETUP_NOTE} The Box's copy from the last Launch could not be read."),
+        note: Some(match &wanted.setup {
+            Setup::Unreadable => format!("{SETUP_NOTE} The Box's copy from the last Launch could not be read."),
             _ => SETUP_NOTE.to_owned(),
         }),
         link: None,
@@ -231,6 +237,10 @@ fn join(words: &[&str]) -> String {
     }
 }
 
+fn sentences<const N: usize>(parts: [Option<String>; N]) -> String {
+    parts.into_iter().flatten().collect::<Vec<_>>().join(" ")
+}
+
 fn harness_list(harnesses: &[Harness]) -> String {
     join(&harnesses.iter().map(|h| h.label()).collect::<Vec<_>>())
 }
@@ -310,35 +320,95 @@ fn tool_entry(tool: &Tool, state: Option<&BoxState>, known: &Known, detail: bool
     Some(entry)
 }
 
-enum Wanted {
+/// The packs the Box's last `kitchen-setup.toml` wants: the default the Box's own choices change.
+enum Setup {
     All,
     Only(BTreeSet<String>),
+    /// `box.sh` cannot read it either, and then changes no pack, whatever the Box chose.
     Unreadable,
 }
 
-impl Wanted {
-    fn wants(&self, name: &str) -> bool {
-        match self {
-            Self::All | Self::Unreadable => true,
-            Self::Only(names) => names.contains(name),
+/// The packs a Launch wants, as `kitchen.py` decides it: the default, then each choice made on the Box.
+struct Wanted<'a> {
+    setup: Setup,
+    choices: &'a BTreeMap<String, Choice>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Want {
+    On,
+    /// Wanted because it was turned on on this Box, over a repository that leaves it out.
+    TurnedOn,
+    Off(OffBy),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OffBy {
+    Repository,
+    ThisBox,
+}
+
+static NO_CHOICES: BTreeMap<String, Choice> = BTreeMap::new();
+
+impl Wanted<'_> {
+    fn of(&self, name: &str) -> Want {
+        let default = match &self.setup {
+            Setup::Unreadable => return Want::On,
+            Setup::All => true,
+            Setup::Only(names) => names.contains(name),
+        };
+        match (self.choices.get(name), default) {
+            (Some(Choice::Off), _) => Want::Off(OffBy::ThisBox),
+            (Some(Choice::On), false) => Want::TurnedOn,
+            (_, true) => Want::On,
+            (None, false) => Want::Off(OffBy::Repository),
         }
     }
-}
 
-fn wanted_plugins(state: &BoxState) -> Wanted {
-    let Some(text) = &state.setup else {
-        return Wanted::All;
-    };
-    match KitchenSetup::parse_branch(text) {
-        Ok(read) => match read.setup.plugins {
-            None => Wanted::All,
-            Some(names) => Wanted::Only(names.into_iter().collect()),
-        },
-        Err(_) => Wanted::Unreadable,
+    fn wants(&self, name: &str) -> bool {
+        !matches!(self.of(name), Want::Off(_))
     }
 }
 
-const OFF: &str = "kitchen-setup.toml's [agents] plugins leaves it out";
+fn wanted_plugins(state: &BoxState) -> Wanted<'_> {
+    let setup = match &state.setup {
+        None => Setup::All,
+        Some(text) => match KitchenSetup::parse_branch(text) {
+            Ok(read) => match read.setup.plugins {
+                None => Setup::All,
+                Some(names) => Setup::Only(names.into_iter().collect()),
+            },
+            Err(_) => Setup::Unreadable,
+        },
+    };
+    Wanted {
+        setup,
+        choices: &state.packs,
+    }
+}
+
+/// Why a pack is off, after "Off: " or "Removed from …: ".
+fn off_because(by: OffBy, name: &str) -> String {
+    match by {
+        OffBy::Repository => "kitchen-setup.toml's [agents] plugins leaves it out".into(),
+        OffBy::ThisBox => format!("turned off on this Box (`sc-skills off {name}`)"),
+    }
+}
+
+/// The note of a pack that is off: nothing to do, or the Launch removes it where it is.
+fn off_note(by: OffBy, name: &str, installed: &[Harness]) -> (Change, String) {
+    let why = off_because(by, name);
+    if installed.is_empty() {
+        (Change::Off, format!("Off: {why}."))
+    } else {
+        (
+            Change::Removed,
+            format!("Removed from {}: {why}.", harness_list(installed)),
+        )
+    }
+}
+
+const TURNED_ON: &str = "On: turned on on this Box, which wins over kitchen-setup.toml's [agents] plugins.";
 
 /// The versions per harness, as one phrase: `1.0.1`, or `1.0.0 (Claude Code), 1.0.1 (agy)`.
 pub(super) fn versions_phrase(versions: &[(Harness, Option<String>)]) -> Option<String> {
@@ -390,26 +460,27 @@ fn plugin_entry(
     }
     entry.from = versions_phrase(&versions);
     let installed: Vec<Harness> = versions.iter().filter(|(_, v)| v.is_some()).map(|(h, _)| *h).collect();
-    if !wanted.wants(&plugin.name) {
+    let want = wanted.of(&plugin.name);
+    if let Want::Off(by) = want {
         entry.to = None;
-        if installed.is_empty() {
-            entry.change = Change::Off;
-            entry.note = Some(format!("Off: {OFF}."));
-        } else {
-            entry.change = Change::Removed;
-            entry.note = Some(format!("Removed from {}: {OFF}.", harness_list(&installed)));
-        }
+        let (change, note) = off_note(by, &plugin.name, &installed);
+        entry.change = change;
+        entry.note = Some(note);
         return Some(entry);
     }
+    let turned_on = (want == Want::TurnedOn).then_some(TURNED_ON);
     let Some(latest) = latest else {
-        entry.note = Some(format!(
-            "The newest release could not be read from GitHub ({}); the Launch installs the newest it finds.",
-            known
-                .releases
-                .get(&plugin.repo)
-                .and_then(|r| r.error.clone())
-                .unwrap_or_else(|| "not asked yet".into())
-        ));
+        entry.note = Some(sentences([
+            Some(format!(
+                "The newest release could not be read from GitHub ({}); the Launch installs the newest it finds.",
+                known
+                    .releases
+                    .get(&plugin.repo)
+                    .and_then(|r| r.error.clone())
+                    .unwrap_or_else(|| "not asked yet".into())
+            )),
+            turned_on.map(str::to_owned),
+        ]));
         return Some(entry);
     };
     let latest = String::from(latest);
@@ -426,7 +497,10 @@ fn plugin_entry(
     } else {
         Change::Updated
     };
-    entry.note = Some(format!("For {}.", harness_list(&behind)));
+    entry.note = Some(sentences([
+        Some(format!("For {}.", harness_list(&behind))),
+        turned_on.map(str::to_owned),
+    ]));
     if detail {
         let oldest = versions
             .iter()
@@ -523,26 +597,20 @@ fn set_entry(set: &SkillSet, state: Option<&BoxState>, wanted: &Wanted, known: &
             }
         )
     });
-    if !wanted.wants(&set.name) {
+    let want = wanted.of(&set.name);
+    if let Want::Off(by) = want {
         entry.to = None;
-        if given.is_empty() {
-            entry.change = Change::Off;
-            entry.note = Some(format!("Off: {OFF}."));
-        } else {
-            entry.change = Change::Removed;
-            entry.note = Some(
-                [Some(format!("Removed from {}: {OFF}.", harness_list(&given))), kept]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            );
-        }
+        let (change, note) = off_note(by, &set.name, &given);
+        entry.change = change;
+        entry.note = Some(sentences([Some(note), kept.filter(|_| change == Change::Removed)]));
         return Some(entry);
     }
+    let turned_on = (want == Want::TurnedOn).then(|| TURNED_ON.to_owned());
     let Some(head) = head else {
-        entry.note =
-            Some("The head of its branch could not be read from GitHub; the Launch copies whatever is newest.".into());
+        entry.note = Some(sentences([
+            Some("The head of its branch could not be read from GitHub; the Launch copies whatever is newest.".into()),
+            turned_on,
+        ]));
         return Some(entry);
     };
     let behind: Vec<Harness> = commits
@@ -558,13 +626,11 @@ fn set_entry(set: &SkillSet, state: Option<&BoxState>, wanted: &Wanted, known: &
     } else {
         Change::Updated
     };
-    entry.note = Some(
-        [Some(format!("For {}.", harness_list(&behind))), kept]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" "),
-    );
+    entry.note = Some(sentences([
+        Some(format!("For {}.", harness_list(&behind))),
+        kept,
+        turned_on,
+    ]));
     if detail {
         let from = commits
             .iter()
@@ -844,5 +910,44 @@ mod tests {
         ] {
             assert!(!is_script(path), "{path}");
         }
+    }
+
+    #[test]
+    fn every_pack_of_plugins_toml_is_in_the_preview_by_its_registry_name() {
+        let built = build(None, &Known::default(), &Blobs::new(), false);
+        let names: BTreeSet<&str> = built.entries.iter().map(|entry| entry.name.as_str()).collect();
+        let packs = sources::plugins()
+            .iter()
+            .map(|plugin| plugin.name.as_str())
+            .chain(sources::skill_sets().iter().map(|set| set.name.as_str()));
+        for pack in packs {
+            assert!(names.contains(pack), "{pack} in {names:?}");
+        }
+    }
+
+    #[test]
+    fn a_choice_on_the_box_wins_over_the_default_and_an_unreadable_file_changes_nothing() {
+        let choices = BTreeMap::from([("a".into(), Choice::Off), ("b".into(), Choice::On)]);
+        let only = |names: &[&str]| Wanted {
+            setup: Setup::Only(names.iter().map(|name| (*name).to_owned()).collect()),
+            choices: &choices,
+        };
+        assert_eq!(only(&["a", "b"]).of("a"), Want::Off(OffBy::ThisBox));
+        assert_eq!(only(&["a", "b"]).of("b"), Want::On);
+        assert_eq!(only(&[]).of("b"), Want::TurnedOn);
+        assert_eq!(only(&[]).of("c"), Want::Off(OffBy::Repository));
+        let all = Wanted {
+            setup: Setup::All,
+            choices: &choices,
+        };
+        assert_eq!(
+            (all.of("a"), all.of("b"), all.of("c")),
+            (Want::Off(OffBy::ThisBox), Want::On, Want::On)
+        );
+        let unreadable = Wanted {
+            setup: Setup::Unreadable,
+            choices: &choices,
+        };
+        assert_eq!(unreadable.of("a"), Want::On);
     }
 }

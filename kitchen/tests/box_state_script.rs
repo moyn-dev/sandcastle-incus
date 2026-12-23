@@ -6,7 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use app::actions::box_changes::state::{BoxState, Harness};
+use app::actions::box_changes::state::{BoxState, Choice, Harness};
 use serde_json::Value;
 
 const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/actions/box_state.py");
@@ -194,4 +194,32 @@ fn a_box_without_a_launch_says_so_and_nothing_breaks() {
     assert!(!state.launched);
     assert!(state.agents.is_empty() && state.sent.is_empty() && state.records.is_empty());
     assert_eq!(state.setup, None);
+}
+
+#[test]
+fn the_packs_turned_on_or_off_on_the_box_are_said_and_a_bad_file_is_left_out() {
+    let home = Home::new("packs");
+    home.write(".claude/plugins/installed_plugins.json", r#"{"plugins":{}}"#);
+
+    let (state, raw) = home.state();
+    assert!(raw.get("packs").is_none(), "no file: no choice, nothing said");
+    assert!(state.packs.is_empty());
+
+    home.write(
+        ".kitchen-setup/packs.json",
+        r#"{"ponytail":"off","tstack":"on","pstack":"maybe","x":true,"y":["off"]}"#,
+    );
+    let (state, raw) = home.state();
+    assert_eq!(raw["packs"], serde_json::json!({"ponytail": "off", "tstack": "on"}));
+    assert_eq!(
+        state.packs,
+        std::collections::BTreeMap::from([("ponytail".into(), Choice::Off), ("tstack".into(), Choice::On)])
+    );
+
+    for bad in ["{not json", r#"["ponytail"]"#] {
+        home.write(".kitchen-setup/packs.json", bad);
+        let (state, raw) = home.state();
+        assert!(raw.get("packs").is_none(), "{bad}");
+        assert!(state.plugins.claude.is_some(), "the other parts are said: {bad}");
+    }
 }

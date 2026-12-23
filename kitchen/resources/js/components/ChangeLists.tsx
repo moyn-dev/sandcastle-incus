@@ -11,6 +11,7 @@ import type {
     FileChange,
     Knowledge,
     LaunchedChanges,
+    PartChange,
 } from '@/types/changes';
 import When from './When';
 
@@ -341,6 +342,12 @@ export function PreviewList({ preview }: { preview: ChangePreview }) {
     );
 }
 
+const turnedWords: Record<NonNullable<PartChange['turned']>, string> = {
+    on: 'turned on on this Box',
+    off: 'turned off on this Box',
+    default: 'back to the default on this Box',
+};
+
 function Launch({ launch }: { launch: LaunchedChanges }) {
     return (
         <li className="space-y-1.5 border-b border-border py-3 last:border-b-0">
@@ -377,6 +384,7 @@ function Launch({ launch }: { launch: LaunchedChanges }) {
                                 <span className="text-muted">{groups[change.group]}</span>
                                 <strong className="wrap-anywhere">{change.name}</strong>
                                 <FromTo from={change.from} to={change.to} />
+                                {change.turned && <span className="text-muted">{turnedWords[change.turned]}</span>}
                             </li>
                         ))}
                     </ul>

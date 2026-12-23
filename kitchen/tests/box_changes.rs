@@ -7,7 +7,7 @@ mod support;
 use std::collections::BTreeMap;
 
 use app::actions::attention::{self, Snapshot, State as T3State};
-use app::actions::box_changes::state::{BoxState, ChangedSkill, Harness, Plugins, SkillCopy};
+use app::actions::box_changes::state::{BoxState, ChangedSkill, Choice, Harness, Plugins, SkillCopy};
 use app::actions::box_changes::{self, embedded, sources, upstream};
 use app::actions::t3::ThreadState;
 use app::models::{BoxRecord, LaunchOutcome};
@@ -24,6 +24,16 @@ const MATTPOCOCK: &str = "mattpocock/skills";
 const T3_REPO: &str = "pingdotgg/t3code";
 const TSTACK_HEAD: &str = "1111111111111111111111111111111111111111";
 const TSTACK_OLD: &str = "b4260d887cf22bd26617cdf86847138577d46414";
+
+/// The release GitHub lists for each other plugin of `plugins.toml`, such as ponytail, which a
+/// current Box has.
+const OTHER_PLUGIN: &str = "5.4.0";
+
+fn other_plugins() -> impl Iterator<Item = &'static sources::Plugin> {
+    sources::plugins()
+        .iter()
+        .filter(|plugin| plugin.repo != PSTACK && plugin.repo != MATTPOCOCK)
+}
 
 fn release(repo: &str, tag: &str, notes: &str) -> Value {
     json!({"tag_name": tag, "name": tag, "html_url": format!("https://github.com/{repo}/releases/tag/{tag}"),
@@ -43,7 +53,14 @@ fn t3_pin() -> String {
 /// with a nightly after it, and tstack's branch at [`TSTACK_HEAD`].
 fn github() -> client::HttpFake {
     let pin = t3_pin();
-    client::fake()
+    let mut fake = client::fake();
+    for plugin in other_plugins() {
+        fake = fake.with(
+            &format!("api.github.com/repos/{}/releases*", plugin.repo),
+            json!([release(&plugin.repo, &format!("v{OTHER_PLUGIN}"), "Another pack.")]),
+        );
+    }
+    fake
         .with(
             &format!("api.github.com/repos/{PSTACK}/releases*"),
             json!([
@@ -104,8 +121,12 @@ fn current_state() -> BoxState {
     let mut records = BTreeMap::new();
     let mut claude = BTreeMap::new();
     let mut codex = BTreeMap::new();
-    for (plugin, version) in [("pstack", "1.0.1"), ("mattpocock-skills", "1.3.2")] {
-        let plugin = sources::plugins().iter().find(|p| p.name == plugin).unwrap();
+    let versions = [("pstack", "1.0.1"), ("mattpocock-skills", "1.3.2")];
+    for plugin in sources::plugins() {
+        let version = versions
+            .iter()
+            .find(|(name, _)| *name == plugin.name)
+            .map_or(OTHER_PLUGIN, |(_, version)| *version);
         claude.insert(plugin.id.clone(), Some(version.to_owned()));
         codex.insert(plugin.codex_key(), version.to_owned());
         records.insert(format!("agy-{}", plugin.name), version.to_owned());
@@ -135,6 +156,7 @@ fn current_state() -> BoxState {
         skills,
         changed: BTreeMap::new(),
         t3_running: Some(t3_pin()),
+        packs: BTreeMap::new(),
     }
 }
 
@@ -555,6 +577,171 @@ async fn packs_a_repository_turned_off_and_skills_someone_changed_are_shown_as_t
         .assert_ok()
         .json();
     assert_eq!(entry(&preview, "mattpocock-skills")["change"], "off");
+    Ok(())
+}
+
+fn note<'a>(preview: &'a Value, name: &str) -> &'a str {
+    entry(preview, name)["note"].as_str().unwrap_or_default()
+}
+
+#[laravel::test(app = simulated_app)]
+async fn packs_turned_off_or_on_on_the_box_win_over_the_repository_and_the_note_says_which(
+    app: Application,
+) -> laravel::Result<()> {
+    let _github = github();
+    let _processes = process::fake().prevent_stray_processes();
+    let browser = sign_in(&app, &Person::new("ada")).await;
+    let (record, _) = launched_box("ada", "kitchen", 7).await?;
+    let mut state = current_state();
+    state.setup = Some("[agents]\nplugins = [\"pstack\", \"tstack\"]\n".into());
+    state.packs = BTreeMap::from([
+        ("pstack".into(), Choice::Off),
+        ("tstack".into(), Choice::Off),
+        ("mattpocock-skills".into(), Choice::On),
+    ]);
+    let mattpocock = sources::plugins()
+        .iter()
+        .find(|p| p.name == "mattpocock-skills")
+        .unwrap();
+    state
+        .plugins
+        .claude
+        .as_mut()
+        .unwrap()
+        .insert(mattpocock.id.clone(), Some("1.3.1".into()));
+    state.changed.insert(
+        Harness::Claude,
+        vec![ChangedSkill {
+            set: "tstack".into(),
+            skill: "council".into(),
+        }],
+    );
+    kept(&record, &state).await?;
+    upstream::refresh().await?;
+
+    let preview = app
+        .get(format!("/boxes/{}/changes", record.machine))
+        .with_cookies_from(&browser)
+        .await
+        .assert_ok()
+        .json();
+
+    assert_eq!(entry(&preview, "pstack")["change"], "removed");
+    assert_eq!(
+        note(&preview, "pstack"),
+        "Removed from Claude Code, Codex and agy: turned off on this Box (`sc-skills off pstack`)."
+    );
+    assert_eq!(entry(&preview, "tstack")["change"], "removed");
+    assert!(
+        note(&preview, "tstack").starts_with("Removed from Claude Code, Codex and agy: turned off on this Box")
+            && note(&preview, "tstack").contains("council, stays as it is"),
+        "{preview:#}"
+    );
+    assert_eq!(entry(&preview, "mattpocock-skills")["change"], "updated");
+    assert_eq!(
+        note(&preview, "mattpocock-skills"),
+        "For Claude Code. On: turned on on this Box, which wins over kitchen-setup.toml's [agents] plugins."
+    );
+    for plugin in other_plugins() {
+        assert!(
+            note(&preview, &plugin.name).contains("[agents] plugins leaves it out"),
+            "a pack nobody chose follows the repository: {preview:#}"
+        );
+    }
+
+    let pstack = sources::plugins().iter().find(|p| p.name == "pstack").unwrap();
+    state.plugins.claude.as_mut().unwrap().remove(&pstack.id);
+    state.plugins.codex.as_mut().unwrap().remove(&pstack.codex_key());
+    state.records.remove("agy-pstack");
+    kept(&record, &state).await?;
+    let preview = app
+        .get(format!("/boxes/{}/changes", record.machine))
+        .with_cookies_from(&browser)
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(entry(&preview, "pstack")["change"], "off");
+    assert_eq!(
+        note(&preview, "pstack"),
+        "Off: turned off on this Box (`sc-skills off pstack`)."
+    );
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn with_a_kitchen_setup_toml_box_sh_cannot_read_a_choice_removes_nothing(
+    app: Application,
+) -> laravel::Result<()> {
+    let _github = github();
+    let _processes = process::fake().prevent_stray_processes();
+    let browser = sign_in(&app, &Person::new("ada")).await;
+    let (record, _) = launched_box("ada", "kitchen", 7).await?;
+    let mut state = outdated_state();
+    state.setup = Some("[agents\nplugins = 1\n".into());
+    state.packs = BTreeMap::from([("pstack".into(), Choice::Off), ("tstack".into(), Choice::Off)]);
+    kept(&record, &state).await?;
+    upstream::refresh().await?;
+
+    let preview = app
+        .get(format!("/boxes/{}/changes", record.machine))
+        .with_cookies_from(&browser)
+        .await
+        .assert_ok()
+        .json();
+
+    assert_eq!(entry(&preview, "pstack")["change"], "updated");
+    assert_eq!(entry(&preview, "tstack")["change"], "updated");
+    assert!(
+        !preview["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["change"] == "removed"),
+        "{preview:#}"
+    );
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn the_history_shows_a_pack_turned_off_on_the_box_during_a_launch_as_that_choice(
+    app: Application,
+) -> laravel::Result<()> {
+    let _github = github();
+    let browser = sign_in(&app, &Person::new("ada")).await;
+    let (record, job) = launched_box("ada", "kitchen", 7).await?;
+    kept(&record, &current_state()).await?;
+    upstream::refresh().await?;
+    let mut after = current_state();
+    after.packs.insert("mattpocock-skills".into(), Choice::Off);
+    let mattpocock = sources::plugins()
+        .iter()
+        .find(|p| p.name == "mattpocock-skills")
+        .unwrap();
+    after.plugins.claude.as_mut().unwrap().remove(&mattpocock.id);
+    after.plugins.codex.as_mut().unwrap().remove(&mattpocock.codex_key());
+    after.records.remove("agy-mattpocock-skills");
+    let _processes = process::fake()
+        .with(
+            &format!("sc connect -q */{} -- *python3 -*", record.machine),
+            said(&after),
+        )
+        .prevent_stray_processes();
+
+    let begun = box_changes::history::launch_begins(&job, false).await;
+    box_changes::history::launch_ended(&job, begun, LaunchOutcome::Done).await;
+
+    let history = app
+        .get(format!("/boxes/{}/history", record.machine))
+        .with_cookies_from(&browser)
+        .await
+        .assert_ok()
+        .json();
+    let launch = &history["launches"][0];
+    assert_eq!(
+        launch["changes"],
+        json!([{"group": "skill_packs", "name": "mattpocock-skills", "from": "1.3.2", "to": null, "turned": "off"}])
+    );
+    assert_eq!(launch["differences"], json!([]), "the choice is no surprise");
     Ok(())
 }
 

@@ -169,6 +169,14 @@ def setup():
     return data.decode("utf-8", errors="replace")
 
 
+def packs():
+    """~/.kitchen-setup/packs.json: the packs turned on or off on this Box with `sc-skills`, only "on" and "off" kept."""
+    choices = json.loads((KITCHEN / "packs.json").read_text())
+    if not isinstance(choices, dict):
+        return None
+    return {str(pack): choice for pack, choice in choices.items() if choice in ("on", "off")}
+
+
 def main():
     sent = guarded(lambda: hashes(KITCHEN / "box")) or {}
     names = set(os.environ.get("kitchen_skills", "").split())
@@ -188,6 +196,9 @@ def main():
         "changed": guarded(changed_skill_sets) or {},
         "t3_running": guarded(t3_running),
     }
+    choices = guarded(packs)
+    if choices is not None:
+        state["packs"] = choices
     sys.stdout.write("Box: " + json.dumps(state, separators=(",", ":"), sort_keys=True) + "\n")
 
 
