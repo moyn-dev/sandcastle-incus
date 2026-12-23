@@ -45,18 +45,22 @@ function useWarningsCount(initial: number | null | undefined, signedIn: boolean)
             const asked = visit.only.length === 0 || visit.only.includes('warnings_count');
             if (asked && !visit.except.includes('warnings_count')) carrying.add(visit.id);
         });
-        const offSuccess = router.on('success', ({ detail: { page, visitId } }) => {
-            if (visitId === undefined || !carrying.has(visitId)) return;
-            const carried = page.props.warnings_count;
+        const apply = (page: { props: object } | undefined, visitId: string | undefined) => {
+            if (!page || !('warnings_count' in page.props) || visitId === undefined || !carrying.has(visitId)) return;
+            const carried = (page.props as Partial<SharedProps>).warnings_count;
             latest.current += 1;
             setCount(typeof carried === 'number' ? carried : null);
-        });
+        };
+        // A form that fails validation answers with a page too, and the count in it is as new.
+        const offSuccess = router.on('success', ({ detail: { page, visitId } }) => apply(page, visitId));
+        const offError = router.on('error', ({ detail: { page, visitId } }) => apply(page, visitId));
         const offFinish = router.on('finish', ({ detail: { visit } }) => {
             carrying.delete(visit.id);
         });
         return () => {
             offStart();
             offSuccess();
+            offError();
             offFinish();
         };
     }, []);

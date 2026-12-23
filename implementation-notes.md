@@ -14697,3 +14697,9 @@ status lists it while every Box of its repository has a status.
   raised the badge to `1` and a dismissal's new `0` left the badge at `1`. A partial reload without
   the prop keeps the old value in the page props, so it applies nothing. The sequence rule against
   older fetches stays. The Kitchen has no frontend test runner, so `tsc` and lint are the gates.
+
+## 2026-12-23: what the fifth review of the Warnings page found (#551)
+
+**A thread's new occurrence takes no closed occurrence's marker, not only the latest one's.** The fourth review's rule compared a present marker with the latest closed row's marker. With two shrink-and-grow cycles before the index read again, the latest closed row had no marker (the sample gave none), so the third occurrence took the first one's stale turn, and the reindex then split it into a fourth and undid its dismissal. `write` now compares with every marker a closed row of the condition had (`closed_markers`). Alternative: keep the stale marker on the closed second row. Rejected, because that row never had that marker, and the rule is simpler as "no closed occurrence's marker". Test: `a_context_that_shrinks_and_grows_twice_between_captures_keeps_its_dismissal`, which fails on the previous rule.
+
+**The badge also takes the count from a page that answers with errors.** A form that fails validation answers with a page whose `warnings_count` is as new as a success's, and Inertia reports it as `error`, not `success`. `useWarningsCount` applies both, only for a visit that asked for the prop, and only when the page carries it, so a page without the key never hides the badge. No frontend test runner exists; `tsc` and lint check it.

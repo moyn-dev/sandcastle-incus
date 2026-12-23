@@ -27,7 +27,7 @@
 //!   that answers again brings it back with its dismissal.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use laravel::db::{self, values};
 use laravel::model::update;
@@ -271,13 +271,14 @@ pub async fn write(now: Timestamp) -> laravel::Result<()> {
     for record in &records {
         let mut seen = observe(record, now).await?;
         if !seen.present.is_empty() {
-            let closed = last_closed(Warning::box_id.eq(record.id)).await?;
+            let closed = closed_markers(Warning::box_id.eq(record.id)).await?;
             for present in &mut seen.present {
-                // The caches may still name the occurrence that closed, as the index does until
-                // it reads the next capture: that marker is not this occurrence's.
-                if let Some(row) = closed.get(&(present.kind, present.subject.clone()))
-                    && row.marker.is_some()
-                    && row.marker == present.marker
+                // The caches may still name an occurrence that closed, as the index does until it
+                // reads the next capture: no closed occurrence's marker is this one's.
+                if present
+                    .marker
+                    .as_ref()
+                    .is_some_and(|marker| closed.contains(&(present.kind, present.subject.clone(), marker.clone())))
                 {
                     present.marker = None;
                 }
@@ -320,6 +321,17 @@ pub async fn write(now: Timestamp) -> laravel::Result<()> {
     }
 
     Ok(())
+}
+
+/// Every marker a closed row among the rows `which` filters had, by `(kind, subject)`.
+async fn closed_markers(which: db::Condition) -> laravel::Result<HashSet<(WarningKind, String, String)>> {
+    Ok(Warning::query()
+        .filter(which & Warning::closed_at.is_not_null() & Warning::marker.is_not_null())
+        .get()
+        .await?
+        .into_iter()
+        .filter_map(|row| Some((row.kind, row.subject, row.marker?)))
+        .collect())
 }
 
 /// The latest closed row of each `(kind, subject)` among the rows `which` filters.

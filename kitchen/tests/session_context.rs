@@ -485,6 +485,43 @@ async fn a_context_that_shrinks_and_grows_between_captures_is_one_new_occurrence
     Ok(())
 }
 
+/// Review 5: two shrink-and-grow cycles before the index reads again. The third occurrence must
+/// not take the first one's turn either, so the reindex that names its own turn leaves it one.
+#[laravel::test(app = simulated_app)]
+async fn a_context_that_shrinks_and_grows_twice_between_captures_keeps_its_dismissal(
+    app: Application,
+) -> laravel::Result<()> {
+    let lena = signed_in(&app, &lena()).await?;
+    let disk = storage::fake("local")?;
+    let (record, _) = captured_box(&disk).await?;
+    let _processes = sandcastle(&record.machine);
+    app.tick("t3-attention").await?;
+    indexed_context("s-turns", 250_000, Some(4)).await?;
+    app.tick("warnings").await?;
+    dismiss(&app, &lena, listed(&app, &lena).await[0]).await;
+
+    for _ in 0..2 {
+        sampled_context(&app, &record, 30_000).await?;
+        app.tick("warnings").await?;
+        sampled_context(&app, &record, 250_000).await?;
+        app.tick("warnings").await?;
+    }
+    let third = listed(&app, &lena).await;
+    assert_eq!(third.len(), 1, "a third occurrence");
+    dismiss(&app, &lena, third[0]).await;
+
+    indexed_context("s-turns", 250_000, Some(9)).await?;
+    app.tick("warnings").await?;
+    assert_eq!(
+        count(&app, &lena).await,
+        0,
+        "the index named the third occurrence's turn"
+    );
+    assert_eq!(app::models::Warning::query().get().await?.len(), 3);
+
+    Ok(())
+}
+
 /// Review 4, finding 4: a session the index read before version 8 has no `large_since_turn`, which
 /// says nothing of a compaction, so its large context is large until the reindex.
 #[laravel::test(app = simulated_app)]
