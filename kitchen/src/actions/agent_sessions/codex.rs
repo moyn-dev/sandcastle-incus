@@ -21,6 +21,8 @@ pub const SESSIONS: &str = ".codex/sessions/";
 static EXIT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^(?:Exit code:|Process exited with code)\s*(-?\d+)").unwrap());
 
+const UUID_CHARS: usize = 36;
+
 /// How much of a tool's result and input a page shows, as for Claude Code.
 const RESULT_CHARS: usize = 4000;
 const INPUT_CHARS: usize = 400;
@@ -36,8 +38,14 @@ pub fn is_session(path: &str) -> bool {
 
 pub struct Reader {
     parsed: Parsed,
-    /// The session's running token total, whose growth is what each count adds.
-    total: (i64, i64),
+    /// The session's running token total, whose growth is what each count adds. A fork's begins with
+    /// the original's: `None` until its first count.
+    total: Option<(i64, i64)>,
+    /// The id of the file's first `session_meta`. A fork may have the original's after it.
+    id: Option<String>,
+    forked: bool,
+    /// The records are the original's, copied into the fork: they are counted there.
+    copying: bool,
     /// The model of the latest `turn_context`, for the turns after it.
     model: Option<String>,
     /// A rollout repeats a prompt as a `response_item`; it counts once, from its `event_msg`,
@@ -76,7 +84,10 @@ impl Reader {
                     ..Signals::default()
                 },
             },
-            total: (0, 0),
+            total: Some((0, 0)),
+            id: None,
+            forked: false,
+            copying: false,
             model: None,
             replayed_prompts: Vec::new(),
             told_prompt: false,
@@ -94,6 +105,14 @@ impl Reader {
         let at = time(record.get("timestamp").and_then(Value::as_str));
         let payload = record.get("payload").cloned().unwrap_or(Value::Null);
         let field = |name: &str| payload.get(name).and_then(Value::as_str).unwrap_or_default();
+        if self.is_copied(record.get("type").and_then(Value::as_str).unwrap_or_default(), &payload) {
+            if field("type") == "token_count"
+                && let Some(now) = running_total(&payload)
+            {
+                self.total = Some(now);
+            }
+            return;
+        }
         let model = &mut self.model;
         let signals = &mut self.parsed.signals;
         let directory = &mut self.parsed.directory;
@@ -181,12 +200,12 @@ impl Reader {
                 }
                 "error" | "stream_error" => push(What::Error),
                 "token_count" => {
-                    let total = payload.pointer("/info/total_token_usage");
-                    if let Some(total) = total {
-                        let count = |name: &str| total.get(name).and_then(Value::as_i64).unwrap_or(0);
-                        let now = (count("input_tokens"), count("output_tokens"));
-                        let grown = ((now.0 - self.total.0).max(0), (now.1 - self.total.1).max(0));
-                        self.total = (self.total.0.max(now.0), self.total.1.max(now.1));
+                    if let Some(now) = running_total(&payload) {
+                        // The first count of a fork without a copy: the last call is all that is its own.
+                        let last = || tokens(payload.pointer("/info/last_token_usage")).unwrap_or_default();
+                        let was = self.total.unwrap_or_else(|| (now.0 - last().0, now.1 - last().1));
+                        let grown = ((now.0 - was.0).max(0), (now.1 - was.1).max(0));
+                        self.total = Some((was.0.max(now.0), was.1.max(now.1)));
                         if grown != (0, 0) {
                             push(What::Usage {
                                 input: grown.0,
@@ -259,7 +278,46 @@ impl Reader {
         }
     }
 
+    /// Whether the record is the original's, which a fork copied. A fork's own `session_meta` comes
+    /// first, then perhaps the original's and its history, whose turns keep their ids. The ids are
+    /// UUIDv7, so an own turn is one that is not older than the fork (found in codex 0.120.0 and
+    /// 0.174.0). `codex_copied` of `activity.py` is the same rule.
+    fn is_copied(&mut self, kind: &str, payload: &Value) -> bool {
+        let field = |name: &str| payload.get(name).and_then(Value::as_str).unwrap_or_default();
+        if kind == "session_meta" && !field("id").is_empty() {
+            let Some(own) = &self.id else {
+                self.id = Some(field("id").to_owned());
+                if !field("forked_from_id").is_empty() {
+                    (self.forked, self.copying, self.total) = (true, true, None);
+                }
+                return false;
+            };
+            if own != field("id") {
+                (self.forked, self.copying) = (true, true);
+            }
+            return self.copying;
+        }
+        if self.copying
+            && (kind == "turn_context"
+                || (kind == "event_msg" && matches!(field("type"), "task_started" | "turn_started")))
+        {
+            let (turn, own) = (field("turn_id"), self.id.as_deref().unwrap_or_default());
+            // Without an id that can be compared nothing tells them apart, and own work must not be lost.
+            self.copying = turn.len() == UUID_CHARS && own.len() == UUID_CHARS && turn < own;
+        }
+
+        self.copying
+    }
+
+    /// Whether the file is a fork without a turn of its own. All it holds is counted in the original.
+    pub fn is_untouched_fork(&self) -> bool {
+        self.forked && self.copying
+    }
+
     pub fn finish(mut self) -> Option<Parsed> {
+        if self.is_untouched_fork() {
+            return None;
+        }
         if !self.told_prompt {
             self.parsed.events.append(&mut self.replayed_prompts);
             self.parsed.events.sort_by_key(|event| event.at);
@@ -282,6 +340,18 @@ impl Reader {
 
         Some(self.parsed)
     }
+}
+
+/// The input and output tokens of a `total_token_usage` or `last_token_usage`.
+fn tokens(usage: Option<&Value>) -> Option<(i64, i64)> {
+    let usage = usage.filter(|usage| usage.is_object())?;
+    let count = |name: &str| usage.get(name).and_then(Value::as_i64).unwrap_or(0);
+
+    Some((count("input_tokens"), count("output_tokens")))
+}
+
+fn running_total(payload: &Value) -> Option<(i64, i64)> {
+    tokens(payload.pointer("/info/total_token_usage"))
 }
 
 pub fn parse(path: &str, lines: impl IntoIterator<Item = String>) -> Option<Parsed> {
@@ -622,6 +692,62 @@ mod tests {
             }
         );
         assert!(metrics.pull_opened);
+    }
+
+    /// Forks as codex 0.174.0 records them (a reference to the original) and as 0.120.0 does (a copy).
+    #[test]
+    fn a_fork_counts_only_what_is_its_own() {
+        let read = |text: &str| {
+            let mut reader = Reader::at(PATH).unwrap();
+            text.lines().for_each(|line| reader.line(line));
+            reader
+        };
+        for (text, key, title, tokens, turns) in [
+            (
+                include_str!("../../../tests/fixtures/activity/codex-0.174-fork.jsonl"),
+                "01a29f55-bcc2-7753-b6c8-d3fc04166f0f",
+                "fork goes on",
+                (2600, 20),
+                4,
+            ),
+            (
+                include_str!("../../../tests/fixtures/activity/codex-0.120-fork.jsonl"),
+                "01a2a20e-4510-7452-a715-d60d358049c8",
+                "fork goes on",
+                (700, 10),
+                2,
+            ),
+            (
+                include_str!("../../../tests/fixtures/activity/codex-0.120-subagent.jsonl"),
+                "01a2a20e-f11b-7970-b1dd-02dcdcd2796c",
+                "child works",
+                (500, 5),
+                1,
+            ),
+        ] {
+            let parsed = read(text).finish().expect("a session");
+            let metrics = metrics::of(&parsed.events);
+            assert_eq!((parsed.key.as_str(), parsed.title.as_deref()), (key, Some(title)));
+            assert_eq!((metrics.input_tokens, metrics.output_tokens), tokens, "{key}");
+            assert_eq!((metrics.turns, metrics.prompts), (turns, 1), "{key}");
+
+            // Before its first own turn there is nothing of its own.
+            let own_turn = text.lines().rfind(|line| line.contains("task_started")).unwrap();
+            let before: Vec<&str> = text.lines().take_while(|line| *line != own_turn).collect();
+            let untouched = read(&before.join("\n"));
+            assert!(untouched.is_untouched_fork());
+            assert_eq!(untouched.finish(), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn a_copy_whose_turns_have_no_ids_loses_no_work() {
+        let text = r#"{"type":"session_meta","payload":{"id":"b"}}
+{"type":"session_meta","payload":{"id":"a"}}
+{"type":"turn_context","payload":{"model":"gpt-5"}}
+{"type":"event_msg","payload":{"type":"user_message","message":"Go"}}"#;
+        let parsed = parse(PATH, text.lines().map(str::to_owned)).expect("a session");
+        assert_eq!((parsed.key.as_str(), parsed.title.as_deref()), ("b", Some("Go")));
     }
 
     #[test]

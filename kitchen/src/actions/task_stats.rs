@@ -679,6 +679,7 @@ pub fn top_calls(calls: impl IntoIterator<Item = (String, CallCount)>) -> Vec<Fa
             })
         })
         .collect();
+    found.retain(|call| call.failures > 0);
     found.sort_by_key(|call| std::cmp::Reverse(call.failures));
     found.truncate(TOP_CALLS);
 
@@ -1170,6 +1171,7 @@ mod tests {
             call("a/a", "cargo test", 5, 2),
             call("a/b", "cargo test", 9, 4),
             call("a/a", "Edit", 9, 9),
+            call("a/a", "Read", 90, 0),
         ]);
 
         let counts: Vec<(&str, &str, i64, i64)> = top

@@ -26,8 +26,13 @@ pub const TASKS_PER_RUN: u64 = 20;
 /// A run ends when the App has fewer requests than this left in its hour: its Boxes' tokens share
 /// the limit.
 pub const RESERVE: i64 = 1000;
-/// Pull requests of one task a run asks about, the newest.
+/// Pull requests of one task a run asks about one by one, those first that become final by it. Their
+/// states come from the repository's list.
 const PULLS_OF_A_TASK: usize = 5;
+/// And of those that are too old for the list, which nothing else tells of. One takes three requests at
+/// most, so that a task fits in a run: a task that did not would come first in every run.
+const OLDER_PULLS_OF_A_TASK: usize = 14;
+const _: () = assert!(2 + 3 * (PULLS_OF_A_TASK + OLDER_PULLS_OF_A_TASK) <= REQUESTS_PER_RUN as usize);
 /// A task is asked about again after a quarter of the time nothing happened to it, within these.
 const SOONEST: SignedDuration = SignedDuration::from_hours(1);
 const LATEST: SignedDuration = SignedDuration::from_hours(7 * 24);
@@ -98,8 +103,8 @@ impl Learned {
 
 /// Keeps what was learned of a pull request, when it is one of a task: a Box or an archive is for
 /// it, or for the issue whose branch it comes from. What is not said keeps what is known, but the
-/// checks of a commit say nothing of the next one. An answer older than the one kept changes
-/// nothing, so events may come twice and in any order.
+/// checks of a commit say nothing of the next one, and neither does the size of one that is final
+/// now. An answer older than the one kept changes nothing, so events may come twice and in any order.
 pub async fn record(repository: &Repository, learned: &Learned) -> laravel::Result<()> {
     let (owner, repo) = lower(repository);
     let number = learned.number;
@@ -138,7 +143,11 @@ pub async fn record(repository: &Repository, learned: &Learned) -> laravel::Resu
                  ELSE checks_green END, \
              head_sha = coalesce(excluded.head_sha, head_sha), \
              state = excluded.state, \
-             changed_lines = coalesce(excluded.changed_lines, changed_lines), \
+             changed_lines = CASE \
+                 WHEN excluded.changed_lines IS NOT NULL THEN excluded.changed_lines \
+                 WHEN excluded.state IN ('merged', 'closed') AND excluded.head_sha IS NOT NULL \
+                     AND excluded.head_sha IS NOT head_sha THEN NULL \
+                 ELSE changed_lines END, \
              merged_at = coalesce(excluded.merged_at, merged_at), \
              pull_updated_at = coalesce(excluded.pull_updated_at, pull_updated_at), \
              learned_at = excluded.learned_at \
@@ -204,9 +213,13 @@ pub fn belongs(pull: &PullOutcome, kind: &str, number: u64, branch: &str) -> boo
     }
 }
 
+fn is_final(state: PullState) -> bool {
+    matches!(state, PullState::Merged | PullState::Closed)
+}
+
 /// Nothing is left to learn: it is merged or closed, and its size is known.
 fn settled(pull: &PullOutcome) -> bool {
-    matches!(pull.state, PullState::Merged | PullState::Closed) && pull.changed_lines.is_some()
+    is_final(pull.state) && pull.changed_lines.is_some()
 }
 
 /// Asks GitHub about the tasks that are due, within the run's budget. Returns how many it asked
@@ -406,17 +419,14 @@ impl Run {
                 if made.is_empty() && recent.len() >= 100 {
                     made = reader.pulls(Some(&task.branch)).await?;
                 }
-                made.truncate(PULLS_OF_A_TASK);
                 for answer in &made {
                     record(&repository, &Learned::of(&repository, answer, None)).await?;
                 }
-                made.into_iter().map(|answer| answer.number).collect()
+                let listed: HashSet<u64> = made.iter().map(|answer| answer.number).collect();
+                to_ask(pulls_of(task).await?, &listed)
             }
         };
         for number in numbers {
-            if known.iter().any(|pull| pull.number == number && settled(pull)) {
-                continue;
-            }
             let Some(answer) = reader.pull(number).await? else {
                 continue;
             };
@@ -436,6 +446,23 @@ impl Run {
 
         Ok(Asked::Answered)
     }
+}
+
+/// The pull requests of a task to ask about, of `known`: those that are not settled. One that is
+/// merged or closed needs only its size, so it comes first and then never again: however many there
+/// are, each has its turn.
+fn to_ask(mut known: Vec<PullOutcome>, listed: &HashSet<u64>) -> Vec<u64> {
+    known.retain(|pull| !settled(pull));
+    known.sort_by_key(|pull| (!is_final(pull.state), std::cmp::Reverse(pull.number)));
+    let (new, old): (Vec<u64>, Vec<u64>) = known
+        .iter()
+        .map(|pull| pull.number)
+        .partition(|number| listed.contains(number));
+
+    new.into_iter()
+        .take(PULLS_OF_A_TASK)
+        .chain(old.into_iter().take(OLDER_PULLS_OF_A_TASK))
+        .collect()
 }
 
 #[cfg(test)]
@@ -500,6 +527,27 @@ mod tests {
             next_ask(&task(), &[pull(PullState::Merged, None)], at(9)).is_some(),
             "its size is not known yet"
         );
+    }
+
+    #[test]
+    fn every_unsettled_pull_request_of_a_task_has_its_turn() {
+        let numbered = |number, state, lines| PullOutcome {
+            number,
+            ..pull(state, lines)
+        };
+        let mut known: Vec<PullOutcome> = (11..=17).map(|n| numbered(n, PullState::Merged, None)).collect();
+        known.extend((21..=27).map(|n| numbered(n, PullState::Open, Some(1))));
+        known.push(numbered(1, PullState::Open, Some(1)));
+        known.push(numbered(2, PullState::Merged, Some(1)));
+        let listed: HashSet<u64> = (11..=27).collect();
+
+        assert_eq!(to_ask(known.clone(), &listed), [17, 16, 15, 14, 13, 1]);
+        for pull in &mut known {
+            if pull.number > 12 && pull.state == PullState::Merged {
+                pull.changed_lines = Some(3);
+            }
+        }
+        assert_eq!(to_ask(known, &listed), [12, 11, 27, 26, 25, 1]);
     }
 
     #[test]

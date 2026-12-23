@@ -413,3 +413,95 @@ async fn a_pull_request_that_reopens_or_follows_up_is_asked_about_again(app: App
 
     Ok(())
 }
+
+/// The webhook of an older pull request's merge was lost.
+#[laravel::test(app = live_app)]
+async fn an_open_pull_request_behind_five_newer_ones_is_still_asked_about(_app: Application) -> laravel::Result<()> {
+    installed(granted()).await?;
+    archived("issues", 7).await?;
+    let repository = "moyn-dev/kitchen".parse().unwrap();
+    for number in [3, 10] {
+        let open = Learned {
+            number,
+            branch: Some("issues/7".into()),
+            head_sha: Some("n".into()),
+            state: PullState::Open,
+            checks_green: None,
+            changed_lines: Some(3),
+            merged_at: None,
+            updated_at: "2026-12-19T10:00:00Z".parse().ok(),
+        };
+        task_outcomes::record(&repository, &open).await?;
+    }
+    // 10 is in the list, behind six newer ones, and 3 is too old for it.
+    let mut listed: Vec<Value> = (11..=16)
+        .rev()
+        .map(|n| pull(n, "issues/7-more", "open", false))
+        .collect();
+    listed.push(pull(10, "issues/7", "closed", true));
+    let _http = github()
+        .with("api.github.com/repos/moyn-dev/kitchen/pulls?*", json!(listed))
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/pulls/*",
+            |request: &client::Request| {
+                let number: u64 = request.url().rsplit('/').next().unwrap().parse().unwrap();
+                let merged = number <= 10;
+                client::response().json(whole(
+                    number,
+                    "issues/7",
+                    if merged { "closed" } else { "open" },
+                    merged,
+                ))
+            },
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/commits/*/check-runs?*",
+            json!({"check_runs": []}),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/commits/*/status?*",
+            json!({"statuses": []}),
+        );
+
+    task_outcomes::refresh().await?;
+
+    let merged: Vec<(u64, Option<i64>)> = outcomes()
+        .await?
+        .iter()
+        .filter(|pull| pull.state == PullState::Merged)
+        .map(|pull| (pull.number, pull.changed_lines))
+        .collect();
+    assert_eq!(merged, [(3, Some(42)), (10, Some(42))]);
+
+    Ok(())
+}
+
+/// The App does not ask for the checks; an operator may add them.
+#[laravel::test(app = live_app)]
+async fn the_token_may_read_checks_where_the_installation_has_granted_them(_app: Application) -> laravel::Result<()> {
+    for (more, asks) in [(None, false), (Some("read"), true)] {
+        let mut permissions = granted();
+        if let Some(level) = more {
+            (permissions["checks"], permissions["statuses"]) = (json!(level), json!(level));
+        }
+        let mut installation = installed(granted()).await?;
+        update!(installation {
+            permissions: app::models::Permissions(serde_json::from_value(permissions).unwrap())
+        })
+        .await?;
+        let repository = if asks { "moyn-dev/other" } else { "moyn-dev/kitchen" };
+        let http = client::fake().with(MINT_PATH, minted(granted()));
+
+        app::actions::github_app::installation_token(&repository.parse().unwrap())
+            .await?
+            .expect("a token");
+
+        let sent = http.sent();
+        let asked = sent.last().unwrap().data()["permissions"].clone();
+        assert_eq!(asked["checks"], if asks { json!("read") } else { Value::Null });
+        assert_eq!(asked["statuses"], asked["checks"]);
+        assert_eq!(asked["contents"], "read");
+    }
+
+    Ok(())
+}

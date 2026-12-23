@@ -2,9 +2,10 @@
 //! prompts. An archive is (re)read when the index's version is newer than what read it last, or
 //! its tar is another than the one read: that is also the backfill of the archives kept before
 //! the index existed. Reading again replaces what the index derives and keeps what a person
-//! wrote: the rating, the notes and the evaluation. The index removes no session: one that is no
-//! longer in the file keeps its row (a capture only grows, `actions::capture_merge`), and only
-//! an archive that expires takes its sessions with it.
+//! wrote: the rating, the notes and the evaluation. A session that is no longer in the file keeps its
+//! row (a capture only grows, `actions::capture_merge`), and an archive that expires takes its
+//! sessions with it. The index itself removes only the row of a fork that has nothing of its own,
+//! which an older index made, and not when a person wrote about it.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read};
@@ -35,7 +36,8 @@ use crate::models::{
 /// 5: what happened in a session (`insights`), pull requests by T3's and GitHub's tools, and no
 /// price for a model the table does not name.
 /// 6: the calls that failed (`AgentSessionCall`).
-pub const CURRENT_INDEX_VERSION: i64 = 6;
+/// 7: every call and not only those that failed, and nothing of what a Codex fork copied.
+pub const CURRENT_INDEX_VERSION: i64 = 7;
 
 /// How many archives a scheduled run reads.
 pub const BATCH: u64 = 10;
@@ -317,6 +319,7 @@ pub async fn archive_sessions(archive: &Archive) -> laravel::Result<Indexed> {
     let copies = scratch.dir().to_path_buf();
     let read = archives::read_tar(&archive.path(), move |tar| {
         let mut found = Vec::new();
+        let mut untouched_forks = Vec::new();
         let mut databases = Vec::new();
         let mut conversations = Vec::new();
         for entry in tar.entries()? {
@@ -341,16 +344,24 @@ pub async fn archive_sessions(archive: &Archive) -> laravel::Result<Indexed> {
                 conversations.push((path, copy));
             } else if let Some(mut reader) = claude::Reader::at(&path) {
                 each_line(&mut entry, |line| reader.line(line))?;
+                if reader.is_untouched_fork() {
+                    untouched_forks.push(path);
+                    continue;
+                }
                 found.extend(reader.finish());
             } else if let Some(mut reader) = codex::Reader::at(&path) {
                 each_line(&mut entry, |line| reader.line(line))?;
+                if reader.is_untouched_fork() {
+                    untouched_forks.push(path);
+                    continue;
+                }
                 found.extend(reader.finish());
             }
         }
-        Ok((found, databases, conversations))
+        Ok((found, untouched_forks, databases, conversations))
     })
     .await;
-    let (mut found, mut databases, conversations) = read?;
+    let (mut found, untouched_forks, mut databases, conversations) = read?;
 
     // The Box's database first, then the kept copies, newest first: a thread is read from the
     // newest database that has it.
@@ -381,7 +392,7 @@ pub async fn archive_sessions(archive: &Archive) -> laravel::Result<Indexed> {
     }
     drop(scratch);
 
-    write(archive, &mut found, &known, merged).await?;
+    write(archive, &mut found, &untouched_forks, &known, merged).await?;
 
     Ok(Indexed {
         sessions: found.len(),
@@ -479,7 +490,13 @@ async fn failed(archive: &Archive, error: String) -> laravel::Result<()> {
 /// Writes the archive's sessions in one transaction: a session found again keeps its row, its
 /// id and what a person wrote about it; one that is not found again keeps its row, its title and
 /// prompts redacted again with what the Kitchen knows now.
-async fn write(archive: &Archive, found: &mut [Parsed], known: &Redactor, merged: bool) -> laravel::Result<()> {
+async fn write(
+    archive: &Archive,
+    found: &mut [Parsed],
+    untouched_forks: &[String],
+    known: &Redactor,
+    merged: bool,
+) -> laravel::Result<()> {
     let now = Timestamp::from(laravel::now());
     db::transaction(async |_tx| {
         let mut existing: HashMap<(String, String), AgentSession> = AgentSession::query()
@@ -494,6 +511,8 @@ async fn write(archive: &Archive, found: &mut [Parsed], known: &Redactor, merged
             .map(|(key, session)| (key.clone(), session.member.clone()))
             .collect();
         unique_keys(found, &members);
+        put_untouched_forks_aside(found, untouched_forks, &mut existing, known).await?;
+        follow_files(found, &mut existing).await?;
         let in_t3 = in_t3(found, existing.values());
 
         for parsed in found.iter() {
@@ -672,7 +691,7 @@ async fn write(archive: &Archive, found: &mut [Parsed], known: &Redactor, merged
                 .filter(AgentSessionCall::agent_session_id.eq(session.id))
                 .delete()
                 .await?;
-            for call in failing_calls(&parsed.events, known) {
+            for call in call_counts(&parsed.events, known) {
                 create!(AgentSessionCall {
                     agent_session_id: session.id,
                     name: call.name,
@@ -691,36 +710,122 @@ async fn write(archive: &Archive, found: &mut [Parsed], known: &Redactor, merged
     .await
 }
 
-/// The calls of a session that failed at least once, their names redacted.
-fn failing_calls(events: &[Event], known: &Redactor) -> Vec<CallCount> {
+/// How often a session made each call and how often that failed, the names redacted.
+fn call_counts(events: &[Event], known: &Redactor) -> Vec<CallCount> {
     let mut of_input: HashMap<(&str, &str), String> = HashMap::new();
     let mut names: HashMap<&str, String> = HashMap::new();
     let mut counts = Vec::new();
     for event in events {
-        let (name, calls, failures) = match &event.what {
+        match &event.what {
             What::Tool { id, name, input, .. } => {
                 let name = of_input
                     .entry((name, input))
                     .or_insert_with(|| calls::call_name(name, input))
                     .clone();
-                names.insert(id, name.clone());
-                (name, 1, 0)
+                // A call without an end was still made.
+                if let Some(name) = names.insert(id, name) {
+                    counts.push((name, 0));
+                }
             }
             // A call has one end.
-            What::Result { id, error: Some(_), .. } => match names.remove(id.as_str()) {
-                Some(name) => (name, 0, 1),
-                None => continue,
-            },
-            _ => continue,
-        };
-        counts.push(CallCount { name, calls, failures });
+            What::Result { id, error, .. } => {
+                let Some(name) = names.remove(id.as_str()) else {
+                    continue;
+                };
+                match error {
+                    Some(error) if calls::is_unknown_tool(error) => counts.push((calls::UNKNOWN_TOOL.to_owned(), 1)),
+                    error => counts.push((name, i64::from(error.is_some()))),
+                }
+            }
+            _ => {}
+        }
     }
-    let failed = calls::merged(counts).into_iter().filter(|call| call.failures > 0);
+    counts.extend(names.into_values().map(|name| (name, 0)));
 
-    calls::merged(failed.map(|call| CallCount {
-        name: known.text(&call.name),
-        ..call
+    calls::merged(counts.into_iter().map(|(name, failures)| CallCount {
+        name: known.text(&name),
+        calls: 1,
+        failures,
     }))
+}
+
+/// Removes the rows of forks that have nothing of their own, which an older index made. One that a person
+/// wrote about, or had evaluated, stays, but not under the key of a session that was found: that is the
+/// original's.
+async fn put_untouched_forks_aside(
+    found: &[Parsed],
+    untouched_forks: &[String],
+    existing: &mut HashMap<(String, String), AgentSession>,
+    known: &Redactor,
+) -> laravel::Result<()> {
+    let rows: Vec<(String, String)> = existing
+        .iter()
+        .filter(|(_, session)| untouched_forks.contains(&session.member))
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in rows {
+        let Some(mut session) = existing.remove(&key) else {
+            continue;
+        };
+        if session.rating.is_none() && session.notes.is_none() && session.evaluation.is_none() {
+            forget_sessions(&[session.id]).await?;
+            continue;
+        }
+        if found
+            .iter()
+            .any(|parsed| parsed.agent == session.agent && parsed.key == session.session_key)
+        {
+            let own = format!("{}@{}", session.session_key, session.member);
+            update!(session { session_key: own }).await?;
+        }
+        redact_session(session, known).await?;
+    }
+
+    Ok(())
+}
+
+/// Gives the row of each Codex file the key its session has now. An index before version 7 gave a fork
+/// the key of its original, or made it `<key>@<file>`: its row, and what a person wrote there, is
+/// still the fork's, and the original's is the original's.
+async fn follow_files(found: &[Parsed], existing: &mut HashMap<(String, String), AgentSession>) -> laravel::Result<()> {
+    let keys: HashMap<&str, &str> = found
+        .iter()
+        .filter(|parsed| parsed.agent == Agent::Codex)
+        .map(|parsed| (parsed.member.as_str(), parsed.key.as_str()))
+        .collect();
+    let mut moved: Vec<((String, String), &str)> = existing
+        .iter()
+        .filter(|(_, session)| session.agent == Agent::Codex)
+        .filter_map(|(key, session)| Some((key.clone(), *keys.get(session.member.as_str())?)))
+        .filter(|((_, was), now)| was != now)
+        .collect();
+    // Another file, no longer there, had the key: its row keeps it.
+    // One that stays for that keeps its own key from others.
+    loop {
+        let leaving: HashSet<(String, String)> = moved.iter().map(|(was, _)| was.clone()).collect();
+        moved.retain(|(_, now)| {
+            let key = (Agent::Codex.word().to_owned(), (*now).to_owned());
+            !existing.contains_key(&key) || leaving.contains(&key)
+        });
+        if moved.len() == leaving.len() {
+            break;
+        }
+    }
+    // Two rows can swap their keys, and no two rows may have one key at any time.
+    let mut rows = Vec::new();
+    for (key, now) in moved {
+        if let Some(mut session) = existing.remove(&key) {
+            let between = format!("moved:{}", session.id);
+            update!(session { session_key: &between }).await?;
+            rows.push((session, now));
+        }
+    }
+    for (mut session, now) in rows {
+        update!(session { session_key: now }).await?;
+        existing.insert((session.agent.word().to_owned(), now.to_owned()), session);
+    }
+
+    Ok(())
 }
 
 /// The keys of the sessions that ran in T3: those a T3 thread of the archive ran on, and their
@@ -802,24 +907,29 @@ pub async fn forget(archive_id: u64) -> laravel::Result<()> {
         .filter(AgentSession::archive_id.eq(archive_id))
         .pluck(AgentSession::id)
         .await?;
+
+    forget_sessions(&ids).await
+}
+
+async fn forget_sessions(ids: &[u64]) -> laravel::Result<()> {
     AgentSessionPrompt::query()
-        .filter(AgentSessionPrompt::agent_session_id.is_in(&ids))
+        .filter(AgentSessionPrompt::agent_session_id.is_in(ids))
         .delete()
         .await?;
     AgentSessionRebuild::query()
-        .filter(AgentSessionRebuild::agent_session_id.is_in(&ids))
+        .filter(AgentSessionRebuild::agent_session_id.is_in(ids))
         .delete()
         .await?;
     AgentSessionInsight::query()
-        .filter(AgentSessionInsight::agent_session_id.is_in(&ids))
+        .filter(AgentSessionInsight::agent_session_id.is_in(ids))
         .delete()
         .await?;
     AgentSessionCall::query()
-        .filter(AgentSessionCall::agent_session_id.is_in(&ids))
+        .filter(AgentSessionCall::agent_session_id.is_in(ids))
         .delete()
         .await?;
     AgentSession::query()
-        .filter(AgentSession::archive_id.eq(archive_id))
+        .filter(AgentSession::id.is_in(ids))
         .delete()
         .await?;
 

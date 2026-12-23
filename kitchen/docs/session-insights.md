@@ -12,7 +12,9 @@ What the Kitchen measures of agent sessions, live and archived, and what each nu
   file. T3 names the subagent; where it does not, the thread is left out when the parent's session has subagents' files.
   The native row gives turns, tokens and cost. The T3 row gives title, permission and plan mode.
 - **What a fork copied is not counted.** A forked Claude Code session starts with a copy of the other's records. It
-  starts at its first own record, and one without any is no session.
+  starts at its first own record, and one without any is no session. A forked Codex session, or a subagent that got its
+  parent's history, starts at its first own turn. Its running token total goes on from the original's, so its first
+  count adds only what the fork itself used. The Box's token counters follow the same rule.
 - **People are never compared.** No total, table, filter default or export groups by launcher. The existing `launcher`
   filter of the session list stays.
 - **No text of a session is stored in an insight** without the archive's `Redactor`. Commands and file names in a
@@ -169,7 +171,9 @@ task, its sessions' own record counts, and the page says for how many tasks that
 session's word that a pull request was merged counts no more.
 
 A pull request belongs to an issue when it comes from the branch of the issue's Boxes, or from that branch followed by
-a dash. Checks that the Kitchen may not read are unknown, not failed. The Kitchen asks about a pull request that is
+a dash. Checks that the Kitchen may not read are unknown, not failed. Its App does not ask for `checks: read` and
+`statuses: read`. An operator who adds both to the App on GitHub, and whose owners accept them, gets the checks of private
+repositories too: the Kitchen uses them where an installation has granted both. The Kitchen asks about a pull request that is
 not final for as long as it is not, at least once a week.
 
 A Kitchen admin's numbers, stages and weeks count every shared Box while no filter is chosen. A filtered number, a
@@ -178,7 +182,7 @@ comparison and a list have only what the admin sees.
 Whether a person may know an outcome is GitHub's word on the repository now. Without an answer their sessions' own
 record counts, and the page says so.
 
-**A renamed or transferred repository is a limit.** Sessions and archives know their repository by name, and no archive
+**A renamed or transferred repository is a limit, by decision (#542).** Sessions and archives know their repository by name, and no archive
 has GitHub's ID of it. What was stored under the old name stays and still counts. Events under the new name belong to no
 older task, so an outcome that was not final then can stay as it was; the App goes on asking under the old name and
 learns more only while GitHub answers there. A Box launched under the new name starts a new task. If another repository
@@ -252,6 +256,8 @@ known.
 **What fails most** counts the failed calls of the tasks' sessions by tool, or by a command's program and subcommand
 (`agent_session_calls`), each repository apart. Every word of a command's name comes from a fixed list of programs,
 subcommands and task words. A program that is not in it is `other`, and nothing after a flag it does not know is read.
+Another tool has its own name, or its MCP server's and its own. A tool that the agent does not have, whose name the model
+made up, is `unknown tool`. The share is of all calls of that name in those sessions, also in sessions where none failed.
 
 ## Judgement
 
