@@ -1,9 +1,8 @@
 //! What the Dashboard shows of the T3 threads (#462) and of the sessions run without T3 (#481):
-//! each Box's threads on its row status, and the person's own threads that need a look and totals
-//! in the `attention` prop. Both read only what the `t3-attention` tick, the activity sampler and
-//! the pull request status cached, so no page, prop or poll reaches a Box or asks GitHub.
-
-use std::collections::BTreeSet;
+//! each Box's threads on its row status, and the person's own threads waiting for them and totals
+//! in the `attention` prop; [`reading`] is also what the Warnings page reads (#551). They read
+//! only what the `t3-attention` tick and the activity sampler cached, so no page, prop or poll
+//! reaches a Box.
 
 use laravel::time::{SignedDuration, Timestamp};
 use serde::Serialize;
@@ -16,7 +15,6 @@ use crate::actions::box_list::{self, View};
 use crate::actions::box_stats;
 use crate::actions::health::Health;
 use crate::actions::live::{self, Live, Sampled};
-use crate::actions::pull_status::{self, Checks, PullState};
 use crate::actions::t3::{ThreadState, WaitsOn};
 use crate::actions::t3_version;
 use crate::actions::visibility::Viewer;
@@ -88,14 +86,13 @@ impl From<Thread> for ThreadDetail {
     }
 }
 
-/// The person's own Boxes at a glance, for the Dashboard's tiles and its "Needs a look" list.
+/// The person's own Boxes at a glance, for the Dashboard's tiles and its list of threads waiting
+/// for an answer. What needs a look otherwise is a warning (`actions::warnings`, #551).
 #[derive(Debug, Serialize)]
 pub struct Attention {
     pub summary: Summary,
-    /// The waiting, looping and stalled threads, in that order, the longest first.
-    pub needs_a_look: Vec<NeedsALook>,
-    /// Threads whose context is large now (#524), the largest first.
-    pub large_context: Vec<LargeContext>,
+    /// The threads waiting for the person, the longest first.
+    pub waiting: Vec<WaitingThread>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -106,7 +103,6 @@ pub struct Summary {
     pub working: usize,
     pub boxes_running: usize,
     pub tokens_last_hour: i64,
-    pub failing_pulls: usize,
     /// What the threads with a price spent in the last hour, at list prices.
     pub cost_last_hour_usd: f64,
     /// Working threads whose spending has no price or is not recorded.
@@ -138,34 +134,23 @@ impl HealthCounts {
 }
 
 #[derive(Debug, Serialize)]
-pub struct NeedsALook {
+pub struct WaitingThread {
     pub box_id: BoxId,
     pub machine: String,
     pub key: String,
     pub direct: bool,
     pub thread_title: String,
     pub agent: Option<String>,
-    /// What a waiting thread asks; `None` for a session run without T3, whose question is on the
-    /// Box alone.
+    /// What the thread asks; `None` for a session run without T3, whose question is on the Box
+    /// alone.
     pub question: Option<String>,
     pub live: Live,
     /// Whether the person may open the Box's T3 and its terminal.
     pub can_reach: bool,
 }
 
-/// A running Box's thread whose context is over [`LARGE_CONTEXT`](crate::actions::agent_sessions::metrics::LARGE_CONTEXT)
-/// tokens: each turn sends all of it again, so a fresh thread would cost less.
-#[derive(Debug, Serialize)]
-pub struct LargeContext {
-    pub box_id: BoxId,
-    pub machine: String,
-    pub thread_title: String,
-    pub context: Context,
-    pub can_reach: bool,
-}
-
-fn recent(snapshot: &Snapshot) -> bool {
-    Timestamp::from(laravel::now()) - attention::STALE_AFTER <= snapshot.observed_at
+fn recent(snapshot: &Snapshot, now: Timestamp) -> bool {
+    now - attention::STALE_AFTER <= snapshot.observed_at
 }
 
 /// A thread of a Box with its raw ID, which no page shows.
@@ -177,13 +162,27 @@ pub struct Row {
 /// Every thread to show of a Box in `state`: T3's, then the sessions run without T3, which the
 /// activity sample alone knows. A thread that is not live says so in `live.stale`.
 pub async fn rows(record: &BoxRecord, state: &State) -> laravel::Result<Vec<Row>> {
+    if matches!(state, State::Stopped) {
+        return Ok(Vec::new());
+    }
+    let now = Timestamp::from(laravel::now());
+    let latest = box_activity::latest(record.id).await?;
+    rows_with(record, state, latest, now).await
+}
+
+/// [`rows`] from an activity sample the caller read, so it can tell from the same read whether
+/// the sample is fresh.
+async fn rows_with(
+    record: &BoxRecord,
+    state: &State,
+    mut latest: Option<Latest>,
+    now: Timestamp,
+) -> laravel::Result<Vec<Row>> {
     let (snapshot, stale) = match state {
         State::Stopped => return Ok(Vec::new()),
         State::Unknown(snapshot) => (snapshot.as_ref(), true),
-        State::Running(snapshot) => (Some(snapshot), !recent(snapshot)),
+        State::Running(snapshot) => (Some(snapshot), !recent(snapshot, now)),
     };
-    let now = Timestamp::from(laravel::now());
-    let mut latest = box_activity::latest(record.id).await?;
     let mut contexts = context::of_threads(record).await?;
     let sampled_at = latest.as_ref().map(|latest| latest.sampled_at);
     let old = latest.as_ref().is_some_and(|latest| latest.stale(now));
@@ -312,8 +311,9 @@ pub async fn threads(record: &BoxRecord) -> laravel::Result<Option<BoxThreads>> 
         None | Some(State::Stopped) => return Ok(None),
         Some(state) => state,
     };
+    let now = Timestamp::from(laravel::now());
     let (observed_at, stale) = match &state {
-        State::Running(snapshot) => (Some(snapshot.observed_at), !recent(snapshot)),
+        State::Running(snapshot) => (Some(snapshot.observed_at), !recent(snapshot, now)),
         State::Unknown(snapshot) => (snapshot.as_ref().map(|snapshot| snapshot.observed_at), true),
         State::Stopped => (None, true),
     };
@@ -330,34 +330,62 @@ pub async fn threads(record: &BoxRecord) -> laravel::Result<Option<BoxThreads>> 
     }))
 }
 
-/// The person's own Boxes, launcher-alone ones included: the threads that need them, and the
-/// totals. What a Box last said before it stopped answering counts nowhere.
+/// A Box's threads that count now: T3's when its read is fresh, and the sessions run without T3
+/// whose sample is fresh. What a Box last said before it stopped answering counts nowhere.
+pub struct Reading {
+    /// T3 answered lately.
+    pub t3_answers: bool,
+    /// The activity sampler read the Box lately. The same read as the threads' health.
+    pub sampled: bool,
+    /// When that sample was taken, which a thread's health is as old as.
+    pub sampled_at: Option<Timestamp>,
+    pub threads: Vec<DashboardThread>,
+}
+
+/// What the Box's cached state says at `now`, the one time every freshness of this read is
+/// judged by. `None` when nothing was read of it.
+pub async fn reading(record: &BoxRecord, now: Timestamp) -> laravel::Result<Option<Reading>> {
+    let Some(state) = attention::cached(record).await? else {
+        return Ok(None);
+    };
+    let t3_answers = matches!(&state, State::Running(snapshot) if recent(snapshot, now));
+    let latest = match state {
+        State::Stopped => None,
+        _ => box_activity::latest(record.id).await?,
+    };
+    let sampled = latest.as_ref().is_some_and(|latest| !latest.stale(now));
+    let sampled_at = latest.as_ref().map(|latest| latest.sampled_at);
+    let threads = rows_with(record, &state, latest, now)
+        .await?
+        .into_iter()
+        .map(|row| row.thread)
+        // T3's own word still counts when only the sample is old.
+        .filter(|thread| if thread.direct { !thread.live.stale } else { t3_answers })
+        .collect();
+
+    Ok(Some(Reading {
+        t3_answers,
+        sampled,
+        sampled_at,
+        threads,
+    }))
+}
+
+/// The person's own Boxes, launcher-alone ones included: the threads waiting for them, and the
+/// totals.
 pub async fn attention(viewer: &mut Viewer<'_>) -> laravel::Result<Attention> {
     let mut summary = Summary::default();
-    let mut needs_a_look = Vec::new();
-    let mut large_context = Vec::new();
-    let mut failing = BTreeSet::new();
+    let mut waiting = Vec::new();
+    let now = Timestamp::from(laravel::now());
     for (record, access) in box_list::seen(viewer, View::Mine).await? {
         if let Some(activity) = box_activity::of(record.id).await? {
             summary.tokens_last_hour += activity.hour.tokens;
         }
-        let pulls = pull_status::cached(&record).await?.map(|status| status.pulls);
-        for pull in pulls.unwrap_or_default() {
-            if matches!(pull.state, PullState::Open | PullState::Draft) && pull.checks == Checks::Failing {
-                failing.insert(pull.url.to_ascii_lowercase());
-            }
-        }
-        let Some(state) = attention::cached(&record).await? else {
+        let Some(reading) = reading(&record, now).await? else {
             continue;
         };
-        let t3_answers = matches!(&state, State::Running(snapshot) if recent(snapshot));
-        summary.boxes_running += usize::from(t3_answers);
-        for Row { thread, .. } in rows(&record, &state).await? {
-            // T3's own word still counts when only the sample is old.
-            let counts = if thread.direct { !thread.live.stale } else { t3_answers };
-            if !counts {
-                continue;
-            }
+        summary.boxes_running += usize::from(reading.t3_answers);
+        for thread in reading.threads {
             summary.health.add(&thread.live);
             if thread.state == ThreadState::Working {
                 summary.working += 1;
@@ -369,17 +397,8 @@ pub async fn attention(viewer: &mut Viewer<'_>) -> laravel::Result<Attention> {
             if thread.state == ThreadState::Working && spent.is_none() {
                 summary.unpriced += 1;
             }
-            if let Some(context) = thread.context.clone().filter(Context::is_large) {
-                large_context.push(LargeContext {
-                    box_id: record.box_id(),
-                    machine: record.machine.clone(),
-                    thread_title: thread.title.clone(),
-                    context,
-                    can_reach: access.can_reach(),
-                });
-            }
-            if needs(&thread.live) {
-                needs_a_look.push(NeedsALook {
+            if needs(&thread.live) && matches!(thread.live.health, Some(Health::Waiting { .. })) {
+                waiting.push(WaitingThread {
                     box_id: record.box_id(),
                     machine: record.machine.clone(),
                     key: thread.key,
@@ -393,19 +412,12 @@ pub async fn attention(viewer: &mut Viewer<'_>) -> laravel::Result<Attention> {
             }
         }
     }
-    summary.failing_pulls = failing.len();
-    needs_a_look.sort_by_key(|thread| {
-        let health = thread.live.health.as_ref();
-        let since = health.and_then(Health::since);
-        (health.map(Health::rank), since.is_none(), since, thread.box_id.0)
+    waiting.sort_by_key(|thread| {
+        let since = thread.live.health.as_ref().and_then(Health::since);
+        (since.is_none(), since, thread.box_id.0)
     });
-    large_context.sort_by_key(|large| std::cmp::Reverse(large.context.context_tokens));
 
-    Ok(Attention {
-        summary,
-        needs_a_look,
-        large_context,
-    })
+    Ok(Attention { summary, waiting })
 }
 
 /// Whether a live thread's health asks for a person.

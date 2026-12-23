@@ -199,6 +199,8 @@ pub fn freshen(mut index: Context, sampled: Option<(Timestamp, &Signals)>) -> Co
         && let Some(tokens) = signals.context_tokens
         && at > index.as_of
     {
+        // Another context than the index's last turn is a turn after the compaction.
+        index.compacted &= tokens == index.context_tokens;
         index.context_tokens = tokens;
         index.peak_context_tokens = index.peak_context_tokens.max(tokens);
         index.as_of = at;
