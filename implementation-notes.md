@@ -14715,3 +14715,40 @@ status lists it while every Box of its repository has a status.
 **A pull request status no newer than the open row splits nothing.** Box 2's status saw a new commit fail, which was dismissed; when that status expired, Box 1's older status of the first commit split the row and counted the failure again. A status whose `checked_at` is not after the open row's `opened_at` now counts as naming no commit for that row. It keeps the row open and seen, and a newer status decides. Test: `an_older_status_of_another_commit_splits_no_dismissed_warning`.
 
 **Accepted limit: a capture that is indexed late can still split a large context's dismissal.** If the sampler sees three large-context occurrences between two indexings and a capture from the second finishes indexing during the third, the third takes the second's turn (no closed row stored it), and the next capture's real turn splits it into a fourth, undismissed. Fixing it would need the index to say which sample a turn belongs to. It needs two compactions and regrowths within one capture interval (15 minutes), and the cost is one warning counted again.
+## 2026-12-23: one relaunch button, and the card's T3 line from the tick (#552)
+
+- **The list's T3 read comes from the tick.** `GET /boxes/{machine}/t3` (no `fresh=1`) answered with one
+  `sc ls` and one `sc connect` per card, per viewer, every 30 seconds, beside the `t3-attention` tick that already
+  reads every running Box every 15 seconds (8 at a time). A page of 13 Boxes started 13 of each at once. The likely
+  cause of a failed card read is that burst against the 15-second limit; it was not measured on an install with 10 or
+  more Boxes from this Box (no such install is reachable here). Now the list reads `attention::cached` and runs no
+  `sc`: `Snapshot` gained `devices` and `pairings` (`#[serde(default)]`, so older cached values read as none), which
+  no MCP or `sc` answer serializes (`summary` builds its JSON field by field; `tests/mcp.rs` asserts it exactly).
+  Rejected: keeping the per-card read and only raising its limit or caching it longer, which keeps the burst.
+- **With the tick off** (`KITCHEN_T3_ATTENTION=false`) the list keeps its live read, so such a Kitchen is unchanged.
+  The answer then has no `observed_at` or `stale`; the page takes the time it got it.
+- **A revoke drops the pairing from the cached snapshot** (`attention::revoked_pairing`), so a card does not count a
+  revoked link down until the next tick. A new link reaches the card only with the next tick (at most 15 seconds and
+  one 30-second poll): `pairing::ask` calls `t3::forget`, a cache the list no longer reads. The open sheet reads the
+  Box and shows it at once. Not adding it to the snapshot keeps the link's creation path unchanged.
+- **"T3 unavailable" after 3 failed asks in a row, or a last known state older than 2 minutes**
+  (`UNAVAILABLE_AFTER_FAILURES`, `UNAVAILABLE_AFTER_MS` in `useT3.ts`, one pure function `unavailable`). Three polls
+  are 90 seconds; two minutes is a bit more than two failed ticks past `STALE_AFTER`. A card that never knew a state says "T3
+  unavailable" at its first failed read, as before #552 (a Box the tick has no snapshot for answers `503` at once). While the card says
+  unavailable it hides the `T3 … running` line, since that line is the tick's last good read.
+- **The T3 restart is a checkbox, unchecked by default**, in the relaunch sheet, shown only when `update` is set or
+  `installed` differs from `running`. Default off always, not only while threads work or wait: the person chooses the
+  restart, which ends every agent session. The confirm posts `update_t3: true` only when it is checked, so the launch
+  routes, `sc` and MCP are unchanged.
+- **The history's badge** for a Launch with `update_t3` reads `T3 restart asked` on the page, since `update_t3` records the ask, not that T3 restarted; `sc box history` still
+  prints `Update T3`, since `sc` keeps its output. The sandcastle skill's mentions of Update T3 describe that `sc`
+  output and stay, so `images/box/` (every Box's relaunch preview) is unchanged.
+- **The age comes from the Kitchen** (`age_seconds`, review of #552). Comparing the browser's clock with
+  `observed_at` makes a card with a skewed clock say unavailable, or never. The card adds the time since it got the
+  answer to the Kitchen's age. Rejected: sending the Kitchen's `now` and diffing, which is the same with one more key.
+- **A stale answer has no countdown** (review of #552): the list clears the snapshot's pairings when it is stale or
+  `Unknown`, and the card counts no threads or link while it says unavailable. A link may have been used or revoked
+  since the old read, which is what the page's "a failed ask removes the countdown" promises.
+- **The card's T3 age ticks in `Age.tsx`'s format** (`50s ago`, `2m 05s ago`, `T3Age` over `useNow`), because stale
+  starts at 45 seconds and `When` says "just now" below a minute, and an age read once per render froze between
+  polls. It is the format the thread lines beside it already use. `When` is unchanged for its other users.

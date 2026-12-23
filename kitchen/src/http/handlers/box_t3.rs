@@ -1,10 +1,13 @@
 use laravel::auth::Authenticated;
 use laravel::prelude::*;
+use laravel::time::Timestamp;
 use serde_json::json;
 
+use crate::actions::attention::{self, State as Attention};
 use crate::actions::github::GitHubSource;
 use crate::actions::pairing::{self, Refusal};
 use crate::actions::{reach, sc, t3};
+use crate::config::attention::Attention as Tick;
 use crate::http::cli_json;
 use crate::models::{BoxRecord, User};
 
@@ -55,8 +58,43 @@ async fn read(machine: &str, fresh: bool) -> laravel::Result<t3::State> {
         .ok_or_else(|| laravel::abort_with(503, "T3 did not answer."))
 }
 
+/// When T3 was last read, how long ago by the Kitchen's clock, and whether that is older than
+/// [`attention::STALE_AFTER`], for the list.
+struct Observed {
+    at: Timestamp,
+    age_seconds: i64,
+    stale: bool,
+}
+
+/// The list's answer from what the `t3-attention` tick last read, which reaches no Box (#552).
+/// A Kitchen without the tick reads the Box, as before.
+async fn listed(record: &BoxRecord) -> laravel::Result<(t3::State, Option<Observed>)> {
+    if !laravel::config().section::<Tick>().tick {
+        return Ok((read(&record.machine, false).await?, None));
+    }
+    let (mut snapshot, stale) = match attention::cached(record).await? {
+        Some(Attention::Stopped) => return Err(laravel::abort_with(409, "The Box is not running.")),
+        Some(Attention::Running(snapshot)) => {
+            let stale = !snapshot.recent();
+            (snapshot, stale)
+        }
+        Some(Attention::Unknown(Some(snapshot))) => (snapshot, true),
+        Some(Attention::Unknown(None)) | None => return Err(laravel::abort_with(503, "T3 did not answer.")),
+    };
+    // A stale read may name a link that was used or revoked since: no countdown from it.
+    if stale {
+        snapshot.pairings.clear();
+    }
+    let at = snapshot.observed_at;
+    let age_seconds = Timestamp::from(laravel::now()).duration_since(at).as_secs().max(0);
+    Ok((snapshot.into_t3(), Some(Observed { at, age_seconds, stale })))
+}
+
 async fn status(record: BoxRecord, user: &User, view: View) -> laravel::Result<Response> {
-    let state = read(&record.machine, !matches!(view, View::List)).await?;
+    let (state, observed) = match view {
+        View::List => listed(&record).await?,
+        View::Sheet | View::Cli => (read(&record.machine, true).await?, None),
+    };
     let links = pairing::for_viewer(&record, user, &state).await?;
     let mut body = json!({
         "devices": state.devices,
@@ -64,6 +102,11 @@ async fn status(record: BoxRecord, user: &User, view: View) -> laravel::Result<R
         "unused_link": links.is_some(),
         "expires_at": links.as_ref().map(|(_, entry)| &entry.expires_at),
     });
+    if let Some(Observed { at, age_seconds, stale }) = observed {
+        body["observed_at"] = json!(at);
+        body["age_seconds"] = json!(age_seconds);
+        body["stale"] = json!(stale);
+    }
     if matches!(view, View::Sheet) {
         body["links"] = json!(links.map(|(link, _)| link.shown()));
     }
@@ -95,7 +138,9 @@ pub async fn revoke(
     let record = reach::find_box(GitHubSource::Session(&session), &user, &machine).await?;
     let state = read(&machine, true).await?;
     let (_, entry) = pairing::for_viewer(&record, &user, &state).await?.or_abort(404)?;
-    remove(&machine, t3::Kind::Pairing, &entry.id).await
+    let removed = remove(&machine, t3::Kind::Pairing, &entry.id).await?;
+    attention::revoked_pairing(&record, &entry.id).await?;
+    Ok(removed)
 }
 
 pub async fn disconnect(
