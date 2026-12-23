@@ -14752,3 +14752,13 @@ status lists it while every Box of its repository has a status.
 - **The card's T3 age ticks in `Age.tsx`'s format** (`50s ago`, `2m 05s ago`, `T3Age` over `useNow`), because stale
   starts at 45 seconds and `When` says "just now" below a minute, and an age read once per render froze between
   polls. It is the format the thread lines beside it already use. `When` is unchanged for its other users.
+
+## 2026-12-23: the Update / relaunch box button near the top of the card (#564)
+
+- **Where it goes.** `RelaunchButton` (in `BoxButtons.tsx`, beside the relaunch it posts) renders as the last line of
+  the card's T3 section's top part: after the T3 version and the `Relaunch brings` line, before `ThreadLines`. It
+  renders there unconditionally for a running Box of the person's own, so it is there when the T3 status, the
+  versions or the changes are not known. Alternative: inside `ChangesLine`, rejected because that line is absent
+  when the changes are not known.
+- **Start Box stays an icon in the bottom row**, as the issue asks (Stop, Start and Delete stay there). The dialog and
+  the payload are unchanged: `relaunch()` is the one function both buttons post through.
