@@ -29,9 +29,10 @@ pub const RESERVE: i64 = 1000;
 /// Pull requests of one task a run asks about one by one, those first that become final by it. Their
 /// states come from the repository's list.
 const PULLS_OF_A_TASK: usize = 5;
-/// And of those that are too old for the list, which nothing else tells of. At two requests each, one
-/// task stays within a run.
-const OLDER_PULLS_OF_A_TASK: usize = 15;
+/// And of those that are too old for the list, which nothing else tells of. One takes three requests at
+/// most, so that a task fits in a run: a task that did not would come first in every run.
+const OLDER_PULLS_OF_A_TASK: usize = 14;
+const _: () = assert!(2 + 3 * (PULLS_OF_A_TASK + OLDER_PULLS_OF_A_TASK) <= REQUESTS_PER_RUN as usize);
 /// A task is asked about again after a quarter of the time nothing happened to it, within these.
 const SOONEST: SignedDuration = SignedDuration::from_hours(1);
 const LATEST: SignedDuration = SignedDuration::from_hours(7 * 24);
@@ -102,8 +103,8 @@ impl Learned {
 
 /// Keeps what was learned of a pull request, when it is one of a task: a Box or an archive is for
 /// it, or for the issue whose branch it comes from. What is not said keeps what is known, but the
-/// checks of a commit say nothing of the next one. An answer older than the one kept changes
-/// nothing, so events may come twice and in any order.
+/// checks of a commit say nothing of the next one, and neither does the size of one that is final
+/// now. An answer older than the one kept changes nothing, so events may come twice and in any order.
 pub async fn record(repository: &Repository, learned: &Learned) -> laravel::Result<()> {
     let (owner, repo) = lower(repository);
     let number = learned.number;
@@ -142,7 +143,11 @@ pub async fn record(repository: &Repository, learned: &Learned) -> laravel::Resu
                  ELSE checks_green END, \
              head_sha = coalesce(excluded.head_sha, head_sha), \
              state = excluded.state, \
-             changed_lines = coalesce(excluded.changed_lines, changed_lines), \
+             changed_lines = CASE \
+                 WHEN excluded.changed_lines IS NOT NULL THEN excluded.changed_lines \
+                 WHEN excluded.state IN ('merged', 'closed') AND excluded.head_sha IS NOT NULL \
+                     AND excluded.head_sha IS NOT head_sha THEN NULL \
+                 ELSE changed_lines END, \
              merged_at = coalesce(excluded.merged_at, merged_at), \
              pull_updated_at = coalesce(excluded.pull_updated_at, pull_updated_at), \
              learned_at = excluded.learned_at \
@@ -414,19 +419,10 @@ impl Run {
                 if made.is_empty() && recent.len() >= 100 {
                     made = reader.pulls(Some(&task.branch)).await?;
                 }
-                let mut listed = HashMap::new();
                 for answer in &made {
-                    let state = pull_status::state_of(answer);
-                    listed.insert(answer.number, state);
-                    // The list has no sizes, and the one kept of an open pull request may have changed
-                    // since: it is final only once it was asked about.
-                    let was_open = known
-                        .iter()
-                        .any(|pull| pull.number == answer.number && !is_final(pull.state));
-                    if !(was_open && is_final(state)) {
-                        record(&repository, &Learned::of(&repository, answer, None)).await?;
-                    }
+                    record(&repository, &Learned::of(&repository, answer, None)).await?;
                 }
+                let listed: HashSet<u64> = made.iter().map(|answer| answer.number).collect();
                 to_ask(pulls_of(task).await?, &listed)
             }
         };
@@ -455,16 +451,13 @@ impl Run {
 /// The pull requests of a task to ask about, of `known`: those that are not settled. One that is
 /// merged or closed needs only its size, so it comes first and then never again: however many there
 /// are, each has its turn.
-fn to_ask(mut known: Vec<PullOutcome>, listed: &HashMap<u64, PullState>) -> Vec<u64> {
+fn to_ask(mut known: Vec<PullOutcome>, listed: &HashSet<u64>) -> Vec<u64> {
     known.retain(|pull| !settled(pull));
-    known.sort_by_key(|pull| {
-        let state = listed.get(&pull.number).copied().unwrap_or(pull.state);
-        (!is_final(state), std::cmp::Reverse(pull.number))
-    });
+    known.sort_by_key(|pull| (!is_final(pull.state), std::cmp::Reverse(pull.number)));
     let (new, old): (Vec<u64>, Vec<u64>) = known
         .iter()
         .map(|pull| pull.number)
-        .partition(|number| listed.contains_key(number));
+        .partition(|number| listed.contains(number));
 
     new.into_iter()
         .take(PULLS_OF_A_TASK)
@@ -546,18 +539,15 @@ mod tests {
         known.extend((21..=27).map(|n| numbered(n, PullState::Open, Some(1))));
         known.push(numbered(1, PullState::Open, Some(1)));
         known.push(numbered(2, PullState::Merged, Some(1)));
-        // 21 is merged since.
-        let mut listed: HashMap<u64, PullState> = known.iter().map(|pull| (pull.number, pull.state)).collect();
-        listed.retain(|number, _| *number > 2);
-        listed.insert(21, PullState::Merged);
+        let listed: HashSet<u64> = (11..=27).collect();
 
-        assert_eq!(to_ask(known.clone(), &listed), [21, 17, 16, 15, 14, 1]);
+        assert_eq!(to_ask(known.clone(), &listed), [17, 16, 15, 14, 13, 1]);
         for pull in &mut known {
-            if pull.number > 13 && pull.state == PullState::Merged || pull.number == 21 {
-                (pull.state, pull.changed_lines) = (PullState::Merged, Some(3));
+            if pull.number > 12 && pull.state == PullState::Merged {
+                pull.changed_lines = Some(3);
             }
         }
-        assert_eq!(to_ask(known, &listed), [13, 12, 11, 27, 26, 1]);
+        assert_eq!(to_ask(known, &listed), [12, 11, 27, 26, 25, 1]);
     }
 
     #[test]

@@ -511,6 +511,7 @@ async fn write(
             .map(|(key, session)| (key.clone(), session.member.clone()))
             .collect();
         unique_keys(found, &members);
+        put_untouched_forks_aside(found, untouched_forks, &mut existing, known).await?;
         follow_files(found, &mut existing).await?;
         let in_t3 = in_t3(found, existing.values());
 
@@ -701,12 +702,7 @@ async fn write(
             }
         }
         for (_, session) in existing {
-            let written_about = session.rating.is_some() || session.notes.is_some();
-            if untouched_forks.contains(&session.member) && !written_about {
-                forget_sessions(&[session.id]).await?;
-            } else {
-                redact_session(session, known).await?;
-            }
+            redact_session(session, known).await?;
         }
 
         Ok(())
@@ -753,6 +749,41 @@ fn call_counts(events: &[Event], known: &Redactor) -> Vec<CallCount> {
     }))
 }
 
+/// Removes the rows of forks that have nothing of their own, which an older index made. One that a person
+/// wrote about, or had evaluated, stays, but not under the key of a session that was found: that is the
+/// original's.
+async fn put_untouched_forks_aside(
+    found: &[Parsed],
+    untouched_forks: &[String],
+    existing: &mut HashMap<(String, String), AgentSession>,
+    known: &Redactor,
+) -> laravel::Result<()> {
+    let rows: Vec<(String, String)> = existing
+        .iter()
+        .filter(|(_, session)| untouched_forks.contains(&session.member))
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in rows {
+        let Some(mut session) = existing.remove(&key) else {
+            continue;
+        };
+        if session.rating.is_none() && session.notes.is_none() && session.evaluation.is_none() {
+            forget_sessions(&[session.id]).await?;
+            continue;
+        }
+        if found
+            .iter()
+            .any(|parsed| parsed.agent == session.agent && parsed.key == session.session_key)
+        {
+            let own = format!("{}@{}", session.session_key, session.member);
+            update!(session { session_key: own }).await?;
+        }
+        redact_session(session, known).await?;
+    }
+
+    Ok(())
+}
+
 /// Gives the row of each Codex file the key its session has now. An index before version 7 gave a fork
 /// the key of its original, or made it `<key>@<file>`: its row, and what a person wrote there, is
 /// still the fork's, and the original's is the original's.
@@ -762,18 +793,24 @@ async fn follow_files(found: &[Parsed], existing: &mut HashMap<(String, String),
         .filter(|parsed| parsed.agent == Agent::Codex)
         .map(|parsed| (parsed.member.as_str(), parsed.key.as_str()))
         .collect();
-    let moved: Vec<((String, String), &str)> = existing
+    let mut moved: Vec<((String, String), &str)> = existing
         .iter()
         .filter(|(_, session)| session.agent == Agent::Codex)
         .filter_map(|(key, session)| Some((key.clone(), *keys.get(session.member.as_str())?)))
         .filter(|((_, was), now)| was != now)
         .collect();
     // Another file, no longer there, had the key: its row keeps it.
-    let free = |now: &str| {
-        let key = (Agent::Codex.word().to_owned(), now.to_owned());
-        !existing.contains_key(&key) || moved.iter().any(|(was, _)| *was == key)
-    };
-    let moved: Vec<((String, String), &str)> = moved.iter().filter(|(_, now)| free(now)).cloned().collect();
+    // One that stays for that keeps its own key from others.
+    loop {
+        let leaving: HashSet<(String, String)> = moved.iter().map(|(was, _)| was.clone()).collect();
+        moved.retain(|(_, now)| {
+            let key = (Agent::Codex.word().to_owned(), (*now).to_owned());
+            !existing.contains_key(&key) || leaving.contains(&key)
+        });
+        if moved.len() == leaving.len() {
+            break;
+        }
+    }
     // Two rows can swap their keys, and no two rows may have one key at any time.
     let mut rows = Vec::new();
     for (key, now) in moved {

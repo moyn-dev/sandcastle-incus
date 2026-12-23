@@ -765,6 +765,65 @@ async fn a_new_read_puts_the_rows_of_forks_right(app: Application) -> laravel::R
     Ok(())
 }
 
+/// The fork nobody went on with held the original's key.
+#[laravel::test(app = simulated_app)]
+async fn the_row_of_an_untouched_fork_leaves_the_originals_key(app: Application) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
+    sign_in(&app, &lena()).await;
+    let original = "01a2a20e-4393-7bf2-8b63-f86df0a62b76";
+    let rollout = |name: &str| format!(".codex/sessions/2026/12/23/rollout-{name}.jsonl");
+    let read = |name: &str| std::fs::read_to_string(format!("tests/fixtures/activity/codex-0.120-{name}.jsonl"));
+    let whole = read("fork")?;
+    let own_turn = whole.rfind("{\"timestamp\":\"2026-12-23T08:39:35.429Z\"").unwrap();
+    for (evaluation, keys) in [
+        (None, vec![original.to_owned()]),
+        (
+            Some("{}"),
+            vec![original.to_owned(), format!("{original}@{}", rollout("fork"))],
+        ),
+    ] {
+        let mut archive = deleted_archive("lena", "kitchen", 7).await?;
+        for (key, name, notes, evaluation) in [
+            (original.to_owned(), "fork", None, evaluation),
+            (
+                format!("{original}@{}", rollout("exec")),
+                "exec",
+                Some("the original"),
+                None,
+            ),
+        ] {
+            let mut row = worked(&archive, &key).await?;
+            update!(row {
+                agent: Agent::Codex,
+                member: rollout(name),
+                notes: notes.map(str::to_owned),
+                evaluation: evaluation.map(str::to_owned),
+            })
+            .await?;
+        }
+        let files = [
+            (rollout("exec"), read("exec")?.into_bytes()),
+            (rollout("fork"), whole.as_bytes()[..own_turn].to_vec()),
+        ];
+        let files: Vec<(&str, Vec<u8>)> = files.iter().map(|(path, text)| (path.as_str(), text.clone())).collect();
+        keep(&disk, &mut archive, &tar_of(&files)).await?;
+        index::run(10).await?;
+
+        let rows = AgentSession::query()
+            .order_by(AgentSession::session_key.asc())
+            .get()
+            .await?;
+        let found: Vec<String> = rows.iter().map(|row| row.session_key.clone()).collect();
+        assert_eq!(found, keys);
+        assert_eq!(rows[0].notes.as_deref(), Some("the original"));
+        assert_eq!(rows[0].input_tokens, 300);
+        Archive::query().delete().await?;
+        AgentSession::query().delete().await?;
+    }
+
+    Ok(())
+}
+
 /// What an admin gets with and without a Box of someone else that they cannot see: only the totals
 /// without a filter may tell them that it is there.
 #[laravel::test(app = admin_app)]

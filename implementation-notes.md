@@ -13,7 +13,9 @@ decisions live in `docs/adr/`. Newest first.
   within milliseconds, but a subagent starts its own turn as fast. Turns without an id count as own, as before.
 - **The first count without a copy** adds `last_token_usage`, since the running total begins with the original's.
 - **A fork's row moves with its file.** The index had given it the original's key. Its rating and notes stay with the
-  file. The row of a fork with nothing of its own is removed, unless a person wrote about it.
+  file. The row of a fork with nothing of its own is removed, unless a person wrote about it or had it evaluated.
+- **A size is of a commit, like the checks.** A pull request that is final at another commit than the one kept loses its
+  size until the App asks for it.
 - **All calls are stored, not only failed ones,** so "3 of 12" is of all calls of that name. Saying on the page what the
   12 were was the alternative; a share of only the sessions with a failure answers no question.
 - **A made-up tool is told by the agent's answer** ("No such tool available", "unsupported call"), not by a table of
