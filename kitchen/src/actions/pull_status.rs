@@ -28,6 +28,14 @@ const STORE: &str = "database";
 /// An answer younger than this is given again without asking GitHub, so that tabs open on one
 /// list do not each ask.
 const FRESH_SECONDS: i64 = 20;
+/// How long one ask behind a status may take, a grant's renewal included.
+const REFRESH_DEADLINE_SECONDS: i64 = 60;
+/// How long the lock of one ask is held at most: longer than its deadline, so it never ends
+/// while its ask still runs.
+const REFRESH_LEASE_SECONDS: i64 = 120;
+/// How long after a failed ask the next one waits, so a GitHub that fails is not asked on every
+/// status.
+const RETRY_SECONDS: i64 = 30;
 /// How long a person's Boxes of one repository share one list of its newest pull requests.
 const RECENT_SECONDS: i64 = 40;
 /// A status names this many pull requests at most: each open one costs four requests to GitHub.
@@ -101,6 +109,7 @@ pub struct BoxStatus {
     pub checked_at: Option<Timestamp>,
     /// GitHub is being asked behind this answer, which is older than 20 seconds or, without
     /// `checked_at`, what the Kitchen stored. Asked again soon, the status has GitHub's answer.
+    /// Within 30 seconds of a failed ask GitHub is not asked again, and this is `false`.
     #[serde(default)]
     pub refreshing: bool,
 }
@@ -132,11 +141,14 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
             return Ok(stale(last, record));
         }
     };
-    let failed = store.has(&failed_key(&key)).await?;
-    refresh_behind(token, viewer.user.clone(), record.clone(), key).await?;
+    let failed_at: Option<Timestamp> = store.get(&failed_key(&key)).await.unwrap_or(None);
+    let refreshing = failed_at.is_none_or(|at| now().duration_since(at).as_secs() >= RETRY_SECONDS);
+    if refreshing {
+        refresh_behind(token, viewer.user.clone(), record.clone(), key).await?;
+    }
     Ok(BoxStatus {
-        stale: failed,
-        refreshing: true,
+        stale: failed_at.is_some(),
+        refreshing,
         ..last.unwrap_or_else(|| stale(None, record))
     })
 }
@@ -144,34 +156,35 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
 /// Asks GitHub for the Box's status in the background and keeps the answer, with the session's
 /// token or else the one the MCP tools ask with: the newest sign-in's, or the person's grant. A
 /// session keeps its token for an hour at most and hands it to a launch, while the Dashboard
-/// stays open. A failure, no token at all among them, is kept beside the answer, which stays
-/// GitHub's own, as the Warnings read it. One ask per Box runs at a time, across the Kitchen's
-/// processes.
+/// stays open. A failure, no token at all or no answer within [`REFRESH_DEADLINE_SECONDS`] among
+/// them, is kept beside the answer with its time, and the answer stays GitHub's own, as the
+/// Warnings read it. One ask per Box runs at a time, across the Kitchen's processes.
 async fn refresh_behind(token: Option<Token>, person: User, record: BoxRecord, key: String) -> laravel::Result<()> {
-    let claim = format!("{key}:refreshing");
-    if !cache::store(STORE)?.add(&claim, true, 2.minutes()).await? {
+    let lock = cache::store(STORE)?.lock(&format!("{key}:refreshing"), REFRESH_LEASE_SECONDS.seconds());
+    if !lock.acquire().await? {
         return Ok(());
     }
     task::background(async move {
         let store = cache::store(STORE)?;
-        let asked = async {
+        let asked = task::timeout(REFRESH_DEADLINE_SECONDS.seconds(), async {
             let token = match token {
                 Some(token) => token,
                 None => GitHubSource::Mcp.token(&person).await?,
             };
             asked(&token, person.id, &record).await
-        };
-        match asked.await {
+        });
+        match asked.await.and_then(|asked| asked) {
             Ok(status) => {
                 store.put(&key, &status, 7.days()).await?;
                 store.forget(&failed_key(&key)).await?;
             }
             Err(error) => {
                 tracing::info!(machine = %record.machine, %error, "a Box's pull request status is stale");
-                store.put(&failed_key(&key), true, 7.days()).await?;
+                store.put(&failed_key(&key), now(), 7.days()).await?;
             }
         }
-        store.forget(&claim).await?;
+        // Only this ask's own lock: one whose lease ended is someone else's.
+        lock.release().await?;
         Ok(())
     })
 }

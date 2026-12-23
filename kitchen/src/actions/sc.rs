@@ -155,8 +155,8 @@ impl Kept {
 /// A kept listing younger than this is not asked for again.
 pub const KEPT_FRESH_SECONDS: i64 = 15;
 const STORE: &str = "database";
-/// How long one refresh may hold its claim: `sc ls` times out after 30 seconds.
-const REFRESH_CLAIM_SECONDS: i64 = 40;
+/// How long one refresh may hold its lock: `sc ls` times out after 30 seconds.
+const REFRESH_LEASE_SECONDS: i64 = 40;
 
 fn kept_key() -> laravel::Result<String> {
     Ok(format!("sc-listing:{}", project()?))
@@ -195,20 +195,18 @@ pub async fn kept() -> laravel::Result<Kept> {
 }
 
 /// Lists the Machines in the background, so that [`kept`] is current soon. One listing runs at a
-/// time across the Kitchen's processes: the cache claim is held until it ends, or for
-/// [`REFRESH_CLAIM_SECONDS`] at most.
+/// time across the Kitchen's processes: its cache lock is held until it ends, or for
+/// [`REFRESH_LEASE_SECONDS`] at most.
 pub async fn refresh_behind() -> laravel::Result<()> {
-    let claim = format!("{}:refreshing", kept_key()?);
-    if !cache::store(STORE)?
-        .add(&claim, true, REFRESH_CLAIM_SECONDS.seconds())
-        .await?
-    {
+    let lock = cache::store(STORE)?.lock(&format!("{}:refreshing", kept_key()?), REFRESH_LEASE_SECONDS.seconds());
+    if !lock.acquire().await? {
         return Ok(());
     }
     task::background(async move {
         // A failure is kept by `machines` itself.
         let _ = machines().await;
-        cache::store(STORE)?.forget(&claim).await?;
+        // Only this listing's own lock: one whose lease ended is someone else's.
+        lock.release().await?;
         Ok(())
     })
 }

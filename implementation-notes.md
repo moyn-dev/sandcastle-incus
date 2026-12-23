@@ -46,10 +46,12 @@ decisions live in `docs/adr/`. Newest first.
   window (slow or silent) counts as started and unanswered. Resource timing has no entry for it.
 ## 2026-12-23: a Dashboard that waits for no `sc` and no GitHub (#567, step 1)
 
-- **The claim for one refresh is a cache `add`, not a process flag.** The brief asked for an atomic flag per
-  process. The database store's `add` is atomic too, holds across the server, the worker and the scheduler, and
-  belongs to one test's database, so parallel tests in one binary do not skip each other's refresh. It lasts 40
-  seconds at most (`sc ls` times out after 30), so a crash leaves no claim behind for long.
+- **The claim for one refresh is a cache lock, not a process flag.** The brief asked for an atomic flag per
+  process. The database store's lock is atomic too, holds across the server, the worker and the scheduler, and
+  belongs to one test's database, so parallel tests in one binary do not skip each other's refresh. The listing's
+  lasts 40 seconds at most (`sc ls` times out after 30), so a crash leaves no lock behind for long. It began as a
+  cache `add` and `forget`; the review found that a refresh that outlived its lease forgot the next one's claim, so
+  each refresh now holds a framework `cache::Lock`, whose `release` checks the owner token it was taken with.
 - **A failed refresh is not asked again for 15 seconds** (`Kept::due` reads `failed_at`). Without it a Dashboard
   whose Sandcastle is down would start an `sc ls` on every load.
 - **Only a job that ends done lists the Machines in `jobs::end`.** A failed launch, stop or delete may have stopped
@@ -88,6 +90,11 @@ decisions live in `docs/adr/`. Newest first.
   from the page and costs no bytes.
 - **A failure with an old listing has its own line**, `Sandcastle did not answer lately, so the states of the Boxes are
   the last it gave.`: the old line says the states are unknown, which is not true while the last states are shown.
+- **One ask behind a pull request status has a 60-second deadline under a 120-second lease, and a failed one waits 30
+  seconds** (review of step 1). A grant's renewal alone may wait 15 seconds for its lock, and GitHub's calls have their
+  own timeouts, so 60 seconds is the whole ask's budget, not one call's. The lease is twice that so it never ends while
+  the ask runs. The failure key now holds the failure's time, so the wait needs no second key. No test drives the
+  deadline: it would take 60 seconds of real time, and the test clock (`app.travel`) does not move tokio's timers.
 - **The MCP tools' token for a pull request status is found behind the answer** (review of step 1). In launcher
   mode `GitHubSource::Mcp` may renew the person's grant at GitHub, under a lock it waits 15 seconds for, and it ran
   before the ask behind was spawned. Now only the session's token is read before the answer. The price: without a

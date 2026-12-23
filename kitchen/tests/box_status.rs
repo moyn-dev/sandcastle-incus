@@ -473,3 +473,39 @@ async fn a_status_waits_for_no_renewal_of_a_grant(app: Application) -> laravel::
 
     Ok(())
 }
+
+/// After an ask behind a status failed, GitHub is not asked again for 30 seconds: the status is
+/// the last one known, stale and not `refreshing`. Then it is asked again, and its answer ends
+/// the stale status.
+#[laravel::test(app = simulated_app)]
+async fn a_failed_ask_waits_30_seconds_before_github_is_asked_again(app: Application) -> laravel::Result<()> {
+    let bob = sign_in(&app, "bob").await;
+    let known = boxed("bob", "pull", 12, "simulated/12").await?;
+    let path = format!("/boxes/{known}/status");
+    answered(&app, &bob, &path).await.assert_json(json!({ "stale": false }));
+    github::set_simulated_trouble(&"moyn-dev/kitchen".parse()?, true).await?;
+    app.travel(21.seconds());
+    answered(&app, &bob, &path).await.assert_json(json!({ "stale": true }));
+
+    app.travel(29.seconds());
+    app.get(&path)
+        .with_cookies_from(&bob)
+        .await
+        .assert_json(json!({ "pull": { "number": 12 }, "stale": true, "refreshing": false }));
+
+    github::set_simulated_trouble(&"moyn-dev/kitchen".parse()?, false).await?;
+    app.travel(2.seconds());
+    app.get(&path)
+        .with_cookies_from(&bob)
+        .await
+        .assert_json(json!({ "stale": true, "refreshing": true }));
+    for _ in 0..1000 {
+        let status = app.get(&path).with_cookies_from(&bob).await;
+        if status.json()["stale"] == false {
+            status.assert_json(json!({ "pull": { "number": 12 }, "refreshing": false }));
+            return Ok(());
+        }
+        laravel::task::sleep(10.milliseconds()).await;
+    }
+    panic!("GitHub's answer never ended the stale status");
+}

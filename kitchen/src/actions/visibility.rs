@@ -224,8 +224,8 @@ async fn store(user_id: u64, key: &str, access: RepositoryAccess) -> laravel::Re
 /// Asks GitHub in the background and stores the answer. One ask per person and repository runs
 /// at a time, across the Kitchen's processes.
 async fn refresh_behind(user_id: u64, token: Token, repository: Repository, key: String) -> laravel::Result<()> {
-    let claim = format!("{}:refreshing", stored_key(user_id, &key));
-    if !cache::store(STORE)?.add(&claim, true, 30.seconds()).await? {
+    let lock = cache::store(STORE)?.lock(&format!("{}:refreshing", stored_key(user_id, &key)), 30.seconds());
+    if !lock.acquire().await? {
         return Ok(());
     }
     task::background(async move {
@@ -233,7 +233,7 @@ async fn refresh_behind(user_id: u64, token: Token, repository: Repository, key:
             Ok(access) => store(user_id, &key, access).await?,
             Err(error) => tracing::info!(%repository, %error, "a stored repository access was not asked again"),
         }
-        cache::store(STORE)?.forget(&claim).await?;
+        lock.release().await?;
         Ok(())
     })
 }
