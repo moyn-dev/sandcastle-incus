@@ -250,6 +250,28 @@ pub async fn of(box_id: u64) -> laravel::Result<Option<BoxUsage>> {
     Ok(summarize(&samples, now))
 }
 
+/// [`of`] for many Boxes in one read, for the Dashboard's stream (#567).
+pub async fn of_boxes(box_ids: &[u64]) -> laravel::Result<std::collections::HashMap<u64, BoxUsage>> {
+    let now = Timestamp::from(laravel::now());
+    let rows = BoxUsageSample::query()
+        .filter(BoxUsageSample::box_id.is_in(box_ids.to_vec()) & BoxUsageSample::sampled_at.ge(now - HISTORY))
+        .order_by(BoxUsageSample::sampled_at)
+        .order_by(BoxUsageSample::id)
+        .get()
+        .await?;
+    let mut samples: std::collections::HashMap<u64, Vec<Sample>> = std::collections::HashMap::new();
+    for row in &rows {
+        if let Some(box_id) = row.box_id {
+            samples.entry(box_id).or_default().push(Sample::from(row));
+        }
+    }
+
+    Ok(samples
+        .into_iter()
+        .filter_map(|(box_id, samples)| Some((box_id, summarize(&samples, now)?)))
+        .collect())
+}
+
 /// The usage that `samples`, oldest first, show at `now`.
 pub fn summarize(samples: &[Sample], now: Timestamp) -> Option<BoxUsage> {
     let newest = samples.last()?;

@@ -211,6 +211,28 @@ fn hidden_if(denied: bool, withheld: bool, status: BoxStatus) -> BoxStatus {
     }
 }
 
+/// [`of`] without asking GitHub, for the Dashboard's stream (#567): the page load that opened it
+/// asked behind its statuses already.
+pub async fn kept(record: &BoxRecord) -> laravel::Result<BoxStatus> {
+    let store = cache::store(STORE)?;
+    let key = key(record)?;
+    let last: Option<BoxStatus> = store.get(&key).await.unwrap_or(None);
+    if let Some(last) = &last
+        && last
+            .checked_at
+            .is_some_and(|at| now().duration_since(at).as_secs() < FRESH_SECONDS)
+    {
+        return Ok(last.clone());
+    }
+    let failed_at: Option<Timestamp> = store.get(&failed_key(&key)).await.unwrap_or(None);
+
+    Ok(BoxStatus {
+        stale: failed_at.is_some(),
+        refreshing: false,
+        ..last.unwrap_or_else(|| stale(None, record))
+    })
+}
+
 /// Asks GitHub for the Box's status in the background and keeps the answer, with the session's
 /// token or else the one the MCP tools ask with: the newest sign-in's, or the person's grant. A
 /// session keeps its token for an hour at most and hands it to a launch, while the Dashboard

@@ -96,6 +96,42 @@ fn key(record: &BoxRecord) -> String {
     format!("t3:snapshot:{}:{}", record.id, record.launched_at)
 }
 
+/// What a Box card shows of T3, from the tick's last read alone (#552).
+pub enum Kept {
+    Stopped,
+    /// T3 did not answer since the Launch, or nothing read the Box yet.
+    Unread,
+    /// `stale` when the read is older than [`STALE_AFTER`] or the latest failed. A stale read
+    /// names no unused pairing: it may have been used or revoked since.
+    Read {
+        state: t3::State,
+        observed_at: Timestamp,
+        stale: bool,
+    },
+}
+
+pub async fn kept(record: &BoxRecord) -> laravel::Result<Kept> {
+    let (mut snapshot, stale) = match cached(record).await? {
+        Some(State::Stopped) => return Ok(Kept::Stopped),
+        Some(State::Running(snapshot)) => {
+            let stale = !snapshot.recent();
+            (snapshot, stale)
+        }
+        Some(State::Unknown(Some(snapshot))) => (snapshot, true),
+        Some(State::Unknown(None)) | None => return Ok(Kept::Unread),
+    };
+    if stale {
+        snapshot.pairings.clear();
+    }
+    let observed_at = snapshot.observed_at;
+
+    Ok(Kept::Read {
+        state: snapshot.into_t3(),
+        observed_at,
+        stale,
+    })
+}
+
 /// The cached state of the Box's current Launch. A value of an older shape is none.
 pub async fn cached(record: &BoxRecord) -> laravel::Result<Option<State>> {
     Ok(cache::store("database")?
