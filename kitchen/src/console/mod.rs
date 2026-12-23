@@ -2,6 +2,7 @@ mod dockerfile_images;
 mod github_app;
 mod secrets;
 mod sessions;
+mod upstream;
 
 use laravel::schedule::{self, Schedule};
 
@@ -15,6 +16,8 @@ fn schedule(schedule: &mut Schedule) {
     schedule.call(sample_box_usage).every_minute();
     schedule.call(sweep_t3_hubs).every_five_minutes();
     schedule.call(give_up_stalled_image_waits).every_minute();
+    // What GitHub lists of the tools and packs a Launch installs, for every Box's preview (#548).
+    schedule.call(refresh_upstream).every_thirty_minutes();
     // On the queue `bakes`, behind any build of a Dockerfile image (#472).
     schedule.job(CollectDockerfileImages).hourly();
     // These run on the queue `sessions`, which the bake worker takes, so none holds up the
@@ -34,6 +37,11 @@ async fn give_up_stalled_image_waits() -> laravel::Result<()> {
     }
 
     Ok(())
+}
+
+async fn refresh_upstream() -> laravel::Result<()> {
+    crate::actions::box_changes::remember_files().await?;
+    crate::actions::box_changes::upstream::refresh().await
 }
 
 async fn sample_box_usage() -> laravel::Result<()> {

@@ -1,8 +1,10 @@
 pub mod archive_downloads;
 pub mod archive_sessions;
 pub mod archives;
+pub mod box_changes;
 pub mod box_github_grants;
 pub mod box_github_token;
+pub mod box_launch_history;
 pub mod box_list;
 pub mod box_logs;
 pub mod box_pairings;

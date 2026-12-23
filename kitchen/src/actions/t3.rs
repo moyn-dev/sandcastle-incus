@@ -5,6 +5,7 @@ use laravel::time::ToSpan;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::actions::box_changes::{self, state::BoxState};
 use crate::actions::sc;
 use crate::actions::t3_version::Versions;
 
@@ -114,15 +115,39 @@ pub async fn read(machine: &str, fresh: bool) -> laravel::Result<Option<State>> 
 }
 
 pub(crate) async fn fetch(machine: &str, questions: bool) -> laravel::Result<Option<State>> {
+    Ok(fetch_with_state(machine, questions, false).await?.0)
+}
+
+/// T3's state and, when asked, the Box's own (`box_changes::state`, #548) in the same connection.
+/// The Box's state comes first and also when T3 does not answer.
+pub(crate) async fn fetch_with_state(
+    machine: &str,
+    questions: bool,
+    with_state: bool,
+) -> laravel::Result<(Option<State>, Option<BoxState>)> {
     let script = include_str!("t3.sh");
+    let script = if with_state {
+        script.replacen(
+            "set -eo pipefail\n",
+            &format!("{}set -eo pipefail\n", box_changes::state::prelude()),
+            1,
+        )
+    } else {
+        script.to_owned()
+    };
     let result = sc::connect(&machine.parse()?, "bash -s")?
         .input(format!("questions={questions}\n{script}"))
-        .timeout(15.seconds())
+        // The Box's state runs first, in the same connection, and takes its own time.
+        .timeout((if with_state { 30 } else { 15 }).seconds())
         .run()
         .await;
     Ok(match result {
-        Ok(result) if result.successful() => parse(&result.output()),
-        _ => None,
+        Ok(result) => {
+            let output = result.output();
+            let state = with_state.then(|| BoxState::parse(&output)).flatten();
+            (result.successful().then(|| parse(&output)).flatten(), state)
+        }
+        Err(_) => (None, None),
     })
 }
 

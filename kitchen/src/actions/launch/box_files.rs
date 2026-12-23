@@ -29,6 +29,11 @@ pub fn archive(kitchen_setup: Option<&str>, thread: Option<&FirstThread>) -> io:
     tar.into_inner()
 }
 
+/// Every Box file a Launch sends, by its path in the tar (`box/...`), with its bytes.
+pub fn box_files() -> impl Iterator<Item = (&'static str, &'static [u8])> {
+    BOX_FILES.iter().map(|(path, _, bytes)| (*path, *bytes))
+}
+
 /// The text of one of the Box's files, by its path in the tar.
 pub fn box_file(path: &str) -> Option<&'static str> {
     let (_, _, bytes) = BOX_FILES.iter().find(|(name, _, _)| *name == path)?;

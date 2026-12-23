@@ -68,7 +68,7 @@ async fn stateless_handshake_discovery_and_guard(app: Application) -> laravel::R
     assert_eq!(rpc(&app, "ping", json!({})).await["result"], json!({}));
     let list = rpc(&app, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 20);
+    assert_eq!(tools.len(), 22);
     for tool in tools {
         assert_eq!(tool["inputSchema"]["type"], "object");
     }

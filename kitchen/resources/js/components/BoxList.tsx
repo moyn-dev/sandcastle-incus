@@ -5,6 +5,7 @@ import useBoxStatus from '@/hooks/useBoxStatus';
 import type { ListPage } from '@/types/boxes';
 import type { ActivityPoint, BoxActivity, BoxUsage, ListedBox } from '@/types/lists';
 import BoxButtons from './BoxButtons';
+import BoxChanges, { ChangesLine, type Confirm } from './BoxChanges';
 import BoxIcon from './BoxIcon';
 import JobStateTag from './JobStateTag';
 import Sparkline from './Sparkline';
@@ -241,6 +242,9 @@ function Numbers({
 /** One Box as a card (#462): who and what on top, then its T3 and threads, its numbers, and its launch and buttons. */
 function Card({ box, from }: { box: ListedBox; from: ListPage }) {
     const [open, setOpen] = useState(false);
+    // The relaunch dialog: `confirm` is set when a relaunch button opened it (#548).
+    const [changes, setChanges] = useState<{ confirm: Confirm | null } | null>(null);
+    const ask = (confirm: Confirm) => setChanges({ confirm });
     const [, tick] = useReducer((n: number) => n + 1, 0);
     const busy = box.job?.state === 'queued' || box.job?.state === 'running';
     const enabled = box.reach && box.state === 'running' && !busy;
@@ -366,14 +370,9 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
                                 : 'Checking T3…'}
                     </div>
                 )}
-                {threads?.t3 && (
-                    <T3Version
-                        box={box}
-                        versions={threads.t3}
-                        working={threads.threads.filter((thread) => thread.state === 'working').length}
-                        busy={busy}
-                        from={from}
-                    />
+                {threads?.t3 && <T3Version box={box} versions={threads.t3} busy={busy} from={from} ask={ask} />}
+                {github.status?.changes && (
+                    <ChangesLine changes={github.status.changes} open={() => setChanges({ confirm: null })} />
                 )}
                 {threads && (
                     // A failed ask keeps the last answer, whose threads may no longer be live.
@@ -410,6 +409,7 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
                     unused={!!countdown}
                     waiting={waiting > 0}
                     from={from}
+                    ask={ask}
                     open={() => {
                         t3.reset();
                         setOpen(true);
@@ -428,6 +428,7 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
                     }}
                 />
             )}
+            {changes && <BoxChanges box={box} confirm={changes.confirm} busy={busy} close={() => setChanges(null)} />}
         </article>
     );
 }

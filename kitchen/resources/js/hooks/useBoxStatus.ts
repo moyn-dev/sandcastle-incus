@@ -11,6 +11,7 @@ import type {
     PullStatus,
     UsagePoint,
 } from '@/types/lists';
+import type { ChangeSummary } from '@/types/changes';
 
 const EVERY_MS = 45_000;
 
@@ -225,6 +226,30 @@ function threads(value: unknown): value is BoxThreads {
     );
 }
 
+function known(value: unknown): boolean {
+    if (!record(value)) return false;
+    switch (value.state) {
+        case 'unknown':
+            return typeof value.why === 'string';
+        case 'current':
+            return typeof value.observed_at === 'string';
+        case 'last_known':
+            return typeof value.observed_at === 'string' && typeof value.why === 'string';
+        default:
+            return false;
+    }
+}
+
+function changes(value: unknown): value is ChangeSummary {
+    return (
+        record(value) &&
+        typeof value.summary === 'string' &&
+        typeof value.count === 'number' &&
+        typeof value.up_to_date === 'boolean' &&
+        known(value.known)
+    );
+}
+
 function parse(value: unknown): BoxStatus | null {
     if (
         !record(value) ||
@@ -243,6 +268,8 @@ function parse(value: unknown): BoxStatus | null {
         usage: (value.usage ?? null) as BoxUsage | null,
         activity: (value.activity ?? null) as BoxActivity | null,
         threads: (value.threads ?? null) as BoxThreads | null,
+        // Absent from a Kitchen before #548; a line the card cannot read is left out, not the whole status.
+        changes: changes(value.changes) ? value.changes : null,
     };
 }
 

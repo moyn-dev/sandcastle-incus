@@ -2,6 +2,7 @@ pub mod agent_sessions;
 pub mod archives;
 pub mod attention;
 pub mod box_activity;
+pub mod box_changes;
 pub mod box_github;
 pub mod box_list;
 pub mod box_stats;

@@ -17,6 +17,7 @@ use super::{
     box_files_archive,
 };
 use crate::actions::archives;
+use crate::actions::box_changes;
 use crate::actions::box_github::{self, BoxGitHubToken, ForBox};
 use crate::actions::boxes::{self, T3_PORT};
 use crate::actions::github::{self, Repository};
@@ -33,7 +34,7 @@ use crate::actions::sc::{self, ImageAlias, MachineState, ScFailed};
 use crate::actions::t3_hub;
 use crate::config::box_token::BoxTokenMode;
 use crate::config::launch::Launch;
-use crate::models::{BoxRecord, GivenFrom, Job, JobState, LaunchResult, PhaseOutcome, T3Hub, User};
+use crate::models::{BoxRecord, GivenFrom, Job, JobState, LaunchOutcome, LaunchResult, PhaseOutcome, T3Hub, User};
 
 const PAIRING: &str = "pairing";
 
@@ -147,6 +148,7 @@ async fn attempt(job: Job, carried: Carried<'_>, waited: Option<Waiting>) -> lar
         link_to_hub,
         update_t3,
     } = carried;
+    let begun = box_changes::history::launch_begins(&job, update_t3).await;
     let launched = match tokio::time::timeout(
         DEADLINE,
         launch(&job, token, thread.clone(), link_to_hub, update_t3, &mut log),
@@ -166,6 +168,9 @@ async fn attempt(job: Job, carried: Carried<'_>, waited: Option<Waiting>) -> lar
     match launched {
         Ok(Launched::Done) => {
             log.end(PhaseOutcome::Done).await?;
+            // The read after the Launch comes before the job ends, so no next Launch begins from the
+            // state before this one.
+            box_changes::history::launch_ended(&job, begun, LaunchOutcome::Done).await;
             conclude(&job, End::done()).await
         }
         Ok(Launched::Waits(build)) => {
@@ -179,6 +184,9 @@ async fn attempt(job: Job, carried: Carried<'_>, waited: Option<Waiting>) -> lar
         }
         Err(Failure::Stopped(stopped)) => {
             log.end(PhaseOutcome::Failed).await?;
+            // The read after the Launch comes before the job ends, so no next Launch begins from the
+            // state before this one.
+            box_changes::history::launch_ended(&job, begun, LaunchOutcome::Failed).await;
             conclude(&job, End::failed(stopped.exit, stopped.failure)).await
         }
         Err(Failure::Error(error)) => {
