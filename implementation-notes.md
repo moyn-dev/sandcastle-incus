@@ -88,6 +88,11 @@ decisions live in `docs/adr/`. Newest first.
   from the page and costs no bytes.
 - **A failure with an old listing has its own line**, `Sandcastle did not answer lately, so the states of the Boxes are
   the last it gave.`: the old line says the states are unknown, which is not true while the last states are shown.
+- **A stored access answer counts for five minutes, not a day** (review of step 1). Kept a day, a GitHub that kept
+  failing let an allow from before a revocation count for a day. Five minutes is the web terminal's
+  `GITHUB_TOLERANCE`, the furthest behind GitHub the Kitchen already lets anything be. The entry is kept for those five
+  minutes alone: an older one counts nothing, so keeping it longer bought nothing. Alternative: keep the day and gate
+  on age alone, which leaves dead rows in the cache.
 
 ## 2026-12-23: forks, call shares and old pull requests (#537, #542)
 

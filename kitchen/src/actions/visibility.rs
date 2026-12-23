@@ -6,7 +6,7 @@
 //! ([`Viewer::counting`]): a count on every page must not wait for GitHub. **Only a count reads
 //! a stored answer.** Every row of a list, `find_box`, `access` and the ways onto a Box ask
 //! GitHub live, so that a person whose access is gone sees nothing more than a number that is
-//! off for a minute.
+//! off for five minutes at most.
 
 use std::collections::HashMap;
 
@@ -24,6 +24,10 @@ use crate::models::{BoxRecord, User};
 const STORE: &str = "database";
 /// A stored answer older than this is asked again behind the count that reads it.
 const STORED_FRESH_SECONDS: i64 = 60;
+/// A stored answer older than this counts nothing, so a GitHub that keeps failing never lets an
+/// old allow count: it is the web terminal's `GITHUB_TOLERANCE`, as far behind GitHub as the
+/// Kitchen lets anything be.
+const STORED_USABLE_SECONDS: i64 = 5 * 60;
 
 /// GitHub's last answer to what a person may do with a repository.
 #[derive(Debug, Serialize, Deserialize)]
@@ -32,8 +36,8 @@ struct Stored {
     at: Timestamp,
 }
 
-/// A count found no stored answer for a repository: the count is not known, and no Box is
-/// counted on a guess.
+/// A count found no stored answer for a repository younger than five minutes: the count is not
+/// known, and no Box is counted on a guess.
 #[derive(Debug, thiserror::Error)]
 #[error("GitHub has not said yet what the person may do with the repository")]
 pub struct NotKnownYet;
@@ -71,8 +75,8 @@ impl<'a> Viewer<'a> {
 
     /// A viewer for a count, which waits for no GitHub: it reads the answers GitHub last gave
     /// the person, and asks again behind the count for one that is missing or older than a
-    /// minute. A missing answer is [`NotKnownYet`], which [`Self::lists`] takes as GitHub not
-    /// answering. It still needs the person's token. Never use it for what a page shows of a Box.
+    /// minute. A missing answer, or one older than five minutes, is [`NotKnownYet`], which
+    /// [`Self::lists`] takes as GitHub not answering. It still needs the person's token. Never use it for what a page shows of a Box.
     pub fn counting(source: GitHubSource<'a>, user: &'a User) -> Self {
         Self {
             counting: true,
@@ -176,14 +180,15 @@ impl<'a> Viewer<'a> {
             .unwrap_or(None);
         // A count needs the token a live answer would: without one it counts the person's own.
         let token = self.token().await?;
-        if stored
-            .as_ref()
-            .is_none_or(|stored| seconds_since(stored.at) >= STORED_FRESH_SECONDS)
-        {
+        let age = stored.as_ref().map(|stored| seconds_since(stored.at));
+        if age.is_none_or(|age| age >= STORED_FRESH_SECONDS) {
             refresh_behind(user_id, token.clone(), repository.clone(), key.to_owned()).await?;
         }
 
-        Ok(stored.ok_or(NotKnownYet)?.access)
+        match (stored, age) {
+            (Some(stored), Some(age)) if age < STORED_USABLE_SECONDS => Ok(stored.access),
+            _ => Err(NotKnownYet.into()),
+        }
     }
 
     /// The person's GitHub token. Without one it fails with [`GitHubTokenNeeded`], which sends a
@@ -212,7 +217,7 @@ async fn store(user_id: u64, key: &str, access: RepositoryAccess) -> laravel::Re
         at: Timestamp::from(laravel::now()),
     };
     cache::store(STORE)?
-        .put(&stored_key(user_id, key), &stored, 1.day())
+        .put(&stored_key(user_id, key), &stored, STORED_USABLE_SECONDS.seconds())
         .await
 }
 

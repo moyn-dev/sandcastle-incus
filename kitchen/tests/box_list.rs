@@ -1,5 +1,8 @@
 mod support;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU16, Ordering};
+
 use app::actions::github::{self, IssueState};
 use app::models::{Archive, BoxRecord, Job, JobKind, JobState, TargetState, User};
 use laravel::auth::social::Token;
@@ -1164,10 +1167,10 @@ async fn without_a_kept_listing_the_dashboard_answers_at_once_and_lists_behind_i
     Ok(())
 }
 
-/// GitHub as `alice_through_github` meets it, with `moyn-dev/kitchen` readable by Alice while
-/// `reads` holds, and gone (`404`) once it does not.
-fn github_reading_kitchen(reads: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> client::HttpFake {
-    let reads = reads.clone();
+/// GitHub as `alice_through_github` meets it, with `moyn-dev/kitchen` answering `kitchen`: `200`
+/// lets Alice read it, `404` says her access is gone, and anything else is GitHub failing.
+fn github_reading_kitchen(kitchen: &Arc<AtomicU16>) -> client::HttpFake {
+    let kitchen = kitchen.clone();
     client::fake()
         .with(
             "github.com/login/oauth/access_token",
@@ -1180,10 +1183,9 @@ fn github_reading_kitchen(reads: &std::sync::Arc<std::sync::atomic::AtomicBool>)
         .with("api.github.com/user/emails", 404)
         .with("api.github.com/user", json!({ "id": 4242, "login": "alice" }))
         .with("api.github.com/repos/moyn-dev/kitchen", move |_: &client::Request| {
-            if reads.load(std::sync::atomic::Ordering::SeqCst) {
-                client::response().json(json!({ "permissions": { "pull": true, "push": false } }))
-            } else {
-                client::response().status(404)
+            match kitchen.load(Ordering::SeqCst) {
+                200 => client::response().json(json!({ "permissions": { "pull": true, "push": false } })),
+                status => client::response().status(status),
             }
         })
         .prevent_stray_requests()
@@ -1197,7 +1199,7 @@ async fn the_dashboard_counts_others_boxes_from_stored_answers_and_asks_github_n
     app: Application,
 ) -> laravel::Result<()> {
     let listed = sc_listing(&["alice-kitchen-7", "bob-kitchen-9"]);
-    let http = github_reading_kitchen(&std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    let http = github_reading_kitchen(&Arc::new(AtomicU16::new(200)));
     let alice = alice_through_github(&app).await;
     let bob = User::factory().create().await?;
     launched("alice", "kitchen", 7).await?;
@@ -1241,8 +1243,8 @@ async fn a_person_whose_access_is_gone_sees_no_others_rows_whatever_a_count_stor
     app: Application,
 ) -> laravel::Result<()> {
     let _processes = sc_listing(&["alice-kitchen-7", "bob-kitchen-9"]);
-    let reads = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let _http = github_reading_kitchen(&reads);
+    let kitchen = Arc::new(AtomicU16::new(200));
+    let _http = github_reading_kitchen(&kitchen);
     let alice = alice_through_github(&app).await;
     let bob = User::factory().create().await?;
     launched(&bob.login, "kitchen", 9).await?;
@@ -1251,7 +1253,7 @@ async fn a_person_whose_access_is_gone_sees_no_others_rows_whatever_a_count_stor
     let others = app.get("/?view=others").with_cookies_from(&alice).await;
     assert_eq!(machines_of(&others), [bobs.as_str()]);
 
-    reads.store(false, std::sync::atomic::Ordering::SeqCst);
+    kitchen.store(404, Ordering::SeqCst);
     app.get("/")
         .with_cookies_from(&alice)
         .await
@@ -1265,6 +1267,78 @@ async fn a_person_whose_access_is_gone_sees_no_others_rows_whatever_a_count_stor
         .with_cookies_from(&alice)
         .await
         .assert_status(404);
+
+    Ok(())
+}
+
+/// Alice's count of others' Boxes, once the work behind the page made it `others`.
+async fn counted_others(app: &Application, alice: &TestResponse, others: Value) -> TestResponse {
+    until(
+        async || app.get("/").with_cookies_from(alice).await,
+        |page| page.assert_inertia().prop("counts.others") == Some(&others),
+    )
+    .await
+}
+
+/// Once a count has asked GitHub again after Alice's access went, the refusal counts as the allow
+/// did: a Box someone else launches in that repository later is not counted.
+#[laravel::test(app = live_app)]
+async fn a_refusal_asked_again_keeps_a_new_box_of_the_repository_out_of_the_count(
+    app: Application,
+) -> laravel::Result<()> {
+    let _processes = sc_listing(&[]);
+    let kitchen = Arc::new(AtomicU16::new(200));
+    let _http = github_reading_kitchen(&kitchen);
+    let alice = alice_through_github(&app).await;
+    let bob = User::factory().create().await?;
+    launched(&bob.login, "kitchen", 9).await?;
+    keep_listing().await;
+    counted_others(&app, &alice, json!(1)).await;
+
+    kitchen.store(404, Ordering::SeqCst);
+    app.travel(61.seconds());
+    counted_others(&app, &alice, json!(0)).await;
+    let carol = User::factory().create().await?;
+    launched(&carol.login, "kitchen", 11).await?;
+
+    app.get("/")
+        .with_cookies_from(&alice)
+        .await
+        .assert_inertia()
+        .equals("counts.others", 0)
+        .etc();
+
+    Ok(())
+}
+
+/// A stored answer counts for five minutes at most, the web terminal's GitHub tolerance: while
+/// GitHub fails to answer again, an older allow counts nothing and the count is not known.
+#[laravel::test(app = live_app)]
+async fn a_stored_answer_older_than_five_minutes_counts_nothing(app: Application) -> laravel::Result<()> {
+    let _processes = sc_listing(&[]);
+    let kitchen = Arc::new(AtomicU16::new(200));
+    let _http = github_reading_kitchen(&kitchen);
+    let alice = alice_through_github(&app).await;
+    let bob = User::factory().create().await?;
+    launched(&bob.login, "kitchen", 9).await?;
+    keep_listing().await;
+    counted_others(&app, &alice, json!(1)).await;
+
+    kitchen.store(502, Ordering::SeqCst);
+    app.travel(4.minutes());
+    app.get("/")
+        .with_cookies_from(&alice)
+        .await
+        .assert_inertia()
+        .equals("counts.others", 1)
+        .etc();
+    app.travel(61.seconds());
+    app.get("/")
+        .with_cookies_from(&alice)
+        .await
+        .assert_inertia()
+        .equals("counts.others", Value::Null)
+        .etc();
 
     Ok(())
 }
