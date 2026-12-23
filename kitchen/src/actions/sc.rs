@@ -8,16 +8,19 @@
 
 use std::env;
 
+use laravel::cache;
 use laravel::prelude::*;
 use laravel::process::Process;
-use serde::Deserialize;
+use laravel::task;
+use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
 
 use crate::actions::boxes::T3_PORT;
 use crate::actions::launch::{BoxName, HostAccess};
 use crate::config::launch::Launch;
 
 /// A Machine of the Launch Project, as `sc ls --json` lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Machine {
     pub name: String,
     pub state: MachineState,
@@ -32,7 +35,7 @@ pub struct Machine {
     pub created_at: Option<laravel::time::Timestamp>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MachineState {
     Running,
     Stopped,
@@ -53,8 +56,18 @@ pub async fn running(machine: &str) -> laravel::Result<bool> {
         .any(|item| item.name == machine && item.state == MachineState::Running))
 }
 
-/// The Machines of the Launch Project.
+/// The Machines of the Launch Project: one `sc ls`. Each answer is kept ([`kept`]), and so is a
+/// failure, for pages that must not wait for Sandcastle.
 pub async fn machines() -> laravel::Result<Vec<Machine>> {
+    let listed = listed().await;
+    if let Err(error) = keep(listed.as_ref().ok()).await {
+        tracing::warn!(%error, "the Machines' listing was not kept");
+    }
+
+    listed
+}
+
+async fn listed() -> laravel::Result<Vec<Machine>> {
     #[derive(Deserialize)]
     struct Payload {
         listings: Vec<Listing>,
@@ -111,6 +124,93 @@ pub async fn machines() -> laravel::Result<Vec<Machine>> {
             created_at: entry.created_at.and_then(|at| at.parse().ok()),
         })
         .collect())
+}
+
+/// What `sc ls` last answered, kept in the database cache store, which the server, the queue
+/// worker and the scheduler share. Every [`machines`] updates it, so the `t3-attention` tick and
+/// each job that lists the Machines keep it current.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Kept {
+    /// `None` before `sc ls` answered once.
+    pub machines: Option<Vec<Machine>>,
+    pub observed_at: Option<Timestamp>,
+    /// When `sc ls` last failed, if that was after `observed_at`.
+    pub failed_at: Option<Timestamp>,
+}
+
+impl Kept {
+    /// How many seconds ago `sc ls` answered.
+    pub fn age(&self) -> Option<i64> {
+        self.observed_at.map(seconds_since)
+    }
+
+    /// Whether a listing is worth asking for: the kept one is missing or older than
+    /// [`KEPT_FRESH_SECONDS`], and Sandcastle did not just fail to answer.
+    pub fn due(&self) -> bool {
+        self.age().is_none_or(|age| age >= KEPT_FRESH_SECONDS)
+            && self.failed_at.is_none_or(|at| seconds_since(at) >= KEPT_FRESH_SECONDS)
+    }
+}
+
+/// A kept listing younger than this is not asked for again.
+pub const KEPT_FRESH_SECONDS: i64 = 15;
+const STORE: &str = "database";
+/// How long one refresh may hold its claim: `sc ls` times out after 30 seconds.
+const REFRESH_CLAIM_SECONDS: i64 = 40;
+
+fn kept_key() -> laravel::Result<String> {
+    Ok(format!("sc-listing:{}", project()?))
+}
+
+fn seconds_since(at: Timestamp) -> i64 {
+    Timestamp::from(laravel::now()).duration_since(at).as_secs()
+}
+
+async fn keep(listed: Option<&Vec<Machine>>) -> laravel::Result<()> {
+    let store = cache::store(STORE)?;
+    let key = kept_key()?;
+    let now = Some(Timestamp::from(laravel::now()));
+    let kept = match listed {
+        Some(machines) => Kept {
+            machines: Some(machines.clone()),
+            observed_at: now,
+            failed_at: None,
+        },
+        None => Kept {
+            failed_at: now,
+            ..store.get(&key).await.unwrap_or(None).unwrap_or_default()
+        },
+    };
+    store.put(&key, &kept, 7.days()).await
+}
+
+/// The listing `sc ls` last gave, with its age, from the cache alone: Sandcastle is not asked.
+/// A Kitchen without a Launch Project has none.
+pub async fn kept() -> laravel::Result<Kept> {
+    let Ok(key) = kept_key() else {
+        return Ok(Kept::default());
+    };
+    // A listing of another shape, from before a deploy, is no listing.
+    Ok(cache::store(STORE)?.get(&key).await.unwrap_or(None).unwrap_or_default())
+}
+
+/// Lists the Machines in the background, so that [`kept`] is current soon. One listing runs at a
+/// time across the Kitchen's processes: the cache claim is held until it ends, or for
+/// [`REFRESH_CLAIM_SECONDS`] at most.
+pub async fn refresh_behind() -> laravel::Result<()> {
+    let claim = format!("{}:refreshing", kept_key()?);
+    if !cache::store(STORE)?
+        .add(&claim, true, REFRESH_CLAIM_SECONDS.seconds())
+        .await?
+    {
+        return Ok(());
+    }
+    task::background(async move {
+        // A failure is kept by `machines` itself.
+        let _ = machines().await;
+        cache::store(STORE)?.forget(&claim).await?;
+        Ok(())
+    })
 }
 
 /// `sc create`: a new Machine from an image, with what it gets from its host. Its default port
