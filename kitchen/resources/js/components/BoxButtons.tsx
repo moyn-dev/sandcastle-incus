@@ -2,6 +2,7 @@ import { router } from '@inertiajs/react';
 
 import type { ListPage } from '@/types/boxes';
 import type { ListedBox } from '@/types/lists';
+import type { Confirm } from './BoxChanges';
 import BoxIcon, { iconButton } from './BoxIcon';
 import ConnectLinks from './ConnectLinks';
 import SessionsLink from './SessionsLink';
@@ -15,12 +16,18 @@ interface Props {
     open: () => void;
     /** The list the buttons are on; a launch, stop or delete returns there (#413). */
     from: ListPage;
+    /** Opens the relaunch dialog, which posts only when the person confirms (#548). */
+    ask: (confirm: Confirm) => void;
 }
 
-export default function BoxButtons({ box, busy, unused, waiting, open, from }: Props) {
+export default function BoxButtons({ box, busy, unused, waiting, open, from, ask }: Props) {
     const running = box.state === 'running';
     const path = `/boxes/${box.machine}`;
     const back = { return: from };
+
+    function launch() {
+        router.post(box.target.path, { ...back, machine: box.machine }, { preserveScroll: true });
+    }
 
     return (
         <div className="flex flex-wrap items-center gap-1">
@@ -90,11 +97,10 @@ export default function BoxButtons({ box, busy, unused, waiting, open, from }: P
                     <button
                         title={running ? 'Launch again' : 'Start Box (launch again)'}
                         aria-label={running ? 'Launch again' : 'Start Box'}
+                        aria-haspopup="dialog"
                         className={iconButton}
                         disabled={busy}
-                        onClick={() =>
-                            router.post(box.target.path, { ...back, machine: box.machine }, { preserveScroll: true })
-                        }
+                        onClick={() => ask({ label: running ? 'Launch again' : 'Start Box', post: launch })}
                     >
                         <BoxIcon name="start" />
                     </button>

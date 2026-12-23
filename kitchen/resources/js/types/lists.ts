@@ -1,4 +1,5 @@
 import type { JobState, JobSummary, MachineState, Target, Work } from '@/types/boxes';
+import type { ChangeSummary } from '@/types/changes';
 
 /** Where an issue or a pull request stands on GitHub. */
 export type IssueState = 'open' | 'closed' | 'merged';
@@ -86,6 +87,8 @@ export interface BoxStatus {
     activity: BoxActivity | null;
     /** The Box's T3 threads as the Kitchen last read them; `null` when it is not running or was not read yet. */
     threads: BoxThreads | null;
+    /** What a relaunch would change (#548); `null` from a Kitchen before it. */
+    changes: ChangeSummary | null;
 }
 
 /** A thread's state in T3. */
