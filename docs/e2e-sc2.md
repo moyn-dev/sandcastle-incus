@@ -6866,6 +6866,32 @@ Box whose `~/.claude/plugins` holds an older pstack), `$S` a stopped Box, `$N` a
 | **53h** GitHub unavailable | with `KITCHEN_UPSTREAM_API_URL` set to an address that refuses, after the next 30-minute round (or `kitchen upstream:refresh` on the Kitchen's Machine) the preview still names T3's pinned version and says why the newest releases are not known; with it empty, nothing asks GitHub |
 | **53i** every agent | `sc box changes $B` on a Box with Claude Code, Codex and agy names each harness that is behind for a skill pack (`1.0.0 (Claude Code and agy), 1.0.1 (Codex)`), and the MCP tools `box_changes` and `box_history` answer what `sc` prints, from Claude Code, Codex and agy alike |
 
+## Phase 54 — Box: T3's built-in browser on every Box (#561) ⚠️ 54a, 54c and 54e run by hand 2026-12-23 on a Kitchen Box with T3 0.1.17 (below); 54b and 54d not yet run: no runner step and no install has these steps
+
+T3's built-in browser is a headless Chrome that T3 downloads on first use; `t3 browser setup` installs what it
+needs of the host (`images/box/README.md`, "T3's built-in browser"). `$N` is a new Box from a `kitchen-box-latest`
+built with this `box.sh`, `$B` a Box launched before #561. Never restart T3 on a Box you test from: it ends your
+session. **PASS:** every row.
+
+| Step | Do, and what must be observed |
+|---|---|
+| **54a** a page opens with no manual step | in a T3 thread on `$N`, an agent opens `https://example.com` in the built-in browser (`preview_open`): the tab's title is `Example Domain`. `ps -eo args \| grep chrome-headless-shell` shows no `--no-sandbox`, and the unit's environment has no `T3CODE_SERVER_BROWSER_SANDBOX` |
+| **54b** an older Box after a relaunch | relaunch `$B`: the step `packages` ends `done`, the step `browser` ends `done` or `already`, the T3 threads that ran before go on (the unit's `MainPID` is unchanged), and 54a passes on `$B` |
+| **54c** a second Launch | launch `$N` again: the step `browser` ends `already`, and `/var/log/apt/history.log` has no new entry |
+| **54d** a new T3 | after `mise run image:box:update` moves T3 and a Launch with **Update T3**, 54a passes with the new version, and the step `browser` names no `!!` |
+| **54e** `~/.t3` stays the user's | `find ~/.t3 ! -user $USER` prints nothing after every row above, apart from what was another user's before (a worktree's Docker data) |
+| **54f** a Box from the Kitchen base | on a Box from a Repository image built `FROM sandcastle/kitchen-base` with this `bootstrap.sh`, the first Launch's step `packages` installs nothing for the browser (no `apt-get` in its output) and 54a passes |
+
+**Run 2026-12-23 by hand on a Kitchen Box (T3 0.1.17), in part.** Before the step the browser answered `This host is
+missing libraries T3's browser needs (libnspr4.so, libnss3.so, …)`. The step's function, run against the real T3
+runtime with `libnss3` and `libnspr4` removed, printed `T3 0.1.17: T3's browser is missing libnspr4.so, libnss3.so,
+libnssutil3.so; setup installs them.`, installed them under `sudo` and ended `done` in 31 s; again, `already` in 3 s.
+The running T3, not restarted, then started a new Chrome with its sandbox and rendered `Example Domain` (54a, 54c,
+54e **pass** on that Box). A new Ubuntu 26.04 container with the Box's apt list and the browser's list has no
+library missing for Chrome 158 and renders a page (part of 54a for an image). Not run: a Box from a rebuilt image,
+54b, 54d, 54f. The ownership fix-up ran for real with `sudo` in a scratch home: a file the root run made went
+back to the user, one of uid 999 that was there before stayed.
+
 ## Phase 39 — Personal jot access on Boxes (#388)
 
 The automated checks use dummy values. Run `cargo test --locked --test jot

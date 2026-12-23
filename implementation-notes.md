@@ -14753,6 +14753,41 @@ status lists it while every Box of its repository has a status.
   starts at 45 seconds and `When` says "just now" below a minute, and an age read once per render froze between
   polls. It is the format the thread lines beside it already use. `When` is unchanged for its other users.
 
+## 2026-12-23: T3's built-in browser on every Box (#561)
+
+- **What `t3 browser setup` does, read from T3 0.1.17's bundled code** (`browserSetup`, `PreviewBrowserHost`): an
+  AppArmor profile only where `apparmor_restrict_unprivileged_userns` is `1`; the apt libraries of a fixed list, only
+  once `ldd` finds one missing in the Chrome T3 downloaded on first use; `fontconfig fonts-liberation` when
+  `fc-match sans-serif` finds nothing. It writes nothing under `~/.t3`. A Box's kernel has no such sysctl file and
+  `unshare -Ur` works, so Chrome runs with its sandbox: the sandbox stays on.
+- **The libraries go into `box.sh`'s apt list as well as the step.** Before Chrome is downloaded the setup cannot
+  see what is missing, so running it alone in the image build installs only the fonts. The list is T3 0.1.17's, in
+  Ubuntu 26.04's names, installed without recommends as the setup does (with recommends it is about 20 MB more).
+  Rejected: downloading Chrome into the image so the setup could see it, which adds 167 MB for a download T3 makes
+  in seconds on first use, and the issue asks only for what the setup installs.
+- **The step runs the setup as the user first and under `sudo` only when it says `This needs root`.** The setup has
+  no dry run, and a Launch should not run apt as root to learn that nothing is missing. As the user it reports
+  without changing anything, which is what the step needs to end `already`. The words are T3's and may change: a T3 that says it otherwise leaves the step `already`.
+  Rejected: re-implementing the `ldd` check in shell, which would drift from T3's list more surely than its words.
+- **Both runtimes, the one that serves and the one installed**, because each installs its own T3's list. Each checks
+  the first Chrome under `~/.t3/tools`, not its own T3's (review of #561), so the fixed list in `packages` is what
+  covers a new Chrome before the old one is gone. Rejected: an `ldd` of each Chrome in the step, a second copy of
+  T3's check. The binary is `~/.t3/runtime/versions/<v>/t3`, not the npm launcher: under `sudo` the launcher would
+  download a runtime into root's home.
+- **After the run as root the step runs the setup as the user again**, and what it still finds missing is a `!!`
+  line (review of #561). Otherwise a root run that exits 0 and fixes nothing would run apt at every Launch, `done`
+  and never `already`.
+- **The Kitchen base image gets the same list** (`images/kitchen-base/bootstrap.sh`, review of #561); a test compares
+  the two lists, since the file's "keep equal" comment alone had already been missed once.
+- **The image build stops when the browser's list fails**, as it does for a plugin; a Launch only warns.
+- **A failed apt of the browser's list is a warning** (`apt_install` now returns its failure; the step `packages`
+  goes on with `failed`), since the issue says a failed setup does not fail a Launch. The rest of the list still
+  stops a Launch, as before.
+- **After a run as root, what under `~/.t3` it made not the user's goes back to the user**: the step lists what is
+  not the user's before and after, and changes only the difference. A sweep of all of `~/.t3` would take a
+  worktree's Docker data from its container's user (review of #561). A directory `find` cannot read, such as a
+  database's, makes `find` exit 1; under `pipefail` that ended the Launch, so the listing ignores it (second review). The setup writes nothing there today; this is
+  the issue's guarantee for a later T3.
 ## 2026-12-23: the Update / relaunch box button near the top of the card (#564)
 
 - **Where it goes.** `RelaunchButton` (in `BoxButtons.tsx`, beside the relaunch it posts) renders as the last line of
