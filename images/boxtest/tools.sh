@@ -1529,6 +1529,21 @@ printf "Installed the browser's libraries.\nThis host is ready for T3's browser.
 SH
   chmod +x "$lb/.t3/runtime/versions/$1/t3"
 }
+# A Chrome made for the test stands in for T3's, served by curl from $HOME/chrome.zip; box/browser.tsv in the test's
+# box pins it for T3 0.1.17. $HOME/chrome-broken makes it fail to start, as without a library.
+case $(uname -m) in x86_64 | amd64) plat=linux64 ;; *) plat=linux-arm64 ;; esac
+python3 - "$lb/chrome.zip" "$plat" <<'PY'
+import sys, zipfile
+z = zipfile.ZipFile(sys.argv[1], "w")
+def add(name, data, mode):
+    i = zipfile.ZipInfo(name); i.external_attr = mode << 16; z.writestr(i, data)
+add(f"chrome-headless-shell-{sys.argv[2]}/chrome-headless-shell", '#!/bin/sh\n[ ! -e "$HOME/chrome-broken" ] || { echo "error while loading shared libraries: libnss3.so" >&2; exit 127; }\necho "Google Chrome for Testing 158.0.8127.88"\n', 0o100755)
+add(f"chrome-headless-shell-{sys.argv[2]}/icudtl.dat", "icu", 0o100644)
+z.close()
+PY
+chrome_row() { printf '0.1.17\t158.0.8127.88\t%s\t%s\t%s\n' "$plat" "$(stat -c %s "$lb/chrome.zip")" "${1:-$(sha256sum "$lb/chrome.zip" | cut -c1-64)}"; }
+chrome_row > "$lb/.kitchen-setup/box/browser.tsv"
+chrome=$lb/.t3/tools/chrome-headless-shell/$plat/158.0.8127.88
 browser_line="-- browser: T3's built-in browser, set up for the T3 that serves and the one installed"
 blog=$lb/.kitchen-setup/browser.log
 note=$lb/.kitchen-setup/browser-ready
@@ -1554,18 +1569,32 @@ exact "the setup of the T3 that serves runs as the user, as root, then as the us
 check "the log says what the setup finds missing" "T3 0.1.17: T3's browser is missing libnss3.so; setup installs them. " last_run
 exact "then runs it as root, once" "1" as_root 0.1.17
 check "and says when it is ready" "$(printf "This host is ready for T3's browser.\nT3's browser is ready for T3 0.1.17")" last_run
-check "the note names the package list and the T3 it was set up for" "$(printf 'packages %s\nt3 0.1.17' "$(printf '%s' "$(sed -n "s/^browser_packages='\(.*\)'/\1/p" images/box/box.sh)" | sha256sum | cut -c1-64)")" cat "$note"
+check "the background run fetches the Chrome T3 pins, as the image build does" "Chrome 158.0.8127.88 for T3 0.1.17 in ~/.t3/tools" cat "$blog"
+check "the note names the package list, the T3 it was set up for and its Chrome" "$(printf 'packages %s\nt3 0.1.17\nchrome %s/chrome-headless-shell' "$(printf '%s' "$(sed -n "s/^browser_packages='\(.*\)'/\1/p" images/box/box.sh)" | sha256sum | cut -c1-64)" "$chrome")" cat "$note"
 exact "and the Launch ends well" "rc=0" tail -1 <<<"$browser"
 exact "the setup left nothing under ~/.t3 to the root, so nothing is chowned" "0" grep -c chown "$lb/calls"
 calls_before=$(runtime_calls 0.1.17)
 again=$(update_t3 '')
-check "a second Launch reads only the note: already, in no time" "$(printf '%s\n   already 0s' "$browser_line")" echo "$again"
+check "a second Launch reads only the note: already" "$(printf '%s\n   already ' "$browser_line")" echo "$again"
 exact "and runs no setup" "$calls_before" runtime_calls 0.1.17
 exact "and starts nothing" "0" sh -c "tail -5 '$lb/calls' | grep -c systemd-run"
+# A Chrome that is gone: the Box sets up again, and fetches it.
+mv "$chrome" "$chrome.away"
+check "a note whose Chrome is gone starts the setup" "its setup runs in the background" echo "$(update_t3 '')"
+check "which fetches it again" "Chrome 158.0.8127.88 for T3 0.1.17 in ~/.t3/tools" last_run
+rm -rf "$chrome.away"
+touch "$lb/chrome-broken"
+rm -rf "$chrome"
+update_t3 '' >/dev/null
+check "a Chrome that does not start is a warning in the log" "$(printf '%s\n%s' "Chrome 158.0.8127.88 for T3 0.1.17 in ~/.t3/tools" "!! Chrome 158.0.8127.88 does not start: a library is missing")" last_run
+notready=$(update_t3 '')
+check "and the next Launch reports it and starts the setup again" "$(printf '%s\n%s' "!! the last setup in the background: Chrome 158.0.8127.88 does not start: a library is missing" "its setup runs in the background")" echo "$notready"
+rm "$lb/chrome-broken"
+update_t3 '' >/dev/null
 # The package list changed since the note: the Box sets up again.
 sed -i 's/^packages .*/packages 0000/' "$note"
 check "a note of another package list starts the setup" "its setup runs in the background" echo "$(update_t3 '')"
-check "which installs the browser's packages without recommends, as t3 browser setup does" "sudo env DEBIAN_FRONTEND=noninteractive sh -c apt-get update -q && apt-get install -y -q --no-install-recommends libnss3 " sh -c "touch '$lb/browser-apt-missing'; sed -i 's/^packages .*/packages 0000/' '$note'; env -i HOME='$lb' USER=tester PATH='$lb/stub:/usr/bin:/bin' XDG_RUNTIME_DIR='$lb/run' bash '$lb/.kitchen-setup/box/box.sh' browser 3773 >/dev/null 2>&1; rm '$lb/browser-apt-missing'; cat '$lb/calls'"
+check "which installs the browser's packages without recommends, as t3 browser setup does, waiting for apt's lock" "sudo env DEBIAN_FRONTEND=noninteractive sh -c apt-get update -q && apt-get install -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 libnss3 " sh -c "touch '$lb/browser-apt-missing'; sed -i 's/^packages .*/packages 0000/' '$note'; env -i HOME='$lb' USER=tester PATH='$lb/stub:/usr/bin:/bin' XDG_RUNTIME_DIR='$lb/run' bash '$lb/.kitchen-setup/box/box.sh' browser 3773 >/dev/null 2>&1; rm '$lb/browser-apt-missing'; cat '$lb/calls'"
 touch "$lb/browser-apt-missing" "$lb/apt-fails"
 sed -i 's/^packages .*/packages 0000/' "$note"
 update_t3 '' >/dev/null
@@ -1582,16 +1611,17 @@ newer=$(update_t3 '')
 check "after T3 moves to a new version, the Launch starts the setup" "its setup runs in the background" echo "$newer"
 check "which sets up the installed T3 too" "T3 0.1.18: T3's browser is missing" last_run
 exact "as root" "1" as_root 0.1.18
-check "and notes both" "$(printf 't3 0.1.17\nt3 0.1.18')" cat "$note"
+check "and notes both" "$(printf 't3 0.1.17\nchrome %s/chrome-headless-shell\nt3 0.1.18' "$chrome")" cat "$note"
 exact "the path of no runtime is fixed in box.sh" "0" grep -c "runtime/versions/0\." images/box/box.sh
-check "the Launch after it is already" "$(printf '%s\n   already 0s' "$browser_line")" echo "$(update_t3 '')"
+check "the Launch after it is already" "$(printf '%s\n   already ' "$browser_line")" echo "$(update_t3 '')"
 # Failures: each is a !! line in the log, leaves the note as it was, and the next Launch reports it and tries again.
-newnote() { sed -i '/^t3 0.1.18$/d' "$note"; }
+# newnote   the note without 0.1.18, so the next Launch sets it up again
+newnote() { [ ! -e "$note" ] || sed -i '/^t3 0.1.18$/d' "$note"; }
 newnote
 touch "$lb/browser-missing-0.1.18" "$lb/browser-root-fails"
 update_t3 '' >/dev/null
 check "a setup that fails as root is a warning" "$(printf '%s\n%s' "T3 0.1.18: T3's browser is missing libnss3.so; setup installs them. " "!! t3 browser setup of T3 0.1.18 as root failed (exit 100): E: Could not get lock /var/lib/dpkg/lock-frontend")" last_run
-exact "and notes nothing" "0" grep -c "t3 0.1.18" "$note"
+exact "and leaves no note, so the next Launch tries again" "0" sh -c "ls '$note' 2>/dev/null | wc -l"
 failed=$(update_t3 '')
 check "the next Launch reports it" "!! the last setup in the background: t3 browser setup of T3 0.1.18 as root failed (exit 100)" echo "$failed"
 exact "and ends well" "rc=0" tail -1 <<<"$failed"
@@ -1641,21 +1671,9 @@ pins=$(sed -n 's/^npm:t3 *= *"\([0-9.]*\)".*/\1/p; s/^"npm:t3" *= *"\([0-9.]*\)"
 for p in linux64 linux-arm64; do
   exact "box/browser.tsv pins the Chrome of the T3 box/mise.toml pins, T3 $pins, for $p" "1" sh -c "awk -F'\t' -v t='$pins' -v p='$p' '\$1 == t && \$3 == p && \$4 ~ /^[0-9]+\$/ && \$5 ~ /^[0-9a-f]{64}\$/' images/box/browser.tsv | wc -l"
 done
-case $(uname -m) in x86_64 | amd64) plat=linux64 ;; *) plat=linux-arm64 ;; esac
-python3 - "$lb/chrome.zip" "$plat" <<'PY'
-import sys, zipfile
-z = zipfile.ZipFile(sys.argv[1], "w")
-def add(name, data, mode):
-    i = zipfile.ZipInfo(name); i.external_attr = mode << 16; z.writestr(i, data)
-add(f"chrome-headless-shell-{sys.argv[2]}/chrome-headless-shell", '#!/bin/sh\n[ ! -e "$HOME/chrome-broken" ] || { echo "error while loading shared libraries: libnss3.so" >&2; exit 127; }\necho "Google Chrome for Testing 158.0.8127.88"\n', 0o100755)
-add(f"chrome-headless-shell-{sys.argv[2]}/icudtl.dat", "icu", 0o100644)
-z.close()
-PY
-chrome_row() { printf '0.1.17\t158.0.8127.88\t%s\t%s\t%s\n' "$plat" "$(stat -c %s "$lb/chrome.zip")" "${1:-$(sha256sum "$lb/chrome.zip" | cut -c1-64)}"; }
-chrome_row > "$lb/.kitchen-setup/box/browser.tsv"
 echo 0.1.17 > "$lb/t3-installed"
 rm -f "$note"
-chrome=$lb/.t3/tools/chrome-headless-shell/$plat/158.0.8127.88
+rm -rf "$lb/.t3/tools"
 image=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
 check "the image build sets the browser up" "$(printf -- "-- browser: T3's built-in browser, complete: its packages, T3's runtime, the Chrome it pins and t3 browser setup\nChrome 158.0.8127.88 for T3 0.1.17 in ~/.t3/tools")" echo "$image"
 exact "and ends well" "rc=0" tail -1 <<<"$image"
@@ -1946,6 +1964,13 @@ gen=$(generalize)
 check "a journal sudo cannot reach without a password fails generalize" "$(printf -- '!! sudo asks for a password here, so the journal cannot be emptied\n   failed')" echo "$gen"
 check "and generalize exits non-zero then too" "rc=1" echo "$gen"
 rm "$lb/sudo-asks"
+exact "generalize removes the browser's log and keeps its note" "kept" sh -c "test ! -e '$lb/.kitchen-setup/browser.log' && test -e '$lb/.kitchen-setup/browser-ready' && echo kept"
+# T3's browser setup in the background may be in the middle of apt: generalize waits, and fails when it does not end.
+echo kitchen-browser.service >> "$lb/active"
+gen=$(generalize)
+check "generalize waits for T3's browser setup, and fails when it does not end" "$(printf '%s\n%s' "waiting for T3's browser setup, kitchen-browser.service, to end" "!! kitchen-browser.service still runs after 10 minutes: an image now could hold a half-done apt")" echo "$gen"
+check "so the bake saves no image" "rc=1" echo "$gen"
+sed -i '/^kitchen-browser.service$/d' "$lb/active"
 # The image build (box.sh tools): each plugin at its pin, in a home that has none, and the next Launch moves off the pin.
 rm -rf "$lb/.claude/plugins" "$lb/.claude/pstack-models.md" "$lb/.codex" "$lb/.kitchen-setup/plugins" "$lb/.gemini/config"
 calls_before=$(wc -l < "$lb/calls")

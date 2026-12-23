@@ -335,8 +335,8 @@ T3's process tree, as from an agent's shell, it refuses and changes nothing (see
 
 | Step | What goes | What stays |
 |---|---|---|
-| `t3` | `kitchen-t3-keep.target` and `kitchen-t3.service` are stopped and disabled first, in one job, so T3 and its agents write nothing after and the keeper does not start T3 again. A Box without the keeper's file has the unit alone stopped. `~/.t3/userdata`: pairings, threads, sessions, settings, and T3's secret store | T3's runtime and both unit files. Disabled, neither starts at the image's first boot without a Launch's environment; the Launch's step `t3` enables and starts both |
-| `kitchen-setup` | In `~/.kitchen-setup`: `github-renewal`, `github-refresh`, `jot-token`, `t3-antigravity-key`, `ports-opened`, `t3.log`, `t3.log.1`, `ghcr-login`, `kitchen-setup.toml`, `github-token.lock`, `github-grants/`, `repository`, every `*.new`. `env` and `agent.env` are emptied | `box/` and `shell.sh`. `env` and `agent.env` stay as empty files, because `shell.sh` sources both in every shell before the next Launch writes them |
+| `t3` | A setup of T3's browser that runs in the background (`kitchen-browser.service`) ends first: the step waits up to 10 minutes for it, else fails, since an image saved during its apt would hold a half-done dpkg. Then `kitchen-t3-keep.target` and `kitchen-t3.service` are stopped and disabled first, in one job, so T3 and its agents write nothing after and the keeper does not start T3 again. A Box without the keeper's file has the unit alone stopped. `~/.t3/userdata`: pairings, threads, sessions, settings, and T3's secret store | T3's runtime and both unit files. Disabled, neither starts at the image's first boot without a Launch's environment; the Launch's step `t3` enables and starts both |
+| `kitchen-setup` | In `~/.kitchen-setup`: `github-renewal`, `github-refresh`, `jot-token`, `t3-antigravity-key`, `ports-opened`, `t3.log`, `t3.log.1`, `ghcr-login`, `browser.log`, `kitchen-setup.toml`, `github-token.lock`, `github-grants/`, `repository`, every `*.new`. `env` and `agent.env` are emptied | `box/` and `shell.sh`. `env` and `agent.env` stay as empty files, because `shell.sh` sources both in every shell before the next Launch writes them |
 | `git` | `user.name` and `user.email` in git's global config. The step `github` sets them only where they are unset, so a name left here would sign every later launcher's commits | The rest of git's config, the credential helper `box/bin/git-credential-kitchen` and `useHttpPath` among it |
 | `agents` | Claude Code's sessions, projects, history, todos, shell snapshots, statsig, file history, paste cache, debug, plans, backups, `.credentials.json` and `~/.claude.json`. Codex's sessions, archived sessions, history, log, `auth.json`, shell snapshots and its state, log, memory, goal and queue databases. The model proxy, as a Launch without a proxy removes it | Plugins, skills, instructions, `pstack-models.md`, Codex's other tables and agy's other settings |
 | `history` | The histories of bash, zsh, fish, Python, Node, less, sqlite, psql, mysql and vim | |
@@ -781,8 +781,10 @@ cannot:
    T3's own bundle.
 4. `t3 browser setup` of that T3, as below, which writes the note.
 
-The note, `~/.kitchen-setup/browser-ready`, holds `packages <sha256 of browser_packages>` and `t3 <version>` for each
-T3 whose setup ran and found nothing missing. Only the setup writes it.
+The note, `~/.kitchen-setup/browser-ready`, holds `packages <sha256 of browser_packages>`, and for each T3 whose setup
+ran and found nothing missing `t3 <version>` and, when `browser.tsv` pins its Chrome, `chrome <path of its
+executable>`. Only a setup run that went through writes it; each run removes it first, so a run that fails leaves
+none, and the next Launch starts the setup again. `generalize` keeps it.
 
 The image grows by about 586 MB uncompressed: 124 MB of packages (`libgbm1` brings Mesa and LLVM), 167 MB of Chrome
 and 295 MB of T3's runtime. The build takes longer by the apt run (12 s in a test container), the Chrome download (21 s on a Kitchen Box) and T3's runtime download.
@@ -790,10 +792,12 @@ and 295 MB of T3's runtime. The build takes longer by the apt run (12 s in a tes
 ### At a Launch
 
 The step `browser`, after `t3`, compares the note with the T3 that serves and the one installed, and the package
-list. When the note has every line, the step is `already` in about 15 ms and runs nothing. Otherwise, on a Box from
+list, and checks that each Chrome the note names is an executable file. When all of it holds, the step is `already`
+in about 15 ms and runs nothing. Otherwise, on a Box from
 an older image or after T3 moved to another version, it starts `box.sh browser <port>` as the transient user unit
-`kitchen-browser.service` and goes on, `done`, without waiting. That run installs `browser_packages`, runs the setup
-of each T3, and writes the note when every one found nothing missing. A unit that still runs is not started again.
+`kitchen-browser.service` and goes on, `done`, without waiting. That run installs `browser_packages` (waiting up to 5
+minutes for apt's lock), fetches the Chrome `browser.tsv` pins for each T3 as the image build does, runs the setup of
+each T3, and writes the note when all of it went well. A unit that still runs is not started again.
 Its output is appended to `~/.kitchen-setup/browser.log`, each run under a line `-- browser <UTC time>`. The next
 Launch prints each `!!` line of the last run as `!! the last setup in the background: …` and starts it again.
 

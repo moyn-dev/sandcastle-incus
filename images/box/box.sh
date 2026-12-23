@@ -777,37 +777,54 @@ browser_note=$home/browser-ready
 browser_log=$home/browser.log
 browser_platform() { case $(uname -m) in x86_64 | amd64) echo linux64 ;; aarch64 | arm64) echo linux-arm64 ;; esac; }
 # browser_note_lines <t3 version...>   the lines a note of a Box set up for these versions holds
-browser_note_lines() {
-  local v
-  echo "packages $(printf '%s' "$browser_packages" | sha256sum | cut -c1-64)"
-  for v in "$@"; do echo "t3 $v"; done
+# browser_pin <t3 version>   box/browser.tsv's row for that T3 on this platform: <chrome> TAB <platform> TAB <bytes>
+# TAB <sha256>, or nothing
+browser_pin() {
+  awk -F'\t' -v t="$1" -v p="$(browser_platform)" '$1 == t && $3 == p { print $2 "\t" $3 "\t" $4 "\t" $5 }' "$home/box/browser.tsv"
 }
-# browser_ready <t3 version...>   0 when the note has every line those versions need
+# browser_executable <t3 version>   where T3 finds the Chrome box/browser.tsv pins for it, or nothing
+browser_executable() {
+  local chrome platform
+  IFS=$'\t' read -r chrome platform _ <<<"$(browser_pin "$1")"
+  [ -z "$chrome" ] || echo "$HOME/.t3/tools/chrome-headless-shell/$platform/$chrome/chrome-headless-shell"
+}
+browser_note_lines() {
+  local v exe
+  echo "packages $(printf '%s' "$browser_packages" | sha256sum | cut -c1-64)"
+  for v in "$@"; do
+    echo "t3 $v"
+    exe=$(browser_executable "$v")
+    [ -z "$exe" ] || echo "chrome $exe"
+  done
+}
+# browser_ready <t3 version...>   0 when the note has every line those versions need, and each Chrome it names is there
 browser_ready() {
   local line
   [ $# -gt 0 ] && [ -f "$browser_note" ] || return 1
-  while read -r line; do grep -qxF "$line" "$browser_note" || return 1; done < <(browser_note_lines "$@")
+  while read -r line; do
+    grep -qxF "$line" "$browser_note" || return 1
+    [ "${line%% *}" != chrome ] || [ -x "${line#chrome }" ] || return 1
+  done < <(browser_note_lines "$@")
 }
 # browser_chrome <t3 version>   the Chrome that box/browser.tsv pins for that T3, in the place T3 looks, checked as T3
-# checks its download: its size and sha256. It must start, which needs every library. 1 and a line when it cannot.
+# checks its download: its size and sha256. It is unpacked beside its place and renamed into it, as T3 does, so no
+# half of it is ever there. It must start, which needs every library. 1 and a line when it cannot.
 browser_chrome() {
-  local v=$1 platform row chrome bytes sha dir tmp url
-  platform=$(browser_platform)
-  row=$(awk -F'\t' -v t="$v" -v p="$platform" '$1 == t && $3 == p' "$home/box/browser.tsv")
-  [ -n "$row" ] || { echo "box/browser.tsv pins no Chrome for T3 $v on ${platform:-$(uname -m)}"; return 1; }
-  IFS=$'\t' read -r _ chrome _ bytes sha <<<"$row"
+  local v=$1 chrome platform bytes sha dir tmp url
+  IFS=$'\t' read -r chrome platform bytes sha <<<"$(browser_pin "$v")"
+  [ -n "$chrome" ] || { echo "box/browser.tsv pins no Chrome for T3 $v on $(browser_platform || uname -m)"; return 1; }
   dir=$HOME/.t3/tools/chrome-headless-shell/$platform/$chrome
   if [ ! -x "$dir/chrome-headless-shell" ]; then
     url=https://storage.googleapis.com/chrome-for-testing-public/$chrome/$platform/chrome-headless-shell-$platform.zip
-    tmp=$(mktemp -d)
+    mkdir -p "${dir%/*}" || return 1
+    tmp=$(mktemp -d "${dir%/*}/.kitchen-install-XXXXXX") || return 1
     curl -fsSL --retry 3 -o "$tmp/chrome.zip" "$url" || { rm -rf "$tmp"; echo "$url did not download"; return 1; }
     if [ "$(stat -c %s "$tmp/chrome.zip")" != "$bytes" ] || ! echo "$sha  $tmp/chrome.zip" | sha256sum -c --quiet >/dev/null 2>&1; then
       rm -rf "$tmp"; echo "$url is not the Chrome T3 $v pins: its size or sha256 differ"; return 1
     fi
-    unzip -q "$tmp/chrome.zip" "chrome-headless-shell-$platform/*" -d "$tmp/x" || { rm -rf "$tmp"; echo "$url does not unpack"; return 1; }
-    mkdir -p "${dir%/*}"
+    unzip -q "$tmp/chrome.zip" "chrome-headless-shell-$platform/*" -d "$tmp" || { rm -rf "$tmp"; echo "$url does not unpack"; return 1; }
     rm -rf "$dir"
-    mv "$tmp/x/chrome-headless-shell-$platform" "$dir"
+    mv "$tmp/chrome-headless-shell-$platform" "$dir" || { rm -rf "$tmp"; echo "Chrome $chrome did not move into ~/.t3/tools"; return 1; }
     rm -rf "$tmp"
     echo "Chrome $chrome for T3 $v in ~/.t3/tools"
   fi
@@ -876,12 +893,14 @@ browser_setup() {
 image_browser() {
   step "browser: T3's built-in browser, complete: its packages, T3's runtime, the Chrome it pins and t3 browser setup"
   local v
+  rm -f "$browser_note"
   apt_install "$browser_packages" --no-install-recommends ||
     { echo "box.sh: the packages of T3's browser did not install (above)" >&2; exit 1; }
   v=$(cd && mise current npm:t3 2>/dev/null || true)
   [ -n "$v" ] || { echo "box.sh: no T3 is installed, so T3's browser cannot be set up" >&2; exit 1; }
   # The npm package is a launcher that downloads T3's runtime on its first run.
-  [ -x "$HOME/.t3/runtime/versions/$v/t3" ] || (cd && t3 --version >/dev/null)
+  [ -x "$HOME/.t3/runtime/versions/$v/t3" ] || (cd && t3 --version >/dev/null) ||
+    { echo "box.sh: T3 $v's runtime did not download (above)" >&2; exit 1; }
   browser_chrome "$v" >&2 || { echo "box.sh: T3's browser is not in the image (above)" >&2; exit 1; }
   browser_setup "$v"
   [ "$outcome" != failed ] || { echo "box.sh: t3 browser setup did not finish (above)" >&2; exit 1; }
@@ -894,13 +913,27 @@ if [ "${1:-}" = browser ]; then
   one_stream
   outcome='done'
   echo "-- browser $(date -u +%FT%TZ)"
-  if ! apt_install "$browser_packages" --no-install-recommends; then
+  # A note is only ever the word of a run that went through: until this one does, the Box is not set up.
+  rm -f "$browser_note"
+  # An agent or the repository's setup may hold apt's lock while this runs: it waits for it a while.
+  if ! apt_install "$browser_packages" "--no-install-recommends -o DPkg::Lock::Timeout=300"; then
     echo "!! the packages of T3's browser did not install: the next Launch tries again"
     outcome=failed
   fi
   mapfile -t versions < <({ curl -fs -m 3 "http://127.0.0.1:${2:-0}/.well-known/t3/environment" | jq -r '.serverVersion // empty' 2>/dev/null || true
     (cd && mise current npm:t3 2>/dev/null) || true; } | awk 'NF && !seen[$0]++')
   [ "${#versions[@]}" -gt 0 ] || { echo "!! no T3 is installed"; exit 0; }
+  # The Chrome each T3 pins, as the image has it, so T3 downloads nothing on first use.
+  for v in "${versions[@]}"; do
+    [ -n "$(browser_pin "$v")" ] || continue
+    if out=$(browser_chrome "$v"); then
+      [ -z "$out" ] || echo "$out"
+    else
+      # What it did, then why it stopped: the last line.
+      sed '$s/^/!! /' <<<"$out"
+      outcome=failed
+    fi
+  done
   browser_setup "${versions[@]}"
   [ "$outcome" = failed ] || echo "T3's browser is ready for T3 ${versions[*]}"
   exit 0
@@ -1036,6 +1069,18 @@ generalize() {
   # file, so a Box from before the keeper names the unit alone.
   step "t3: $keep and $unit stopped and disabled, T3's userdata removed; its runtime stays"
   removed=''
+  # The browser's setup in the background may be in the middle of apt: it ends first, or no image is saved.
+  local waited=0
+  while systemctl --user -q is-active kitchen-browser.service 2>/dev/null; do
+    if [ "$waited" -ge 600 ]; then
+      echo "!! kitchen-browser.service still runs after 10 minutes: an image now could hold a half-done apt"
+      outcome=failed failed=1
+      break
+    fi
+    [ "$waited" != 0 ] || echo "waiting for T3's browser setup, kitchen-browser.service, to end"
+    sleep 1
+    waited=$((waited + 1))
+  done
   units=("$unit")
   [ ! -e "$HOME/.config/systemd/user/$keep" ] || units=("$keep" "$unit")
   if systemctl --user -q is-enabled "${units[@]}" 2>/dev/null || systemctl --user -q is-active "${units[@]}" 2>/dev/null; then
@@ -1060,7 +1105,7 @@ generalize() {
     jq -e --arg bridge "$home/kitchen-mcp/bridge.py" '.transport.command == "python3" and .transport.args == [$bridge]' >/dev/null; then
     codex mcp remove kitchen
   fi
-  gone "$home"/{.env,github-renewal,github-refresh,jot-token,kitchen-mcp,t3-antigravity-key,ports-opened,t3.log,t3.log.1,ghcr-login} \
+  gone "$home"/{.env,github-renewal,github-refresh,jot-token,kitchen-mcp,t3-antigravity-key,ports-opened,t3.log,t3.log.1,ghcr-login,browser.log} \
     "$home"/{kitchen-setup.toml,github-token.lock,github-grants,repository} "$home"/*.new
   # What the user gave the agents in a session (box/session.md, "Secrets").
   gone "$HOME/.sc-secrets"
