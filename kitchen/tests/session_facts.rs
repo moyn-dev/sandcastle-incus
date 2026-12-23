@@ -14,6 +14,8 @@ struct Session {
     lines: Vec<String>,
     second: i64,
     calls: usize,
+    /// Where the next records are made, when not in `/w`.
+    cwd: Option<String>,
 }
 
 impl Session {
@@ -30,7 +32,7 @@ impl Session {
             self.second % 60
         );
         record["timestamp"] = json!(at);
-        record["cwd"] = json!("/w");
+        record["cwd"] = json!(self.cwd.as_deref().unwrap_or("/w"));
         self.lines.push(record.to_string());
         self.second += 1;
         self
@@ -112,6 +114,9 @@ const CARGO_OK: &str = "test a ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 
 const CARGO_FAILED: &str =
     "test result: FAILED. 2 passed; 1 failed; 0 ignored\n\nerror: test failed, to rerun pass `--lib`";
 
+/// Each runner's own word that its tests passed.
+const ALL_OK: &str = "test result: ok. 3 passed; 0 failed\nok  \tx/a\t0.1s\n Test Files  4 passed (4)\n  Tests:  4 passed (9 assertions)\nℹ pass 3\nℹ fail 0\n==== 5 passed in 0.12s ====";
+
 /// What `command` after an edit makes of the session, when the call ends well with `text`.
 fn after(command: &str, text: &str) -> Option<Tested> {
     session().edit().bash(command, false, text).tested()
@@ -124,7 +129,7 @@ fn only_an_edit_a_test_could_cover_asks_for_one() {
             .calls("Write", json!({"file_path": file, "content": "x"}))
             .gives(false, "The file was updated.")
     };
-    let passed = || session().edit().bash("cargo test", false, "ok");
+    let passed = || session().edit().bash("cargo test", false, CARGO_OK);
 
     for file in [
         "/w/README.md",
@@ -195,7 +200,13 @@ fn an_exit_code_of_another_command_proves_nothing_of_a_test() {
     let masked = || background("cargo test 2>&1 | tail -40");
 
     assert_eq!(masked().tested(), Some(Ran));
-    assert_eq!(background("cargo test").tested(), Some(Passed));
+    assert_eq!(background("cargo test").tested(), Some(Ran), "no word of a test");
+    assert_eq!(
+        background("cargo test")
+            .bash("cat /tmp/tasks/b1.output", false, CARGO_OK)
+            .tested(),
+        Some(Passed)
+    );
     assert_eq!(
         masked()
             .bash("tail -5 /tmp/tasks/b1.output", false, CARGO_FAILED)
@@ -232,12 +243,9 @@ fn an_exit_code_of_another_command_proves_nothing_of_a_test() {
     ] {
         assert_eq!(after(command, "done"), Some(Ran), "{command}");
     }
-    for command in [
-        "cd k && cargo test",
-        "cargo fmt && cargo test",
-        "A=b cargo test > /tmp/l 2>&1",
-    ] {
-        assert_eq!(after(command, "done"), Some(Passed), "{command}");
+    for command in ["cd k && cargo test", "cargo fmt && cargo test", "timeout 9 cargo test"] {
+        assert_eq!(after(command, CARGO_OK), Some(Passed), "{command}");
+        assert_ne!(after(command, "done"), Some(Passed), "{command}: no word of a test");
     }
     assert_eq!(after("cargo test 2>&1 | tail -3", CARGO_OK), Some(Passed));
     assert_eq!(
@@ -374,7 +382,7 @@ fn not_run_needs_every_command_to_be_known_and_to_name_no_test() {
     let then = |command: &str| {
         session()
             .edit()
-            .bash("cargo test", false, "ok")
+            .bash("cargo test", false, CARGO_OK)
             .bash(command, false, "ok")
             .tested()
     };
@@ -416,7 +424,7 @@ fn a_test_run_is_seen_behind_what_stands_around_it() {
         "source .venv/bin/activate && pytest",
         "cd kitchen && mise run kitchen:test",
     ] {
-        assert_eq!(after(command, "done"), Some(Passed), "{command}");
+        assert_eq!(after(command, ALL_OK), Some(Passed), "{command}");
     }
     for command in [
         "(cd kitchen && cargo test)",
@@ -491,6 +499,8 @@ fn a_merge_that_is_only_armed_is_no_merge() {
     assert!(!merged(session().bash("gh pr merge 3 --squash --auto", false, "")));
     assert!(!merged(session().bash("gh pr merge 3 --auto=true", false, "")));
     assert!(merged(session().bash("gh pr merge 3 --auto=false", false, "")));
+    let queued = "✓ Pull request o/r#3 will be added to the merge queue for main when ready";
+    assert!(!merged(session().bash("gh pr merge 3 --squash", false, queued)));
     assert!(tool(
         "mcp__t3-code__pull_request_merge",
         json!({"number": 3, "auto": false})
@@ -515,7 +525,11 @@ fn an_outcome_named_in_a_text_is_no_outcome() {
     assert!(!metrics.pull_opened && !metrics.pull_merged);
 
     let (metrics, _) = session()
-        .bash("cd k && git -C .. -c a=b commit -qm \"it's $(date)\" && git push && gh pr create --body \"$(cat <<'E'\nx\nE\n)\"", false, "")
+        .bash(
+            "cd k && git -C .. -c a=b commit -qm \"it's\" && git push && gh pr create --body \"$(cat <<'E'\nx\nE\n)\"",
+            false,
+            "",
+        )
         .read();
     assert_eq!(
         (metrics.commits, metrics.pushed_branch, metrics.pull_opened),
@@ -784,7 +798,7 @@ fn ordinary_commands_that_fooled_a_reader_of_shell() {
         "nothing says that it ended"
     );
     assert_eq!(
-        after("npm run -w packages/a test", "ok"),
+        after("npm run -w packages/a test", ALL_OK),
         Some(Passed),
         "npm's exit code is the script's"
     );
@@ -820,10 +834,10 @@ fn an_outcome_needs_a_call_that_ended_by_itself() {
         ("aborted by user after 3.2s", (false, Some(Ran))),
         ("Wall time: 3.2 seconds\naborted by user", (false, None)),
         (
-            "Chunk ID: a\nProcess exited with code 0\nOutput:\n",
+            "Chunk ID: a\nProcess exited with code 0\nOutput:\ntest result: ok. 3 passed; 0 failed",
             (true, Some(Passed)),
         ),
-        ("no word of an exit", (true, None)),
+        ("no word of an exit", (false, None)),
     ] {
         let (metrics, facts) = rollout(&[
             ("00:01", "response_item", edit("c1")),
@@ -967,17 +981,12 @@ fn a_runner_certainly_ran_when_nothing_before_it_could_keep_it_from_starting() {
 
 #[test]
 fn the_last_command_sets_the_exit_code_and_a_summary_of_its_own_proves_a_failure() {
-    for command in [
-        "export A=b; cargo test",
-        "cat a.rs; ./build.sh; cargo test",
-        "set -e\n./build.sh\ncargo test",
-        "./build.sh && cargo test",
-        "export A=b; cargo test 2>&1 | tail -3",
-    ] {
+    for command in ["export A=b; cargo test", "export A=b; cargo test 2>&1 | tail -3"] {
         assert_eq!(after(command, CARGO_OK), Some(Passed), "{command}");
     }
     for command in [
         "npm run check; cargo test",
+        "cat old.log; cargo test nothing",
         "cargo test --lib | tail && cargo test --doc",
         "cargo test --lib; cargo test --doc",
         "./x.py test; cargo test",
@@ -1058,7 +1067,7 @@ fn an_edit_through_the_shell_is_a_likely_one() {
         "echo a > ~/.claude/a.json",
         "date > build.log",
     ];
-    let passed = |session: Session| session.bash("cargo test", false, "ok");
+    let passed = |session: Session| session.bash("cargo test", false, CARGO_OK);
     for edit in EDITS {
         assert_eq!(
             session().bash(edit, false, "").tested(),
@@ -1068,11 +1077,10 @@ fn an_edit_through_the_shell_is_a_likely_one() {
         assert_eq!(passed(session().bash(edit, false, "")).tested(), Some(Passed), "{edit}");
         assert_eq!(passed(session().edit()).bash(edit, false, "").tested(), None, "{edit}");
         let line = format!("{edit}\ncargo test");
-        // What `xargs` starts may have been tests that failed.
-        let expected = if edit.contains("xargs") { Ran } else { Passed };
-        assert_eq!(session().bash(&line, false, "ok").tested(), Some(expected), "{line}");
+        let ran = session().bash(&line, false, CARGO_OK).tested();
+        assert_eq!(ran, Some(Ran), "{line}: the edit may have printed it");
         let line = format!("cargo test\n{edit}");
-        assert_eq!(session().edit().bash(&line, false, "ok").tested(), None, "{line}");
+        assert_eq!(session().edit().bash(&line, false, CARGO_OK).tested(), None, "{line}");
     }
     for none in NONE {
         assert_eq!(passed(session().bash(none, false, "")).tested(), None, "{none}");
@@ -1105,4 +1113,254 @@ fn an_edit_through_the_shell_is_a_likely_one() {
     assert_eq!(passed(session().edit()).bash(elsewhere, false, "").tested(), None);
     let failed = passed(session().edit()).bash("sed -i 's/a/b/' src/a.rs; ls x", true, "Exit code 2");
     assert_eq!(failed.tested(), None, "the line failed after its edit, perhaps");
+}
+
+#[test]
+fn a_run_without_a_test_that_passed_is_no_pass() {
+    let silent = [
+        ("npm test", ""),
+        ("pnpm --filter web test", "(no output)"),
+        ("npx tsc --noEmit", ""),
+        ("make test", "all good"),
+    ];
+    for (command, text) in silent {
+        assert_eq!(after(command, text), Some(Ran), "{command}");
+    }
+    for (command, text) in [
+        ("node --test", "ℹ tests 0\nℹ pass 0\nℹ fail 0"),
+        ("npx mocha", "\n  0 passing (1ms)\n"),
+        ("bundle exec rspec", "No examples found.\n\n0 examples, 0 failures"),
+        ("bin/rails test", "0 runs, 0 assertions, 0 failures, 0 errors, 0 skips"),
+        ("python3 -m unittest", "Ran 0 tests in 0.000s\n\nOK"),
+        ("ctest", "No tests were found!!!"),
+        ("dotnet test", "No test is available in /w/bin/a.dll."),
+        ("gradle test", "> Task :test NO-SOURCE\n\nBUILD SUCCESSFUL in 1s"),
+        ("bats test", "1..0"),
+        ("deno test", "ok | 0 passed | 0 failed (1ms)"),
+        (
+            "npm test",
+            "> echo \"Error: no test specified\" && exit 0\nError: no test specified",
+        ),
+    ] {
+        assert_eq!(after(command, text), None, "{command}");
+    }
+}
+
+#[test]
+fn a_run_counts_only_when_it_is_certainly_in_the_sessions_directory() {
+    let mut moved = session().edit();
+    moved.cwd = Some("/other".to_owned());
+    assert_eq!(moved.bash("cargo test", false, CARGO_OK).tested(), None);
+    let mut below = session().edit();
+    below.cwd = Some("/w/k".to_owned());
+    assert_eq!(
+        below.bash("cd .. && cargo test", false, CARGO_OK).tested(),
+        Some(Passed)
+    );
+    for command in [
+        "make -C ../web test",
+        "npm --prefix ../web test",
+        "pytest ../other/tests",
+        "cargo test --manifest-path ../o/Cargo.toml",
+        "cargo test --manifest-path=/o/Cargo.toml",
+        "uv run --directory ../o pytest",
+        "go test -C/o ./...",
+        "pytest k/../../o",
+        "cd .. && cargo test",
+        "cargo test --manifest-path $M",
+    ] {
+        assert_eq!(after(command, ALL_OK), None, "{command}");
+    }
+    for command in [
+        "go test ./...",
+        "pytest tests/a.py::test_b",
+        "cargo test --manifest-path /w/k/Cargo.toml",
+    ] {
+        assert_eq!(after(command, ALL_OK), Some(Passed), "{command}");
+    }
+
+    let shell = |id: &str, arguments: Value| json!({"type": "function_call", "name": "exec_command", "call_id": id, "arguments": arguments.to_string()});
+    let output = |id: &str, text: &str| json!({"type": "function_call_output", "call_id": id, "output": format!("Process exited with code 0\nOutput:\n{text}")});
+    let codex = |edited: &str, tested: &str| {
+        rollout(&[
+            ("00:00", "session_meta", json!({"id": "c", "cwd": "/w"})),
+            (
+                "00:01",
+                "response_item",
+                shell("c1", json!({"cmd": "echo a > a.rs", "workdir": edited})),
+            ),
+            ("00:02", "response_item", output("c1", "")),
+            (
+                "00:03",
+                "response_item",
+                shell("c2", json!({"cmd": "cargo test", "workdir": tested})),
+            ),
+            ("00:04", "response_item", output("c2", CARGO_OK)),
+        ])
+        .1
+        .tested
+    };
+    assert_eq!(codex("/w", "/w/k"), Some(Passed));
+    assert_eq!(codex("k", "/w"), Some(Passed));
+    assert_eq!(codex("/w", "/other"), None);
+    assert_eq!(codex("/w", "../other"), None);
+    assert_eq!(codex("/tmp/x", "/w"), None, "a scratch file");
+    assert_eq!(codex("/other", "/w"), None, "no edit of this session's code");
+}
+
+#[test]
+fn an_outcome_is_proved_by_its_own_exit_code_or_by_the_words_of_its_tool() {
+    const URL: &str = "https://github.com/o/r/pull/3";
+    for (command, text, expected) in [
+        (
+            "git add -A && git commit -m x && git push -u origin HEAD",
+            "ok",
+            (1, true, false, false),
+        ),
+        ("git status; git commit -qm x", "", (1, false, false, false)),
+        (
+            "git commit -m x | tail -3",
+            "[main (root-commit) 1a2b3c4] x\n 1 file changed",
+            (1, false, false, false),
+        ),
+        (
+            "git commit -m x; git commit -m y; git log",
+            "[x 1a2b3c4] x\n[x 2a2b3c4] y",
+            (2, false, false, false),
+        ),
+        (
+            "git push 2>&1 | tail -1",
+            "   1a2b3c4..2a2b3c4  x -> x",
+            (0, true, false, false),
+        ),
+        (
+            "git push -f; git status",
+            " + 1a2b3c4...2a2b3c4 HEAD -> x (forced update)",
+            (0, true, false, false),
+        ),
+        (
+            "git push -u origin x 2>&1 | tail",
+            " * [new branch]      x -> x",
+            (0, true, false, false),
+        ),
+        ("gh pr create --fill | tail -1", URL, (0, false, true, false)),
+        (
+            "gh pr merge 3 --squash; date",
+            "✓ Squashed and merged pull request o/r#3 (x)",
+            (0, false, false, true),
+        ),
+        ("bash -lc 'git push'", "", (0, true, false, false)),
+        // git says nothing with `-q` when it worked, and why when it did not.
+        (
+            "git commit -qm x; git log --oneline -1",
+            "1a2b3c4 x",
+            (1, false, false, false),
+        ),
+        (
+            "cd k && git add -A && git commit -q -m \"$(cat <<'E'\nx\nE\n)\"\ngit push -q; git status --short | head",
+            "",
+            (1, true, false, false),
+        ),
+        // Not proved.
+        (
+            "git commit -q -m x; git log -1",
+            "On branch x\nnothing to commit, working tree clean",
+            (0, false, false, false),
+        ),
+        (
+            "git commit -q -m x; date",
+            "eslint: 2 problems, commit hook failed",
+            (0, false, false, false),
+        ),
+        (
+            "git push -q; date",
+            "To ../o\n ! [rejected]  HEAD -> m (non-fast-forward)",
+            (0, false, false, false),
+        ),
+        ("git commit -q -m x 2>/dev/null; date", "", (0, false, false, false)),
+        ("git commit -q -m x | cat; date", "", (0, false, false, false)),
+        ("git commit -m x; date", "", (0, false, false, false)),
+        ("cargo test && git commit -q -m x; date", "", (0, false, false, false)),
+        ("make -s && git push -q; date", "", (0, false, false, false)),
+        ("git commit -q -m x || true; date", "", (0, false, false, false)),
+        (
+            "git push 2>&1 | tail -3",
+            "hint: See the 'Note about fast-forwards'",
+            (0, false, false, false),
+        ),
+        (
+            "git push 2>&1 | tail -5",
+            " ! [rejected]  x -> x\n 1a2b3c4..2a2b3c4  y -> y\nerror: failed",
+            (0, false, false, false),
+        ),
+        (
+            "git fetch; git push | tail",
+            "   1a2b3c4..2a2b3c4  x -> origin/x",
+            (0, false, false, false),
+        ),
+        ("git push", "Everything up-to-date", (0, false, false, false)),
+        (
+            "git push || echo 'push failed'",
+            "push failed",
+            (0, false, false, false),
+        ),
+        (
+            "git commit -m x 2>&1 | tail -3",
+            "nothing to commit",
+            (0, false, false, false),
+        ),
+        (
+            "git commit -m x; git status",
+            "nothing to commit",
+            (0, false, false, false),
+        ),
+        (
+            "git diff --cached --quiet || git commit -m x",
+            "",
+            (0, false, false, false),
+        ),
+        ("exit 0; git push", "", (0, false, false, false)),
+        ("git commit -h", "usage", (0, false, false, false)),
+        (
+            "gh pr create --fill | tail -2",
+            "a pull request already exists:\nhttps://github.com/o/r/pull/3",
+            (0, false, false, false),
+        ),
+        (
+            "gh pr merge 3 --squash || true",
+            "X Pull request o/r#3 is not mergeable",
+            (0, false, false, false),
+        ),
+        (
+            "gh pr merge 3; gh pr view 3",
+            "GraphQL: Base branch was modified",
+            (0, false, false, false),
+        ),
+    ] {
+        let metrics = session().bash(command, false, text).read().0;
+        let got = (
+            metrics.commits,
+            metrics.pushed_branch,
+            metrics.pull_opened,
+            metrics.pull_merged,
+        );
+        assert_eq!(got, expected, "{command}: {text}");
+    }
+    let failed_later = session().bash("git commit -m x && cargo test", true, "Exit code 101\n[x 1a2b3c4] x");
+    assert_eq!(failed_later.read().0.commits, 1, "git said so");
+}
+
+#[test]
+fn a_long_script_is_not_searched_and_may_have_changed_anything() {
+    let long = |unit: &str| format!("python3 - <<'E'\n{}\nE", unit.repeat((250 << 10) / unit.len()));
+    let start = std::time::Instant::now();
+    for unit in ["open(.write_text(", "open(a File.write(", "print(1)\n"] {
+        let tested = session()
+            .edit()
+            .bash("cargo test", false, CARGO_OK)
+            .bash(&long(unit), false, "")
+            .tested();
+        assert_eq!(tested, None, "{unit}");
+    }
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
 }

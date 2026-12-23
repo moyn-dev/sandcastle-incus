@@ -93,7 +93,7 @@ async fn a_session_is_indexed_with_what_happened_in_it(app: Application) -> lara
     // background task is no wait for a person.
     assert_eq!(found.waiting_seconds, Some(120 + 600));
     assert_eq!(found.interruptions, Some(1));
-    assert_eq!(found.tested, Some(Tested::Passed), "by the background run");
+    assert_eq!(found.tested, Some(Tested::Ran), "the background run shows no summary");
     assert_eq!(found.loops, Some(1));
 
     let insight = insight(&found).await?;
@@ -110,14 +110,7 @@ async fn a_session_is_indexed_with_what_happened_in_it(app: Application) -> lara
             (kind, finding.tone)
         })
         .collect();
-    assert_eq!(
-        kinds,
-        [
-            ("loop", Tone::Bad),
-            ("compaction", Tone::Warn),
-            ("tested_finish", Tone::Good)
-        ]
-    );
+    assert_eq!(kinds, [("loop", Tone::Bad), ("compaction", Tone::Warn)]);
     let FindingKind::Loop {
         call,
         failures,
@@ -305,7 +298,7 @@ async fn reading_again_replaces_the_insight_and_keeps_what_a_person_wrote(app: A
     assert_eq!((again.id, again.rating), (rated.id, Some(2)));
     assert_eq!(again.evaluation, rated.evaluation);
     assert_eq!((again.via, again.loops), (Some(Via::Direct), Some(1)));
-    assert_eq!(insight(&again).await?.findings.len(), 3);
+    assert_eq!(insight(&again).await?.findings.len(), 2);
 
     index::forget(archive.id).await?;
     assert_eq!(AgentSessionInsight::query().count().await?, 0);
@@ -350,14 +343,14 @@ async fn a_secret_learned_later_leaves_the_stored_insight_and_the_page(app: Appl
             "cost_usd": shown["findings"][0]["cost_usd"],
         })
     );
-    assert_eq!((&shown["via"], &shown["tested"]), (&json!("direct"), &json!("passed")));
+    assert_eq!((&shown["via"], &shown["tested"]), (&json!("direct"), &json!("ran")));
     assert_eq!(shown["idle_seconds"], json!(found.duration_seconds - 62 - 103 - 720));
 
     disk.put(&archive.path(), b"not a tar".to_vec()).await?;
     index::run(10).await?;
     let redacted = document(&found).await?;
     assert!(!redacted.contains(SECRET));
-    assert_eq!(insight(&found).await?.findings.len(), 3);
+    assert_eq!(insight(&found).await?.findings.len(), 2);
 
     Ok(())
 }

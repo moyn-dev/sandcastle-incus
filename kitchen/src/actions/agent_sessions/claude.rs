@@ -184,12 +184,15 @@ impl Reader {
                             chars: chars(field("text")),
                         }),
                         "thinking" => found.push(What::Said { chars: 0 }),
-                        "tool_use" => found.push(What::tool(
-                            field("id"),
-                            field("name"),
-                            tool_input(block.get("input")),
-                            block.get("input").unwrap_or(&Value::Null),
-                        )),
+                        "tool_use" => found.push(
+                            What::tool(
+                                field("id"),
+                                field("name"),
+                                tool_input(block.get("input")),
+                                block.get("input").unwrap_or(&Value::Null),
+                            )
+                            .made_in(record.get("cwd").and_then(Value::as_str)),
+                        ),
                         "tool_result" => {
                             let failed = block.get("is_error").and_then(Value::as_bool) == Some(true);
                             found.push(What::result(

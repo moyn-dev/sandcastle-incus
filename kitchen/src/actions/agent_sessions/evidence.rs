@@ -18,7 +18,7 @@ use super::counted::Counted;
 use super::explorer::Prompt;
 use super::insights::{self, SessionInsight};
 use super::native::{Native, Store};
-use super::tools::{ToolKind, json_text};
+use super::tools::{self, ToolKind, json_text};
 use super::{Event, Parsed, What, agy, claude, codex, t3, time};
 use crate::actions::archives;
 use crate::actions::pull_status::PullStatus;
@@ -298,6 +298,7 @@ impl Record {
                 _ => None,
             })
             .collect();
+        let proved = proved(&events);
         let command = |input: &str| both_ends(&known.text(input), COMMAND_CHARS);
         let mut items: Vec<Item> = self
             .final_messages
@@ -308,12 +309,7 @@ impl Record {
         let runs = insights::test_runs(&events);
         for event in &events {
             let What::Tool {
-                id,
-                input,
-                kind,
-                outcomes,
-                files,
-                ..
+                id, input, kind, files, ..
             } = &event.what
             else {
                 continue;
@@ -330,10 +326,7 @@ impl Record {
                     }),
                 ));
             }
-            if (outcomes.is_empty() && *kind != ToolKind::Edit) || failed.contains(id.as_str()) {
-                continue;
-            }
-            for outcome in outcomes {
+            for outcome in proved.get(id.as_str()).into_iter().flatten() {
                 let kind = match outcome {
                     Outcome::Commit => ItemKind::Commit,
                     Outcome::Push => ItemKind::Push,
@@ -342,7 +335,7 @@ impl Record {
                 };
                 items.push(Item::new(event.at, kind, json!({ "command": command(input) })));
             }
-            if *kind == ToolKind::Edit {
+            if *kind == ToolKind::Edit && !failed.contains(id.as_str()) {
                 for file in files {
                     let edit = edits.entry(file.clone()).or_default();
                     *edit = (edit.0 + 1, event.at.or(edit.1));
@@ -361,6 +354,37 @@ impl Record {
 
         items
     }
+}
+
+/// The outcomes each call proved, as the index counts them.
+fn proved<'a>(events: &[&'a Event]) -> HashMap<&'a str, Vec<Outcome>> {
+    let mut calls = HashMap::new();
+    let mut proved: HashMap<&str, Vec<Outcome>> = HashMap::new();
+    for event in events {
+        let (id, output) = match &event.what {
+            What::Tool { id, kind, outcomes, .. } => {
+                calls.insert(id.as_str(), (kind, outcomes));
+                continue;
+            }
+            What::Result { id, error, output }
+                if error.is_none() || matches!(calls.get(id.as_str()), Some((ToolKind::Shell(_), _))) =>
+            {
+                (id.as_str(), output)
+            }
+            What::Finished { id, output } => (id.as_str(), output),
+            _ => continue,
+        };
+        if let Some((kind, outcomes)) = calls.get(id)
+            && !proved.contains_key(id)
+        {
+            let done = tools::done(kind, outcomes, output);
+            if !done.is_empty() {
+                proved.insert(id, done);
+            }
+        }
+    }
+
+    proved
 }
 
 /// Finds the agent's final messages: the reply with no tool call after it when a person writes
