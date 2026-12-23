@@ -40,7 +40,10 @@ function dismissAll() {
     router.post('/warnings/dismissals', { all: true }, { preserveScroll: true });
 }
 
-const chips: Record<'failing_pull' | 'large_context', { word: string; tone: string }> = {
+/** A warning's chip without its details: a stopped Box's thread has no live status to show. */
+const chips: Record<Warning['kind'], { word: string; tone: string }> = {
+    looping: { word: 'Looping', tone: 'text-bad' },
+    stalled: { word: 'Stalled', tone: 'text-bad' },
     failing_pull: { word: 'Checks failing', tone: 'text-bad' },
     large_context: { word: 'Large context', tone: 'text-warn' },
 };
@@ -54,7 +57,7 @@ const edges: Record<Warning['kind'], string> = {
 
 function Chip({ warning }: { warning: Warning }) {
     if (warning.live) return <HealthChip live={warning.live} />;
-    const chip = chips[warning.kind as keyof typeof chips];
+    const chip = chips[warning.kind];
     return (
         <span
             className={`inline-flex shrink-0 items-center rounded-full border border-current px-2 text-xs leading-5 font-semibold whitespace-nowrap ${chip.tone}`}
@@ -88,7 +91,7 @@ function Why({ warning }: { warning: Warning }) {
             </>
         );
     }
-    return null;
+    return <span className="text-muted">Details unavailable while the Box does not answer.</span>;
 }
 
 /** A thread's trouble lasts since `since`; a pull request's time is its last update, a context's the capture it was read from. */

@@ -14582,7 +14582,7 @@ expired status erased a dismissal, and a stopped Box's old status pinned a pull 
   their dismissal. The page lists exactly those rows; a row whose details are momentarily missing
   from the caches is listed without them (chosen over dropping it from both, which would need the
   count to read the caches too).
-- **Pull requests.** Observed when a status GitHub gave in the last 6 minutes (`OBSERVED_FOR`,
+- **Pull requests** (superseded by the next entry: no tick, no `OBSERVED_FOR`). Observed when a status GitHub gave in the last 6 minutes (`OBSERVED_FOR`,
   over two rounds of the refresh) names the url; the freshest decides. A url no cached status
   names closes only when a Box of its repository has a fresh status, or no Box of its repository
   is left: an expired status is not an observation. Residual: a pass and a fail on one commit
@@ -14602,3 +14602,60 @@ expired status erased a dismissal, and a stopped Box's old status pinned a pull 
 - **Dismiss one** sends the row's id (`{"warning": id}`); another person's or a closed row is a
   `404`. Dismiss all takes the rows the count counts; Show them again clears the person's
   dismissals of open rows.
+
+## 2026-12-23: pull request warnings from the cards' status again, and what the third review found (#551)
+
+This replaces the entries above where they disagree: the tick `pull-statuses`, its budget and backoff,
+`InstallationToken::as_pull_reader` and `OBSERVED_FOR` are gone.
+
+- **No background pull request refresh** (thieso2's decision). Pull request warnings come from
+  `pull_status::cached`, which the Box cards fill with the person's own token, as the Dashboard's
+  failing pull requests tile did. So they are as fresh as the last card poll; with no Dashboard open
+  they show what the cards saw last. The issue says the count must come from what the background
+  already reads. The refresh had three faults: in `app` mode it showed fresh private pull request data,
+  read as the App, to a launcher whose GitHub access was withdrawn; the App manifest grants no `checks`
+  or `statuses` permission, so its checks failed; and its round cap and backoff had budget bugs.
+  Rejected: fixing the refresh in this PR. A follow-up issue covers it. `github::remembered_simulated`
+  stays: `grant_token.rs` uses it.
+- **Presence and closing without freshness.** A cached status is always one of GitHub's answers and
+  replaces the Box's last one whole, so the freshest status that lists a pull request decides, however
+  old it is. A row closes on a status that lists it as not failing (passing, none, merged, closed). It
+  also closes when no status lists it while every Box of its repository has a cached status, or when no
+  Box of its repository is left. A Box of the repository without a status may be the one the pull
+  request came from, so another Box's status alone never closes it: this was the third review's blocker,
+  an unrelated branch erasing a stopped Box's dismissal after the stopped Box's status expired. Rejected:
+  storing which Boxes listed a row (a column, or `box_id`, which the "outlives one of its Boxes" rule
+  forbids). Residual: if the Box a pull request came from is deleted while another Box of the
+  repository has a status, the row closes. That is right, since none of the person's Boxes has the pull
+  request any more.
+- **The checks cache kept a failure across a pass: a bug, now fixed.** `pull-checks:…:<sha>:<updated_at>`
+  was reused for 10 minutes unless the checks were pending. A rerun on the same commit does not change
+  `updated_at`, so a failure, which is what a person runs again, hid the rerun's pass for up to 10
+  minutes. A failure is now asked again like a pending result. A pass is still kept 10 minutes, so a
+  failure right after it shows once they are over (a delay, not a lost occurrence). Inherent limit: a
+  pass and a failure between two polls are one occurrence. `checks_that_pass_and_fail_again_on_the_same_commit_are_a_new_warning`
+  proves each case. Cost: a failing pull request's checks and reviews are asked at every card poll.
+- **One open row per thread per Box.** The unique index was `(user_id, kind, subject)`, and a thread's
+  subject is its T3 ID's hash, so two Boxes of one person with the same thread IDs shared one row. Now
+  there are two partial indexes, `(user_id, box_id, kind, subject) WHERE box_id IS NOT NULL` and
+  `(user_id, kind, subject) WHERE box_id IS NULL`, because SQLite counts every `NULL` as distinct. Rejected:
+  `COALESCE(box_id, 0)` in one index, which reads less plainly. The migration is unreleased, so 000551
+  was edited.
+- **A recorded compaction ends a large context.** An index row whose last turn is large and whose
+  `large_since_turn` is `NULL` was compacted after that turn. `Context::compacted` (never serialized)
+  says so, and `is_large` reads it, so the warning closes and MCP's `large_context` leaves the thread
+  out, while `context_tokens` stays the last turn's everywhere. A newer activity sample with another
+  context means a turn came after the compaction, so it clears the flag. The tests' `make_large` now sets
+  a turn too, since a large index row without one now means compacted.
+- **The count badge ignores older answers.** Each new `warnings_count` prop and each fetch takes the next
+  number, and only the latest fetch's answer is shown. Rejected: aborting the fetch, which needs more code
+  for the same result.
+- **A split inserts only if its close changed the row** (`Step::Split`), so two writers (two web
+  processes on one SQLite file, which the standard deployment does not run) cannot open a second row
+  for one split.
+- **The page and a row without details.** A stopped Box's looping or stalled row is counted for up to 2
+  minutes with `live: null`. The chip map covers every kind (no cast, so `tsc` checks it), and the reason
+  reads `Details unavailable while the Box does not answer.` The Kitchen has no frontend test runner,
+  so `tsc` and the feature test that pins the props are the gates.
+- **Pre-existing, not changed here:** a full `GET /warnings` renders the shared `running_jobs` prop,
+  which can ask GitHub, as on every page.

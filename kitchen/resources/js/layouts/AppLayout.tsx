@@ -1,5 +1,5 @@
 import { Link, usePage } from '@inertiajs/react';
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 
 import JobToast from '@/components/JobToast';
 import LaunchField from '@/components/LaunchField';
@@ -30,20 +30,27 @@ function section(url: string): string {
 /**
  * The number of warnings not dismissed (#551): the page's own prop, then `/warnings/count` every 15 seconds while the tab
  * is visible. A fetch, never a partial reload: on some pages that would run the page's handler, which reaches a Box.
+ * Each new prop and each fetch takes the next number of `latest`, and only the answer to the latest fetch is shown: an
+ * older answer that arrives after a dismissal's new prop would put the old count back.
  */
 function useWarningsCount(initial: number | null | undefined, signedIn: boolean): number | null {
     const [count, setCount] = useState(initial ?? null);
+    const latest = useRef(0);
 
-    useEffect(() => setCount(initial ?? null), [initial]);
+    useEffect(() => {
+        latest.current += 1;
+        setCount(initial ?? null);
+    }, [initial]);
 
     useEffect(() => {
         if (!signedIn) return;
         const ask = () => {
             if (document.visibilityState !== 'visible') return;
+            const asked = ++latest.current;
             void fetch('/warnings/count', { headers: { Accept: 'application/json' }, credentials: 'same-origin' })
                 .then((response) => (response.ok ? (response.json() as Promise<{ count: number }>) : null))
                 .then((answer) => {
-                    if (answer) setCount(answer.count);
+                    if (answer && asked === latest.current) setCount(answer.count);
                 })
                 .catch(() => undefined);
         };

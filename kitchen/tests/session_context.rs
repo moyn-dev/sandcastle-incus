@@ -6,13 +6,14 @@
 mod support;
 
 use app::actions::agent_sessions::index;
-use app::models::{Archive, BoxRecord, JotIdentity};
+use app::models::{Archive, BoxActivitySample, BoxRecord, JotIdentity};
 use laravel::http::client;
-use laravel::model::create;
+use laravel::model::{create, row};
 use laravel::process::{self, ProcessFake};
 use laravel::storage::{self, FakeDisk};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use laravel::time::{Timestamp, ToSpan};
 use serde_json::{Value, json};
 use support::cli::*;
 use support::sessions::*;
@@ -73,6 +74,10 @@ async fn ok(app: &Application, login: &'static str, name: &str, arguments: Value
 /// Lena's running Box for issue 7 and its capture, indexed: Claude Code's `s-1` and `s-turns`,
 /// Codex's session, and T3's `thr-a` (on Codex's) and `thr-sub` (on `s-turns`).
 async fn captured_box(disk: &FakeDisk) -> laravel::Result<(BoxRecord, Archive)> {
+    captured_box_of(disk, &turns_and_threads().await).await
+}
+
+async fn captured_box_of(disk: &FakeDisk, tar: &[u8]) -> laravel::Result<(BoxRecord, Archive)> {
     let (record, _) = launched_box("lena", "kitchen", 7).await?;
     let mut capture = create!(Archive {
         file: "lena-kitchen-7-capture.tar.zst",
@@ -91,7 +96,7 @@ async fn captured_box(disk: &FakeDisk) -> laravel::Result<(BoxRecord, Archive)> 
         captured_at: Some(laravel::now()),
     })
     .await?;
-    keep(disk, &mut capture, &turns_and_threads().await).await?;
+    keep(disk, &mut capture, tar).await?;
     index::run(10).await?;
     let capture = Archive::find(capture.id).await?.expect("the capture");
 
@@ -132,10 +137,41 @@ fn thread<'a>(status: &'a Value, title: &str) -> &'a Value {
         .expect("the thread")
 }
 
+/// What the index writes of a session whose turns from the fifth on are large.
 async fn make_large(session_key: &str) -> laravel::Result<()> {
-    laravel::db::query!("UPDATE agent_sessions SET context_tokens = 250000 WHERE session_key = {session_key}")
-        .update()
-        .await?;
+    indexed_context(session_key, 250_000, Some(5)).await
+}
+
+/// What the activity sampler saw of `thr-sub` a second from now: its context is `tokens`, before
+/// the index read any turn of it (#551).
+async fn sampled_context(app: &Application, record: &BoxRecord, tokens: i64) -> laravel::Result<()> {
+    app.travel(1.seconds());
+    let now = Timestamp::from(laravel::now());
+    let threads = json!({"thr-sub": {"title": "Sampled", "agent": "claudeAgent", "tool_calls": 1,
+        "last_at": now.to_string(), "signals": {"working": true, "last_record_at": now.to_string(),
+        "context_tokens": tokens}}});
+    BoxActivitySample::insert(vec![row!(BoxActivitySample {
+        machine: record.machine.as_str(),
+        box_id: Some(record.id),
+        sampled_at: now,
+        input_tokens: 0_i64,
+        output_tokens: 0_i64,
+        tool_calls: 0_i64,
+        tool_errors: 0_i64,
+        prompts: 0_i64,
+        agents: "{}",
+        last_prompt_at: None::<Timestamp>,
+        last_prompt: None::<String>,
+        last_tool_at: None::<Timestamp>,
+        last_tool_kind: None::<String>,
+        last_tool: None::<String>,
+        last_tool_failed: false,
+        models: "{}",
+        threads: Some(threads.to_string()),
+        tools: Some("{}".to_owned()),
+        errors: Some("[]".to_owned()),
+    })])
+    .await?;
     Ok(())
 }
 
@@ -333,7 +369,7 @@ async fn a_large_context_dismissed_before_the_index_named_its_turn_stays_one_occ
     let (record, _) = captured_box(&disk).await?;
     let _processes = sandcastle(&record.machine);
     app.tick("t3-attention").await?;
-    make_large("s-turns").await?;
+    sampled_context(&app, &record, 250_000).await?;
     app.tick("warnings").await?;
     let first = listed(&app, &lena).await;
     assert_eq!(first.len(), 1);
@@ -346,9 +382,10 @@ async fn a_large_context_dismissed_before_the_index_named_its_turn_stays_one_occ
 
     // Compacted while T3 answers: the occurrence ends.
     indexed_context("s-turns", 30_000, None).await?;
+    sampled_context(&app, &record, 30_000).await?;
     app.tick("warnings").await?;
     // Large again, seen first without a turn: new, and still new once the index names it.
-    make_large("s-turns").await?;
+    sampled_context(&app, &record, 250_000).await?;
     app.tick("warnings").await?;
     assert_eq!(count(&app, &lena).await, 1, "the next occurrence is new");
     indexed_context("s-turns", 250_000, Some(9)).await?;
@@ -357,6 +394,53 @@ async fn a_large_context_dismissed_before_the_index_named_its_turn_stays_one_occ
     let next = listed(&app, &lena).await;
     assert_eq!(next.len(), 1);
     assert_ne!(next, first);
+
+    Ok(())
+}
+
+/// Review 3, finding 5: a session whose last record is a compaction has no large context, though
+/// its last turn was large: the large-context warning closes and none opens, while the context's
+/// numbers stay what the index read. The real Claude Code fixture, up to its `compact_boundary`.
+#[laravel::test(app = simulated_app)]
+async fn a_recorded_compaction_ends_a_large_context_before_the_next_turn(app: Application) -> laravel::Result<()> {
+    let lena = signed_in(&app, &lena()).await?;
+    let disk = storage::fake("local")?;
+    let boundary = TURNS.find("compact_boundary").expect("a compaction");
+    let ends_compacted = &TURNS[..boundary + TURNS[boundary..].find('\n').expect("a line")];
+    let tar = tar_of(&[
+        (TURNS_PATH, ends_compacted.as_bytes().to_vec()),
+        (T3_PATH, t3_database_then(PROVIDER_THREADS).await),
+    ]);
+    let (record, _) = captured_box_of(&disk, &tar).await?;
+    let _processes = sandcastle(&record.machine);
+    app.tick("t3-attention").await?;
+
+    let status = app
+        .get(format!("/boxes/{}/status", record.machine))
+        .with_cookies_from(&lena)
+        .await
+        .assert_ok()
+        .json();
+    let sub = &thread(&status, "Thread Sub")["context"];
+    assert_eq!(
+        (&sub["context_tokens"], &sub["large_since_turn"]),
+        (&json!(210_005), &Value::Null),
+        "the last turn's context, compacted since"
+    );
+    app.tick("warnings").await?;
+    assert_eq!(count(&app, &lena).await, 0);
+    assert_eq!(
+        ok(&app, "lena", "attention", json!({})).await["large_context"],
+        json!([])
+    );
+
+    // A warning open from before the compaction closes once the index reads it.
+    indexed_context("s-turns", 210_005, Some(4)).await?;
+    app.tick("warnings").await?;
+    assert_eq!(count(&app, &lena).await, 1);
+    indexed_context("s-turns", 210_005, None).await?;
+    app.tick("warnings").await?;
+    assert_eq!(count(&app, &lena).await, 0, "compacted");
 
     Ok(())
 }

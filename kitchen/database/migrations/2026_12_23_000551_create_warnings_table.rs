@@ -25,10 +25,21 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
         })
         .await?;
 
-    // At most one open occurrence per person and condition. The tick inserts with this as its guard.
-    tx.query("CREATE UNIQUE INDEX warnings_one_open ON warnings (user_id, kind, subject) WHERE closed_at IS NULL")
-        .statement()
-        .await?;
+    // At most one open occurrence per condition: a thread's per Box, since two Boxes' T3s may name
+    // their threads alike; a pull request's per person. Two indexes, as SQLite counts every `NULL`
+    // `box_id` as distinct. The tick inserts with them as its guard.
+    tx.query(
+        "CREATE UNIQUE INDEX warnings_one_open_per_box ON warnings (user_id, box_id, kind, subject) \
+         WHERE closed_at IS NULL AND box_id IS NOT NULL",
+    )
+    .statement()
+    .await?;
+    tx.query(
+        "CREATE UNIQUE INDEX warnings_one_open_per_person ON warnings (user_id, kind, subject) \
+         WHERE closed_at IS NULL AND box_id IS NULL",
+    )
+    .statement()
+    .await?;
 
     Ok(())
 }

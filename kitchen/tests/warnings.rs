@@ -8,17 +8,15 @@ mod support;
 use std::sync::{Arc, Mutex};
 
 use app::actions::{pull_status, warnings};
-use app::models::{BoxActivitySample, BoxRecord, User, Warning};
+use app::models::{BoxActivitySample, BoxRecord, Warning};
 use laravel::cache;
-use laravel::http::client;
-use laravel::model::{create, row};
+use laravel::model::row;
 use laravel::process::{self, Invocation, ProcessFake};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::time::{SignedDuration, Timestamp, ToSpan};
 use serde_json::{Value, json};
 use support::cli::*;
-use support::github_app::{BOX_TOKEN, MINT_PATH, granted, installed, minted};
 
 type Answer = Arc<Mutex<String>>;
 /// The Machines `sc ls` lists, with their state.
@@ -353,6 +351,62 @@ async fn a_condition_that_clears_and_comes_back_is_new_and_a_box_that_does_not_a
     Ok(())
 }
 
+/// Review 3, finding 1: a Box that stops keeps its looping thread counted for a while, and the
+/// page lists it with no details: the stopped Box's caches hold no thread, so `live` is `null`.
+#[laravel::test(app = simulated_app)]
+async fn a_stopped_boxs_warning_is_listed_without_its_details(app: Application) -> laravel::Result<()> {
+    let ada = sign_in(&app, &Person::new("ada").writes("moyn-dev/demo")).await;
+    let (record, _) = launched_box("ada", "demo", 1).await?;
+    sampled(record.id, &record.machine, true).await?;
+    let machines = fleet(&["ada-demo-1"]);
+    let answer: Answer = Arc::new(Mutex::new(threads("Thread loop")));
+    let _processes = sandcastle_of(&machines, &answer);
+    app.tick("t3-attention").await?;
+    app.tick("warnings").await?;
+
+    machines.lock().unwrap()[0].1 = "stopped";
+    app.travel(20.seconds());
+    app.tick("t3-attention").await?;
+    app.tick("warnings").await?;
+    app.get("/warnings")
+        .with_cookies_from(&ada)
+        .await
+        .assert_inertia()
+        .equals("warnings.0.kind", "looping")
+        .equals("warnings.0.live", Value::Null)
+        .equals("warnings.0.thread_title", Value::Null)
+        .equals("warnings.0.machine", record.machine.as_str())
+        .etc();
+
+    Ok(())
+}
+
+/// Review 3, finding 4: two Boxes of one person whose T3s give their threads the same IDs have a
+/// warning each: a thread's occurrence is its Box's.
+#[laravel::test(app = simulated_app)]
+async fn two_boxes_with_the_same_thread_ids_have_a_warning_each(app: Application) -> laravel::Result<()> {
+    let ada = sign_in(&app, &Person::new("ada").writes("moyn-dev/demo")).await;
+    let (first, _) = launched_box("ada", "demo", 1).await?;
+    let (second, _) = launched_box("ada", "demo", 2).await?;
+    sampled(first.id, &first.machine, true).await?;
+    sampled(second.id, &second.machine, true).await?;
+    let answer: Answer = Arc::new(Mutex::new(threads("Thread loop")));
+    let _processes = sandcastle_of(&fleet(&["ada-demo-1", "ada-demo-2"]), &answer);
+    app.tick("t3-attention").await?;
+    app.tick("warnings").await?;
+
+    let looping: Vec<Option<u64>> = open_rows()
+        .await?
+        .iter()
+        .filter(|row| row.kind == app::models::WarningKind::Looping)
+        .map(|row| row.box_id)
+        .collect();
+    assert_eq!(looping, [Some(first.id), Some(second.id)]);
+    assert_eq!(count(&app, &ada).await, 4, "a loop and a stall on each Box");
+
+    Ok(())
+}
+
 /// A health whose `since` changes between two runs of the tick is another occurrence, even when
 /// no run saw it clear; a Box whose record is deleted takes its warnings along.
 #[laravel::test(app = simulated_app)]
@@ -461,31 +515,43 @@ async fn two_boxes_on_one_branch() -> laravel::Result<(BoxRecord, BoxRecord)> {
     Ok((first, second))
 }
 
-/// Time for the checks GitHub gave to be asked again (they are kept 10 minutes), then one round
-/// of each tick.
-async fn next_round(app: &Application) -> laravel::Result<()> {
+/// A Box card asks for the Box's pull request status, with the person's own token, as an open
+/// Dashboard does every 45 seconds.
+async fn card(app: &Application, person: &TestResponse, record: &BoxRecord) {
+    app.get(format!("/boxes/{}/status", record.machine))
+        .with_cookies_from(person)
+        .await
+        .assert_ok();
+}
+
+/// Time for every status and check GitHub gave to be asked again (a pass is kept 10 minutes),
+/// the cards of `records` asking, then one round of each tick.
+async fn next_round(app: &Application, person: &TestResponse, records: &[&BoxRecord]) -> laravel::Result<()> {
     app.travel(11.minutes());
     app.tick("t3-attention").await?;
-    app.tick("pull-statuses").await?;
+    for record in records {
+        card(app, person, record).await;
+    }
     app.tick("warnings").await
 }
 
-/// A pull request's warning follows GitHub with no Dashboard open, one per pull request across
-/// the person's Boxes. Its occurrence is no one Box's, so deleting one of two Boxes that list it
-/// keeps it, and it ends once a fresh status says the checks pass.
+/// A pull request's warning comes from the status the Box cards asked for, one per pull request
+/// across the person's Boxes. Its occurrence is no one Box's, so deleting one of two Boxes that
+/// list it keeps it, and it ends once a status says the checks pass.
 #[laravel::test(app = simulated_app)]
-async fn a_failing_pull_request_is_a_warning_without_the_dashboard_and_outlives_one_of_its_boxes(
+async fn a_failing_pull_request_is_a_warning_from_the_cards_status_and_outlives_one_of_its_boxes(
     app: Application,
 ) -> laravel::Result<()> {
     let ada = sign_in(&app, &ada_with_pull(true)).await;
-    let (first, _) = two_boxes_on_one_branch().await?;
+    let (first, second) = two_boxes_on_one_branch().await?;
     let answer: Answer = Arc::new(Mutex::new(t3(json!([]))));
     let _processes = sandcastle_of(&fleet(&["ada-demo-1", "ada-demo-2"]), &answer);
     app.tick("t3-attention").await?;
     app.tick("warnings").await?;
-    assert_eq!(count(&app, &ada).await, 0, "GitHub was not asked yet");
+    assert_eq!(count(&app, &ada).await, 0, "no card asked GitHub yet");
 
-    app.tick("pull-statuses").await?;
+    card(&app, &ada, &first).await;
+    card(&app, &ada, &second).await;
     app.tick("warnings").await?;
     let shown = listed(&app, &ada).await;
     assert_eq!(
@@ -507,42 +573,60 @@ async fn a_failing_pull_request_is_a_warning_without_the_dashboard_and_outlives_
 
     // Deleting one of its Boxes keeps it: the other still lists it failing.
     first.delete().await?;
-    next_round(&app).await?;
+    next_round(&app, &ada, &[&second]).await?;
     assert_eq!(open_rows().await?.len(), 1);
     assert_eq!(count(&app, &ada).await, 0, "still dismissed");
 
     // The checks pass: the occurrence ends.
-    sign_in(&app, &ada_with_pull(false)).await;
-    next_round(&app).await?;
+    let ada = sign_in(&app, &ada_with_pull(false)).await;
+    next_round(&app, &ada, &[&second]).await?;
     assert_eq!(open_rows().await?.len(), 0);
 
     // They fail again: a new warning.
-    sign_in(&app, &ada_with_pull(true)).await;
-    next_round(&app).await?;
+    let ada = sign_in(&app, &ada_with_pull(true)).await;
+    next_round(&app, &ada, &[&second]).await?;
     assert_eq!(count(&app, &ada).await, 1);
 
     Ok(())
 }
 
-/// Review (f): a check run again on the same commit that passes and then fails is two
-/// occurrences, since the tick sees each refresh. A pass and a fail within one refresh are one.
+/// Review 3, finding 3: a failure is asked again at every card poll, so a check run again on the
+/// same commit that passes ends the occurrence at the next poll, and one that then fails again is
+/// a new warning. A pass is kept for 10 minutes: a fail within them shows once they are over, and
+/// a pass and a fail between two polls are never seen.
 #[laravel::test(app = simulated_app)]
 async fn checks_that_pass_and_fail_again_on_the_same_commit_are_a_new_warning(app: Application) -> laravel::Result<()> {
     let ada = sign_in(&app, &ada_with_pull(true)).await;
-    launched_box("ada", "demo", 1).await?;
+    let (record, _) = launched_box("ada", "demo", 1).await?;
     let answer: Answer = Arc::new(Mutex::new(t3(json!([]))));
     let _processes = sandcastle_of(&fleet(&["ada-demo-1"]), &answer);
-    next_round(&app).await?;
+    card(&app, &ada, &record).await;
+    app.tick("warnings").await?;
     let first = ids(&app, &ada).await;
     assert_eq!(first.len(), 1);
     dismiss(&app, &ada, first[0]).await.assert_redirect_to("/warnings");
     let sha = Warning::find(first[0]).await?.unwrap().marker;
 
-    sign_in(&app, &ada_with_pull(false)).await;
-    next_round(&app).await?;
-    sign_in(&app, &ada_with_pull(true)).await;
-    next_round(&app).await?;
+    // Run again, it passes: the next poll sees it, though the commit and the pull request are
+    // unchanged.
+    let ada = sign_in(&app, &ada_with_pull(false)).await;
+    app.travel(21.seconds());
+    card(&app, &ada, &record).await;
+    app.tick("warnings").await?;
+    assert!(
+        Warning::find(first[0]).await?.unwrap().closed_at.is_some(),
+        "the pass was seen"
+    );
 
+    // Run again, it fails: the pass is kept for 10 minutes, then the failure is a new warning.
+    let ada = sign_in(&app, &ada_with_pull(true)).await;
+    app.travel(21.seconds());
+    card(&app, &ada, &record).await;
+    app.tick("warnings").await?;
+    assert_eq!(open_rows().await?.len(), 0, "the pass is kept");
+    app.travel(10.minutes());
+    card(&app, &ada, &record).await;
+    app.tick("warnings").await?;
     let again = ids(&app, &ada).await;
     assert_eq!(again.len(), 1, "counted, not dismissed");
     assert_ne!(again, first);
@@ -551,9 +635,9 @@ async fn checks_that_pass_and_fail_again_on_the_same_commit_are_a_new_warning(ap
     Ok(())
 }
 
-/// Review (e): a stopped Box's old status does not keep a pull request failing once a running
-/// Box's fresh status says it passes; and a status that expires while GitHub is not asked closes
-/// nothing, so the dismissal is there when the status comes back.
+/// A stopped Box's old status does not keep a pull request failing once a running Box's newer
+/// status says it passes; and statuses that expire close nothing, so the dismissal is there when
+/// a status comes back.
 #[laravel::test(app = simulated_app)]
 async fn a_stopped_boxs_old_status_pins_nothing_and_an_expired_one_erases_no_dismissal(
     app: Application,
@@ -563,14 +647,15 @@ async fn a_stopped_boxs_old_status_pins_nothing_and_an_expired_one_erases_no_dis
     let machines = fleet(&["ada-demo-1", "ada-demo-2"]);
     let answer: Answer = Arc::new(Mutex::new(t3(json!([]))));
     let _processes = sandcastle_of(&machines, &answer);
-    next_round(&app).await?;
+    next_round(&app, &ada, &[&first, &second]).await?;
     let failing = ids(&app, &ada).await[0];
     dismiss(&app, &ada, failing).await.assert_redirect_to("/warnings");
 
-    // Box 1 stops with its status saying failing; Box 2 runs and sees the checks pass.
+    // Box 1 stops with its status saying failing, and no card asks for it; Box 2's card sees
+    // the checks pass.
     machines.lock().unwrap()[0].1 = "stopped";
-    sign_in(&app, &ada_with_pull(false)).await;
-    next_round(&app).await?;
+    let ada = sign_in(&app, &ada_with_pull(false)).await;
+    next_round(&app, &ada, &[&second]).await?;
     assert!(
         pull_status::cached(&first).await?.unwrap().pulls[0].checks == pull_status::Checks::Failing,
         "the stopped Box's status is as it was"
@@ -578,18 +663,13 @@ async fn a_stopped_boxs_old_status_pins_nothing_and_an_expired_one_erases_no_dis
     assert!(Warning::find(failing).await?.unwrap().closed_at.is_some());
 
     // Failing again, dismissed; then both stop and every status expires.
-    sign_in(&app, &ada_with_pull(true)).await;
-    next_round(&app).await?;
+    let ada = sign_in(&app, &ada_with_pull(true)).await;
+    next_round(&app, &ada, &[&second]).await?;
     let again = ids(&app, &ada).await[0];
     dismiss(&app, &ada, again).await.assert_redirect_to("/warnings");
     machines.lock().unwrap()[1].1 = "stopped";
-    next_round(&app).await?;
-    let store = cache::store("database")?;
-    for record in [&first, &second] {
-        store
-            .forget(&format!("box-status:{}:{}", record.machine, record.target()?))
-            .await?;
-    }
+    forget_status(&first).await?;
+    forget_status(&second).await?;
     app.tick("warnings").await?;
     assert!(
         Warning::find(again).await?.unwrap().closed_at.is_none(),
@@ -598,162 +678,58 @@ async fn a_stopped_boxs_old_status_pins_nothing_and_an_expired_one_erases_no_dis
 
     // Box 2 runs again and its status names the pull request failing: still dismissed.
     machines.lock().unwrap()[1].1 = "running";
-    next_round(&app).await?;
+    next_round(&app, &ada, &[&second]).await?;
     assert_eq!(count(&app, &ada).await, 0);
     assert_eq!(open_rows().await?.len(), 1);
 
     Ok(())
 }
 
-/// Review (d): the tick asks with a token that outlives a restart of the Kitchen. Under simulated
-/// GitHub that is the launcher as their last sign-in kept them, not the copy a sign-in leaves in
-/// the process's memory.
-#[laravel::test(app = simulated_app)]
-async fn the_pull_request_tick_goes_on_after_a_restart(app: Application) -> laravel::Result<()> {
-    let ada = sign_in(&app, &ada_with_pull(true)).await;
-    launched_box("ada", "demo", 1).await?;
-    let user = User::first_where(User::login.eq("ada")).await?.expect("ada");
-    app::actions::github::forget_newest_token(&user);
-    let answer: Answer = Arc::new(Mutex::new(t3(json!([]))));
-    let _processes = sandcastle_of(&fleet(&["ada-demo-1"]), &answer);
-    next_round(&app).await?;
-    assert_eq!(count(&app, &ada).await, 1);
-
+/// The status of `record` expired from the cache.
+async fn forget_status(record: &BoxRecord) -> laravel::Result<()> {
+    cache::store("database")?
+        .forget(&format!("box-status:{}:{}", record.machine, record.target()?))
+        .await?;
     Ok(())
 }
 
-/// Review (g): a round asks about [`pull_status::ROUND_PULLS`] pull requests at most, the Boxes
-/// asked about longest ago first, so the next round goes on with the rest.
+/// Review 3, finding 2: once the status of the stopped Box a pull request came from expired, a
+/// status of another Box of the repository, on another branch, which never listed the pull
+/// request, closes nothing: the dismissal stays until a status that lists it says how it stands.
 #[laravel::test(app = simulated_app)]
-async fn a_round_of_the_pull_request_tick_is_bounded(app: Application) -> laravel::Result<()> {
-    sign_in(&app, &Person::new("ada").writes("moyn-dev/demo")).await;
-    let boxes = pull_status::ROUND_PULLS + 5;
-    let mut records = Vec::new();
-    for number in 1..=boxes as u64 {
-        records.push(launched_box("ada", "demo", number).await?.0);
-    }
-    let names: Vec<String> = records.iter().map(|record| record.machine.clone()).collect();
-    let machines = Arc::new(Mutex::new(names.into_iter().map(|name| (name, "running")).collect()));
+async fn another_boxs_status_that_never_listed_a_pull_request_erases_no_dismissal(
+    app: Application,
+) -> laravel::Result<()> {
+    let ada = sign_in(&app, &ada_with_pull(true)).await;
+    let (first, _) = launched_box("ada", "demo", 1).await?;
+    let (other, _) = launched_box("ada", "demo", 2).await?;
+    let machines = fleet(&["ada-demo-1", "ada-demo-2"]);
     let answer: Answer = Arc::new(Mutex::new(t3(json!([]))));
     let _processes = sandcastle_of(&machines, &answer);
-    app.tick("t3-attention").await?;
+    next_round(&app, &ada, &[&first, &other]).await?;
+    assert!(
+        pull_status::cached(&other).await?.unwrap().pulls.is_empty(),
+        "issue 2's Box has no pull request"
+    );
+    let failing = ids(&app, &ada).await;
+    assert_eq!(failing.len(), 1);
+    dismiss(&app, &ada, failing[0]).await.assert_redirect_to("/warnings");
 
-    let asked = || async {
-        let mut asked = 0;
-        for record in &records {
-            asked += usize::from(pull_status::cached(record).await.unwrap().is_some());
-        }
-        asked
-    };
-    app.tick("pull-statuses").await?;
-    assert_eq!(asked().await, pull_status::ROUND_PULLS);
-    app.travel(2.minutes());
-    app.tick("t3-attention").await?;
-    app.tick("pull-statuses").await?;
-    assert_eq!(asked().await, boxes, "the rest, first");
+    // Box 1 stops and its status expires; Box 2's card goes on asking.
+    machines.lock().unwrap()[0].1 = "stopped";
+    forget_status(&first).await?;
+    next_round(&app, &ada, &[&other]).await?;
+    next_round(&app, &ada, &[&other]).await?;
+    assert!(
+        Warning::find(failing[0]).await?.unwrap().closed_at.is_none(),
+        "another Box's status never listed it"
+    );
 
-    Ok(())
-}
-
-fn live_app() -> Application {
-    app::testing::configure()
-        .with_envs([
-            ("APP_URL", KITCHEN),
-            ("KITCHEN_GITHUB_ORG", ORG),
-            ("KITCHEN_SC_BIN", "sc"),
-            ("KITCHEN_LAUNCH_PROJECT", PROJECT),
-        ])
-        .create()
-}
-
-fn pull_five() -> Value {
-    json!({
-        "number": 5, "html_url": "https://github.com/moyn-dev/kitchen/pull/5", "title": "Fix it",
-        "state": "open", "merged_at": null, "mergeable": true, "mergeable_state": "clean",
-        "head": { "sha": "sha5", "label": "moyn-dev:issues/1" },
-        "updated_at": "2026-12-23T10:00:00Z",
-    })
-}
-
-/// Requests about the repository, the token's mint left out.
-fn asked(http: &client::HttpFake) -> usize {
-    http.recorded()
-        .iter()
-        .filter(|(request, _)| request.url().contains("/repos/"))
-        .count()
-}
-
-/// Reviews (d) and (g) with GitHub itself: in `app` mode the tick asks as the Kitchen's App, for
-/// the Box's repository alone, and needs no person's token; a rate limit ends the round and every
-/// round until GitHub's reset.
-#[laravel::test(app = live_app)]
-async fn the_tick_asks_as_the_app_and_stops_at_a_rate_limit_until_its_reset(_app: Application) -> laravel::Result<()> {
-    installed(granted()).await?;
-    create!(User::factory() { login: "ada" }).await?;
-    let (record, _) = launched_box("ada", "kitchen", 1).await?;
-    let ada = User::find(record.user_id).await?.expect("ada");
-    let answer: Answer = Arc::new(Mutex::new(t3(json!([]))));
-    let _processes = sandcastle_of(&fleet(&["ada-kitchen-1"]), &answer);
-    let limited = Arc::new(Mutex::new(false));
-    let limit = limited.clone();
-    let reset = Timestamp::from(laravel::now()).as_second() + 30 * 60;
-    let http = client::fake()
-        .with(MINT_PATH, minted(granted()))
-        .with(
-            "api.github.com/repos/moyn-dev/kitchen/pulls?*",
-            move |_: &client::Request| {
-                if *limit.lock().unwrap() {
-                    return client::response()
-                        .status(403)
-                        .header("x-ratelimit-remaining", "0")
-                        .header("x-ratelimit-reset", &reset.to_string())
-                        .json(json!({"message": "API rate limit exceeded"}));
-                }
-                client::response().json(json!([pull_five()]))
-            },
-        )
-        .with(
-            "api.github.com/repos/moyn-dev/kitchen/issues/1",
-            json!({"number": 1, "title": "An issue", "state": "open"}),
-        )
-        .with("api.github.com/repos/moyn-dev/kitchen/pulls/5", pull_five())
-        .with(
-            "api.github.com/repos/moyn-dev/kitchen/commits/sha5/status?*",
-            json!({"statuses": [{"state": "failure"}]}),
-        )
-        .with(
-            "api.github.com/repos/moyn-dev/kitchen/commits/sha5/check-runs?*",
-            json!({"check_runs": []}),
-        )
-        .with("api.github.com/repos/moyn-dev/kitchen/pulls/5/reviews?*", json!([]))
-        .prevent_stray_requests();
-    _app.tick("t3-attention").await?;
-
-    pull_status::refresh_running().await?;
-    warnings::tick().await?;
-    assert_eq!(warnings::count(&ada).await?, 1);
-    http.assert_sent(|request| {
-        request.url().contains("/repos/moyn-dev/kitchen/pulls")
-            && request.header("authorization") == Some(&format!("Bearer {BOX_TOKEN}"))
-    });
-
-    *limited.lock().unwrap() = true;
-    _app.travel(3.minutes());
-    _app.tick("t3-attention").await?;
-    let before = asked(&http);
-    pull_status::refresh_running().await?;
-    let limited_once = asked(&http);
-    assert_eq!(limited_once, before + 1, "the round stops at the limit");
-    _app.travel(5.minutes());
-    _app.tick("t3-attention").await?;
-    pull_status::refresh_running().await?;
-    assert_eq!(asked(&http), limited_once, "nothing is asked before the reset");
-
-    *limited.lock().unwrap() = false;
-    _app.travel(26.minutes());
-    _app.tick("t3-attention").await?;
-    pull_status::refresh_running().await?;
-    assert!(asked(&http) > limited_once, "asked again after the reset");
+    // Box 1 runs again and its status lists the pull request failing: still dismissed.
+    machines.lock().unwrap()[0].1 = "running";
+    next_round(&app, &ada, &[&first, &other]).await?;
+    assert_eq!(count(&app, &ada).await, 0);
+    assert_eq!(open_rows().await?.len(), 1);
 
     Ok(())
 }

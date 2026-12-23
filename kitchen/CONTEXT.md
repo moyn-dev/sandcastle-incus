@@ -290,7 +290,10 @@ that starts again at a later time, or a context that is large since a later
 turn, is new even when the Kitchen did not see the gap. A Box that does not
 answer ends no occurrence: its warnings leave the count until it answers again,
 and come back with their dismissals. A pull request's occurrence is not one
-Box's: deleting one of the Boxes that share it keeps it. A thread waiting for an
+Box's: deleting one of the Boxes that share it keeps it. The Kitchen knows a
+pull request's checks from the Box cards of an open Dashboard, which ask GitHub
+with the person's own access, so its warning is as fresh as the last time a
+card asked. A thread waiting for an
 answer is no warning: it stays on the Dashboard. A failed Launch is not one
 either.
 
