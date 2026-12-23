@@ -6,7 +6,7 @@ use laravel::time::Timestamp;
 
 use super::commands::Outcome;
 use super::tools::{self, ToolKind};
-use super::{Event, Turn, What, pricing};
+use super::{Event, Turn, What, insights, pricing};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Metrics {
@@ -36,6 +36,11 @@ pub struct Metrics {
     /// The last turn's context, and the largest.
     pub context_tokens: i64,
     pub peak_context_tokens: i64,
+    /// The turn, counted from 1, since which the context has been larger than [`LARGE_CONTEXT`]
+    /// without a break; `None` while it is not. A turn at or under the limit and a compaction
+    /// record both end the run, so a context that is large again gets a later turn: this names one
+    /// occurrence of a large context.
+    pub large_since_turn: Option<i64>,
     pub cache_read_tokens: i64,
     pub cache_write_tokens: i64,
     pub rebuilds: Vec<Rebuild>,
@@ -190,8 +195,32 @@ pub fn of(events: &[Event]) -> Metrics {
         metrics.duration_seconds = end.as_second() - start.as_second();
     }
     turns.finish(&mut metrics);
+    metrics.large_since_turn = large_since_turn(events);
 
     metrics
+}
+
+/// Since which turn the context has been large without a break, in the order of time: a parser
+/// gives its turns after its other events (Claude Code's), so a compaction is placed by its time.
+fn large_since_turn(events: &[Event]) -> Option<i64> {
+    let mut turns = 0;
+    let mut since = None;
+    for event in insights::ordered(events) {
+        match &event.what {
+            What::Compaction => since = None,
+            What::Turn(turn) => {
+                turns += 1;
+                since = match since {
+                    _ if turn.context() <= LARGE_CONTEXT => None,
+                    Some(since) => Some(since),
+                    None => Some(turns),
+                };
+            }
+            _ => {}
+        }
+    }
+
+    since
 }
 
 /// What the turns add up to, as they come.
@@ -418,6 +447,40 @@ mod tests {
         assert_eq!(metrics.turns, 4);
         assert!(metrics.last_turn_cost_usd.is_some());
         assert_eq!(metrics.over_200k_share, Some(0.0));
+    }
+
+    #[test]
+    fn a_large_context_that_is_compacted_and_grows_again_is_large_since_a_later_turn() {
+        let large = |turns: &[i64]| {
+            let events: Vec<Event> = turns
+                .iter()
+                .enumerate()
+                .map(|(second, &read)| Event::new(at(second as i64), turn("claude-sonnet-4", read, 0)))
+                .collect();
+            of(&events).large_since_turn
+        };
+
+        assert_eq!(large(&[100_000, 150_000]), None);
+        assert_eq!(
+            large(&[100_000, 250_000, 260_000]),
+            Some(2),
+            "large since the second turn"
+        );
+        assert_eq!(large(&[100_000, 250_000, 30_000]), None, "compacted");
+        assert_eq!(
+            large(&[100_000, 250_000, 30_000, 120_000, 240_000]),
+            Some(5),
+            "grown past the limit again: another occurrence"
+        );
+    }
+
+    #[test]
+    fn a_compaction_record_ends_a_large_context_even_when_the_next_turn_is_large_again() {
+        let large = |second| Event::new(at(second), turn("claude-sonnet-4", 250_000, 0));
+        let events = vec![large(0), Event::new(at(1), What::Compaction), large(2)];
+
+        assert_eq!(of(&events).large_since_turn, Some(2));
+        assert_eq!(of(&[large(0), large(2)]).large_since_turn, Some(1));
     }
 
     #[test]

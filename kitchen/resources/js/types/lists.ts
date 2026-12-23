@@ -224,27 +224,16 @@ export interface DashboardAttention {
         working: number;
         boxes_running: number;
         tokens_last_hour: number;
-        failing_pulls: number;
         /** What the threads with a price spent in the last hour. */
         cost_last_hour_usd: number;
         /** Working threads without a price. */
         unpriced: number;
     };
-    /** Waiting, looping and stalled threads, in that order, the longest first. */
-    needs_a_look: NeedsALookThread[];
-    /** Threads whose context is over 200,000 tokens now, the largest first (#524). */
-    large_context: LargeContextThread[];
+    /** The threads waiting for the person, the longest first. */
+    waiting: WaitingThread[];
 }
 
-export interface LargeContextThread {
-    box_id: string;
-    machine: string;
-    thread_title: string;
-    context: ThreadContext;
-    can_reach: boolean;
-}
-
-export interface NeedsALookThread {
+export interface WaitingThread {
     box_id: string;
     machine: string;
     key: string;
@@ -255,6 +244,28 @@ export interface NeedsALookThread {
     question: string | null;
     live: Live;
     /** Whether the person may open the Box's T3 and its terminal. */
+    can_reach: boolean;
+}
+
+/** A warning of one of the person's own Boxes (#551), in the order the page lists them. */
+export interface Warning {
+    /** The occurrence's row: a condition that clears and comes back is a new warning. */
+    id: number;
+    kind: 'looping' | 'stalled' | 'failing_pull' | 'large_context';
+    /** `null` when the caches no longer name the Box: a pull request no fresh status lists. */
+    box_id: string | null;
+    machine: string | null;
+    thread_title: string | null;
+    agent: string | null;
+    /** A session run without T3. */
+    direct: boolean;
+    /** A looping or stalled thread's live status. */
+    live: Live | null;
+    /** A large context's numbers. */
+    context: ThreadContext | null;
+    pull: { number: number; url: string; title: string } | null;
+    /** Since when: the health's, the context's `as_of` or the pull request's last update. */
+    since: string | null;
     can_reach: boolean;
 }
 

@@ -280,9 +280,10 @@ fn newest_first(answers: impl Iterator<Item = PullAnswer>) -> Vec<PullAnswer> {
     by_number.into_values().rev().collect()
 }
 
-/// One pull request's checks and review, asked again only when the pull request
-/// changed, its checks were still running, or ten minutes passed: a check that is run again does
-/// not change the pull request.
+/// One pull request's checks and review, asked again when the pull request changed, its checks
+/// were still running or failed, or ten minutes passed. A check that is run again does not change
+/// the pull request, and a failure is what a person runs again: kept, it would hide the rerun's
+/// pass for ten minutes (#551). A pass is kept, so a failure after it shows once they are over.
 async fn checks_and_review(
     token: &Token,
     repository: &Repository,
@@ -298,7 +299,7 @@ async fn checks_and_review(
     );
     let known: Option<(Checks, Review)> = store.get(&key).await.unwrap_or(None);
     Ok(match known {
-        Some(known) if known.0 != Checks::Pending => known,
+        Some(known) if !matches!(known.0, Checks::Pending | Checks::Failing) => known,
         _ => {
             let checks = checks_of(&pulls::checks(token, repository, &answer.head.sha).await?);
             let review = review_of(&pulls::reviews(token, repository, answer.number).await?);

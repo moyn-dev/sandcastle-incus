@@ -14482,6 +14482,239 @@ that a following `git log` prints, because after a refused commit it is the one 
   Kept: the prelude is still put after `t3.sh`'s `shell.sh` line by `replacen`, because ahead of the script it would
   run before mise is on the `PATH`.
 
+## 2026-12-23: a Warnings page with a count in the navigation (#551)
+
+- **One reading per Box.** `dashboard::reading(record)` gives a Box's threads that count (a fresh T3 read, a direct
+  session's fresh sample); `dashboard::attention` and `warnings::of` both read it, so the Dashboard's tiles and the
+  Warnings page cannot judge a thread two ways. Rejected: a second copy of the loop in `warnings.rs`. MCP's
+  `attention` keeps its own builder over `dashboard::rows` and its shape; `tests/mcp.rs` now pins its keys.
+- **What "observed" means for the sweep.** A dismissal goes when its warning is absent and its Box was observed. For
+  looping and stalled, the brief said a `Running` state with a fresh snapshot; I also require a fresh activity sample,
+  because health rests on the sample and an old one hides every looping thread (`dashboard::needs` skips stale health),
+  which would otherwise clear dismissals of threads that still loop. For a pull request I require a cached status that
+  is not `stale` (the brief said any cached status): a status GitHub did not answer is the last known one, not an
+  observation. Both err toward keeping a dismissal. The sweep reads records by `user_id` with no `Viewer`, since a
+  person's own Boxes need no GitHub answer.
+- **Keys carry the occurrence.** Looping and stalled keys hold the health's `since`, so a thread that recovers and
+  stalls again gets a new key even if the sweep missed the gap. A large context's key holds the turn since which the
+  context is large (see the review entry below).
+- **Dashboard prop.** `attention` is now `{summary, waiting}`; `summary` loses `failing_pulls` and keeps the health
+  counts (cheap, and `HealthCounts` is shared with MCP's `box_status`). The working tile shows every working thread:
+  before, it subtracted the looping and stalled ones, which had a tile of their own.
+- **The page reads, never writes.** `GET /warnings` computes both props in one read and the page reloads them with a
+  partial reload every 15 seconds; the header fetches `GET /warnings/count` every 15 seconds and when the tab becomes
+  visible, never a partial reload. `POST /warnings/dismissals` stores only keys among the person's current warnings
+  (`insert_or_ignore` on the unique `(user_id, key)`), so a forged key and another person's key store nothing.
+- **UI.** Pull request warnings also get Open in T3 and Terminal (the Box's agent fixes the checks). The badge is
+  `bg-warn text-bg`, which keeps contrast in both themes, with visually hidden text `n warnings not dismissed`; the
+  Jobs badge got the same hidden text. The navigation wraps (`flex-wrap`) now that it has six entries, for phone width.
+- **Toolchain.** The Box had no Rust; `scripts/kitchen-toolchain.sh` installed 1.100.1 with rustup in `~/.cargo`.
+
+## 2026-12-23: what the review of the Warnings page found (#551)
+
+- **Pull request status in the background.** `pull_status::cached` was filled only by an open Dashboard's card polls,
+  so the Warnings page missed new failing pull requests and kept fixed ones. The tick `pull-statuses`
+  (`pull_status::refresh_running`, every 2 minutes, gated like `t3-attention`) runs `pull_status::of` for each Box the
+  `t3-attention` cache says runs, with the token `GitHubSource::Mcp` gives its launcher, and passes over a launcher
+  without one. `of` keeps its 20-second reuse and its stale answer on a GitHub failure or rate limit, which it does
+  not store. Rejected: refreshing stopped Boxes too. Each refresh costs GitHub several requests per Box, and a
+  stopped Box's pull request rarely changes; its last status still lists it. Rejected: an age limit on a cached
+  status for the sweep. The cache holds only GitHub's own answers, each replacing the last whole, so what a status
+  does not name was gone at its `checked_at`, however old. An age limit would only keep dismissals of a stopped Box
+  forever.
+- **A large context's occurrence.** The sessions' index now keeps `large_since_turn` (`Metrics`, a nullable column on
+  `agent_sessions`, `CURRENT_INDEX_VERSION` 8): the turn since which the context has been over the limit without a
+  break. A compaction ends the run, so a context that is compacted and grows again between two sweeps gets a later
+  turn and a new key, `context:<record>:<session>:<turn>`. `rebuilds` counts cache rebuilds, not compactions, so it
+  could not be the marker. The activity sample sees a large context about a capture (15 minutes) before the index
+  does, and the sample has no turn. Its key then ends in `:-`, and a dismissal of `:-` covers the `:<turn>` the index
+  names next (`warnings::covers`). The sweep rekeys it to that turn, so it does not cover the next occurrence.
+  Rejected: a key without the marker that the sweep clears (the review's case). Also rejected: keying the sample's
+  occurrence by its own numbers, which the index could not match. A Kitchen upgraded mid-occurrence reads every
+  archive again for version 8, so a context dismissed before that is `:-` and then covered. The migration is still
+  unreleased, so the column went into the same migration as `warning_dismissals`.
+- **One read per Box in the sweep.** `warnings::of_box` reads each cache once (`dashboard::reading`, which now also
+  says whether its activity sample is fresh, from the same sample the threads' health comes from, and
+  `pull_status::cached`). It answers the Box's warnings and what that same read observed. `cleared` decides from
+  that alone, so a Box that starts to answer between two reads cannot clear a dismissal.
+- **A pull request's dismissal is no one Box's.** Its `box_id` is `NULL` (the column is nullable now), so deleting
+  one of two Boxes that list the pull request keeps it. The sweep clears it once every own Box whose status names the
+  pull request's url has a status that is not `stale`, or when no Box names it.
+- **The count is cheap.** `warnings::shown` stores the count of warnings not dismissed for 10 seconds in the `memory`
+  store, under `warnings:count:<user>`. `count` (the shared prop and `/warnings/count`) reads it first, and the
+  Warnings page's own read fills it, so the page counts once. A dismissal and Show them again forget it, so the badge
+  drops at once. A new warning can take up to 10 seconds longer to be counted. Only the server reads and writes the
+  count. Rejected: the `database` store, which would write the shared SQLite file every few seconds per person. The
+  sweep already reads each person's Boxes once per tick.
+- **Dismiss all is the Kitchen's.** `POST /warnings/dismissals` takes `{"all": true}` and dismisses every warning the
+  person has now. `keys` stays bounded at 500.
+
+## 2026-12-23: warnings are stored occurrences, written by one background tick (#551)
+
+This replaces the two entries above where they disagree: the occurrence keys computed from the
+caches at every read, the sweep that deleted dismissals, `warning_dismissals` and the count cache
+are gone. Two reviews found that deriving an occurrence's identity at read time kept breaking: the
+`:-` placeholder was renamed onto a later occurrence, the sweep judged freshness by two clocks, an
+expired status erased a dismissal, and a stopped Box's old status pinned a pull request.
+
+- **One row per occurrence.** `warnings` (`Warning`) keeps `kind`, `subject` and `marker`, the
+  times it was opened, last seen and closed, and `dismissed_at`. A dismissal is a column of the
+  row, since each row is already one person's: simpler than a second table and a join. The
+  migrations were unreleased, so 000551 was replaced, not followed by another.
+- **The writer.** Only the tick `warnings` opens and closes rows, with one `now` for the whole run
+  (`dashboard::reading` and `recent` take it now). Deviation from the brief, which said an
+  unobserved Box touches nothing: a condition that is present opens or keeps its row even when the
+  Box is not wholly observed, because the caches name only what counts now (a fresh T3 read's
+  threads, a direct session whose sample is fresh). Otherwise a direct session that stalls while
+  T3 does not answer would never be a warning. Only closing needs the observation. A Box record
+  that is deleted takes its rows by the cascade, so the tick need not close them.
+- **Markers.** A known marker that changes splits; an unknown one (`None`: a large context the
+  sample saw before the index named its turn, a loop without `since`) never splits, and the first
+  known one fills it. Residual: a context compacted and grown again with no run of the tick seeing
+  it small, all before the index names any turn, is one occurrence.
+- **`large_since_turn` and compactions.** The index ignored explicit compaction records: Claude
+  Code adds its turns after its other events, so the run is now computed over the events in time
+  order (`insights::ordered`, which the insights already use), and a `Compaction` event ends it.
+  Tests in `metrics.rs`, `claude.rs` and `codex.rs` use each agent's real record shapes.
+  `CURRENT_INDEX_VERSION` stays 8: it is unreleased, so no index was read with the old rule.
+- **The count is a SQL count** of open rows not dismissed, seen in the last 2 minutes
+  (`SHOWN_FOR`). An unobserved Box's rows leave the count without being closed and come back with
+  their dismissal. The page lists exactly those rows; a row whose details are momentarily missing
+  from the caches is listed without them (chosen over dropping it from both, which would need the
+  count to read the caches too).
+- **Pull requests** (superseded by the next entry: no tick, no `OBSERVED_FOR`). Observed when a status GitHub gave in the last 6 minutes (`OBSERVED_FOR`,
+  over two rounds of the refresh) names the url; the freshest decides. A url no cached status
+  names closes only when a Box of its repository has a fresh status, or no Box of its repository
+  is left: an expired status is not an observation. Residual: a pass and a fail on one commit
+  within one refresh, or within the 10 minutes the checks cache keeps a pass, are one occurrence.
+- **The tick's token.** `GitHubSource::Mcp` in `app` mode is the process-local newest sign-in,
+  gone at a restart or after 8 hours. Now: `app` mode asks as the Kitchen's own App, read-only, for
+  the Box's repository alone (`installation_token`); `launcher` mode uses the launcher's grant,
+  which `github_grant` keeps and refreshes; simulated GitHub uses the person its last sign-in kept.
+  The App's token is safe here: it reads the Box's own repository, the status is cached per Box
+  and shown only behind `viewer.find_box`, to the launcher or to people GitHub says may read the
+  repository, and nothing that decides a person's access takes it. Rejected: the person's grant in
+  `app` mode, which that mode does not keep.
+- **Budget.** A round asks about the running Boxes asked about longest ago first and stops once
+  its statuses name 20 open pull requests (`ROUND_PULLS`); a Box asked about in the last minute,
+  by an open Dashboard for example, is skipped. A rate limit ends the round and sets
+  `pull-statuses:backoff` until GitHub's reset. The tick runs every 150 seconds.
+- **Dismiss one** sends the row's id (`{"warning": id}`); another person's or a closed row is a
+  `404`. Dismiss all takes the rows the count counts; Show them again clears the person's
+  dismissals of open rows.
+
+## 2026-12-23: pull request warnings from the cards' status again, and what the third review found (#551)
+
+This replaces the entries above where they disagree: the tick `pull-statuses`, its budget and backoff,
+`InstallationToken::as_pull_reader` and `OBSERVED_FOR` are gone.
+
+- **No background pull request refresh** (thieso2's decision). Pull request warnings come from
+  `pull_status::cached`, which the Box cards fill with the person's own token, as the Dashboard's
+  failing pull requests tile did. So they are as fresh as the last card poll; with no Dashboard open
+  they show what the cards saw last. The issue says the count must come from what the background
+  already reads. The refresh had three faults: in `app` mode it showed fresh private pull request data,
+  read as the App, to a launcher whose GitHub access was withdrawn; the App manifest grants no `checks`
+  or `statuses` permission, so its checks failed; and its round cap and backoff had budget bugs.
+  Rejected: fixing the refresh in this PR. A follow-up issue covers it. `github::remembered_simulated`
+  stays: `grant_token.rs` uses it.
+- **Presence and closing without freshness.** A cached status is always one of GitHub's answers and
+  replaces the Box's last one whole, so the freshest status that lists a pull request decides, however
+  old it is. A row closes on a status that lists it as not failing (passing, none, merged, closed). It
+  also closes when no status lists it while every Box of its repository has a cached status, or when no
+  Box of its repository is left. A Box of the repository without a status may be the one the pull
+  request came from, so another Box's status alone never closes it: this was the third review's blocker,
+  an unrelated branch erasing a stopped Box's dismissal after the stopped Box's status expired. Rejected:
+  storing which Boxes listed a row (a column, or `box_id`, which the "outlives one of its Boxes" rule
+  forbids). Residual: if the Box a pull request came from is deleted while another Box of the
+  repository has a status, the row closes. That is right, since none of the person's Boxes has the pull
+  request any more.
+- **The checks cache kept a failure across a pass: a bug, now fixed.** `pull-checks:…:<sha>:<updated_at>`
+  was reused for 10 minutes unless the checks were pending. A rerun on the same commit does not change
+  `updated_at`, so a failure, which is what a person runs again, hid the rerun's pass for up to 10
+  minutes. A failure is now asked again like a pending result. A pass is still kept 10 minutes, so a
+  failure right after it shows once they are over (a delay, not a lost occurrence). Inherent limit: a
+  pass and a failure between two polls are one occurrence. `checks_that_pass_and_fail_again_on_the_same_commit_are_a_new_warning`
+  proves each case. Cost: a failing pull request's checks and reviews are asked at every card poll.
+- **One open row per thread per Box.** The unique index was `(user_id, kind, subject)`, and a thread's
+  subject is its T3 ID's hash, so two Boxes of one person with the same thread IDs shared one row. Now
+  there are two partial indexes, `(user_id, box_id, kind, subject) WHERE box_id IS NOT NULL` and
+  `(user_id, kind, subject) WHERE box_id IS NULL`, because SQLite counts every `NULL` as distinct. Rejected:
+  `COALESCE(box_id, 0)` in one index, which reads less plainly. The migration is unreleased, so 000551
+  was edited.
+- **A recorded compaction ends a large context.** An index row whose last turn is large and whose
+  `large_since_turn` is `NULL` was compacted after that turn. `Context::compacted` (never serialized)
+  says so, and `is_large` reads it, so the warning closes and MCP's `large_context` leaves the thread
+  out, while `context_tokens` stays the last turn's everywhere. A newer activity sample with another
+  context means a turn came after the compaction, so it clears the flag. The tests' `make_large` now sets
+  a turn too, since a large index row without one now means compacted.
+- **The count badge ignores older answers.** Each new `warnings_count` prop and each fetch takes the next
+  number, and only the latest fetch's answer is shown. Rejected: aborting the fetch, which needs more code
+  for the same result.
+- **A split inserts only if its close changed the row** (`Step::Split`), so two writers (two web
+  processes on one SQLite file, which the standard deployment does not run) cannot open a second row
+  for one split.
+- **The page and a row without details.** A stopped Box's looping or stalled row is counted for up to 2
+  minutes with `live: null`. The chip map covers every kind (no cast, so `tsc` checks it), and the reason
+  reads `Details unavailable while the Box does not answer.` The Kitchen has no frontend test runner,
+  so `tsc` and the feature test that pins the props are the gates.
+- **Pre-existing, not changed here:** a full `GET /warnings` renders the shared `running_jobs` prop,
+  which can ask GitHub, as on every page.
+
+## 2026-12-23: what the fourth review of the Warnings page found (#551)
+
+This replaces the entry above where they disagree: a pull request's row no longer closes when no
+status lists it while every Box of its repository has a status.
+
+- **A pull request's row closes only on a status that lists it as not failing**, or when no Box of
+  the person in its repository is left. A card lists ten pull requests at most (`PULLS`), so newer
+  ones push a still-failing pull request out of every status, and the old rule closed its dismissed
+  row. A row no status lists is not seen: `last_seen_at` stops and it leaves the count after
+  `SHOWN_FOR`, without closing. `PullsSeen` keeps the `checked_at` of the freshest status that lists
+  each url and no longer tracks repositories without a status. Residual: a pull request that leaves
+  every list for good (its branch gets ten newer ones) keeps an open row until its Box is deleted.
+- **A pull request opens only from a status checked after its last row closed.** The closing
+  observation is the closed row's `closed_at`, the tick's `now`, compared with the `checked_at` of
+  the freshest status that lists the url. Rejected: storing the closing status's `checked_at`, which
+  needs a column for a gain of at most one card poll: a failure checked between the pass and the
+  tick that closed the row waits for the next poll. Not generalized to thread kinds: their caches
+  carry no observation time per condition, so it would not be free. The gate applies to `Open`
+  only; a split comes from the status that matched the open row.
+- **A thread's row never takes the marker of the closed row before it.** The sampler can see a
+  context shrink and grow again while the index still names the first occurrence's turn; the new
+  row took that turn, and the reindex's real turn split it into a third occurrence, undoing its
+  dismissal. Now a present marker equal to the latest closed row's marker of the same condition
+  counts as not known: the row opens with `None` and the next different known marker fills it.
+  Applied to the thread kinds only: a pull request's head SHA is always known and that kind has the
+  gate above, so a rerun's failure on the same commit keeps its SHA and a later commit still splits.
+  The tick reads a Box's closed rows only when that Box shows a condition.
+- **A large context is compacted only in an index of version 8 or later** (`LARGE_SINCE_VERSION`
+  in `context.rs`, read from `archives.index_version`). After the upgrade a version-7 row has a
+  `NULL` `large_since_turn`, which said "compacted" and hid still-large threads from MCP's
+  `attention` and the warnings until the reindex.
+- **The badge applies the page's `warnings_count` on every page response that carries it**, keyed
+  by the visit (`router.on('start')` notes the visits whose `only` includes the prop or is empty and
+  whose `except` does not, `success` applies it), not by its value: a prop of `0`, a poll that
+  raised the badge to `1` and a dismissal's new `0` left the badge at `1`. A partial reload without
+  the prop keeps the old value in the page props, so it applies nothing. The sequence rule against
+  older fetches stays. The Kitchen has no frontend test runner, so `tsc` and lint are the gates.
+
+## 2026-12-23: what the fifth review of the Warnings page found (#551)
+
+**A thread's new occurrence takes no closed occurrence's marker, not only the latest one's.** The fourth review's rule compared a present marker with the latest closed row's marker. With two shrink-and-grow cycles before the index read again, the latest closed row had no marker (the sample gave none), so the third occurrence took the first one's stale turn, and the reindex then split it into a fourth and undid its dismissal. `write` now compares with every marker a closed row of the condition had (`closed_markers`). Alternative: keep the stale marker on the closed second row. Rejected, because that row never had that marker, and the rule is simpler as "no closed occurrence's marker". Test: `a_context_that_shrinks_and_grows_twice_between_captures_keeps_its_dismissal`, which fails on the previous rule.
+
+**The badge also takes the count from a page that answers with errors.** A form that fails validation answers with a page whose `warnings_count` is as new as a success's, and Inertia reports it as `error`, not `success`. `useWarningsCount` applies both, only for a visit that asked for the prop, and only when the page carries it, so a page without the key never hides the badge. No frontend test runner exists; `tsc` and lint check it.
+
+## 2026-12-23: what the sixth review of the Warnings page found (#551)
+
+**Only a large context's turn is checked against closed rows.** The fifth review's rule, that no new occurrence takes a closed occurrence's marker, held for every thread kind. A loop's or a stall's `since` comes from the live activity sample, not from the index, so it is never stale: a parent thread's loop that resumes after a subagent's loop names its original `since` again, and the rule treated it as not known, kept it in the subagent loop's dismissed row and left it out of the count. `write` now asks `closed_context_turns` (the Box's closed large-context rows of the present subjects) and clears only a large context's turn. Alternative: drop the rule for all kinds. Rejected, because the index does name a closed context's turn until it reads the next capture, which the fifth review's test pins. Test: `a_resumed_loop_with_an_earlier_since_is_new_again`, which fails on the previous rule.
+
+## 2026-12-23: what the seventh review of the Warnings page found (#551)
+
+**A loop or a stall opens only from a sample taken after its last occurrence closed.** The activity sample is read every minute, T3 every 15 seconds. When T3 stopped listing a looping or stalled thread, or reported it settled, the row closed; when T3 listed it as working again before the next sample, the old sample still showed the loop or stall and an undismissed row opened for up to a minute. `write` now drops such a condition when the latest closed row of it closed at or after `Reading::sampled_at`, the rule a pull request's status already follows. A condition with an open row is unaffected, so the resumed loop of the sixth review still splits. Test: `a_sample_from_before_a_loop_ended_opens_no_new_warning`. The docs' "never stale" was wrong and is corrected.
+
+**A pull request status no newer than the open row splits nothing.** Box 2's status saw a new commit fail, which was dismissed; when that status expired, Box 1's older status of the first commit split the row and counted the failure again. A status whose `checked_at` is not after the open row's `opened_at` now counts as naming no commit for that row. It keeps the row open and seen, and a newer status decides. Test: `an_older_status_of_another_commit_splits_no_dismissed_warning`.
+
+**Accepted limit: a capture that is indexed late can still split a large context's dismissal.** If the sampler sees three large-context occurrences between two indexings and a capture from the second finishes indexing during the third, the third takes the second's turn (no closed row stored it), and the next capture's real turn splits it into a fourth, undismissed. Fixing it would need the index to say which sample a turn belongs to. It needs two compactions and regrowths within one capture interval (15 minutes), and the cost is one warning counted again.
 ## 2026-12-23: one relaunch button, and the card's T3 line from the tick (#552)
 
 - **The list's T3 read comes from the tick.** `GET /boxes/{machine}/t3` (no `fresh=1`) answered with one

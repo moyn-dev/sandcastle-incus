@@ -13,6 +13,9 @@ use crate::actions::agent_sessions::metrics::LARGE_CONTEXT;
 use crate::actions::archives;
 use crate::models::{Agent, AgentSession, Archive, BoxRecord};
 
+/// The first index version that keeps `large_since_turn`.
+const LARGE_SINCE_VERSION: i64 = 8;
+
 /// A session's context and cost per turn. Only a session with turns has one: a thread whose
 /// session the index has not read shows nothing, never zeros.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -24,6 +27,8 @@ pub struct Context {
     /// The last turn's context.
     pub context_tokens: i64,
     pub peak_context_tokens: i64,
+    /// Since which turn of the index's read the context is large; names one occurrence (#551).
+    pub large_since_turn: Option<i64>,
     pub cache_read_tokens: i64,
     pub cache_write_tokens: i64,
     pub rebuilds: i64,
@@ -33,12 +38,16 @@ pub struct Context {
     /// When the capture the numbers come from was taken; when the index has not read the newest
     /// capture yet, when it read the one before. Captures run every 15 minutes.
     pub as_of: Timestamp,
+    /// The session's last record is a compaction: its last turn was large, but its context is
+    /// not any more. No page shows it; [`Context::is_large`] reads it (#551).
+    #[serde(skip)]
+    pub compacted: bool,
 }
 
 impl Context {
-    /// More than [`LARGE_CONTEXT`] tokens now.
+    /// More than [`LARGE_CONTEXT`] tokens now: the last turn's, unless a compaction followed it.
     pub fn is_large(&self) -> bool {
-        self.context_tokens > LARGE_CONTEXT
+        self.context_tokens > LARGE_CONTEXT && !self.compacted
     }
 
     fn of(session: &AgentSession, archive: &Archive) -> Self {
@@ -50,6 +59,12 @@ impl Context {
             turns: session.turns,
             context_tokens: session.context_tokens,
             peak_context_tokens: session.peak_context_tokens,
+            large_since_turn: session.large_since_turn,
+            // The index's run of large turns ends at a compaction, so a large last turn without
+            // one was compacted since. An index from before version 8 kept no run at all.
+            compacted: archive.index_version >= LARGE_SINCE_VERSION
+                && session.context_tokens > LARGE_CONTEXT
+                && session.large_since_turn.is_none(),
             cache_read_tokens: session.cache_read_tokens,
             cache_write_tokens: session.cache_write_tokens,
             rebuilds: session.rebuilds,

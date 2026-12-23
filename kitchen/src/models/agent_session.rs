@@ -84,6 +84,8 @@ pub struct AgentSession {
     pub context_tokens: i64,
     #[default]
     pub peak_context_tokens: i64,
+    /// Since which turn the context is large without a break (#551), `None` while it is not.
+    pub large_since_turn: Option<i64>,
     #[default]
     pub cache_read_tokens: i64,
     #[default]

@@ -373,6 +373,33 @@ mod tests {
         text.lines().map(str::to_owned).collect()
     }
 
+    fn assistant(id: &str, second: u32, cache_read: i64) -> String {
+        format!(
+            r#"{{"parentUuid":null,"isSidechain":false,"message":{{"model":"claude-opus-5-5","id":"{id}","type":"message","role":"assistant","content":[{{"type":"text","text":"ok"}}],"stop_reason":"end_turn","usage":{{"input_tokens":5,"cache_creation_input_tokens":100,"cache_read_input_tokens":{cache_read},"output_tokens":50,"service_tier":"standard"}}}},"type":"assistant","uuid":"u-{id}","timestamp":"2026-12-20T10:00:{second:02}.000Z","sessionId":"s-large"}}"#
+        )
+    }
+
+    /// Claude Code writes a compaction twice: a `compact_boundary` record and the summary it
+    /// starts the next context with. Either ends a large context's run (#551).
+    #[test]
+    fn a_compaction_record_makes_the_next_large_context_another_occurrence() {
+        let prompt = r#"{"type":"user","timestamp":"2026-12-20T10:00:00.000Z","sessionId":"s-large","message":{"role":"user","content":"Go on"}}"#;
+        let boundary = r#"{"type":"system","subtype":"compact_boundary","timestamp":"2026-12-20T10:00:20.000Z","sessionId":"s-large"}"#;
+        let summary = r#"{"type":"user","isCompactSummary":true,"timestamp":"2026-12-20T10:00:21.000Z","sessionId":"s-large","message":{"role":"user","content":"This session is being continued."}}"#;
+        let large_since = |compaction: &[&str]| {
+            let mut lines = vec![prompt.to_owned(), assistant("msg_1", 10, 250_000)];
+            lines.extend(compaction.iter().map(|line| (*line).to_owned()));
+            lines.push(assistant("msg_2", 30, 240_000));
+            let parsed = parse(".claude/projects/-work/s-large.jsonl", lines).expect("a session");
+            metrics::of(&parsed.events).large_since_turn
+        };
+
+        assert_eq!(large_since(&[]), Some(1), "one run of large turns");
+        assert_eq!(large_since(&[boundary]), Some(2));
+        assert_eq!(large_since(&[summary]), Some(2));
+        assert_eq!(large_since(&[boundary, summary]), Some(2));
+    }
+
     #[test]
     fn a_claude_session_gives_its_prompts_tools_tokens_and_outcome() {
         let parsed = parse(".claude/projects/-home-lena-kitchen/s-1.jsonl", lines(SESSION)).expect("a session");
