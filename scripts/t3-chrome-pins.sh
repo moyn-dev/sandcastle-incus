@@ -14,7 +14,7 @@ version=$(basename "$(dirname "$runtime")")
 # The backquotes are T3's own, in its JavaScript: nothing here is a shell expansion.
 # shellcheck disable=SC2016
 LC_ALL=C grep -aoE '`[0-9]+(\.[0-9]+){3}`,[A-Za-z_$][A-Za-z0-9_$]*=\{linux64:\{bytes:0x[0-9a-f]+,sha256:`[0-9a-f]{64}`\},"linux-arm64":\{bytes:0x[0-9a-f]+,sha256:`[0-9a-f]{64}`\}' "$runtime" |
-  head -1 | python3 -c '
+  sed -n 1p | python3 -c '
 import re, sys
 s = sys.stdin.read()
 if not s:

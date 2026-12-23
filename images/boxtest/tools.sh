@@ -1839,7 +1839,7 @@ exact "box.sh's browser packages are those of the Kitchen base image" "" diff <(
 exact "and the list is not empty" "19" echo "$(words_of images/kitchen-base/bootstrap.sh browser | wc -l)"
 # The image build's step browser: the packages, T3's runtime, the Chrome box/browser.tsv pins, the setup and the note.
 # A Chrome made for the test stands in, served by curl from $HOME/chrome.zip; box/browser.tsv in the test's box pins it.
-pins=$(sed -n 's/^npm:t3 *= *"\([0-9.]*\)".*/\1/p; s/^"npm:t3" *= *"\([0-9.]*\)".*/\1/p' images/box/mise.toml | head -1)
+pins=$(sed -n 's/^npm:t3 *= *"\([0-9.]*\)".*/\1/p; s/^"npm:t3" *= *"\([0-9.]*\)".*/\1/p' images/box/mise.toml | sed -n 1p)
 for p in linux64 linux-arm64; do
   exact "box/browser.tsv pins the Chrome of the T3 box/mise.toml pins, T3 $pins, for $p" "1" sh -c "awk -F'\t' -v t='$pins' -v p='$p' '\$1 == t && \$3 == p && \$4 ~ /^[0-9]+\$/ && \$5 ~ /^[0-9a-f]{64}\$/' images/box/browser.tsv | wc -l"
 done
