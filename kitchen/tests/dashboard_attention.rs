@@ -1,6 +1,7 @@
 //! The Dashboard's T3 threads (#462): each Box's threads on its row status and the person's
-//! threads that need a look in the `attention` prop, read from what the `t3-attention` tick and the
-//! activity sampler stored alone.
+//! threads waiting for them in the `attention` prop, and the looping and stalled ones on the
+//! Warnings page (#551), read from what the `t3-attention` tick and the activity sampler stored
+//! alone.
 
 mod support;
 
@@ -189,14 +190,16 @@ async fn the_dashboard_shows_the_threads_the_tick_read_and_reaches_no_box(app: A
         .equals(
             "attention.summary",
             json!({"waiting": 1, "looping": 0, "stalled": 0, "slow": 0, "healthy": 1, "working": 1, "boxes_running": 1,
-                "tokens_last_hour": 1100, "failing_pulls": 1, "cost_last_hour_usd": 0.0, "unpriced": 1}),
+                "tokens_last_hour": 1100, "cost_last_hour_usd": 0.0, "unpriced": 1}),
         )
         .equals(
-            "attention.needs_a_look",
+            "attention.waiting",
             json!([{"box_id": one.box_id().to_string(), "machine": "ada-demo-1", "key": threads["threads"][0]["key"],
                 "direct": false, "thread_title": "Deploy", "agent": "claude", "question": "Deploy to production?",
                 "live": threads["threads"][0]["live"], "can_reach": true}]),
         )
+        .missing("attention.needs_a_look")
+        .missing("attention.large_context")
         .etc();
     let ran = processes.ran().len();
     page.reload_only(&["attention"])
@@ -206,6 +209,30 @@ async fn the_dashboard_shows_the_threads_the_tick_read_and_reaches_no_box(app: A
         .missing("counts")
         .etc();
     assert_eq!(processes.ran().len(), ran, "the poll of the attention runs no sc");
+    // The failing pull request the row status cached is a warning, and neither the page, its poll
+    // nor the count runs `sc`.
+    let warnings = app.get("/warnings").with_cookies_from(&ada).await.assert_inertia();
+    let warnings = warnings
+        .component("Warnings")
+        .equals("warnings.0.kind", "failing_pull")
+        .equals("warnings.0.pull.number", 11)
+        .equals("warnings.0.box_id", one.box_id().to_string())
+        .missing("warnings.1")
+        .etc();
+    warnings
+        .reload_only(&["warnings", "dismissed"])
+        .await
+        .equals("dismissed", 0)
+        .etc();
+    app.get("/warnings/count")
+        .with_cookies_from(&ada)
+        .await
+        .assert_json(json!({"count": 1}));
+    assert_eq!(
+        processes.ran().len(),
+        ran,
+        "the Warnings page, its poll and the count run no sc"
+    );
     assert_eq!(
         connects(&processes),
         read,
@@ -273,7 +300,7 @@ async fn a_question_shows_after_a_tick_and_goes_when_the_next_says_the_thread_wo
     page.reload_only(&["attention"])
         .await
         .equals("attention.summary.waiting", 1)
-        .equals("attention.needs_a_look.0.question", "Deploy now?")
+        .equals("attention.waiting.0.question", "Deploy now?")
         .etc();
     *answer.lock().unwrap() = t3(json!([running_thread("ask")]));
     app.tick("t3-attention").await?;
@@ -313,7 +340,7 @@ async fn an_old_read_shows_its_threads_stale_with_their_age_and_counts_nothing(
         .assert_inertia()
         .equals("attention.summary.waiting", 0)
         .equals("attention.summary.boxes_running", 0)
-        .equals("attention.needs_a_look", json!([]))
+        .equals("attention.waiting", json!([]))
         .etc();
 
     Ok(())
@@ -340,7 +367,7 @@ async fn a_launcher_alone_box_waits_for_its_launcher_alone(app: Application) -> 
         .await
         .assert_inertia()
         .equals("attention.summary.waiting", 0)
-        .equals("attention.needs_a_look", json!([]))
+        .equals("attention.waiting", json!([]))
         .etc();
     app.get("/boxes/ada-demo-1/status")
         .with_cookies_from(&carol)
@@ -477,8 +504,8 @@ async fn each_provider_alone_and_mixed_shows_its_threads_agent_counts_and_activi
         .equals("attention.summary.waiting", 2)
         .equals("attention.summary.working", 2)
         .equals("attention.summary.boxes_running", 4)
-        .equals("attention.needs_a_look.0.agent", "claude")
-        .equals("attention.needs_a_look.1.agent", "claude")
+        .equals("attention.waiting.0.agent", "claude")
+        .equals("attention.waiting.1.agent", "claude")
         .etc();
 
     Ok(())
@@ -520,7 +547,7 @@ async fn a_failed_t3_read_keeps_the_last_threads_stale_with_their_age_until_t3_a
         .equals("attention.summary.waiting", 0)
         .equals("attention.summary.working", 0)
         .equals("attention.summary.boxes_running", 0)
-        .equals("attention.needs_a_look", json!([]))
+        .equals("attention.waiting", json!([]))
         .etc();
 
     answers.lock().unwrap().insert(record.machine.clone(), Some(healthy));
@@ -686,10 +713,21 @@ async fn each_thread_says_what_is_wrong_with_it_and_those_that_need_a_person_com
         .equals("attention.summary.working", 4)
         .equals("attention.summary.cost_last_hour_usd", 4.0)
         .equals("attention.summary.unpriced", 2)
-        .equals("attention.needs_a_look.0.thread_title", "Thread loop")
-        .equals("attention.needs_a_look.0.live", looping.clone())
-        .equals("attention.needs_a_look.1.thread_title", "Thread still")
-        .missing("attention.needs_a_look.2")
+        .equals("attention.waiting", json!([]))
+        .etc();
+    app.get("/warnings")
+        .with_cookies_from(&ada)
+        .await
+        .assert_inertia()
+        .equals("warnings.0.kind", "looping")
+        .equals("warnings.0.thread_title", "Thread loop")
+        .equals("warnings.0.agent", "claude")
+        .equals("warnings.0.live", looping.clone())
+        .equals("warnings.0.since", looping["health"]["since"].clone())
+        .equals("warnings.1.kind", "stalled")
+        .equals("warnings.1.thread_title", "Thread still")
+        .equals("warnings.1.live", still.clone())
+        .missing("warnings.2")
         .etc();
 
     Ok(())
@@ -727,8 +765,16 @@ async fn an_old_sample_or_an_old_t3_read_keeps_the_last_health_stale_and_counts_
         .equals("attention.summary.looping", 0)
         .equals("attention.summary.cost_last_hour_usd", 0.0)
         .equals("attention.summary.working", 4)
-        .equals("attention.needs_a_look", json!([]))
         .etc();
+    let no_warnings = || async {
+        app.get("/warnings")
+            .with_cookies_from(&ada)
+            .await
+            .assert_inertia()
+            .equals("warnings", json!([]))
+            .etc();
+    };
+    no_warnings().await;
 
     sample_of(record.id, 0, troubled().1).await?;
     app.travel(46.seconds());
@@ -743,8 +789,8 @@ async fn an_old_sample_or_an_old_t3_read_keeps_the_last_health_stale_and_counts_
         .await
         .assert_inertia()
         .equals("attention.summary.working", 0)
-        .equals("attention.needs_a_look", json!([]))
         .etc();
+    no_warnings().await;
 
     Ok(())
 }
@@ -804,10 +850,18 @@ async fn a_session_run_without_t3_shows_its_health_while_t3_does_not_answer(app:
         .equals("attention.summary.waiting", 1)
         .equals("attention.summary.stalled", 1)
         .equals("attention.summary.boxes_running", 0)
-        .equals("attention.needs_a_look.0.thread_title", "Asks")
-        .equals("attention.needs_a_look.0.question", Value::Null)
-        .equals("attention.needs_a_look.1.thread_title", "Stalled")
-        .equals("attention.needs_a_look.1.direct", true)
+        .equals("attention.waiting.0.thread_title", "Asks")
+        .equals("attention.waiting.0.question", Value::Null)
+        .missing("attention.waiting.1")
+        .etc();
+    app.get("/warnings")
+        .with_cookies_from(&ada)
+        .await
+        .assert_inertia()
+        .equals("warnings.0.kind", "stalled")
+        .equals("warnings.0.thread_title", "Stalled")
+        .equals("warnings.0.direct", true)
+        .missing("warnings.1")
         .etc();
     assert_eq!(connects(&processes), read, "no page or status reaches the Box");
 

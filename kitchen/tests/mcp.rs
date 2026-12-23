@@ -128,6 +128,33 @@ async fn attention_caches_only_redacted_snapshots_and_respects_reach(app: Applic
     assert_eq!(attention["waiting"][1]["since"], "2026-12-01T10:00:00Z");
     let needs = attention["needs_a_look"].as_array().unwrap();
     assert_eq!(needs.len(), 2, "the waiting ones: {attention}");
+    // The shape agents read (#551 moved the page's lists to the Warnings page, not these).
+    let fields = |value: &Value| {
+        let mut keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        keys
+    };
+    assert_eq!(
+        fields(&attention),
+        ["large_context", "needs_a_look", "unknown", "waiting"]
+    );
+    assert_eq!(
+        fields(&needs[0]),
+        [
+            "agent",
+            "box",
+            "direct",
+            "health",
+            "phase",
+            "since_commit_usd",
+            "thread",
+            "title"
+        ]
+    );
+    assert_eq!(
+        fields(&attention["waiting"][0]),
+        ["asks", "box", "since", "thread", "title"]
+    );
     assert_eq!(needs[1]["health"]["state"], "waiting");
     assert_eq!(needs[1]["thread"], attention["waiting"][1]["thread"]);
     assert_eq!(needs[1]["direct"], false);

@@ -3,8 +3,8 @@ use laravel::http::middleware::TrimStrings;
 use laravel::time::ToSpan;
 use laravel::{Application, inertia, model};
 
-use crate::actions::attention;
 use crate::actions::github::GitHubTokenNeeded;
+use crate::actions::{attention, warnings};
 use crate::config::attention::Attention;
 use crate::config::github::GitHub;
 use crate::http::cli_json;
@@ -46,6 +46,12 @@ pub fn configure() -> ApplicationBuilder {
                 .name("t3-attention")
                 .jitter(3.seconds())
                 .immediately()
+                .when(|host| host.is_server() && laravel::config().section::<Attention>().tick);
+            // Forgets the dismissals of warnings that cleared (#551), from the caches the tick above fills.
+            ticks
+                .every(15.seconds(), warnings::sweep)
+                .name("warnings-sweep")
+                .jitter(3.seconds())
                 .when(|host| host.is_server() && laravel::config().section::<Attention>().tick);
         })
         .with_middleware(|middleware, _| {

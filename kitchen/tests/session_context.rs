@@ -187,11 +187,11 @@ async fn a_running_threads_context_shows_from_its_captures_index_and_a_large_one
     status_of(&bob).await.assert_ok();
     status_of(&carol).await.assert_not_found();
 
-    app.get("/")
+    app.get("/warnings")
         .with_cookies_from(&lena)
         .await
         .assert_inertia()
-        .equals("attention.large_context", json!([]))
+        .equals("warnings", json!([]))
         .etc();
     assert_eq!(
         ok(&app, "lena", "attention", json!({})).await["large_context"],
@@ -199,16 +199,20 @@ async fn a_running_threads_context_shows_from_its_captures_index_and_a_large_one
     );
 
     make_large("s-turns").await?;
-    app.get("/")
+    let key = format!("context:{}:s-turns", record.id);
+    app.get("/warnings")
         .with_cookies_from(&lena)
         .await
         .assert_inertia()
-        .equals("attention.large_context.0.box_id", record.box_id().to_string())
-        .equals("attention.large_context.0.machine", record.machine.as_str())
-        .equals("attention.large_context.0.thread_title", "Thread Sub")
-        .equals("attention.large_context.0.context.context_tokens", 250_000)
-        .equals("attention.large_context.0.can_reach", true)
-        .missing("attention.large_context.1")
+        .equals("warnings.0.kind", "large_context")
+        .equals("warnings.0.key", key.as_str())
+        .equals("warnings.0.box_id", record.box_id().to_string())
+        .equals("warnings.0.machine", record.machine.as_str())
+        .equals("warnings.0.thread_title", "Thread Sub")
+        .equals("warnings.0.context.context_tokens", 250_000)
+        .equals("warnings.0.since", as_of.as_str())
+        .equals("warnings.0.can_reach", true)
+        .missing("warnings.1")
         .etc();
     let mcp = ok(&app, "lena", "attention", json!({})).await;
     assert_eq!(mcp["large_context"][0]["thread"], "thr-sub", "{mcp}");
@@ -219,17 +223,68 @@ async fn a_running_threads_context_shows_from_its_captures_index_and_a_large_one
     assert_eq!(mcp["large_context"].as_array().unwrap().len(), 1);
     assert_eq!(mcp["waiting"], json!([]));
 
-    app.get("/")
+    app.get("/warnings")
         .with_cookies_from(&bob)
         .await
         .assert_inertia()
-        .equals("attention.large_context", json!([]))
+        .equals("warnings", json!([]))
         .etc();
     assert_eq!(
         ok(&app, "carol", "attention", json!({})).await["large_context"],
         json!([]),
         "a Box the person cannot reach is not listed"
     );
+
+    Ok(())
+}
+
+async fn count(app: &Application, person: &TestResponse) -> Value {
+    app.get("/warnings/count")
+        .with_cookies_from(person)
+        .await
+        .assert_ok()
+        .json()["count"]
+        .clone()
+}
+
+/// A dismissed large context stays dismissed while it is large, and once it was compacted and
+/// grows past the limit again it is a new warning (#551).
+#[laravel::test(app = simulated_app)]
+async fn a_large_context_dismissed_comes_back_as_new_once_it_was_compacted_and_grew_again(
+    app: Application,
+) -> laravel::Result<()> {
+    let lena = signed_in(&app, &lena()).await?;
+    let disk = storage::fake("local")?;
+    let (record, _) = captured_box(&disk).await?;
+    let _processes = sandcastle(&record.machine);
+    app.tick("t3-attention").await?;
+    make_large("s-turns").await?;
+    assert_eq!(count(&app, &lena).await, 1);
+    let key = format!("context:{}:s-turns", record.id);
+
+    app.post("/warnings/dismissals")
+        .with_cookies_from(&lena)
+        .json(json!({"keys": [key]}))
+        .await
+        .assert_redirect_to("/warnings");
+    assert_eq!(count(&app, &lena).await, 0);
+    app.tick("warnings-sweep").await?;
+    app.get("/warnings")
+        .with_cookies_from(&lena)
+        .await
+        .assert_inertia()
+        .equals("warnings", json!([]))
+        .equals("dismissed", 1)
+        .equals("warnings_count", 0)
+        .etc();
+
+    // Compacted: the warning clears, and the sweep forgets its dismissal.
+    laravel::db::query!("UPDATE agent_sessions SET context_tokens = 30000 WHERE session_key = 's-turns'")
+        .update()
+        .await?;
+    app.tick("warnings-sweep").await?;
+    make_large("s-turns").await?;
+    assert_eq!(count(&app, &lena).await, 1, "it grew past the limit again");
 
     Ok(())
 }

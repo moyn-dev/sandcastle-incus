@@ -1,0 +1,16 @@
+use laravel::db::AnyTransaction;
+
+pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+    // The warnings a person dismissed (#551), one row per occurrence by its key. The background
+    // removes a row once the warning's condition has cleared, so a warning that comes back is new.
+    tx.schema()
+        .create("warning_dismissals", |table| {
+            table.id();
+            table.foreign_id("user_id").constrained().cascade_on_delete();
+            table.foreign_id("box_id").references("boxes").cascade_on_delete();
+            table.string("key");
+            table.unique(["user_id", "key"]);
+            table.timestamp("dismissed_at");
+        })
+        .await
+}

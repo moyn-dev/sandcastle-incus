@@ -201,8 +201,9 @@ first match wins. A session run without T3 is a thread too, marked **direct**.
 | `slow` | A tool has run for more than twice its usual time in this Box, and for 5 minutes or more |
 | `healthy` | Working, and no rule above matches |
 
-The Dashboard keeps one card per Box with all of its controls. Health shows on the thread lines inside the card and in
-the "Needs a look" list above the cards, and no filter on threads hides a Box or its buttons.
+The Dashboard keeps one card per Box with all of its controls. Health shows on the thread lines inside the card, a
+waiting thread also in the "Waiting for you" list above the cards, and a looping or stalled one on the Warnings page
+(#551). No filter on threads hides a Box or its buttons.
 
 A settled thread has no health. A thread whose Box did not answer keeps its last health, marked stale, and counts
 nowhere. When only the activity sample is old, the rules that rest on it judge the thread at the time of the sample, so a

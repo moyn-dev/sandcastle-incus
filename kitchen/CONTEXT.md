@@ -232,8 +232,9 @@ What a running thread's state says to the person: **waiting**, **looping**,
 **stalled**, **slow** or **healthy**, the first that applies. The rules and
 their limits are in `docs/session-insights.md`. A settled thread has none. A
 thread whose Box did not answer keeps its last health as **stale**, and counts
-nowhere. A waiting, looping or stalled thread **needs a look**: the Dashboard
-lists those above the Boxes, and MCP's `attention` in `needs_a_look`.
+nowhere. A waiting, looping or stalled thread **needs a look**, as MCP's
+`attention` lists them in `needs_a_look`. The Dashboard lists the waiting ones
+above the Boxes; a looping or stalled one is a **warning**.
 
 _Avoid_: status (a Box's or a pull request's), stuck, error.
 
@@ -263,13 +264,30 @@ models have no price, so it has no cost per turn. An agy conversation and a T3
 thread have no turns; a T3 thread names the Claude Code or Codex session it
 runs on, which has them.
 
-A running Box's thread whose context is large is listed as **large context**
-beside the threads that wait for the person, on the Dashboard and in MCP's
-`attention`: every turn sends all of it again, so a fresh thread would cost
-less. Its context is the newer of the Box's last capture the index read and
+A running Box's thread whose context is large is a **large context** warning
+on the Warnings page, and MCP's `attention` lists it in `large_context`: every
+turn sends all of it again, so a fresh thread would cost less. Its context is the newer of the Box's last capture the index read and
 its newest activity sample; its cost per turn is the capture's.
 
 _Avoid_: request, message (a turn has many), cache miss.
+
+## Warning
+
+Something about one of the person's own Boxes that asks for a look but is no
+question to them: a looping or stalled thread, a thread with a large context,
+or an open pull request whose checks fail (one warning per pull request, also
+when several Boxes share it). The Warnings page lists them, and the navigation
+counts those not dismissed. A warning leaves the list when its condition
+clears.
+
+A person **dismisses** a warning for themselves alone, and the dismissal covers
+that occurrence only: when the condition clears and comes back (a thread
+recovers and stalls again, a context is compacted and grows past the limit
+again, a pull request's checks pass and fail again) it is a new warning. A Box
+that does not answer clears nothing. A thread waiting for an answer is no
+warning: it stays on the Dashboard. A failed Launch is not one either.
+
+_Avoid_: alert, notification, attention (MCP's tool of that name answers more).
 
 ## Insight
 

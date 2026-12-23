@@ -14481,3 +14481,31 @@ that a following `git log` prints, because after a refused commit it is the one 
     plugin-version and set-commit helpers, which had drifted (history kept empty versions).
   Kept: the prelude is still put after `t3.sh`'s `shell.sh` line by `replacen`, because ahead of the script it would
   run before mise is on the `PATH`.
+
+## 2026-12-23: a Warnings page with a count in the navigation (#551)
+
+- **One reading per Box.** `dashboard::reading(record)` gives a Box's threads that count (a fresh T3 read, a direct
+  session's fresh sample); `dashboard::attention` and `warnings::of` both read it, so the Dashboard's tiles and the
+  Warnings page cannot judge a thread two ways. Rejected: a second copy of the loop in `warnings.rs`. MCP's
+  `attention` keeps its own builder over `dashboard::rows` and its shape; `tests/mcp.rs` now pins its keys.
+- **What "observed" means for the sweep.** A dismissal goes when its warning is absent and its Box was observed. For
+  looping and stalled, the brief said a `Running` state with a fresh snapshot; I also require a fresh activity sample,
+  because health rests on the sample and an old one hides every looping thread (`dashboard::needs` skips stale health),
+  which would otherwise clear dismissals of threads that still loop. For a pull request I require a cached status that
+  is not `stale` (the brief said any cached status): a status GitHub did not answer is the last known one, not an
+  observation. Both err toward keeping a dismissal. The sweep reads records by `user_id` with no `Viewer`, since a
+  person's own Boxes need no GitHub answer.
+- **Keys carry the occurrence.** Looping and stalled keys hold the health's `since`, so a thread that recovers and
+  stalls again gets a new key even if the sweep missed the gap; a large context's key has no time, so its recurrence
+  rests on the sweep (`tests/session_context.rs` proves it).
+- **Dashboard prop.** `attention` is now `{summary, waiting}`; `summary` loses `failing_pulls` and keeps the health
+  counts (cheap, and `HealthCounts` is shared with MCP's `box_status`). The working tile shows every working thread:
+  before, it subtracted the looping and stalled ones, which had a tile of their own.
+- **The page reads, never writes.** `GET /warnings` computes both props in one read and the page reloads them with a
+  partial reload every 15 seconds; the header fetches `GET /warnings/count` every 15 seconds and when the tab becomes
+  visible, never a partial reload. `POST /warnings/dismissals` stores only keys among the person's current warnings
+  (`insert_or_ignore` on the unique `(user_id, key)`), so a forged key and another person's key store nothing.
+- **UI.** Pull request warnings also get Open in T3 and Terminal (the Box's agent fixes the checks). The badge is
+  `bg-warn text-bg`, which keeps contrast in both themes, with visually hidden text `n warnings not dismissed`; the
+  Jobs badge got the same hidden text. The navigation wraps (`flex-wrap`) now that it has six entries, for phone width.
+- **Toolchain.** The Box had no Rust; `scripts/kitchen-toolchain.sh` installed 1.100.1 with rustup in `~/.cargo`.

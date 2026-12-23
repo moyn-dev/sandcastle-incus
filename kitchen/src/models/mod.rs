@@ -17,6 +17,7 @@ mod repository_secret;
 mod summary;
 mod t3_hub;
 mod user;
+mod warning_dismissal;
 
 pub use agent_session::{
     Agent, AgentSession, AgentSessionCall, AgentSessionInsight, AgentSessionPrompt, AgentSessionRebuild, Tested,
@@ -42,3 +43,4 @@ pub use repository_secret::RepositorySecret;
 pub use summary::{Summary, SummaryState};
 pub use t3_hub::{HubAccess, T3Hub};
 pub use user::{KitchenPolicy, User, UserFactory};
+pub use warning_dismissal::WarningDismissal;

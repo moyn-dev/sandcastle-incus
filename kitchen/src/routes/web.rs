@@ -9,6 +9,7 @@ use crate::http::handlers::{
     image_rebuilds, job_list, job_states, jobs, jot, launch, launches, pull_launch, repository_launch,
     repository_secrets, sc_connect, settings, sign_out, simulated_sign_in, stats, stats_session_evaluations,
     stats_session_exports, stats_session_ratings, stats_sessions, t3_hub_all_links, t3_hub_links, t3_hubs,
+    warning_counts, warning_dismissals, warnings,
 };
 use crate::http::handlers::{terminal, terminal_socket};
 
@@ -83,6 +84,12 @@ pub fn routes(route: &mut Router) {
     route.delete("/jot", jot::destroy);
 
     route.get("/jobs", job_list::index);
+
+    // Warnings (#551). One fixed segment first, so `/{owner}/{repo}` does not take them.
+    route.get("/warnings", warnings::index);
+    route.get("/warnings/count", warning_counts::show);
+    route.post("/warnings/dismissals", warning_dismissals::store);
+    route.delete("/warnings/dismissals", warning_dismissals::destroy);
     route.get("/settings", settings::show);
 
     // The T3 hub (#445). Every action answers at once and links in the background (#447).
