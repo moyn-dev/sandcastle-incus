@@ -645,7 +645,121 @@ async fn what_a_fork_copied_counts_for_nothing(app: Application) -> laravel::Res
     assert_eq!(found["numbers"]["cost_usd_per_merged"], 12.0 + 4.0 + 4.0);
     assert_eq!(
         (&found["calls"][0]["calls"], &found["calls"][0]["failures"]),
-        (&json!(3), &json!(3))
+        (&json!(3 + 2), &json!(3)),
+        "the three of the original, and one of each fork that worked"
+    );
+
+    Ok(())
+}
+
+/// The share of failed calls is of all calls of that name, and a tool nobody has keeps no name.
+#[laravel::test(app = simulated_app)]
+async fn failed_calls_are_counted_beside_all_calls(app: Application) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
+    let good = [said("Go", 50), call("1", 49, false), call("2", 48, false)].concat();
+    let mut missing = call("5", 40, true);
+    for record in &mut missing {
+        let text = record.to_string().replace("\"name\":\"Bash\"", "\"name\":\"Hunter2\"");
+        *record = serde_json::from_str(&text).unwrap();
+        if let Some(content) = record.pointer_mut("/message/content/0/content") {
+            *content = json!("<tool_use_error>Error: No such tool available: Hunter2</tool_use_error>");
+        }
+    }
+    let bad = [said("Go", 50), call("3", 49, true), call("4", 48, false), missing].concat();
+
+    let found = indexed(
+        &app,
+        &disk,
+        &[
+            (CLAUDE_PATH, file(&[good])),
+            (&CLAUDE_PATH.replace("s-1", "s-2"), file(&[bad])),
+        ],
+    )
+    .await?;
+
+    let calls: Vec<(&str, i64, i64)> = found["calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|call| {
+            (
+                call["name"].as_str().unwrap(),
+                call["calls"].as_i64().unwrap(),
+                call["failures"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(calls, [("cargo test", 4, 1), ("unknown tool", 1, 1)]);
+
+    Ok(())
+}
+
+/// An index before version 7 gave a forked Codex session its original's key, and kept the row of a fork
+/// that has nothing of its own.
+#[laravel::test(app = simulated_app)]
+async fn a_new_read_puts_the_rows_of_forks_right(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &lena()).await;
+    let disk = storage::fake("local")?;
+    let rollout = |name: &str| format!(".codex/sessions/2026/12/23/rollout-{name}.jsonl");
+    let (exec, fork) = (rollout("exec"), rollout("fork"));
+    let read = |name: &str| std::fs::read(format!("tests/fixtures/activity/codex-0.120-{name}.jsonl")).unwrap();
+    let (original, own) = (
+        "01a2a20e-4393-7bf2-8b63-f86df0a62b76",
+        "01a2a20e-4510-7452-a715-d60d358049c8",
+    );
+    let copied: Vec<Value> = said("Fix the parser", 50)
+        .into_iter()
+        .map(|mut record| {
+            record["forkedFrom"] = json!({"sessionId": "s-1", "messageUuid": "u"});
+            record
+        })
+        .collect();
+    let untouched = |name: &str| CLAUDE_PATH.replace("s-1", name);
+    let mut archive = deleted_archive("lena", "kitchen", 7).await?;
+    // The fork's row had the original's key, and the original's was named by its file.
+    for (key, member, agent, notes) in [
+        (original.to_owned(), fork.clone(), Agent::Codex, Some("the fork")),
+        (
+            format!("{original}@{exec}"),
+            exec.clone(),
+            Agent::Codex,
+            Some("the original"),
+        ),
+        ("s-2".to_owned(), untouched("s-2"), Agent::Claude, None),
+        ("s-3".to_owned(), untouched("s-3"), Agent::Claude, Some("kept")),
+    ] {
+        let mut row = worked(&archive, &key).await?;
+        update!(row {
+            agent: agent,
+            member: &member,
+            notes: notes.map(str::to_owned)
+        })
+        .await?;
+    }
+    let files = [
+        (exec.as_str(), read("exec")),
+        (fork.as_str(), read("fork")),
+        (&untouched("s-2"), file(std::slice::from_ref(&copied))),
+        (&untouched("s-3"), file(&[copied])),
+    ];
+    keep(&disk, &mut archive, &tar_of(&files)).await?;
+    index::run(10).await?;
+
+    let rows = AgentSession::query()
+        .order_by(AgentSession::session_key.asc())
+        .get()
+        .await?;
+    let found: Vec<(&str, Option<&str>, i64)> = rows
+        .iter()
+        .map(|row| (row.session_key.as_str(), row.notes.as_deref(), row.input_tokens))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (original, Some("the original"), 300),
+            (own, Some("the fork"), 700),
+            ("s-3", Some("kept"), rows[2].input_tokens),
+        ]
     );
 
     Ok(())

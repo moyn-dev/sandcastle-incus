@@ -26,8 +26,12 @@ pub const TASKS_PER_RUN: u64 = 20;
 /// A run ends when the App has fewer requests than this left in its hour: its Boxes' tokens share
 /// the limit.
 pub const RESERVE: i64 = 1000;
-/// Pull requests of one task a run asks about, the newest.
+/// Pull requests of one task a run asks about one by one, those first that become final by it. Their
+/// states come from the repository's list.
 const PULLS_OF_A_TASK: usize = 5;
+/// And of those that are too old for the list, which nothing else tells of. At two requests each, one
+/// task stays within a run.
+const OLDER_PULLS_OF_A_TASK: usize = 15;
 /// A task is asked about again after a quarter of the time nothing happened to it, within these.
 const SOONEST: SignedDuration = SignedDuration::from_hours(1);
 const LATEST: SignedDuration = SignedDuration::from_hours(7 * 24);
@@ -204,9 +208,13 @@ pub fn belongs(pull: &PullOutcome, kind: &str, number: u64, branch: &str) -> boo
     }
 }
 
+fn is_final(state: PullState) -> bool {
+    matches!(state, PullState::Merged | PullState::Closed)
+}
+
 /// Nothing is left to learn: it is merged or closed, and its size is known.
 fn settled(pull: &PullOutcome) -> bool {
-    matches!(pull.state, PullState::Merged | PullState::Closed) && pull.changed_lines.is_some()
+    is_final(pull.state) && pull.changed_lines.is_some()
 }
 
 /// Asks GitHub about the tasks that are due, within the run's budget. Returns how many it asked
@@ -406,17 +414,23 @@ impl Run {
                 if made.is_empty() && recent.len() >= 100 {
                     made = reader.pulls(Some(&task.branch)).await?;
                 }
-                made.truncate(PULLS_OF_A_TASK);
+                let mut listed = HashMap::new();
                 for answer in &made {
-                    record(&repository, &Learned::of(&repository, answer, None)).await?;
+                    let state = pull_status::state_of(answer);
+                    listed.insert(answer.number, state);
+                    // The list has no sizes, and the one kept of an open pull request may have changed
+                    // since: it is final only once it was asked about.
+                    let was_open = known
+                        .iter()
+                        .any(|pull| pull.number == answer.number && !is_final(pull.state));
+                    if !(was_open && is_final(state)) {
+                        record(&repository, &Learned::of(&repository, answer, None)).await?;
+                    }
                 }
-                made.into_iter().map(|answer| answer.number).collect()
+                to_ask(pulls_of(task).await?, &listed)
             }
         };
         for number in numbers {
-            if known.iter().any(|pull| pull.number == number && settled(pull)) {
-                continue;
-            }
             let Some(answer) = reader.pull(number).await? else {
                 continue;
             };
@@ -436,6 +450,26 @@ impl Run {
 
         Ok(Asked::Answered)
     }
+}
+
+/// The pull requests of a task to ask about, of `known`: those that are not settled. One that is
+/// merged or closed needs only its size, so it comes first and then never again: however many there
+/// are, each has its turn.
+fn to_ask(mut known: Vec<PullOutcome>, listed: &HashMap<u64, PullState>) -> Vec<u64> {
+    known.retain(|pull| !settled(pull));
+    known.sort_by_key(|pull| {
+        let state = listed.get(&pull.number).copied().unwrap_or(pull.state);
+        (!is_final(state), std::cmp::Reverse(pull.number))
+    });
+    let (new, old): (Vec<u64>, Vec<u64>) = known
+        .iter()
+        .map(|pull| pull.number)
+        .partition(|number| listed.contains_key(number));
+
+    new.into_iter()
+        .take(PULLS_OF_A_TASK)
+        .chain(old.into_iter().take(OLDER_PULLS_OF_A_TASK))
+        .collect()
 }
 
 #[cfg(test)]
@@ -500,6 +534,30 @@ mod tests {
             next_ask(&task(), &[pull(PullState::Merged, None)], at(9)).is_some(),
             "its size is not known yet"
         );
+    }
+
+    #[test]
+    fn every_unsettled_pull_request_of_a_task_has_its_turn() {
+        let numbered = |number, state, lines| PullOutcome {
+            number,
+            ..pull(state, lines)
+        };
+        let mut known: Vec<PullOutcome> = (11..=17).map(|n| numbered(n, PullState::Merged, None)).collect();
+        known.extend((21..=27).map(|n| numbered(n, PullState::Open, Some(1))));
+        known.push(numbered(1, PullState::Open, Some(1)));
+        known.push(numbered(2, PullState::Merged, Some(1)));
+        // 21 is merged since.
+        let mut listed: HashMap<u64, PullState> = known.iter().map(|pull| (pull.number, pull.state)).collect();
+        listed.retain(|number, _| *number > 2);
+        listed.insert(21, PullState::Merged);
+
+        assert_eq!(to_ask(known.clone(), &listed), [21, 17, 16, 15, 14, 1]);
+        for pull in &mut known {
+            if pull.number > 13 && pull.state == PullState::Merged || pull.number == 21 {
+                (pull.state, pull.changed_lines) = (PullState::Merged, Some(3));
+            }
+        }
+        assert_eq!(to_ask(known, &listed), [13, 12, 11, 27, 26, 1]);
     }
 
     #[test]

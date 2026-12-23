@@ -35,7 +35,7 @@ from pathlib import Path
 
 HOME = Path.home()
 CACHE_PATH = HOME / ".cache" / "kitchen" / "activity.json"
-CACHE_VERSION = 4
+CACHE_VERSION = 5
 # The Kitchen redacts a text and only then cuts it to the 300 characters it stores, so it needs the
 # text well past them: a secret this cut goes through is one it cannot recognize, and it drops the
 # end of a text as long as this (`box_activity::SENT_CHARS`). Long enough for a key or a token with
@@ -695,7 +695,7 @@ def used(state, context, repeated=False):
 
 
 def fresh_codex():
-    return {"offset": 0, "models": {}, "model": None, "total": [0, 0, 0], "state": fresh_state()}
+    return {"offset": 0, "models": {}, "model": None, "id": None, "copying": False, "total": [0, 0, 0], "state": fresh_state()}
 
 
 CODEX_EXIT = re.compile(r"^(?:Exit code:|Process exited with code)\s*(-?\d+)", re.M)
@@ -726,6 +726,11 @@ def codex_line(entry, line, durations, spending):
     payload = record.get("payload")
     grown = None
     if isinstance(payload, dict):
+        if codex_copied(entry, record.get("type"), payload):
+            if payload.get("type") == "token_count":
+                codex_total(entry, payload.get("info"))
+            guarded(record_at, entry["state"], ms(record.get("timestamp")))
+            return
         if record.get("type") == "turn_context" and isinstance(payload.get("model"), str):
             entry["model"] = payload["model"]
         elif record.get("type") == "event_msg" and payload.get("type") == "token_count":
@@ -733,16 +738,61 @@ def codex_line(entry, line, durations, spending):
     guarded(codex_record, entry["state"], record, entry["model"], grown, durations, spending)
 
 
+def codex_copied(entry, kind, payload):
+    """Whether the record is the original's, which a fork copied: it is counted there. A fork's own
+    session_meta comes first, then perhaps the original's and its history, whose turns keep their
+    ids. The ids are UUIDv7, so an own turn is one that is not older than the fork
+    (found in codex 0.120.0 and 0.174.0)."""
+    if kind == "session_meta" and isinstance(payload.get("id"), str):
+        if entry["id"] is None:
+            entry["id"] = payload["id"]
+            if isinstance(payload.get("forked_from_id"), str):
+                # Its running total begins with the original's, which is not known yet.
+                entry["copying"], entry["total"] = True, None
+            return False
+        entry["copying"] = entry["copying"] or payload["id"] != entry["id"]
+        return entry["copying"]
+    if not entry["copying"]:
+        return False
+    what = payload.get("type")
+    if what == "thread_settings_applied" and payload.get("thread_id") == entry["id"]:
+        return False
+    if kind == "turn_context" or (kind == "event_msg" and what in ("task_started", "turn_started")):
+        turn = payload.get("turn_id")
+        # Without an id that can be compared nothing tells them apart, and own work must not be lost.
+        entry["copying"] = isinstance(turn, str) and len(turn) == len(entry["id"]) == 36 and turn < entry["id"]
+    return entry["copying"]
+
+
+def codex_total(entry, info):
+    """Moves the session's running total on. Returns what it was and what it is, `None` when the
+    record has none."""
+    total = info.get("total_token_usage") if isinstance(info, dict) else None
+    if not isinstance(total, dict):
+        return None
+    was, now = entry["total"], codex_counts(total)
+    entry["total"] = now
+    return was, now
+
+
+def codex_counts(usage):
+    return [number(usage.get(k)) for k in ("input_tokens", "output_tokens", "cached_input_tokens")]
+
+
 def codex_tokens(entry, info):
     """Counts the growth of the session's running total, for the model of the newest
     turn_context. Returns whether it grew."""
-    total = info.get("total_token_usage") if isinstance(info, dict) else None
-    if not isinstance(total, dict):
+    moved = codex_total(entry, info)
+    if moved is None:
         return False
-    now = [number(total.get(k)) for k in ("input_tokens", "output_tokens", "cached_input_tokens")]
-    grown = [max(0, a - b) for a, b in zip(now, entry["total"])]
+    was, now = moved
+    if was is None:
+        # The first count of a fork without a copy: the last call is all that is its own.
+        last = info.get("last_token_usage")
+        grown = codex_counts(last if isinstance(last, dict) else {})
+    else:
+        grown = [max(0, a - b) for a, b in zip(now, was)]
     add_tokens(entry["models"], entry["model"], *grown)
-    entry["total"] = now
     return any(grown)
 
 
@@ -830,7 +880,6 @@ def codex_prompted(state, at, told_by, text):
 
 
 def codex_session(state, payload):
-    # A fork that copies the history has the original's session_meta after its own.
     if state["id"] or not isinstance(payload.get("id"), str):
         return
     state["id"] = payload["id"]
@@ -862,7 +911,7 @@ def codex_spent(state, at, model, info, grown, spending):
     if not isinstance(info, dict):
         return
     state["window"] = number(info.get("model_context_window")) or state["window"]
-    # The last call's own tokens: a fork's running total begins with the original's.
+    # The last call's own tokens, by kind, which the running total does not tell.
     last = info.get("last_token_usage")
     if not grown or not isinstance(last, dict):
         return

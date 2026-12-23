@@ -34,6 +34,19 @@ pub fn merged(counts: impl IntoIterator<Item = CallCount>) -> Vec<CallCount> {
 /// The name of a call that none of the tables below knows.
 const OTHER: &str = "other";
 
+/// The name of a call of a tool that the agent does not have. The model made the tool's own name up,
+/// so it is not kept.
+pub const UNKNOWN_TOOL: &str = "unknown tool";
+
+/// Whether a call failed because there is no such tool, in the words of Claude Code or Codex.
+pub fn is_unknown_tool(error: &str) -> bool {
+    static SAID: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\A(?:<tool_use_error>)?\s*(?:Error: )?(?:No such tool available: |unsupported call: )").unwrap()
+    });
+
+    SAID.is_match(error)
+}
+
 /// Programs without a subcommand that is worth a name.
 const PROGRAMS: &str = " actionlint aider ansible-playbook apply_patch at awk aws az base64 basename bash bat bats biome black bzip2 cat chmod chown clang clear cmake cmp code codex column comm cp crontab ctest curl cut cypress date dd df diff dig dirname du egrep emacs env eslint expect expr eza fd fgrep file find flake8 fold gawk gcc gcloud getent gofmt golangci-lint goreleaser gpg grep groups gunzip gzip hadolint head herdr host hostname hyperfine id iconv ifconfig install ip isort java javac jest jobs journalctl jq kill killall less ln locate logger ls lsof lua make man md5sum mkfifo mktemp mocha more mount mv mypy mysql mysqldump nano nc netstat nice nl nohup nproc nslookup openssl od op oxlint paste patch perl pest pgrep php-fpm phpunit pidof ping pkill playwright pre-commit prettier printenv printf ps psql pwd pylint pyright pytest python python3 pwsh rclone read readlink realpath redis-cli rename rev rg rm rmdir rspec rsync ruby ruff rustc rustfmt rustup scp script sed seq sftp sh sha256sum shasum shellcheck shfmt shuf sleep socat sort split sqlite3 ss ssh ssh-add ssh-keygen stat strace strings stylelint su sync sysctl tac tail tar tee test time timeout tmux top touch tox tr tree truncate ts-node tsc tsx type umount uname unzip uptime uuidgen vi vim vite vitest vp wait watch watchexec wc wget which whoami xargs xxd yamllint yes yq zip zsh zstd [ [[ claude agy t3 node cargo-nextest ";
 
@@ -424,6 +437,20 @@ mod tests {
             ("Bash", "$(secret)", "other"),
         ] {
             assert_eq!(call_name(tool, input), name, "{tool} {input}");
+        }
+    }
+
+    #[test]
+    fn a_tool_that_does_not_exist_is_told_by_its_answer() {
+        for error in [
+            "<tool_use_error>Error: No such tool available: Hunter2</tool_use_error>",
+            "Error: No such tool available: mcp__a__b",
+            "unsupported call: spawn_agent",
+        ] {
+            assert!(is_unknown_tool(error), "{error}");
+        }
+        for error in ["cat: No such file", "the log says unsupported call: x"] {
+            assert!(!is_unknown_tool(error), "{error}");
         }
     }
 

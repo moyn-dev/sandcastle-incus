@@ -268,6 +268,21 @@ impl Reader {
         turn.output = turn.output.max(seen.output);
     }
 
+    /// Whether the file is a fork nobody used: it has the original's records, and of its own only the
+    /// modes it started with.
+    pub fn is_untouched_fork(&self) -> bool {
+        let used = |event: &Event| {
+            matches!(
+                event.what,
+                What::Prompt(_) | What::Said { .. } | What::Tool { .. } | What::Turn(_)
+            )
+        };
+
+        self.forked
+            && !self.parsed.events.iter().any(used)
+            && !self.turns.iter().any(|(_, turn)| turn.context() > 0 || turn.output > 0)
+    }
+
     pub fn finish(mut self) -> Option<Parsed> {
         self.parsed.events.extend(
             self.turns
@@ -277,14 +292,7 @@ impl Reader {
                 .filter(|(_, turn)| turn.context() > 0 || turn.output > 0)
                 .map(|(at, turn)| Event::new(at, What::Turn(turn))),
         );
-        // A fork nobody used has only the modes it started with.
-        let used = |event: &Event| {
-            matches!(
-                event.what,
-                What::Prompt(_) | What::Said { .. } | What::Tool { .. } | What::Turn(_)
-            )
-        };
-        if self.parsed.events.is_empty() || (self.forked && !self.parsed.events.iter().any(used)) {
+        if self.parsed.events.is_empty() || self.is_untouched_fork() {
             return None;
         }
         let first_prompt = self.parsed.events.iter().find_map(|event| match &event.what {

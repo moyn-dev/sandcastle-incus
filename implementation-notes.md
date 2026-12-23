@@ -5,6 +5,26 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-23: forks, call shares and old pull requests (#537, #542)
+
+- **Where a Codex fork's own work begins.** A copied record has no mark (codex 0.120.0 copies, 0.174.0 refers to the
+  original but still copies a session an older one wrote). Copied turns keep their ids, and the ids are UUIDv7, so the
+  first turn that is not older than the fork is its own. The time of the records was the alternative: a copy is written
+  within milliseconds, but a subagent starts its own turn as fast. Turns without an id count as own, as before.
+- **The first count without a copy** adds `last_token_usage`, since the running total begins with the original's.
+- **A fork's row moves with its file.** The index had given it the original's key. Its rating and notes stay with the
+  file. The row of a fork with nothing of its own is removed, unless a person wrote about it.
+- **All calls are stored, not only failed ones,** so "3 of 12" is of all calls of that name. Saying on the page what the
+  12 were was the alternative; a share of only the sessions with a failure answers no question.
+- **A made-up tool is told by the agent's answer** ("No such tool available", "unsupported call"), not by a table of
+  tools: people add MCP servers, and those are worth seeing.
+- **A task's pull requests** get their state from the repository's list, which costs nothing more. One by one the
+  final ones come first, since each is asked about once.
+- **Checks:** the Kitchen reads them where an installation has granted `checks: read` and `statuses: read`. Its App does
+  not ask for them: that needs every owner's approval and stays the operator's choice.
+- **A renamed repository** stays a limit. Following it needs GitHub's ID on every Box and archive.
+- Not recorded for real: a subagent that codex 0.174.0 gives its parent's history.
+
 ## 2026-12-22 — Live health of agent threads on the Dashboard
 
 The contract is `kitchen/docs/session-insights.md`. Decisions it did not settle, now written there where they are rules:

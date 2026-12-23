@@ -31,6 +31,10 @@ const READ_ONLY: &[(&str, &str)] = &[
     ("pull_requests", "read"),
 ];
 
+/// What such a token also asks for where the installation has granted it: whether a pull request's
+/// checks passed. The App does not ask an owner for it, so without it that is not known.
+const CHECKS: &[(&str, &str)] = &[("checks", "read"), ("statuses", "read")];
+
 /// What the token that asks which repository has a name may do, and nothing else.
 const METADATA: &[(&str, &str)] = &[("metadata", "read")];
 
@@ -470,7 +474,11 @@ pub async fn installation_token(repository: &Repository) -> laravel::Result<Resu
         {
             return Ok(Ok(InstallationToken(token)));
         }
-        if let Some(minted) = mint(&app, found.installation_id, Reach::Named(repository), READ_ONLY).await? {
+        let mut may = READ_ONLY.to_vec();
+        if found.permissions.missing(CHECKS).is_empty() {
+            may.extend(CHECKS);
+        }
+        if let Some(minted) = mint(&app, found.installation_id, Reach::Named(repository), &may).await? {
             break (key, minted);
         }
     };

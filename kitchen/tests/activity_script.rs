@@ -1278,16 +1278,51 @@ fn a_codex_fork_is_its_own_session_and_spends_its_own_tokens() {
         json!({"gpt-5.5": [960, 40, 0, 0, 20]})
     );
 
-    // A codex that copies the history has the original's session_meta after the fork's own.
-    let meta = |id: &str| json!({"timestamp": ago(60), "type": "session_meta", "payload": {"id": id}});
-    home.write(".codex/sessions/2026/12/22/rollout-copy.jsonl", &[
-        meta("copy"),
-        meta(&original),
-        json!({"timestamp": ago(50), "type": "event_msg", "payload": {"type": "user_message", "message": "Copied"}}),
-    ]);
-    let report = home.activity();
-    assert_eq!(report["threads"]["copy"]["title"], "Copied");
-    assert_eq!(report["threads"][&original]["title"], "first prompt");
+    // 1000 of the original and 2600 of the fork.
+    assert_eq!(
+        report["models"]["codex"]["gpt-5.5"],
+        json!({"input": 3600, "output": 40, "cached": 80})
+    );
+}
+
+/// A codex that copies the history has the original's records after the fork's own `session_meta`.
+#[test]
+fn what_a_codex_fork_copied_counts_for_nothing() {
+    for (fixture, title, own) in [
+        ("codex-0.120-fork.jsonl", "fork goes on", [700, 10, 20]),
+        ("codex-0.120-subagent.jsonl", "child works", [500, 5, 10]),
+    ] {
+        let home = Home::empty(fixture);
+        let id = home.rollout(fixture);
+        let path = home.0.join(format!(".codex/sessions/2026/12/22/rollout-{fixture}"));
+        let text = fs::read_to_string(&path).unwrap();
+        let counted = json!({"input": own[0], "output": own[1], "cached": own[2]});
+
+        let whole = home.activity();
+        assert_eq!(whole["models"]["codex"]["gpt-5.5"], counted, "{fixture}");
+        if fixture.contains("fork") {
+            assert_eq!(whole["threads"][&id]["title"], title);
+            assert_eq!(whole["threads"][&id]["prompts"], 1);
+            assert_eq!(whole["threads"][&id]["tool_calls"], 1);
+            assert_eq!(signals(&whole, &id)["spent"], json!({"gpt-5.5": [680, 20, 0, 0, 10]}));
+        }
+
+        // Wherever a run before stopped reading, also in the middle of the copy.
+        for stop in 1..text.lines().count() {
+            fs::remove_file(&path).unwrap();
+            let start: Vec<&str> = text.lines().take(stop).collect();
+            fs::write(&path, start.join("\n") + "\n").unwrap();
+            home.activity();
+            let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            let rest: Vec<&str> = text.lines().skip(stop).collect();
+            std::io::Write::write_all(&mut file, (rest.join("\n") + "\n").as_bytes()).unwrap();
+            assert_eq!(
+                home.activity()["models"]["codex"]["gpt-5.5"],
+                counted,
+                "{fixture} {stop}"
+            );
+        }
+    }
 }
 
 // --- what starts and ends a turn ------------------------------------------------------------------
