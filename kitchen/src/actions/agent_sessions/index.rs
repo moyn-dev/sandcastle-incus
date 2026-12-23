@@ -15,16 +15,17 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 
+use super::calls::{self, CallCount};
 use super::insights::{self, Facts, Insight};
 use super::native::{Native, Store};
-use super::{Parsed, TITLE_CHARS, What, agy, claude, codex, metrics, stored_text, t3};
+use super::{Event, Parsed, TITLE_CHARS, What, agy, claude, codex, metrics, stored_text, t3};
 use crate::actions::archives;
 use crate::actions::pull_status::{BoxStatus, PullState};
 use crate::actions::redact::Redactor;
 use crate::actions::session_store;
 use crate::models::{
-    Agent, AgentSession, AgentSessionInsight, AgentSessionPrompt, AgentSessionRebuild, Archive, BoxRecord, TargetState,
-    Via,
+    Agent, AgentSession, AgentSessionCall, AgentSessionInsight, AgentSessionPrompt, AgentSessionRebuild, Archive,
+    BoxRecord, TargetState, Via,
 };
 
 /// Raise it when what the index derives changes: every archive is read again.
@@ -33,7 +34,8 @@ use crate::models::{
 /// 4: turns, context, cache rebuilds (#524).
 /// 5: what happened in a session (`insights`), pull requests by T3's and GitHub's tools, and no
 /// price for a model the table does not name.
-pub const CURRENT_INDEX_VERSION: i64 = 5;
+/// 6: the calls that failed (`AgentSessionCall`).
+pub const CURRENT_INDEX_VERSION: i64 = 6;
 
 /// How many archives a scheduled run reads.
 pub const BATCH: u64 = 10;
@@ -80,6 +82,18 @@ pub async fn due(limit: u64) -> laravel::Result<Vec<Archive>> {
 /// How many archives and captures the index is behind on.
 pub async fn behind_count() -> laravel::Result<u64> {
     behind().count().await
+}
+
+/// How many of these archives and captures the index has not read as they are now and as it reads
+/// them now: their sessions are missing, or know less than they could.
+pub async fn unread_among(archive_ids: &[u64]) -> laravel::Result<u64> {
+    let version = CURRENT_INDEX_VERSION;
+
+    Archive::query()
+        .filter(Archive::id.is_in(archive_ids))
+        .filter(db::raw!("(index_version < {version} OR indexed_sha256 IS NULL)"))
+        .count()
+        .await
 }
 
 fn behind() -> db::Builder<Archive> {
@@ -246,6 +260,30 @@ async fn redact_session(mut session: AgentSession, known: &Redactor) -> laravel:
             }
             // Nobody reads it, and what it holds cannot be redacted text by text.
             None => stored.delete().await?,
+        }
+    }
+    let counted = AgentSessionCall::query()
+        .filter(AgentSessionCall::agent_session_id.eq(session.id))
+        .get()
+        .await?;
+    // Two names can be one once they are redacted, and a name is there once.
+    if counted.iter().any(|call| known.text(&call.name) != call.name) {
+        AgentSessionCall::query()
+            .filter(AgentSessionCall::agent_session_id.eq(session.id))
+            .delete()
+            .await?;
+        for call in calls::merged(counted.into_iter().map(|call| CallCount {
+            name: known.text(&call.name),
+            calls: call.calls,
+            failures: call.failures,
+        })) {
+            create!(AgentSessionCall {
+                agent_session_id: session.id,
+                name: call.name,
+                calls: call.calls,
+                failures: call.failures,
+            })
+            .await?;
         }
     }
 
@@ -629,6 +667,20 @@ async fn write(archive: &Archive, found: &mut [Parsed], known: &Redactor, merged
                 document: insight.redacted(known).to_stored()?,
             })
             .await?;
+
+            AgentSessionCall::query()
+                .filter(AgentSessionCall::agent_session_id.eq(session.id))
+                .delete()
+                .await?;
+            for call in failing_calls(&parsed.events, known) {
+                create!(AgentSessionCall {
+                    agent_session_id: session.id,
+                    name: call.name,
+                    calls: call.calls,
+                    failures: call.failures,
+                })
+                .await?;
+            }
         }
         for (_, session) in existing {
             redact_session(session, known).await?;
@@ -637,6 +689,38 @@ async fn write(archive: &Archive, found: &mut [Parsed], known: &Redactor, merged
         Ok(())
     })
     .await
+}
+
+/// The calls of a session that failed at least once, their names redacted.
+fn failing_calls(events: &[Event], known: &Redactor) -> Vec<CallCount> {
+    let mut of_input: HashMap<(&str, &str), String> = HashMap::new();
+    let mut names: HashMap<&str, String> = HashMap::new();
+    let mut counts = Vec::new();
+    for event in events {
+        let (name, calls, failures) = match &event.what {
+            What::Tool { id, name, input, .. } => {
+                let name = of_input
+                    .entry((name, input))
+                    .or_insert_with(|| calls::call_name(name, input))
+                    .clone();
+                names.insert(id, name.clone());
+                (name, 1, 0)
+            }
+            // A call has one end.
+            What::Result { id, error: Some(_), .. } => match names.remove(id.as_str()) {
+                Some(name) => (name, 0, 1),
+                None => continue,
+            },
+            _ => continue,
+        };
+        counts.push(CallCount { name, calls, failures });
+    }
+    let failed = calls::merged(counts).into_iter().filter(|call| call.failures > 0);
+
+    calls::merged(failed.map(|call| CallCount {
+        name: known.text(&call.name),
+        ..call
+    }))
 }
 
 /// The keys of the sessions that ran in T3: those a T3 thread of the archive ran on, and their
@@ -728,6 +812,10 @@ pub async fn forget(archive_id: u64) -> laravel::Result<()> {
         .await?;
     AgentSessionInsight::query()
         .filter(AgentSessionInsight::agent_session_id.is_in(&ids))
+        .delete()
+        .await?;
+    AgentSessionCall::query()
+        .filter(AgentSessionCall::agent_session_id.is_in(&ids))
         .delete()
         .await?;
     AgentSession::query()

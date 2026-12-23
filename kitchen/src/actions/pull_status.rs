@@ -9,12 +9,14 @@ use std::collections::BTreeMap;
 
 use laravel::auth::social::Token;
 use laravel::cache;
+use laravel::prelude::*;
 use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
 use crate::actions::github::pulls::{self, CheckAnswer, PullAnswer, ReviewAnswer};
 use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, IssueState, Repository};
 use crate::actions::launch::TargetKind;
+use crate::actions::task_outcomes::{self, Learned};
 use crate::actions::visibility::Viewer;
 use crate::models::{BoxRecord, TargetState};
 
@@ -28,7 +30,7 @@ const RECENT_SECONDS: i64 = 40;
 /// A status names this many pull requests at most: each open one costs four requests to GitHub.
 const PULLS: usize = 10;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum PullState {
     Draft,
@@ -187,6 +189,7 @@ async fn asked(token: &Token, person: u64, record: &BoxRecord) -> laravel::Resul
     let main = main.or_else(|| answers.first().map(|answer| answer.number));
 
     let mut statuses = Vec::new();
+    let mut learned = Vec::new();
     for (index, answer) in answers.into_iter().enumerate() {
         let is_main = main == Some(answer.number);
         if index >= PULLS && !is_main {
@@ -198,10 +201,19 @@ async fn asked(token: &Token, person: u64, record: &BoxRecord) -> laravel::Resul
                 TargetKind::PullRequest(_) => answer,
                 _ => pulls::pull(token, repository, answer.number).await?.unwrap_or(answer),
             };
-            pull_status(token, repository, answer).await?
+            let (checks, review) = checks_and_review(token, repository, &answer).await?;
+            learned.push(Learned::of(repository, &answer, Some(checks)));
+            status_of(answer, checks, review)
         } else {
+            learned.push(Learned::of(repository, &answer, None));
             status_of(answer, Checks::None, Review::Required)
         });
+    }
+    for learned in &learned {
+        // The Box list is worth more than the statistics.
+        if let Err(error) = task_outcomes::record(repository, learned).await {
+            tracing::warn!(%repository, number = learned.number, %error, "a pull request's outcome was not kept");
+        }
     }
     let pull = statuses.iter().find(|status| main == Some(status.number)).cloned();
 
@@ -237,15 +249,19 @@ async fn recent_pulls(token: &Token, person: u64, repository: &Repository) -> la
 /// Whether the pull request comes from a follow-up of `branch` in the repository itself:
 /// `issues/7-docs` follows up `issues/7`, `issues/71` does not.
 fn follows_up(answer: &PullAnswer, repository: &Repository, branch: &str) -> bool {
-    answer
-        .head
-        .label
-        .as_deref()
-        .and_then(|label| label.split_once(':'))
-        .is_some_and(|(owner, head)| {
-            owner.eq_ignore_ascii_case(repository.owner())
-                && head.strip_prefix(branch).is_some_and(|rest| rest.starts_with('-'))
-        })
+    own_branch(answer, repository).is_some_and(|head| continues(head, branch))
+}
+
+/// The branch a pull request comes from, when it is one of the repository itself and no fork's.
+pub fn own_branch<'a>(answer: &'a PullAnswer, repository: &Repository) -> Option<&'a str> {
+    let (owner, head) = answer.head.label.as_deref()?.split_once(':')?;
+
+    owner.eq_ignore_ascii_case(repository.owner()).then_some(head)
+}
+
+/// Whether `head` is `branch` followed by a dash.
+pub fn continues(head: &str, branch: &str) -> bool {
+    head.strip_prefix(branch).is_some_and(|rest| rest.starts_with('-'))
 }
 
 fn newest_first(answers: impl Iterator<Item = PullAnswer>) -> Vec<PullAnswer> {
@@ -254,10 +270,14 @@ fn newest_first(answers: impl Iterator<Item = PullAnswer>) -> Vec<PullAnswer> {
     by_number.into_values().rev().collect()
 }
 
-/// One pull request's status. Its checks and review are asked again only when the pull request
+/// One pull request's checks and review, asked again only when the pull request
 /// changed, its checks were still running, or ten minutes passed: a check that is run again does
 /// not change the pull request.
-async fn pull_status(token: &Token, repository: &Repository, answer: PullAnswer) -> laravel::Result<PullStatus> {
+async fn checks_and_review(
+    token: &Token,
+    repository: &Repository,
+    answer: &PullAnswer,
+) -> laravel::Result<(Checks, Review)> {
     let store = cache::store(STORE)?;
     let key = format!(
         "pull-checks:{}#{}:{}:{}",
@@ -267,7 +287,7 @@ async fn pull_status(token: &Token, repository: &Repository, answer: PullAnswer)
         answer.updated_at
     );
     let known: Option<(Checks, Review)> = store.get(&key).await.unwrap_or(None);
-    let (checks, review) = match known {
+    Ok(match known {
         Some(known) if known.0 != Checks::Pending => known,
         _ => {
             let checks = checks_of(&pulls::checks(token, repository, &answer.head.sha).await?);
@@ -275,9 +295,7 @@ async fn pull_status(token: &Token, repository: &Repository, answer: PullAnswer)
             store.put(&key, (checks, review), 10.minutes()).await?;
             (checks, review)
         }
-    };
-
-    Ok(status_of(answer, checks, review))
+    })
 }
 
 fn status_of(answer: PullAnswer, checks: Checks, review: Review) -> PullStatus {
@@ -450,6 +468,8 @@ mod tests {
                 label: None,
             },
             updated_at: String::new(),
+            additions: None,
+            deletions: None,
         }
     }
 

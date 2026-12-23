@@ -5,7 +5,7 @@ mod sessions;
 
 use laravel::schedule::{self, Schedule};
 
-use crate::jobs::{CaptureSessions, CollectDockerfileImages, IndexSessions};
+use crate::jobs::{CaptureSessions, CollectDockerfileImages, IndexSessions, RefreshOutcomes};
 
 #[schedule::tasks]
 fn schedule(schedule: &mut Schedule) {
@@ -17,10 +17,11 @@ fn schedule(schedule: &mut Schedule) {
     schedule.call(give_up_stalled_image_waits).every_minute();
     // On the queue `bakes`, behind any build of a Dockerfile image (#472).
     schedule.job(CollectDockerfileImages).hourly();
-    // Both run on the queue `sessions`, which the bake worker takes, so neither holds up the
+    // These run on the queue `sessions`, which the bake worker takes, so none holds up the
     // scheduler's minute nor a Launch.
     schedule.job(CaptureSessions).every_fifteen_minutes();
     schedule.job(IndexSessions).every_five_minutes();
+    schedule.job(RefreshOutcomes).every_fifteen_minutes();
 }
 
 async fn give_up_stalled_image_waits() -> laravel::Result<()> {

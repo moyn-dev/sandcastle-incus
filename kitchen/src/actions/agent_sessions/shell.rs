@@ -29,6 +29,8 @@ pub struct Command {
     /// Which of the line's texts it reads.
     pub texts: Vec<usize>,
     pub then: Then,
+    /// It stands in a substitution, a part of a later command's word.
+    pub inside: bool,
 }
 
 /// What stands after a command.
@@ -324,7 +326,12 @@ impl Reader<'_> {
         if command.words.is_empty() && command.redirects.is_empty() {
             self.line.doubtful |= then != Then::Next;
         } else {
-            self.line.commands.push(Command { then, ..command });
+            let inside = self.open.iter().any(|open| open.in_word);
+            self.line.commands.push(Command {
+                then,
+                inside,
+                ..command
+            });
         }
     }
 

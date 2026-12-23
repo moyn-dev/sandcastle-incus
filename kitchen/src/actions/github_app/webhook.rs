@@ -10,6 +10,9 @@ use ring::hmac;
 use serde::Deserialize;
 
 use super::installations::{self, Account, target_state};
+use crate::actions::github::Repository;
+use crate::actions::pull_status::PullState;
+use crate::actions::task_outcomes::{self, Learned};
 use crate::models::{BoxRecord, GitHubInstallation, RepositoryNames, RepositorySelection, TargetState};
 
 /// Whether GitHub signed `body` with the App's webhook secret. `signature` is the
@@ -77,7 +80,21 @@ struct PullRequest {
     updated_at: Option<Timestamp>,
     #[serde(default)]
     merged: bool,
-    merged_at: Option<String>,
+    merged_at: Option<Timestamp>,
+    #[serde(default)]
+    draft: bool,
+    additions: Option<i64>,
+    deletions: Option<i64>,
+    head: Option<Head>,
+}
+
+#[derive(Deserialize)]
+struct Head {
+    #[serde(rename = "ref")]
+    branch: String,
+    sha: String,
+    /// `None` once a fork is gone.
+    repo: Option<Named>,
 }
 
 #[derive(Deserialize)]
@@ -117,6 +134,7 @@ pub async fn handle(event: &str, body: &[u8]) -> laravel::Result<Result<Handled,
         "pull_request" => match serde_json::from_slice::<PullRequestEvent>(body) {
             Ok(event) => {
                 let pull = event.pull_request;
+                learn(&event.repository.full_name, &pull).await?;
                 let state = target_state(&pull.state, pull.merged || pull.merged_at.is_some());
                 let issue = Issue {
                     number: pull.number,
@@ -139,6 +157,41 @@ pub async fn handle(event: &str, body: &[u8]) -> laravel::Result<Result<Handled,
         },
         _ => Ok(Handled::Ignored),
     })
+}
+
+/// Keeps what the event says of the pull request of a task (`actions::task_outcomes`). It says
+/// nothing of the checks.
+async fn learn(full_name: &str, pull: &PullRequest) -> laravel::Result<()> {
+    let Ok(repository) = full_name.parse::<Repository>() else {
+        return Ok(());
+    };
+    let own = |head: &&Head| {
+        head.repo
+            .as_ref()
+            .is_some_and(|repo| repo.full_name.eq_ignore_ascii_case(full_name))
+    };
+    task_outcomes::record(
+        &repository,
+        &Learned {
+            number: pull.number,
+            branch: pull.head.as_ref().filter(own).map(|head| head.branch.clone()),
+            head_sha: pull.head.as_ref().map(|head| head.sha.clone()),
+            state: match target_state(&pull.state, pull.merged || pull.merged_at.is_some()) {
+                TargetState::Merged => PullState::Merged,
+                TargetState::Closed => PullState::Closed,
+                TargetState::Open if pull.draft => PullState::Draft,
+                TargetState::Open => PullState::Open,
+            },
+            checks_green: None,
+            changed_lines: pull
+                .additions
+                .zip(pull.deletions)
+                .map(|(added, removed)| added + removed),
+            merged_at: pull.merged_at,
+            updated_at: pull.updated_at,
+        },
+    )
+    .await
 }
 
 async fn update_boxes(kind: &str, full_name: &str, issue: &Issue, state: TargetState) -> laravel::Result<u64> {

@@ -34,6 +34,8 @@ pub struct Reader {
     /// The message that ended the agent's turn and where its `TurnEnd` is: a message is one record
     /// per block, each with the stop reason, and the turn ends with the last of them.
     ended_by: Option<(String, usize)>,
+    /// It is a fork: it starts with a copy of another session's records.
+    forked: bool,
 }
 
 impl Reader {
@@ -67,6 +69,7 @@ impl Reader {
             permission: None,
             version: None,
             ended_by: None,
+            forked: false,
         })
     }
 
@@ -74,6 +77,11 @@ impl Reader {
         let Ok(Value::Object(record)) = serde_json::from_str::<Value>(line) else {
             return;
         };
+        // What a fork copied happened in the session it is a fork of, and is counted there.
+        if record.get("forkedFrom").is_some_and(|from| !from.is_null()) {
+            self.forked = true;
+            return;
+        }
         let text = |name: &str| record.get(name).and_then(Value::as_str);
         let at = time(text("timestamp"));
         let mut found = Vec::new();
@@ -269,7 +277,14 @@ impl Reader {
                 .filter(|(_, turn)| turn.context() > 0 || turn.output > 0)
                 .map(|(at, turn)| Event::new(at, What::Turn(turn))),
         );
-        if self.parsed.events.is_empty() {
+        // A fork nobody used has only the modes it started with.
+        let used = |event: &Event| {
+            matches!(
+                event.what,
+                What::Prompt(_) | What::Said { .. } | What::Tool { .. } | What::Turn(_)
+            )
+        };
+        if self.parsed.events.is_empty() || (self.forked && !self.parsed.events.iter().any(used)) {
             return None;
         }
         let first_prompt = self.parsed.events.iter().find_map(|event| match &event.what {

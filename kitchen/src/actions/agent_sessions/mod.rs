@@ -8,6 +8,7 @@
 //! Codex or T3 session is built here as the same [`Entry`](crate::actions::transcript::Entry).
 
 pub mod agy;
+pub mod calls;
 pub mod claude;
 pub mod codex;
 pub mod commands;

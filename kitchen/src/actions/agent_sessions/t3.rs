@@ -65,7 +65,8 @@ pub struct Thread {
     pub title: String,
     pub model: Option<String>,
     pub parent: Option<String>,
-    /// The session key of the thread's active Claude Code or Codex session (#524).
+    /// The session key of the thread's active Claude Code or Codex session (#524), or of the Claude
+    /// Code subagent it shows.
     pub native: Option<String>,
     /// The session key of every provider thread it ran on.
     pub ran_on: Vec<String>,
@@ -480,7 +481,8 @@ async fn read_from(connection: &mut SqliteConnection) -> laravel::Result<Vec<(Th
                 &id,
                 payload.get("activeProviderThreadId").and_then(Value::as_str),
                 &natives,
-            );
+            )
+            .or_else(|| claude_subagent(&payload));
             let ran_on = natives
                 .iter()
                 .filter(|native| native.thread_id == id)
@@ -514,8 +516,12 @@ async fn read_from(connection: &mut SqliteConnection) -> laravel::Result<Vec<(Th
                         .pointer("/modelSelection/model")
                         .and_then(Value::as_str)
                         .map(str::to_owned),
+                    // A person forks a thread to go on by another way: that is no subagent.
                     parent: payload
                         .pointer("/lineage/parentThreadId")
+                        .filter(|_| {
+                            payload.pointer("/lineage/relationshipToParent").and_then(Value::as_str) != Some("fork")
+                        })
                         .and_then(Value::as_str)
                         .map(str::to_owned),
                     native,
@@ -686,6 +692,15 @@ async fn provider_threads(connection: &mut SqliteConnection) -> laravel::Result<
         })
     })
     .collect())
+}
+
+/// The session key of the Claude Code subagent that a thread shows. T3 makes such a thread for each
+/// call of Claude Code's own Agent tool, and names the subagent by the node it came from.
+fn claude_subagent(payload: &Value) -> Option<String> {
+    let node = payload.pointer("/forkedFrom/nodeId")?.as_str()?;
+    let id = node.strip_prefix("node:provider:claudeAgent:native-item:task%3A")?;
+
+    (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric())).then(|| format!("agent-{id}"))
 }
 
 /// The native session of a thread: its active provider thread's, else its newest one's.

@@ -7,10 +7,13 @@ export default function RangeSwitcher({
     path,
     range,
     ranges,
+    keep = {},
 }: {
     path: string;
     range: StatsRange;
     ranges: StatsRange[];
+    /** What else stays in the query string. */
+    keep?: Record<string, string>;
 }) {
     return (
         <nav aria-label="Range" className="flex gap-3 text-sm">
@@ -20,7 +23,7 @@ export default function RangeSwitcher({
                         {r}
                     </strong>
                 ) : (
-                    <Link key={r} href={rangeHref(path, r)} preserveScroll>
+                    <Link key={r} href={rangeHref(path, r, keep)} preserveScroll>
                         {r}
                     </Link>
                 ),

@@ -381,6 +381,8 @@ impl SimulatedPerson {
                 )),
             },
             updated_at: "2026-01-01T00:00:00Z".to_owned(),
+            additions: Some(10 * i64::try_from(number).unwrap_or_default()),
+            deletions: Some(0),
         })
     }
 

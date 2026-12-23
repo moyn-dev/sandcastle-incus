@@ -119,7 +119,7 @@ fn runs_nothing(name: &str, own: &str) -> bool {
 }
 
 /// Whether a tool runs command lines.
-fn is_shell(name: &str) -> bool {
+pub(super) fn is_shell(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     ["bash", "shell", "exec", "command"]
         .iter()
@@ -128,7 +128,7 @@ fn is_shell(name: &str) -> bool {
 
 /// The server and the tool of an MCP call: `mcp__t3-code__pull_request_create` as Claude Code
 /// names it and Codex records it, `t3-code.pull_request_create` as T3 names a call of Codex.
-fn mcp_tool(name: &str) -> Option<(&str, &str)> {
+pub(super) fn mcp_tool(name: &str) -> Option<(&str, &str)> {
     match name.strip_prefix("mcp__") {
         Some(rest) => rest.rsplit_once("__"),
         None => name.rsplit_once('.'),

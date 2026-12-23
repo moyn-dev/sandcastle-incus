@@ -8,7 +8,11 @@ What the Kitchen measures of agent sessions, live and archived, and what each nu
 - **Unknown is not zero.** A signal an agent does not record is `None` in Rust, `null` in JSON and "not available" on
   a page. It takes no part in an average.
 - **A session counts once.** A T3 thread and the Claude Code or Codex session it runs on (`native_key`, same archive)
-  are one session. The native row gives turns, tokens and cost. The T3 row gives title, permission and plan mode.
+  are one session. So are the thread that T3 makes for a subagent of Claude Code's own Agent tool and the subagent's
+  file. T3 names the subagent; where it does not, the thread is left out when the parent's session has subagents' files.
+  The native row gives turns, tokens and cost. The T3 row gives title, permission and plan mode.
+- **What a fork copied is not counted.** A forked Claude Code session starts with a copy of the other's records. It
+  starts at its first own record, and one without any is no session.
 - **People are never compared.** No total, table, filter default or export groups by launcher. The existing `launcher`
   filter of the session list stays.
 - **No text of a session is stored in an insight** without the archive's `Redactor`. Commands and file names in a
@@ -158,6 +162,28 @@ the transcript says, and a pull request implies a commit.
 What GitHub said is known only for the Box list's last answer on a running Box. For a deleted Box the page says that the
 result comes from the transcript.
 
+What GitHub says of a task's pull requests is stored (`pull_outcomes`): state, whether the checks passed, when it was
+merged and the lines it changed. It outlives the status cache and the Box. The Kitchen stores it when the Box list's
+status or a webhook tells it, and its App asks for the tasks whose state is not final. While nothing is stored for a
+task, its sessions' own record counts, and the page says for how many tasks that is so. Once something is stored, a
+session's word that a pull request was merged counts no more.
+
+A pull request belongs to an issue when it comes from the branch of the issue's Boxes, or from that branch followed by
+a dash. Checks that the Kitchen may not read are unknown, not failed. The Kitchen asks about a pull request that is
+not final for as long as it is not, at least once a week.
+
+A Kitchen admin's numbers, stages and weeks count every shared Box while no filter is chosen. A filtered number, a
+comparison and a list have only what the admin sees.
+
+Whether a person may know an outcome is GitHub's word on the repository now. Without an answer their sessions' own
+record counts, and the page says so.
+
+**A renamed or transferred repository is a limit.** Sessions and archives know their repository by name, and no archive
+has GitHub's ID of it. What was stored under the old name stays and still counts. Events under the new name belong to no
+older task, so an outcome that was not final then can stay as it was; the App goes on asking under the old name and
+learns more only while GitHub answers there. A Box launched under the new name starts a new task. If another repository
+takes the old name, its pull request of the same number would be taken for the task's.
+
 ## Live health
 
 Each thread of a running Box has one **health**, decided by one pure function (`actions::health`) in this order. The
@@ -203,11 +229,29 @@ A **task** is an issue or a pull request with at least one session in the range.
 is research or free work: its sessions are listed but are in no task number.
 
 The stages of a task are launched, committed, pull request opened, checks green and merged. A task reaches a stage
-when any of its sessions or GitHub says so. A later stage implies the ones before it.
+when any of its sessions or GitHub says so. A later stage implies the ones before it. A pull request given to a Box
+is opened already.
+
+A task in the range counts with all of its sessions, also those from before the range, and in the week its newest
+session started. Its **size** is the lines its merged pull requests changed, else its newest one: small up to 100,
+medium up to 500, large above. Without a pull request the size is unknown, so a size filter leaves out the tasks that
+stopped before one.
+
+A task has one value of each mode: the one all of its sessions ran with, `mixed` when they differ, or unknown. A
+subagent's session counts in the cost and in no mode, time or interruption: its time is its parent's tool time. The
+session of a T3 thread that another thread's agent started is a subagent's too; a thread a person forked is not. A
+permission is named with whose word it is, such as `T3: full-access`. A sum over a task's sessions is unknown when one
+of them is unknown, and so is the cost of a task none of whose sessions did anything.
 
 The Statistics page leads with the share of tasks merged, the share tested after the last edit, working time per
 merged task, and time spent waiting for a person. Cost per merged task is a column of the mode comparison only, over
-priced tasks, failed attempts included.
+priced tasks, failed attempts included. Working time per merged task includes failed attempts too. A failed last test
+run counts as tested, and so does one whose end is not known (`ran`). The page says how many failed and how many are not
+known.
+
+**What fails most** counts the failed calls of the tasks' sessions by tool, or by a command's program and subcommand
+(`agent_session_calls`), each repository apart. Every word of a command's name comes from a fixed list of programs,
+subcommands and task words. A program that is not in it is `other`, and nothing after a flag it does not know is read.
 
 ## Judgement
 

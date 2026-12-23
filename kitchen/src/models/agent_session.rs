@@ -230,3 +230,17 @@ pub struct AgentSessionInsight {
     pub agent_session_id: u64,
     pub document: String,
 }
+
+/// How often an indexed session called one tool, or commands that start with the same words, and
+/// how often that failed. Only calls that failed at least once have a row. Replaced whenever the
+/// session is read again.
+#[model(table = "agent_session_calls")]
+pub struct AgentSessionCall {
+    pub id: u64,
+    pub agent_session_id: u64,
+    /// The tool's name, or a command's first words (`tools::call_name`), redacted. Never a whole
+    /// command line.
+    pub name: String,
+    pub calls: i64,
+    pub failures: i64,
+}

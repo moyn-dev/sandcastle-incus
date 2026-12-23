@@ -1,13 +1,21 @@
 import { Link, router } from '@inertiajs/react';
 import { type FormEvent, useState } from 'react';
 
-import { bytes, compact } from '@/components/statsFormat';
+import { bytes, compact, rangeHref } from '@/components/statsFormat';
 import When from '@/components/When';
+import type { Tested } from '@/types/insights';
 import type { Agent, SessionFilterName, SessionListing, SessionRow, StatsRange } from '@/types/stats';
 
 type Filters = Partial<Record<SessionFilterName, string>>;
 
-const AGENT_LABELS: Record<Agent, string> = { claude: 'Claude Code', codex: 'Codex', t3: 'T3', agy: 'agy' };
+export const AGENT_LABELS: Record<Agent, string> = { claude: 'Claude Code', codex: 'Codex', t3: 'T3', agy: 'agy' };
+
+const TESTED: Record<Tested, string> = {
+    passed: 'tested',
+    failed: 'last test failed',
+    ran: 'tested, result unknown',
+    not_run: 'not tested',
+};
 
 const SORTS: { key: string; label: string }[] = [
     { key: 'started', label: 'Started' },
@@ -35,9 +43,9 @@ export function cost(usd: number | null): string {
     return usd === null ? '–' : `$${usd.toFixed(2)}`;
 }
 
-/** The query string of the filters, with the page's range kept, so a view can be shared. */
-function query(filters: Filters, range: StatsRange, page?: number): Record<string, string> {
-    const kept: Record<string, string> = { range };
+/** The query string of the filters, with what else the page keeps in it, so a view can be shared. */
+function query(filters: Filters, keep: Record<string, string>, page?: number): Record<string, string> {
+    const kept = { ...keep };
     for (const [name, value] of Object.entries(filters)) {
         if (value && value.trim() !== '') {
             kept[name] = value.trim();
@@ -49,8 +57,8 @@ function query(filters: Filters, range: StatsRange, page?: number): Record<strin
     return kept;
 }
 
-function visit(filters: Filters, range: StatsRange, page?: number) {
-    router.get('/stats', query(filters, range, page), { preserveScroll: true, preserveState: true });
+function visit(filters: Filters, keep: Record<string, string>, page?: number) {
+    router.get('/stats', query(filters, keep, page), { preserveScroll: true, preserveState: true });
 }
 
 function Outcome({ row }: { row: SessionRow }) {
@@ -130,28 +138,32 @@ export default function SessionExplorer({
     listing,
     filters: shown,
     agents,
+    keep: others,
     range,
     storageBytes,
 }: {
     listing: SessionListing;
     filters: Filters;
     agents: Agent[];
+    /** The page's other choices, which stay in the query string. */
+    keep: Record<string, string>;
     range: StatsRange;
     storageBytes: number;
 }) {
+    const keep = { range, ...others };
     const [filters, setFilters] = useState<Filters>(shown);
     const set = (name: SessionFilterName, value: string) => setFilters((current) => ({ ...current, [name]: value }));
     const submit = (event: FormEvent) => {
         event.preventDefault();
-        visit(filters, range);
+        visit(filters, keep);
     };
     const sortBy = (key: string) => {
         const dir = shown.sort === key && shown.dir !== 'asc' ? 'asc' : 'desc';
         const next = { ...shown, sort: key, dir };
         setFilters(next);
-        visit(next, range);
+        visit(next, keep);
     };
-    const exportQuery = new URLSearchParams(query(shown, range)).toString();
+    const exportQuery = new URLSearchParams(query(shown, keep)).toString();
     const active = (shown.sort ?? 'started') as string;
 
     return (
@@ -267,9 +279,43 @@ export default function SessionExplorer({
                         filters={filters}
                         set={set}
                     />
+                    <Choice
+                        name="via"
+                        label="Runs in"
+                        options={[
+                            ['t3', 'T3'],
+                            ['direct', 'direct'],
+                        ]}
+                        filters={filters}
+                        set={set}
+                    />
+                    <Text name="effort" label="Effort" filters={filters} set={set} width="w-24" />
+                    <Choice
+                        name="tested"
+                        label="Tested last edit"
+                        options={[
+                            ['passed', 'passed'],
+                            ['failed', 'failed'],
+                            ['ran', 'ran, result unknown'],
+                            ['not_run', 'not run'],
+                            ['unknown', 'not available'],
+                        ]}
+                        filters={filters}
+                        set={set}
+                    />
+                    <Choice
+                        name="loops"
+                        label="Loops"
+                        options={[
+                            ['yes', 'looped'],
+                            ['no', 'no loop'],
+                        ]}
+                        filters={filters}
+                        set={set}
+                    />
                     <button type="submit">Filter</button>
                     {Object.keys(shown).length > 0 && (
-                        <Link href={`/stats?range=${range}`} preserveScroll className="text-sm">
+                        <Link href={rangeHref('/stats', range, others)} preserveScroll className="text-sm">
                             Clear
                         </Link>
                     )}
@@ -332,6 +378,10 @@ export default function SessionExplorer({
                                             {AGENT_LABELS[row.agent]}
                                             {row.subagent && ' · subagent'}
                                             {row.models.length > 0 && ` · ${row.models.join(', ')}`}
+                                            {row.via && ` · ${row.via === 't3' ? 'in T3' : 'direct'}`}
+                                            {row.effort && ` · effort ${row.effort}`}
+                                            {row.tested && ` · ${TESTED[row.tested]}`}
+                                            {!!row.loops && ` · ${row.loops} ${row.loops === 1 ? 'loop' : 'loops'}`}
                                             {row.verdict &&
                                                 ` · goal ${row.verdict === 'yes' ? 'reached' : row.verdict}`}
                                         </div>
@@ -393,7 +443,7 @@ export default function SessionExplorer({
             {listing.pages > 1 && (
                 <nav aria-label="Pages" className="mt-2 flex items-center gap-3 text-sm">
                     {listing.page > 1 && (
-                        <button type="button" onClick={() => visit(shown, range, listing.page - 1)}>
+                        <button type="button" onClick={() => visit(shown, keep, listing.page - 1)}>
                             Previous
                         </button>
                     )}
@@ -401,7 +451,7 @@ export default function SessionExplorer({
                         Page {listing.page} of {listing.pages}
                     </span>
                     {listing.page < listing.pages && (
-                        <button type="button" onClick={() => visit(shown, range, listing.page + 1)}>
+                        <button type="button" onClick={() => visit(shown, keep, listing.page + 1)}>
                             Next
                         </button>
                     )}

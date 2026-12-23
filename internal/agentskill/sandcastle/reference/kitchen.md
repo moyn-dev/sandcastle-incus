@@ -398,7 +398,8 @@ Use `list_threads`, `show_thread`, `start_thread` and `send` on running Boxes.
 user asks for a new thread, hand one off with `handoff_thread` (`box`, `thread`, optional `note`): it starts a new thread
 from T3's summary of the old one, settles the old one and returns the new
 `thread` and `link`. `box_stats` and `search_sessions` give each session's
-context, cost per turn and cache rebuilds.
+context, cost per turn and cache rebuilds. `search_sessions` also filters by
+`via`, `effort`, `tested` and `loops`.
 After two minutes, follow a working run with `show_thread`. Answer approvals
 in T3. Keep the bearer and any link from `pair_link` private.
 

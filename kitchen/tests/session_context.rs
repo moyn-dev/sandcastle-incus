@@ -423,18 +423,24 @@ async fn the_statistics_page_lists_rebuilds_and_the_export_carries_turns_for_who
         .text();
     let header = csv.lines().next().unwrap();
     assert!(
-        header.ends_with(
+        header.contains(
             ",notes,prompt_texts,turns,context_tokens,peak_context_tokens,cache_read_tokens,\
-         cache_write_tokens,rebuilds,last_turn_cost_usd,turn_cost_usd,over_200k_share"
+         cache_write_tokens,rebuilds,last_turn_cost_usd,turn_cost_usd,over_200k_share,via,"
         ),
         "the turn columns follow prompt_texts, so the columns before them keep their places: {header}"
     );
-    // A record's prompt texts may hold commas and line breaks; its last nine cells are numbers.
+    // A record's prompt texts may hold commas and line breaks; its last twenty cells hold none.
     assert!(
         csv.lines()
             .skip(1)
-            .any(|line| line.rsplit(',').nth(6) == Some("210005")),
+            .any(|line| line.rsplit(',').nth(6 + 11) == Some("210005")),
         "{csv}"
+    );
+    let filters = json!({"via": "t3", "loops": "no", "tested": "unknown", "min_peak_context": 200_000});
+    let found = ok(&app, "lena", "search_sessions", filters).await;
+    assert_eq!(
+        (&found["total"], &found["sessions"][0]["via"]),
+        (&json!(1), &json!("t3"))
     );
     let mcp = ok(&app, "lena", "session_export", json!({"min_peak_context": 200_000})).await;
     assert_eq!(mcp["sessions"], 1);

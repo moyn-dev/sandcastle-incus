@@ -227,7 +227,10 @@ impl Permissions {
 
 pub async fn repository_access(token: &Token, repository: &Repository) -> laravel::Result<RepositoryAccess> {
     let api = match Source::of(token)? {
-        Source::Simulated(person) => return Ok(person.access(repository)),
+        Source::Simulated(person) => {
+            simulated::troubled(repository).await?;
+            return Ok(person.access(repository));
+        }
         Source::Live(api) => api,
     };
 

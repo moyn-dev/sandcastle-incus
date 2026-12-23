@@ -11,13 +11,15 @@ mod given_secret;
 mod job;
 mod jot_identity;
 mod jot_token;
+mod pull_outcome;
 mod repository_secret;
 mod summary;
 mod t3_hub;
 mod user;
 
 pub use agent_session::{
-    Agent, AgentSession, AgentSessionInsight, AgentSessionPrompt, AgentSessionRebuild, Tested, Verdict, Via,
+    Agent, AgentSession, AgentSessionCall, AgentSessionInsight, AgentSessionPrompt, AgentSessionRebuild, Tested,
+    Verdict, Via,
 };
 pub use archive::Archive;
 pub use box_activity_sample::{BoxActivitySample, BoxActivitySampleRow};
@@ -33,6 +35,7 @@ pub use given_secret::{GivenFrom, GivenSecret};
 pub use job::{Job, JobKind, JobLine, JobPhase, JobState, PhaseOutcome};
 pub use jot_identity::JotIdentity;
 pub use jot_token::JotToken;
+pub use pull_outcome::{PullOutcome, TaskRefresh};
 pub use repository_secret::RepositorySecret;
 pub use summary::{Summary, SummaryState};
 pub use t3_hub::{HubAccess, T3Hub};

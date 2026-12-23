@@ -8,6 +8,7 @@ use crate::actions::archives;
 use crate::actions::box_stats::Range;
 use crate::actions::github::GitHubSource;
 use crate::actions::stats_view;
+use crate::actions::task_view::{self, TaskQuery};
 use crate::actions::visibility::Viewer;
 use crate::http::handlers::box_sessions::{is_inertia, needs_token};
 use crate::models::Agent;
@@ -18,7 +19,8 @@ pub struct StatsQuery {
     pub range: Option<String>,
 }
 
-/// The Boxes the person sees with their usage and agents' activity over a range: their own,
+/// What works (`task_view`): the tasks of the sessions the person may see, how far they came and
+/// how the modes compare. Below it, the Boxes the person sees with their usage and agents' activity over a range: their own,
 /// other people's in repositories they can read, and deleted ones they may read. A Kitchen
 /// admin's totals also count the shared Boxes they cannot see. Only stored samples are read, so
 /// no `sc` runs. Below them, the sessions explorer (#436): every session of the Boxes and
@@ -28,6 +30,7 @@ pub async fn index(
     session: Session,
     Query(query): Query<StatsQuery>,
     Query(filters): Query<SessionFilters>,
+    Query(tasks): Query<TaskQuery>,
     request: Request,
 ) -> laravel::Result<Response> {
     let range = Range::named(query.range.as_deref());
@@ -37,10 +40,11 @@ pub async fn index(
         let mut visible = Visible::of(&mut viewer).await?;
         let listing = explorer::list(&mut visible, &filters).await?;
         let rebuilds = explorer::rebuilds(&mut visible, &filters).await?;
-        laravel::Result::Ok((overview, listing, rebuilds))
+        let tasks = task_view::of(&mut viewer, &mut visible, &tasks).await?;
+        laravel::Result::Ok((overview, listing, rebuilds, tasks))
     }
     .await;
-    let (overview, listing, rebuilds) = match found {
+    let (overview, listing, rebuilds, tasks) = match found {
         Err(error) if needs_token(&error) && is_inertia(&request) => {
             let back = request
                 .uri()
@@ -56,6 +60,7 @@ pub async fn index(
     Ok(inertia::render(
         "Stats/Index",
         props! {
+            tasks => tasks,
             range => range.as_str(),
             ranges => Range::names(),
             everyone => overview.everyone,

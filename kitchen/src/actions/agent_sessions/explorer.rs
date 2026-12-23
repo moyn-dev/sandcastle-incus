@@ -21,7 +21,7 @@ use crate::actions::github::GitHubSource;
 use crate::actions::redact::Redactor;
 use crate::actions::visibility::Viewer;
 use crate::models::{
-    Agent, AgentSession, AgentSessionPrompt, AgentSessionRebuild, Archive, BoxId, BoxRecord, User, Verdict,
+    Agent, AgentSession, AgentSessionPrompt, AgentSessionRebuild, Archive, BoxId, BoxRecord, Tested, User, Verdict, Via,
 };
 
 /// Sessions on one page of the list.
@@ -79,6 +79,14 @@ pub struct SessionFilters {
     pub rating: Option<String>,
     /// `yes`, `partly`, `no`, `evaluated` or `unevaluated`.
     pub verdict: Option<String>,
+    /// `t3` or `direct`.
+    pub via: Option<String>,
+    /// The agent's own word, such as `high`, or `unknown`.
+    pub effort: Option<String>,
+    /// `passed`, `failed`, `ran`, `not_run` or `unknown`.
+    pub tested: Option<String>,
+    /// `yes` or `no`.
+    pub loops: Option<String>,
     /// Words to find in the prompts.
     pub q: Option<String>,
     pub sort: Option<String>,
@@ -150,7 +158,7 @@ impl SessionFilters {
 
     /// The filters that took, by name, for the page to show what it filtered by.
     pub fn shown(&self) -> HashMap<&'static str, String> {
-        let fields: [(&'static str, &Option<String>); 23] = [
+        let fields: [(&'static str, &Option<String>); 27] = [
             ("repo", &self.repo),
             ("box", &self.box_ref),
             ("target", &self.target),
@@ -171,6 +179,10 @@ impl SessionFilters {
             ("errors", &self.errors),
             ("rating", &self.rating),
             ("verdict", &self.verdict),
+            ("via", &self.via),
+            ("effort", &self.effort),
+            ("tested", &self.tested),
+            ("loops", &self.loops),
             ("q", &self.q),
             ("sort", &self.sort),
             ("dir", &self.dir),
@@ -316,6 +328,18 @@ pub struct Row {
     pub last_turn_cost_usd: Option<f64>,
     pub turn_cost_usd: Option<f64>,
     pub over_200k_share: Option<f64>,
+    /// What happened in it (`docs/session-insights.md`), `None` for what its agent does not record.
+    pub via: Option<Via>,
+    pub effort: Option<String>,
+    pub permission_mode: Option<String>,
+    pub plan_mode: Option<bool>,
+    pub cli_version: Option<String>,
+    pub model_seconds: Option<i64>,
+    pub tool_seconds: Option<i64>,
+    pub waiting_seconds: Option<i64>,
+    pub interruptions: Option<i64>,
+    pub tested: Option<Tested>,
+    pub loops: Option<i64>,
     /// Where the search found its words, as runs of text, `hit` marking the words.
     pub snippet: Option<Vec<SnippetPart>>,
 }
@@ -466,8 +490,13 @@ fn listed_once(query: SessionQuery) -> SessionQuery {
     ))
 }
 
+/// The sessions of these archives, each once: what a total counts.
+pub fn sessions_of(archive_ids: &[u64]) -> SessionQuery {
+    listed_once(AgentSession::query().filter(AgentSession::archive_id.is_in(archive_ids)))
+}
+
 async fn matching(visible: &Visible, filters: &SessionFilters) -> laravel::Result<SessionQuery> {
-    let mut query = listed_once(AgentSession::query().filter(AgentSession::archive_id.is_in(visible.archive_ids())));
+    let mut query = sessions_of(&visible.archive_ids());
     let text = SessionFilters::text;
     let number = SessionFilters::number::<i64>;
 
@@ -571,6 +600,29 @@ async fn matching(visible: &Visible, filters: &SessionFilters) -> laravel::Resul
             None => query,
         },
         None => query,
+    };
+    query = match text(&filters.via) {
+        Some("t3") => query.filter(AgentSession::via.eq(Via::T3)),
+        Some("direct") => query.filter(AgentSession::via.eq(Via::Direct)),
+        _ => query,
+    };
+    query = match text(&filters.effort) {
+        Some("unknown") => query.filter(AgentSession::effort.is_null()),
+        Some(word) => query.filter(db::raw!("lower(effort) = lower({word})")),
+        None => query,
+    };
+    query = match text(&filters.tested) {
+        Some("passed") => query.filter(AgentSession::tested.eq(Tested::Passed)),
+        Some("failed") => query.filter(AgentSession::tested.eq(Tested::Failed)),
+        Some("ran") => query.filter(AgentSession::tested.eq(Tested::Ran)),
+        Some("not_run") => query.filter(AgentSession::tested.eq(Tested::NotRun)),
+        Some("unknown") => query.filter(AgentSession::tested.is_null()),
+        _ => query,
+    };
+    query = match text(&filters.loops) {
+        Some("yes") => query.filter(AgentSession::loops.gt(0)),
+        Some("no") => query.filter(AgentSession::loops.eq(0)),
+        _ => query,
     };
     if let Some(search) = filters.search() {
         // An archive whose stored prompts may hold a value the Kitchen learned since they were
@@ -684,6 +736,17 @@ pub async fn rows(
             last_turn_cost_usd: session.last_turn_cost_usd,
             turn_cost_usd: session.turn_cost_usd,
             over_200k_share: session.over_200k_share,
+            via: session.via,
+            effort: session.effort.as_deref().map(|word| known.text(word)),
+            permission_mode: session.permission_mode.as_deref().map(|word| known.text(word)),
+            plan_mode: session.plan_mode,
+            cli_version: session.cli_version.as_deref().map(|word| known.text(word)),
+            model_seconds: session.model_seconds,
+            tool_seconds: session.tool_seconds,
+            waiting_seconds: session.waiting_seconds,
+            interruptions: session.interruptions,
+            tested: session.tested,
+            loops: session.loops,
             snippet,
         });
     }

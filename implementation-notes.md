@@ -14145,6 +14145,33 @@ the operator authorized that change. Decisions not in the request:
 - **The stored document is a tagged enum** (`version`), so a new shape is a new variant. A document that does not parse
   is no insight until the archive is read again.
 
+## 2026-12-22: what works, on the Statistics page
+
+`kitchen/docs/session-insights.md` is the contract. Decisions it did not settle, now written there too:
+
+- **Two ranges on one page.** Tasks take weeks (2, 4 or 8), as in the prototype. The Boxes' samples keep their hours and
+  days, because they are gone after 30 days. The filters of tasks do not narrow the list of sessions below, which has
+  its own; one `agent` for both would have meant two things.
+- **A task counts in the week of its newest session.** Then every task in the range is in one week of the chart. By its
+  first session, a task that started before the range would be in none.
+- **A stored outcome silences the sessions' "merged".** `gh pr merge --auto` succeeds and merges nothing yet.
+- **Sizes: 100 and 500 changed lines.** First guesses. Most tasks without a pull request did not get far, so the size
+  filter looks better than the whole; the page says that they are left out.
+- **A sum with an unknown part is unknown.** An unpriced session leaves its task out of the cost, instead of making the
+  task look cheap. Claude Code's own total has its subagents in it, so theirs are not added to it.
+- **Subagents set no mode.** Most use a smaller model, and nearly every task would have been "mixed".
+- **Two tables, not one.** `pull_outcomes` is what GitHub said, `task_refreshes` is when to ask again. An issue without a
+  pull request has something to ask and nothing to store.
+- **The refresh ends at 60 requests, or when the App has 1,000 left.** The Boxes' tokens share the installation's limit.
+- **The App may not read checks.** Its manifest asks for neither `checks` nor `statuses`. A new permission needs each
+  owner's consent, so it was not added. Unknown checks are counted on the page.
+- **A call's name is made of the Kitchen's own words.** The first version cut the name out of the command and redacted
+  it after. A key block or a quoted password cut in two is no longer a shape the redactor knows, so parts of it were
+  stored. Now the shell lexer finds the command and tables name it. The price is `other` for a project's own scripts: 1 %
+  of 1,189 commands of real sessions, all of them lines the lexer could not read.
+- **An archive with a value learned since is left out of "What fails most"** until the index redacted it again, as in the
+  search. The names shown are redacted once more with the newest archive of their repository, not with each archive's.
+- **A Kitchen admin who filters by a repository they cannot read gets no task**, so the filter tells them nothing.
 ## 2026-12-22: session insights, the session page and its judge
 
 `kitchen/docs/session-insights.md` is the contract. Decisions it did not settle:
@@ -14182,6 +14209,24 @@ the operator authorized that change. Decisions not in the request:
 - **Retries use the same identity as loops**, so two different failed edits of one file are no retry.
 - **Prose and scratch files need no test.** An edit of code in another directory is not an edit of the session, but it
   makes a standing "passed" or "failed" unknown: agents work in a second checkout, and the run may have been there.
+- **A T3 child thread is a subagent, a fork is not.** T3 names the relationship; the index read only the parent. A child
+  runs beside its parent, not inside a tool call, so its time is left out where a delegate ran on after its parent's turn.
+- **A closed pull request that opens again** is found when a run starts, not when it is recorded. One statement then
+  covers the webhook, the Box list and a row left behind by a crash.
+- **Simulated GitHub's trouble covers "may this person read it" too**, so a test can tell a refusal from an outage.
+- **A Claude Code subagent in T3 is joined by the node T3 made its thread from** (`forkedFrom`, `task%3A<id>`), which is
+  the ID in the name of the subagent's file. An older T3 may not name it, so such a thread is left out where the
+  parent's session has subagents' files. The Dashboard shows no context for these threads, as before.
+- **An admin's comparison leaves hidden Boxes out, also without a filter.** Its groups name agents and models. The tiles
+  above it can then have more tasks than the table, and the page says why.
+
+Known and left for an issue of its own:
+
+- The refresh asks about the 5 newest pull requests of an issue. An older one that is still open keeps its last state.
+- The name of a tool that is no shell, and of an MCP server, is stored as the agent wrote it, when it looks like a name.
+- The App has no `checks` permission.
+- "What fails most" says "3 of 12 calls", where 12 has only the calls of sessions in which that call failed at least once:
+  the index stores no others. The share that failed looks higher than it is.
 
 ## 2026-12-22: a command line is not interpreted, it is proved or unknown
 
@@ -14227,6 +14272,14 @@ the operator authorized that change. Decisions not in the request:
 - **Real sessions of this Box:** one session answers `ran`, rightly. Most sessions that ran tests did so in another checkout
   than the one they started in, and those stay unknown.
 
+## 2026-12-23: joining the session facts, the session page and Statistics
+
+- **`shell::Command::inside`** marks a command in a substitution. The parser lists it before the command it is a part of,
+  and a failed call is named after the outer one: `git commit -m "$(date)"` is `git commit`.
+- **`ran` counts as tested** in the share "ran tests or checks after the last edit", with the number of unknown results beside
+  it. It is no reason to list a session under "Sessions worth reading".
+- **The judge's test runs are found in one pass.** Each run looked at the whole rest of the session before, which took over
+  30 seconds for a 13 MB transcript in a debug build.
 ## 2026-12-22: an answer needs its own proof (third review)
 
 - **Exit code 0 proves no test.** Every runner can end well without one, and each says so in other words. So `passed` asks for
