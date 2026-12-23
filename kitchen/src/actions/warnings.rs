@@ -293,6 +293,21 @@ pub async fn write(now: Timestamp) -> laravel::Result<()> {
             }
         }
         let rows: Vec<&Warning> = open.iter().filter(|row| row.box_id == Some(record.id)).collect();
+        if seen.present.iter().any(|present| present.is_sampled()) {
+            // A sample taken before a loop or stall was seen to end still shows it: no new
+            // occurrence opens from it, as a pull request's does not from an older status.
+            let closed = last_closed(Warning::box_id.eq(record.id)).await?;
+            seen.present.retain(|present| {
+                !present.is_sampled()
+                    || rows
+                        .iter()
+                        .any(|row| row.kind == present.kind && row.subject == present.subject)
+                    || closed
+                        .get(&(present.kind, present.subject.clone()))
+                        .and_then(|row| row.closed_at)
+                        .is_none_or(|closed_at| seen.sampled_at.is_some_and(|at| at > closed_at))
+            });
+        }
         reconcile(record.user_id, Some(record.id), &rows, &seen.present, now, |row| {
             seen.observes(row.kind)
         })
@@ -314,6 +329,16 @@ pub async fn write(now: Timestamp) -> laravel::Result<()> {
             .collect();
         if !seen.present.is_empty() {
             let closed = last_closed(Warning::user_id.eq(user_id) & Warning::kind.eq(WarningKind::FailingPull)).await?;
+            for present in &mut seen.present {
+                // A status older than the open row (another Box's, whose newer one is gone)
+                // cannot say the row's commit changed: it keeps the row, and splits nothing.
+                if rows
+                    .iter()
+                    .any(|row| row.subject == present.subject && seen.checked_at[&present.subject] <= row.opened_at)
+                {
+                    present.marker = None;
+                }
+            }
             seen.present.retain(|present| {
                 rows.iter().any(|row| row.subject == present.subject)
                     || closed
@@ -371,6 +396,13 @@ struct Present {
     kind: WarningKind,
     subject: String,
     marker: Option<String>,
+}
+
+impl Present {
+    /// A loop or a stall, which the activity sample shows.
+    fn is_sampled(&self) -> bool {
+        matches!(self.kind, WarningKind::Looping | WarningKind::Stalled)
+    }
 }
 
 /// What the tick decides by of an open row.
@@ -536,6 +568,8 @@ struct BoxSeen {
     t3_answers: bool,
     /// The activity sample is fresh too, so a thread's health it does not show is gone.
     sampled: bool,
+    /// When the activity sample was taken.
+    sampled_at: Option<Timestamp>,
 }
 
 impl BoxSeen {
@@ -554,6 +588,7 @@ async fn observe(record: &BoxRecord, now: Timestamp) -> laravel::Result<BoxSeen>
             present: Vec::new(),
             t3_answers: false,
             sampled: false,
+            sampled_at: None,
         });
     };
     let mut present = Vec::new();
@@ -569,6 +604,7 @@ async fn observe(record: &BoxRecord, now: Timestamp) -> laravel::Result<BoxSeen>
         present,
         t3_answers: reading.t3_answers,
         sampled: reading.sampled,
+        sampled_at: reading.sampled_at,
     })
 }
 

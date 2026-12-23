@@ -337,6 +337,8 @@ pub struct Reading {
     pub t3_answers: bool,
     /// The activity sampler read the Box lately. The same read as the threads' health.
     pub sampled: bool,
+    /// When that sample was taken, which a thread's health is as old as.
+    pub sampled_at: Option<Timestamp>,
     pub threads: Vec<DashboardThread>,
 }
 
@@ -352,6 +354,7 @@ pub async fn reading(record: &BoxRecord, now: Timestamp) -> laravel::Result<Opti
         _ => box_activity::latest(record.id).await?,
     };
     let sampled = latest.as_ref().is_some_and(|latest| !latest.stale(now));
+    let sampled_at = latest.as_ref().map(|latest| latest.sampled_at);
     let threads = rows_with(record, &state, latest, now)
         .await?
         .into_iter()
@@ -363,6 +366,7 @@ pub async fn reading(record: &BoxRecord, now: Timestamp) -> laravel::Result<Opti
     Ok(Some(Reading {
         t3_answers,
         sampled,
+        sampled_at,
         threads,
     }))
 }

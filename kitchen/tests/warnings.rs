@@ -343,6 +343,7 @@ async fn a_condition_that_clears_and_comes_back_is_new_and_a_box_that_does_not_a
     dismiss(&app, &ada, looping).await.assert_not_found();
 
     // It loops again: a new warning.
+    app.travel(1.seconds());
     sampled_since(record.id, &record.machine, true, "2026-12-23T10:30:00Z").await?;
     app.tick("warnings").await?;
     assert_eq!(count(&app, &ada).await, 2);
@@ -465,6 +466,52 @@ async fn a_resumed_loop_with_an_earlier_since_is_new_again(app: Application) -> 
     assert_eq!(count(&app, &ada).await, 2, "the resumed loop counts again");
     let resumed = ids(&app, &ada).await;
     assert!(!resumed.contains(&parent) && !resumed.contains(&subagent));
+
+    Ok(())
+}
+
+/// Review 7: a thread that T3 lists again before the sampler read the Box anew still has the
+/// health of the sample from before its loop was seen to end. No occurrence opens from that
+/// sample; the next one decides.
+#[laravel::test(app = simulated_app)]
+async fn a_sample_from_before_a_loop_ended_opens_no_new_warning(app: Application) -> laravel::Result<()> {
+    let ada = sign_in(&app, &Person::new("ada").writes("moyn-dev/demo")).await;
+    let (record, _) = launched_box("ada", "demo", 1).await?;
+    sampled(record.id, &record.machine, true).await?;
+    let answer: Answer = Arc::new(Mutex::new(threads("Thread loop")));
+    let _processes = sandcastle(&answer);
+    app.tick("t3-attention").await?;
+    app.tick("warnings").await?;
+    let looping = ids(&app, &ada).await[0];
+    dismiss(&app, &ada, looping).await.assert_redirect_to("/warnings");
+
+    app.travel(1.seconds());
+    *answer.lock().unwrap() = t3(json!([{"id": "still", "title": "Thread still", "status": "running"}]));
+    app.tick("t3-attention").await?;
+    app.tick("warnings").await?;
+    assert!(
+        Warning::find(looping).await?.unwrap().closed_at.is_some(),
+        "T3 no longer lists it"
+    );
+
+    app.travel(1.seconds());
+    *answer.lock().unwrap() = threads("Thread loop");
+    app.tick("t3-attention").await?;
+    app.tick("warnings").await?;
+    assert_eq!(
+        count(&app, &ada).await,
+        1,
+        "the stall alone: the loop's sample is older than its end"
+    );
+
+    app.travel(1.seconds());
+    sampled(record.id, &record.machine, true).await?;
+    app.tick("warnings").await?;
+    assert_eq!(
+        count(&app, &ada).await,
+        2,
+        "a sample after the end that still shows the loop"
+    );
 
     Ok(())
 }
@@ -716,6 +763,49 @@ async fn a_stopped_boxs_old_status_pins_nothing_and_an_expired_one_erases_no_dis
     next_round(&app, &ada, &[&second]).await?;
     assert_eq!(count(&app, &ada).await, 0);
     assert_eq!(open_rows().await?.len(), 1);
+
+    Ok(())
+}
+
+/// Review 7: a status older than the open row cannot say the row's commit changed. Box 2's
+/// newer status saw a new commit fail and that occurrence was dismissed; once that status is
+/// gone, Box 1's older status of the first commit splits nothing and brings nothing back.
+#[laravel::test(app = simulated_app)]
+async fn an_older_status_of_another_commit_splits_no_dismissed_warning(app: Application) -> laravel::Result<()> {
+    let ada = sign_in(&app, &ada_with_pull(true)).await;
+    let (first, second) = two_boxes_on_one_branch().await?;
+    let machines = fleet(&["ada-demo-1", "ada-demo-2"]);
+    let answer: Answer = Arc::new(Mutex::new(t3(json!([]))));
+    let _processes = sandcastle_of(&machines, &answer);
+    next_round(&app, &ada, &[&first, &second]).await?;
+    let first_commit = ids(&app, &ada).await[0];
+
+    // Box 2's card sees a new commit fail.
+    app.travel(1.minutes());
+    let mut status = pull_status::cached(&second).await?.expect("cached");
+    status.pulls[0].head_sha = "b".repeat(40);
+    status.checked_at = Some(Timestamp::from(laravel::now()));
+    cache::store("database")?
+        .put(
+            &format!("box-status:{}:{}", second.machine, second.target()?),
+            &status,
+            7.days(),
+        )
+        .await?;
+    app.tick("warnings").await?;
+    let new_commit = ids(&app, &ada).await;
+    assert_eq!(new_commit.len(), 1);
+    assert_ne!(new_commit[0], first_commit, "the new commit is a new occurrence");
+    dismiss(&app, &ada, new_commit[0]).await.assert_redirect_to("/warnings");
+
+    app.travel(1.seconds());
+    forget_status(&second).await?;
+    app.tick("warnings").await?;
+    assert_eq!(count(&app, &ada).await, 0, "Box 1's older status changes nothing");
+    assert_eq!(
+        open_rows().await?.iter().map(|row| row.id).collect::<Vec<_>>(),
+        new_commit
+    );
 
     Ok(())
 }
