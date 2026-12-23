@@ -8,6 +8,9 @@
 #   plugin       plugin@marketplace, as Claude Code and Codex name it
 #   tag_prefix   the text before the version in the release's tag (v0.9.188 is "v")
 #   agy          how agy gets it: "npm:<package>" runs `npx <package> --only agy`, "git" installs a clone of the tag
+#   codex        optional: "local" gives Codex the clone of the tag as a local marketplace, with the plugin's entry in
+#                its .agents/plugins/marketplace.json made {"source": "local", "path": "./"}; for a plugin whose entry
+#                there points elsewhere (ponytail's at its main branch). Without it, a git marketplace at the tag
 
 [pstack]
 marketplace = "michael-denyer/pstack-claude"
@@ -30,6 +33,7 @@ version = "5.4.0"
 plugin = "ponytail@ponytail"
 tag_prefix = "v"
 agy = "git"
+codex = "local"
 
 # A set of skills, which is no plugin: box.sh copies each skills/<name>/ of the repository into ~/.claude/skills and
 # ~/.codex/skills, with a marker (README.md, "The agent plugins"). The image build copies it at `commit`, and every

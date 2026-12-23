@@ -113,11 +113,14 @@ check "[agents] plugins that is no list is refused" "[agents] plugins must be a 
 printf '[agents]\nskills = []\n' > "$kt/agents.toml"
 check "an unknown key of [agents] is left out with a warning" "kitchen.py: [agents] skills is unknown to this version and left out" kp box "$kt/agents.toml"
 # packs.json, the choices of sc-skills: each wins over [agents] plugins, and an entry without one follows it.
-check "every entry of plugins.toml is a pack, on by default" "$(printf 'pstack\ton\tdefault\nmattpocock-skills\ton\tdefault\nponytail\ton\tdefault\ntstack\ton\tdefault')" kp packs images/box/plugins.toml "$kt/nope.toml" "$kt/nope.json"
-check "ponytail is a plugin line, agy from a clone of its tag" "$(printf 'ponytail\tponytail@ponytail\tDietrichGebert/ponytail\t5.4.0\tv\tgit')" kp plugins images/box/plugins.toml "$kt/nope.toml"
+check "every entry of plugins.toml is a pack, on by default, with its plugin@marketplace" "$(printf 'pstack\ton\tdefault\tpstack@pstack-claude\nmattpocock-skills\ton\tdefault\tmattpocock-skills@mattpocock\nponytail\ton\tdefault\tponytail@ponytail\ntstack\ton\tdefault\t-')" kp packs images/box/plugins.toml "$kt/nope.toml" "$kt/nope.json"
+check "ponytail is a plugin line, agy from a clone of its tag, Codex from a local marketplace" "$(printf 'ponytail\tponytail@ponytail\tDietrichGebert/ponytail\t5.4.0\tv\tgit\tlocal')" kp plugins images/box/plugins.toml "$kt/nope.toml"
+check "a plugin without codex has Codex's git marketplace" "$(printf 'mattpocock-skills\tmattpocock-skills@mattpocock\tmattpocock/skills\t1.3.2\tv\tgit\t-')" kp plugins images/box/plugins.toml "$kt/nope.toml"
+printf '[ponytail]\nmarketplace = "DietrichGebert/ponytail"\nversion = "5.4.0"\nplugin = "ponytail@ponytail"\ncodex = "git"\n' > "$kt/registry.toml"
+check "codex is \"local\" or nothing" "[ponytail] codex must be \"local\", got 'git'" kp plugins "$kt/registry.toml" "$kt/nope.toml"
 printf '[agents]\nplugins = ["pstack"]\n' > "$kt/agents.toml"
 printf '{"ponytail": "on", "pstack": "off"}\n' > "$kt/packs.json"
-check "a pack turned on wins over [agents] plugins, one turned off over it too" "$(printf 'pstack\toff\tthis Box\nmattpocock-skills\toff\tkitchen-setup.toml\nponytail\ton\tthis Box\ntstack\toff\tkitchen-setup.toml')" kp packs images/box/plugins.toml "$kt/agents.toml" "$kt/packs.json"
+check "a pack turned on wins over [agents] plugins, one turned off over it too" "$(printf 'pstack\toff\tthis Box\tpstack@pstack-claude\nmattpocock-skills\toff\tkitchen-setup.toml\tmattpocock-skills@mattpocock\nponytail\ton\tthis Box\tponytail@ponytail\ntstack\toff\tkitchen-setup.toml\t-')" kp packs images/box/plugins.toml "$kt/agents.toml" "$kt/packs.json"
 exact "the plugins to install follow it" "ponytail" sh -c "python3 images/box/kitchen.py plugins images/box/plugins.toml '$kt/agents.toml' '$kt/packs.json' | cut -f1"
 exact "without packs.json [agents] plugins decides as before" "pstack" sh -c "python3 images/box/kitchen.py plugins images/box/plugins.toml '$kt/agents.toml' '$kt/nope.json' | cut -f1"
 printf '{"tstack": "off"}\n' > "$kt/packs.json"
@@ -125,7 +128,7 @@ exact "a set of skills turned off over the default is not copied" "" kp skills i
 printf '{"nope": "on", "ponytail": "maybe", "tstack": "off"}\n' > "$kt/packs.json"
 check "a pack plugins.toml does not have is a warning" "kitchen.py: $kt/packs.json names nope, which plugins.toml does not have" kp packs images/box/plugins.toml "$kt/nope.toml" "$kt/packs.json"
 check "a value that is not on or off too" "kitchen.py: $kt/packs.json: ponytail must be \"on\" or \"off\", got 'maybe'" kp packs images/box/plugins.toml "$kt/nope.toml" "$kt/packs.json"
-exact "and the rest is read" "tstackoffthisBox" sh -c "python3 images/box/kitchen.py packs images/box/plugins.toml '$kt/nope.toml' '$kt/packs.json' 2>/dev/null | grep ^tstack"
+exact "and the rest is read" "tstackoffthisBox-" sh -c "python3 images/box/kitchen.py packs images/box/plugins.toml '$kt/nope.toml' '$kt/packs.json' 2>/dev/null | grep ^tstack"
 printf '["ponytail"]\n' > "$kt/packs.json"
 check "a packs.json that is no JSON object is a warning" "is not a JSON object, so no pack is turned on or off on this box" kp packs images/box/plugins.toml "$kt/nope.toml" "$kt/packs.json"
 exact "and no choice, never a failure: three plugins, one set of skills" "31" sh -c "python3 images/box/kitchen.py plugins images/box/plugins.toml '$kt/nope.toml' '$kt/packs.json' 2>/dev/null | wc -l; python3 images/box/kitchen.py skills images/box/plugins.toml '$kt/nope.toml' '$kt/packs.json' 2>/dev/null | wc -l"
@@ -1435,6 +1438,13 @@ check "but not one the user changed" "!! $lb/.claude/skills/babysit-pr was chang
 exact "which keeps its text" "mine" sh -c "tail -1 '$lb/.claude/skills/babysit-pr/SKILL.md'"
 check "an unknown pack is an error that lists the known ones" "$(printf 'sc-skills: unknown pack nope; known: pstack, mattpocock-skills, ponytail, tstack\nrc=2')" sk off nope
 exact "and changes no choice" '{"ponytail":"on","mattpocock-skills":"off","tstack":"off"}' jq -c . "$lb/.kitchen-setup/packs.json"
+check "a name that reads as an option is no pack either" "$(printf 'sc-skills: unknown pack -epstack; known: pstack, mattpocock-skills, ponytail, tstack\nrc=2')" sk on -epstack
+exact "and changes no choice" '{"ponytail":"on","mattpocock-skills":"off","tstack":"off"}' jq -c . "$lb/.kitchen-setup/packs.json"
+# shellcheck disable=SC2329 # check calls it
+bp() { on_lb bash "$lb/.kitchen-setup/box/box.sh" pack "$@" 2>&1; echo "rc=$?"; }
+check "box.sh pack refuses a name no entry can have" "$(printf 'box.sh pack: -epstack is not the name of an entry of box/plugins.toml\nrc=2')" bp -epstack
+check "and says a name plugins.toml lacks" "!! $lb/.kitchen-setup/box/plugins.toml has no entry nope" bp nope
+check "which fails the step" "rc=1" bp nope
 # ponytail's config the user changed stays; one without defaultMode gets it.
 printf '{"defaultMode": "full"}\n' > "$lb/.config/ponytail/config.json"
 jq '.pluginConfigs["ponytail@ponytail"].options.ledger = true' "$lb/.claude/settings.json" > "$lb/s.new" && mv "$lb/s.new" "$lb/.claude/settings.json"

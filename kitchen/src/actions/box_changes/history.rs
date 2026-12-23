@@ -125,7 +125,7 @@ pub fn changes(before: Option<&BoxState>, after: &BoxState) -> Vec<PartChange> {
     let turned: BTreeMap<&str, Turned> = before
         .into_iter()
         .flat_map(|before| {
-            pack_names().filter_map(move |name| {
+            sources::pack_names().filter_map(move |name| {
                 let now = after.packs.get(name).copied();
                 (before.packs.get(name).copied() != now).then_some((name, Turned::from(now)))
             })
@@ -151,14 +151,6 @@ pub fn changes(before: Option<&BoxState>, after: &BoxState) -> Vec<PartChange> {
             })
         })
         .collect()
-}
-
-/// Every skill pack this Kitchen knows: the plugins and the skill sets of `plugins.toml`.
-fn pack_names() -> impl Iterator<Item = &'static str> {
-    sources::plugins()
-        .iter()
-        .map(|plugin| plugin.name.as_str())
-        .chain(sources::skill_sets().iter().map(|set| set.name.as_str()))
 }
 
 /// What the preview at a Launch's start expected to change.

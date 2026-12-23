@@ -14530,12 +14530,26 @@ that a following `git log` prints, because after a refused commit it is the one 
 - **`box.sh pack <name>` runs the step for one pack**, so a switch does not move the other packs to new releases
   outside a Launch (the history would then blame the next Launch for it). The step holds `flock -w` on
   `plugins.lock` (never `-n`; the wait counts against the step's budget), `sc-skills` holds `packs.lock` only for its
-  read-modify-write. The lock is on fd 7, closed for child commands, so a long-lived child cannot hold it.
+  read-modify-write. The lock's descriptor is in `plugins_lock` (`exec {plugins_lock}>`), closed for each command
+  `try` and `ls_remote` run, so a long-lived child cannot hold it.
+- **One per-pack hook point, three moments** (review fix). What a pack needs beside its install is
+  `<pack>_before`, `<pack>_after` or `<pack>_removed <harness>`, run by `pack_hook` through one `declare -F`:
+  `ponytail_before` (its defaults, ahead of the install) and `pstack_after` / `pstack_removed` (the model sheet).
+  Rejected: a single `<pack>_defaults`, which cannot hold both ponytail's "before the install" and pstack's "after".
+  ponytail's ledger key is `$p_id`'s, and settings.json is `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json`, as the
+  step `compaction` writes it.
+- **The pack name is checked once, in `sc-skills`** (review fix): `^[A-Za-z0-9][A-Za-z0-9._-]*$` and a name of
+  `plugins.toml`, before `packs.json` is written; `grep -qxF` without `--` took `-epstack` for an option. `box.sh pack`
+  only refuses a name of another shape (exit 2), and a well-formed name `plugins.toml` lacks is a `!!` line (exit 1).
+- **`sc-skills` with no argument is `box.sh packs`** (review fix), which reads the versions with the step's own
+  `*_version` and `skillset_version`, from one `kitchen.py packs` call that now also prints `plugin@marketplace`.
 - **Codex gets ponytail from a local marketplace of the tag.** ponytail's Codex marketplace, even at v5.4.0, points the
-  plugin at `main`, so `--ref v5.4.0` still installed `main`. For any plugin whose Codex entry has a `url` source,
-  box.sh keeps a clone of the tag in `~/.kitchen-setup/marketplaces/<mkt>-<tag>` with the source rewritten to local.
-  No fallback to the git marketplace when the clone fails: that would install `main`. Costs pstack and
-  mattpocock-skills one extra shallow clone per new release, to find that they need none.
+  plugin at `main`, so `--ref v5.4.0` still installed `main`. ponytail's table in `plugins.toml` says
+  `codex = "local"` (review fix: a registry key, in place of the first design's probe of every plugin's
+  `.agents/plugins/marketplace.json`, which cost pstack and mattpocock-skills a clone per new release). `kitchen.py
+  plugins` prints it as a seventh column and `codex_sync` switches on it; box.sh keeps a clone of the tag in
+  `~/.kitchen-setup/marketplaces/<mkt>-<tag>` with the plugin's entry made local. No fallback to the git marketplace
+  when the clone fails: that would install `main`. The Kitchen's reader (`sources.rs`) skips keys it does not use.
 - **ponytail's defaults are written before each install**, also when it fails, so no session starts in `full` with
   the ledger on. Only missing keys are written: a config or ledger the user set stays, also after ponytail goes off.
 - **The history marks a pack whose choice changed** between the states before and after a Launch with `turned`

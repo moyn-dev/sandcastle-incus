@@ -125,13 +125,7 @@ pub fn build(state: Option<&BoxState>, known: &Known, blobs: &Blobs, detail: boo
     for tool in sources::tools() {
         entries.extend(tool_entry(tool, state, known, detail));
     }
-    let wanted = state.map_or(
-        Wanted {
-            setup: Setup::All,
-            choices: &NO_CHOICES,
-        },
-        wanted_plugins,
-    );
+    let wanted = wanted_plugins(state);
     for plugin in sources::plugins() {
         entries.extend(plugin_entry(plugin, state, &wanted, known, detail));
     }
@@ -329,9 +323,9 @@ enum Setup {
 }
 
 /// The packs a Launch wants, as `kitchen.py` decides it: the default, then each choice made on the Box.
-struct Wanted<'a> {
+struct Wanted {
     setup: Setup,
-    choices: &'a BTreeMap<String, Choice>,
+    choices: BTreeMap<String, Choice>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -348,9 +342,7 @@ enum OffBy {
     ThisBox,
 }
 
-static NO_CHOICES: BTreeMap<String, Choice> = BTreeMap::new();
-
-impl Wanted<'_> {
+impl Wanted {
     fn of(&self, name: &str) -> Want {
         let default = match &self.setup {
             Setup::Unreadable => return Want::On,
@@ -370,7 +362,14 @@ impl Wanted<'_> {
     }
 }
 
-fn wanted_plugins(state: &BoxState) -> Wanted<'_> {
+/// `None`: the Box never said, so it has every pack and no choice.
+fn wanted_plugins(state: Option<&BoxState>) -> Wanted {
+    let Some(state) = state else {
+        return Wanted {
+            setup: Setup::All,
+            choices: BTreeMap::new(),
+        };
+    };
     let setup = match &state.setup {
         None => Setup::All,
         Some(text) => match KitchenSetup::parse_branch(text) {
@@ -383,7 +382,7 @@ fn wanted_plugins(state: &BoxState) -> Wanted<'_> {
     };
     Wanted {
         setup,
-        choices: &state.packs,
+        choices: state.packs.clone(),
     }
 }
 
@@ -916,11 +915,7 @@ mod tests {
     fn every_pack_of_plugins_toml_is_in_the_preview_by_its_registry_name() {
         let built = build(None, &Known::default(), &Blobs::new(), false);
         let names: BTreeSet<&str> = built.entries.iter().map(|entry| entry.name.as_str()).collect();
-        let packs = sources::plugins()
-            .iter()
-            .map(|plugin| plugin.name.as_str())
-            .chain(sources::skill_sets().iter().map(|set| set.name.as_str()));
-        for pack in packs {
+        for pack in sources::pack_names() {
             assert!(names.contains(pack), "{pack} in {names:?}");
         }
     }
@@ -930,7 +925,7 @@ mod tests {
         let choices = BTreeMap::from([("a".into(), Choice::Off), ("b".into(), Choice::On)]);
         let only = |names: &[&str]| Wanted {
             setup: Setup::Only(names.iter().map(|name| (*name).to_owned()).collect()),
-            choices: &choices,
+            choices: choices.clone(),
         };
         assert_eq!(only(&["a", "b"]).of("a"), Want::Off(OffBy::ThisBox));
         assert_eq!(only(&["a", "b"]).of("b"), Want::On);
@@ -938,7 +933,7 @@ mod tests {
         assert_eq!(only(&[]).of("c"), Want::Off(OffBy::Repository));
         let all = Wanted {
             setup: Setup::All,
-            choices: &choices,
+            choices: choices.clone(),
         };
         assert_eq!(
             (all.of("a"), all.of("b"), all.of("c")),
@@ -946,7 +941,7 @@ mod tests {
         );
         let unreadable = Wanted {
             setup: Setup::Unreadable,
-            choices: &choices,
+            choices,
         };
         assert_eq!(unreadable.of("a"), Want::On);
     }

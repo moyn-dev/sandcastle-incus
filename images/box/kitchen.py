@@ -12,14 +12,15 @@ Launch; it writes no file of its own.
   kitchen.py plugins <plugins.toml> <kitchen-setup.toml> [<packs.json>]
                                                            on the box: the plugins to install, a TAB-separated line each:
                                                            name, plugin@marketplace, repository, pin, tag prefix, agy
-                                                           source; "-" for what a plugin has none of
+                                                           source, Codex marketplace ("local" or "-" for git); "-" for
+                                                           what a plugin has none of
   kitchen.py skills <plugins.toml> <kitchen-setup.toml> [<packs.json>]
                                                            on the box: the skill sets to copy, a TAB-separated line
                                                            each: name, repository, branch, pinned commit
   kitchen.py packs <plugins.toml> <kitchen-setup.toml> <packs.json>
                                                            on the box: every entry of plugins.toml, a TAB-separated
                                                            line each: name, on|off, why (default, kitchen-setup.toml or
-                                                           this Box)
+                                                           this Box), plugin@marketplace ("-" for a set of skills)
 
 <packs.json> is ~/.kitchen-setup/packs.json, which sc-skills writes: {"<name>": "on" | "off"}, the entries someone
 turned on or off on this Box. A choice wins over [agents] plugins; an entry without one follows it. A name plugins.toml
@@ -82,7 +83,8 @@ PLUGIN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*$
 VERSION = re.compile(r"^[0-9][0-9A-Za-z.+-]*$")
 TAG_PREFIX = re.compile(r"^[A-Za-z0-9._-]*$")
 AGY_SOURCE = re.compile(r"^(git|npm:[A-Za-z0-9][A-Za-z0-9._-]*)$")
-PLUGIN_KEYS = ("marketplace", "version", "plugin", "tag_prefix", "agy")
+CODEX_SOURCE = re.compile(r"^local$")
+PLUGIN_KEYS = ("marketplace", "version", "plugin", "tag_prefix", "agy", "codex")
 SKILLS_KEYS = ("skills", "branch", "commit")
 BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
@@ -407,7 +409,8 @@ def registry(path: str) -> dict:
             check(path, name, entry, (("marketplace", REPOSITORY, "an owner/repo of GitHub"),
                                       ("version", VERSION, "a version"), ("plugin", PLUGIN_ID, "plugin@marketplace"),
                                       ("tag_prefix", TAG_PREFIX, "the text before a version in a tag"),
-                                      ("agy", AGY_SOURCE, '"git" or "npm:<package>"')), ("tag_prefix", "agy"))
+                                      ("agy", AGY_SOURCE, '"git" or "npm:<package>"'),
+                                      ("codex", CODEX_SOURCE, '"local"')), ("tag_prefix", "agy", "codex"))
     return entries
 
 
@@ -467,7 +470,7 @@ def plugins(registry_path: str, k: dict, packs_path: str = "") -> None:
     for name, entry in wanted(registry_path, k, packs_path):
         if "skills" not in entry:
             print(name, entry["plugin"], entry["marketplace"], entry["version"], entry.get("tag_prefix") or "-",
-                  entry.get("agy") or "-", sep="\t")
+                  entry.get("agy") or "-", entry.get("codex") or "-", sep="\t")
 
 
 def skills(registry_path: str, k: dict, packs_path: str = "") -> None:
@@ -496,8 +499,8 @@ def main(argv: list) -> None:
     elif command == "skills":
         skills(args[0], k, args[2] if len(args) > 2 else "")
     elif command == "packs":
-        for name, _, on, why in packs(args[0], k, args[2]):
-            print(name, "on" if on else "off", why, sep="\t")
+        for name, entry, on, why in packs(args[0], k, args[2]):
+            print(name, "on" if on else "off", why, entry.get("plugin", "-"), sep="\t")
     elif command == "secrets":
         secrets(k)
     elif command == "features":

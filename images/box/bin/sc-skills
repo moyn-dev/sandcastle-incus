@@ -12,47 +12,19 @@ home=$HOME/.kitchen-setup
 packs=$home/packs.json
 
 die() { echo "sc-skills: $1" >&2; exit "${2:-1}"; }
-table() { python3 "$home/box/kitchen.py" packs "$home/box/plugins.toml" "$home/kitchen-setup.toml" "$packs"; }
-
-# have <agent> <pack> [<plugin@marketplace>]   the version, or the commit of a set of skills, the agent has; "-" for none
-have() {
-  local v
-  if [ -z "${3:-}" ]; then
-    v=$(head -1 "$home/plugins/$1-$2" 2>/dev/null | cut -c1-7) || true
-  else
-    case $1 in
-      claude) v=$(jq -r --arg id "$3" '.plugins[$id][0].version // empty' "$HOME/.claude/plugins/installed_plugins.json" 2>/dev/null) || true ;;
-      codex) v=$({ ls "$HOME/.codex/plugins/cache/${3#*@}/${3%@*}" 2>/dev/null || true; } | sort -V | tail -1) ;;
-      *) v=$(cat "$home/plugins/agy-$2" 2>/dev/null) || true ;;
-    esac
-  fi
-  echo "${v:--}"
-}
-
-list() {
-  local rows ids agents=() a name state why id
-  rows=$(table) || exit 1
-  ids=$(python3 "$home/box/kitchen.py" plugins "$home/box/plugins.toml" /dev/null | cut -f1,2)
-  for a in claude codex agy; do ! command -v "$a" >/dev/null || agents+=("$a"); done
-  printf '%-18s %-4s %-19s' PACK ON WHY
-  for a in "${agents[@]}"; do printf ' %-10s' "$a"; done
-  printf '\n'
-  while IFS=$'\t' read -r name state why; do
-    id=$(awk -F'\t' -v n="$name" '$1 == n { print $2 }' <<<"$ids")
-    printf '%-18s %-4s %-19s' "$name" "$state" "$why"
-    for a in "${agents[@]}"; do printf ' %-10s' "$(have "$a" "$name" "$id")"; done
-    printf '\n'
-  done <<<"$rows"
-}
 
 case "${1:-}" in
-  '') [ $# -eq 0 ] || die "usage: sc-skills [on|off <pack>]" 2; list; exit 0 ;;
+  '') [ $# -eq 0 ] || die "usage: sc-skills [on|off <pack>]" 2; exec bash "$home/box/box.sh" packs ;;
   on | off) [ $# -eq 2 ] || die "usage: sc-skills $1 <pack>" 2 ;;
   *) die "usage: sc-skills [on|off <pack>]" 2 ;;
 esac
 choice=$1 name=$2
-known=$(table 2>/dev/null | cut -f1) || die "$home/box/plugins.toml could not be read"
-grep -qxF "$name" <<<"$known" || die "unknown pack $name; known: $(paste -sd, <<<"$known" | sed 's/,/, /g')" 2
+# The name is checked here, once, before it goes in packs.json: a name an entry of plugins.toml can have, and one it has.
+known=$(python3 "$home/box/kitchen.py" packs "$home/box/plugins.toml" /dev/null /dev/null 2>/dev/null | cut -f1) ||
+  die "$home/box/plugins.toml could not be read"
+if ! [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || ! grep -qxF -- "$name" <<<"$known"; then
+  die "unknown pack $name; known: $(paste -sd, <<<"$known" | sed 's/,/, /g')" 2
+fi
 
 # One writer at a time: the read, the change and the rename under packs.lock.
 exec 9> "$home/packs.lock"

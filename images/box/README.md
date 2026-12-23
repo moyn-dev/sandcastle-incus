@@ -277,7 +277,8 @@ so it runs after `secrets` at least once. It changes nothing else on the Box.
 |---|---|
 | `box.sh tools` | The packages and the pinned tools, then the check, then the step `plugins` at the pins. Reads no secrets. The image build runs this |
 | `box.sh plugins` | The step `plugins` alone, as a Launch runs it: every plugin the repository wants, moved to its latest release. Reads no secrets |
-| `box.sh pack <name>` | The step `plugins` for one entry of `plugins.toml`, as `~/.kitchen-setup/packs.json` and `kitchen-setup.toml` have it: installed at its latest release, or removed. Exit 1 when a command of it failed, 2 for a name `plugins.toml` lacks. `sc-skills` runs it. Reads no secrets |
+| `box.sh pack <name>` | The step `plugins` for one entry of `plugins.toml`, as `~/.kitchen-setup/packs.json` and `kitchen-setup.toml` have it: installed at its latest release, or removed. Exit 2 for a name no entry can have (`^[A-Za-z0-9][A-Za-z0-9._-]*$`), 1 when a command of it failed or `plugins.toml` has no such entry. `sc-skills` runs it, after it checked the name. Reads no secrets |
+| `box.sh packs` | Every entry of `plugins.toml`: on or off, why, and per agent on the Box the version it has (the commit of a set of skills), `-` for none. `sc-skills` with no argument prints it. Reads no secrets |
 | `box.sh kitchen` | What `~/.kitchen-setup/kitchen-setup.toml` asks for, run alone. Needs `~/.kitchen-setup/env` |
 | `box.sh branch <issues\|pull> <n>` | In a clone: switch to the branch for `<n>`. Needs `~/.kitchen-setup/env` |
 | `box.sh setup` | In a clone: the repository's mise task `setup`, if it has one. Needs `~/.kitchen-setup/env` |
@@ -608,8 +609,9 @@ Every Box has pstack (the poteto-mode skills, `michael-denyer/pstack-claude`), m
 and ponytail (`DietrichGebert/ponytail`) in Claude Code, Codex and agy, each one only where its program is on the Box.
 With tstack, a set of skills, these are the Box's four packs. `plugins.toml` has
 a table per plugin: `marketplace` (the GitHub repository), `version` (the pin), `plugin` (`plugin@marketplace`, as
-Claude Code and Codex name it), `tag_prefix` (`v` for the tag `v0.9.188`) and `agy` (`npm:open-pstack`, which runs `npx
-open-pstack --only agy`, or `git`, which installs a shallow clone of the release's tag).
+Claude Code and Codex name it), `tag_prefix` (`v` for the tag `v0.9.188`), `agy` (`npm:open-pstack`, which runs `npx
+open-pstack --only agy`, or `git`, which installs a shallow clone of the release's tag) and, optional, `codex = "local"`
+(see "Codex and `codex = "local"`" below).
 
 - **The image** (`box.sh tools`) installs each plugin at its pin: Claude Code and Codex add the marketplace at the
   release's tag (`claude plugin marketplace add <repo>#<tag>`, `codex plugin marketplace add <repo> --ref <tag>`) and
@@ -638,12 +640,13 @@ open-pstack --only agy`, or `git`, which installs a shallow clone of the release
   `sc-skills` wins over the list (see "Turning a pack on or off").
 - **One at a time.** The step holds `~/.kitchen-setup/plugins.lock` (`flock`), so a Launch and `sc-skills` never run it
   at once; one that waits past the step's budget is a line `!! another plugin step held ...` and leaves the step out.
-- **Codex and a url source.** A plugin whose entry in the tag's `.agents/plugins/marketplace.json` has a `url` source
-  (ponytail's points at its `main`) would install that branch from a git marketplace at the tag. Codex gets the clone
-  of the tag as a local marketplace instead: `~/.kitchen-setup/marketplaces/<marketplace>-<tag>`, with that entry's
-  source made `{"source": "local", "path": "./"}`, added with `codex plugin marketplace add <dir>`. The clone of the
-  tag before it goes once the new one is added. pstack and mattpocock-skills, whose entries are local, keep the git
-  marketplace.
+- **Codex and `codex = "local"`.** ponytail's entry in the tag's `.agents/plugins/marketplace.json` has a `url`
+  source that points at its `main`, so a git marketplace at the tag would install that branch. Its table in
+  `plugins.toml` has `codex = "local"`: Codex gets the clone of the tag as a local marketplace instead,
+  `~/.kitchen-setup/marketplaces/<marketplace>-<tag>`, with the plugin's entry there made
+  `{"source": "local", "path": "./"}`, added with `codex plugin marketplace add <dir>`. The clone of the tag before it
+  goes once the new one is added. A clone that fails is a `!!` line, never a fallback to the git marketplace, which
+  would install `main`. pstack and mattpocock-skills, without the key, keep the git marketplace.
 - **Versions** are read from Claude Code's `~/.claude/plugins/installed_plugins.json` and Codex's
   `~/.codex/plugins/cache/<marketplace>/<plugin>/<version>`, never from `codex plugin list`, which waits for a terminal
   when it has none. mattpocock-skills comes from the `mattpocock` marketplace only; from `claude-plugins-official` too
@@ -768,10 +771,12 @@ sc-skills on ponytail
 - **Sessions.** New agent sessions get the change. Sessions already running keep the skills they listed: Claude Code
   keeps a removed plugin's files for a while (`claude plugin uninstall` marks them orphaned), but Codex, agy and every
   tstack copy lose them at once, so a running session may fail to use one.
-- An unknown name exits 2 with `unknown pack <name>; known: pstack, mattpocock-skills, ponytail, tstack`. A failed
+- `sc-skills` with no argument runs `box.sh packs`. An unknown name, or one that is not
+  `^[A-Za-z0-9][A-Za-z0-9._-]*$` (`-epstack`), exits 2 before `packs.json` is written, with
+  `unknown pack <name>; known: pstack, mattpocock-skills, ponytail, tstack`. A failed
   install or removal (no GitHub) keeps the choice and exits 1; the next Launch, or the same command, tries again.
-- `kitchen.py packs <plugins.toml> <kitchen-setup.toml> <packs.json>` prints the same as three TAB fields: name,
-  `on|off`, why. A `packs.json` that is not a JSON object, a name `plugins.toml` lacks, or a value that is not `on` or
+- `kitchen.py packs <plugins.toml> <kitchen-setup.toml> <packs.json>` prints the same as four TAB fields: name,
+  `on|off`, why, and `plugin@marketplace` (`-` for a set of skills). A `packs.json` that is not a JSON object, a name `plugins.toml` lacks, or a value that is not `on` or
   `off` is a warning and no choice, never a failed step. The Kitchen's relaunch preview and history read it too.
 
 ## Antigravity in T3
