@@ -186,6 +186,28 @@
 <span class="cmd">scripts/kitchen-e2e.sh down</span>          <span class="comment"># remove the VM and its project</span></code></pre>
   </div>
 
+  <div class="step" id="release-local">
+    <h3>Build a release or run CI in Docker</h3>
+    <p><code>scripts/release-local.sh</code> does on one Linux amd64 computer what <code>.github/workflows/release.yml</code> and <code>ci.yml</code> do on GitHub. It needs Docker with buildx (package <code>docker-buildx</code> on Ubuntu, <code>docker-buildx-plugin</code> from Docker's repository), <code>git</code>, <code>curl</code> and <code>jq</code>. The GitHub workflows do not use it.</p>
+    <pre><code><span class="cmd">mise run release:local</span>                            <span class="comment"># a snapshot of HEAD</span>
+<span class="cmd">mise run release:local --</span> <span class="flag">--ref</span> <span class="arg">v0.79.0</span>           <span class="comment"># the files of that release</span>
+<span class="cmd">mise run release:local --</span> <span class="flag">--all-platforms</span>         <span class="comment"># every file release.yml ships</span>
+<span class="cmd">mise run ci:local</span>                                 <span class="comment"># the checks of ci.yml at HEAD</span>
+<span class="cmd">scripts/release-local.sh publish</span> <span class="flag">--ref</span> <span class="arg">vX.Y.Z</span>    <span class="comment"># build, then release</span></code></pre>
+    <p><strong>What it builds.</strong> By default <code>sandcastle-darwin-arm64.tar.gz</code>, <code>sandcastle-linux-amd64.tar.gz</code>, <code>kitchen-linux-amd64.tar.gz</code> and their <code>checksums.txt</code>. <code>--all-platforms</code> adds the CLI for macOS amd64 and Linux arm64 and the Kitchen for Linux arm64, which it cross-compiles and smokes under qemu. The files and the logs land in <code>tmp/release-local/&lt;version&gt;-release</code>, <code>-snapshot</code>, <code>-publish</code> or <code>-ci</code>. Uncommitted changes are never included.</p>
+    <p><strong>Phases.</strong> stdout has one line per phase, such as <code>release-local phase=kitchen-amd64 seconds=457.4 status=ok crates=346</code>, and <code>ci</code> adds one per step of <code>ci.yml</code>. <code>status=cached</code> means that the phase did not run, because BuildKit had its result for the same commit. <code>crates</code> is how many crates cargo compiled: all of them in a cold build, a few in a warm one. <code>go-compile</code> runs beside the Kitchen's phases, so the phases add up to more than <code>total</code>. When a phase fails, the command exits nonzero. A failed Kitchen build also stops the CLI build, which <code>release.yml</code> would go on with.</p>
+    <p><strong>Caches.</strong> <code>RELEASE_LOCAL_CACHE_PREFIX</code> (default <code>release-local</code>) names the toolchain image, the BuildKit cache mounts (crates, npm packages, one cargo build directory per architecture) and the Docker volumes (Go modules, Go's build cache, and cargo's and npm's for <code>ci</code>). Runs with the same prefix wait for each other. <code>--fresh</code> clears what earlier runs compiled: the cached layers of the Kitchen's build and smoke, its cargo build directories, and Go's build and test cache. For <code>ci</code> it clears Go's cache and cargo's build directory. Downloads and the toolchain image stay. BuildKit may remove cache mounts by itself (<code>docker buildx inspect</code> shows its GC policy, by default after 48 hours once they pass a size limit), and the next build is then cold; <code>crates</code> shows it.</p>
+    <p><strong>Publishing.</strong> <code>publish</code> creates the GitHub release and pushes the Homebrew cask. It refuses unless all of these hold:</p>
+    <ul>
+      <li><code>--ref</code> is a <code>v*</code> tag that is on GitHub at the same commit.</li>
+      <li>The tag has no release on GitHub yet. After a <code>publish</code> that failed halfway, delete its release first.</li>
+      <li><code>GITHUB_TOKEN</code> and <code>HOMEBREW_TAP_GITHUB_TOKEN</code> are in the environment.</li>
+      <li>The five <code>MACOS_*</code> signing variables of <code>release.yml</code> are too, or <code>--unsigned</code> accepts unsigned macOS binaries.</li>
+      <li>The GitHub workflow <code>Release</code> is disabled, because it would publish the same tag. Run <code>gh workflow disable release.yml</code> before you push the tag: a run that has started goes on. Run <code>gh workflow enable release.yml</code> afterwards, or later tags release nothing on GitHub.</li>
+    </ul>
+    <p>Without <code>--all-platforms</code>, <code>publish</code> first lists the files the release will lack. On the platforms left out, Homebrew then refuses the cask (it says <code>depends_on arch</code>), <code>install.sh</code> and <code>sc update</code> fail at the download, and <code>sc-adm kitchen deploy</code> finds no Kitchen for an arm64 Machine. Their users stay on the release before.</p>
+  </div>
+
   <div class="step">
     <h3>Kitchen sign-in settings</h3>
     <p>A person signs in to the Kitchen with GitHub, through the Kitchen's own GitHub App (its user-to-server web flow; see <a href="#kitchen-github-app">The Kitchen's GitHub App</a>). Only an active member of the Launch Project's GitHub organization gets in; anyone else sees a page saying why. The App needs the <strong>Members: read</strong> organization permission so the Kitchen can ask GitHub about membership, and its callback URL is <code>&lt;APP_URL&gt;/auth/github/callback</code>. The Kitchen keeps no GitHub token at rest: the person's token lives encrypted in their session for at most an hour, and an older one is fetched again through GitHub without a prompt.</p>
@@ -2132,6 +2154,8 @@ scripts/box-tools.sh smoke /tmp/got</code></pre>
         <tr><td>mise run deploy:check</td><td>The fleet table of <code>DEPLOY_AUTH</code> and its latest release, through its Auth App (<code>sc-adm update --via-auth --check</code>); changes nothing</td></tr>
         <tr><td>mise run deploy:update</td><td>Update <code>DEPLOY_AUTH</code>, its global components and its Kitchen, to a release through its Auth App: <code>mise run deploy:update -- --yes --version vX.Y.Z</code>. Without arguments it only checks. It installs a tagged release from GitHub, never this checkout. No Incus certificate needed</td></tr>
         <tr><td>mise run deploy:kitchen</td><td>Change who the Kitchen of <code>DEPLOY_AUTH</code> lets in, through its Auth App (<code>sc-adm kitchen admission --via-auth</code>): <code>mise run deploy:kitchen -- network --yes</code>. No Incus certificate needed</td></tr>
+        <tr><td>mise run release:local</td><td>Build the release files in Docker on this computer and publish nothing (<code>scripts/release-local.sh build</code>, <a href="#release-local">above</a>)</td></tr>
+        <tr><td>mise run ci:local</td><td>Run the checks of <code>.github/workflows/ci.yml</code> in Docker on this computer (<code>scripts/release-local.sh ci</code>)</td></tr>
         <tr><td>mise run test:box</td><td>Lint the Box's scripts with shellcheck and run their tests</td></tr>
         <tr><td>mise run image:base:build-remote</td><td>Build base image in the <code>sc-build</code> Image Builder appliance and publish to GHCR (needs <code>SANDCASTLE_GHCR_TOKEN</code>)</td></tr>
         <tr><td>mise run image:ai:build-remote</td><td>Build AI image in the Image Builder appliance with latest tool versions and publish to GHCR</td></tr>

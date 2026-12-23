@@ -49,6 +49,59 @@ The contract is `kitchen/docs/session-insights.md`. Decisions it did not settle,
   conversation is shown as direct while a T3 thread of agy names a conversation that is not found, or it could show twice.
 - **The prototype's thread filter and flat list are left out.** The user asked that each Box keeps its card and buttons.
 - **The Boxes running tile is gone**, as in the prototype; the number stays in the prop.
+## 2026-12-22 — The release build and CI also run locally, in Docker
+
+**Decision.** `scripts/release-local.sh` does what `release.yml` and `ci.yml` do, on one Linux amd64 computer. It began
+as an experiment to compare the timings. The workflows, `.goreleaser.yaml` and the Kitchen's scripts are unchanged.
+
+**buildx was the operator's choice.** One multi-stage Dockerfile, no fallback to the legacy builder. GoReleaser and the
+CI jobs are `docker run` on its `toolchain` stage, so no secret enters a build. `act` was ruled out: this host cannot
+run arm64 images.
+
+**Fewer files by default, also the operator's choice.** A build makes the macOS arm64 CLI, the Linux amd64 CLI and the
+Linux amd64 Kitchen; `--all-platforms` makes everything the release ships. The smaller GoReleaser config is derived from
+`.goreleaser.yaml` at each run, and the run fails unless `checksums.txt` lists exactly the expected files. A release
+without the other files leaves their users behind: the generated cask gets `depends_on arch`, and `install.sh` fails at
+the download. `publish` lists the missing files first.
+
+**The arm64 cross compiler is Ubuntu's own.** `gcc-aarch64-linux-gnu` with `musl-dev:arm64`, whose
+`aarch64-linux-musl-gcc` wraps it. That is the gcc and musl the arm64 runner uses, with no third-party toolchain. zig
+was not tried, because this compiled ring, libsqlite3-sys, mimalloc and zstd at the first attempt.
+
+**Sources are touched before cargo runs.** cargo compares source times with its last build in the cache mount. BuildKit
+can hand back sources older than that build, and cargo would then ship another commit's binary.
+
+**One run at a time per cache prefix.** The review proved that two overlapping runs could pass or ship another commit's
+code, because the first can compile after the second checked out. A lock taken before the checkout rules that out for
+every worktree of a user. Separate build directories per run would make every build cold.
+
+**The Kitchen's stages get the tree without `.git`.** A clone's `.git` differs each time, so no layer would ever be
+reused. The script passes the version and the commit instead, and the smoke checks the commit.
+
+**A cached phase says so.** BuildKit reuses the result for the same commit in no time. The phase line then says
+`cached`, and `crates=` tells a cold compile from a warm one, since BuildKit may drop a cache mount on its own.
+
+**Measured against GitHub.** Medians in seconds, with the range. Local: v0.77.0 to v0.79.0 on a 32-thread Ryzen 5950X
+shared with other agents, load 10 to 78. GitHub: the last 20 releases.
+
+| Files | Local, no caches | Local, warm, new commit | GitHub |
+|---|---|---|---|
+| Default set | 244 (216-309), 5 runs | 107 (98-244), 10 runs | 332 (271-421), the amd64 Kitchen job alone |
+| `--all-platforms` | 346 (334-478), 5 runs | 133 (128-144), 5 runs | 498 (412-603), the whole release |
+
+Compiling the Kitchen is more than 80% of every local run. Not in the local times: the first build of the toolchain
+image (157 s, once), and signing, notarizing and publishing (about 20 s on GitHub). GitHub starts without cargo's
+output each time; the warm runs keep it, and that is most of their lead.
+
+**Go compiles beside the Kitchen.** In one pair of `--fresh` runs on a busy host, GoReleaser took 7 s after it instead
+of 40 s, and the Kitchen was no slower.
+
+**`ci.yml` stays the only copy of the checks.** `ci-job.py` runs its `run:` blocks, skips a named list of setup steps,
+and refuses any action, job, key or expression it does not know.
+
+**A failed Kitchen build stops everything.** `release.yml` releases the CLI anyway. Here a person is waiting and can run
+it again. A successful `publish` has not been run.
+
 ## 2026-12-22 — The Box's T3 moves from 0.1.13 to 0.1.17, alone
 
 **Decision.** Only `npm:t3` and its lock move. `image:box:update` would also move Claude Code, Codex and agy, and a

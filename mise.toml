@@ -93,6 +93,14 @@ scripts/kitchen-e2e.sh up
 scripts/kitchen-e2e.sh run "$@"
 """
 
+[tasks."release:local"]
+description = "Build the release files in Docker on this computer and publish nothing: macOS arm64 and Linux amd64, or everything release.yml ships with `-- --all-platforms` (scripts/release-local.sh)"
+run = "scripts/release-local.sh build"
+
+[tasks."ci:local"]
+description = "Run the checks of .github/workflows/ci.yml in Docker on this computer (scripts/release-local.sh)"
+run = "scripts/release-local.sh ci"
+
 [tasks."build:linux-amd64"]
 description = "Cross-compile the fat sandcastle binary for Linux amd64 (x86-64)"
 env = { GOOS = "linux", GOARCH = "amd64", CGO_ENABLED = "0", BIN_DIR = "bin/linux-amd64" }
