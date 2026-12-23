@@ -14536,11 +14536,21 @@ that a following `git log` prints, because after a refused commit it is the one 
   no dry run, and a Launch should not run apt as root to learn that nothing is missing. As the user it reports
   without changing anything, which is what the step needs to end `already`. The words are T3's and may change: a T3 that says it otherwise leaves the step `already`.
   Rejected: re-implementing the `ldd` check in shell, which would drift from T3's list more surely than its words.
-- **Both runtimes, the one that serves and the one installed**, so a T3 update between Launches is ready before its
-  restart. The binary is `~/.t3/runtime/versions/<v>/t3`, not the npm launcher: under `sudo` the launcher would
+- **Both runtimes, the one that serves and the one installed**, because each installs its own T3's list. Each checks
+  the first Chrome under `~/.t3/tools`, not its own T3's (review of #561), so the fixed list in `packages` is what
+  covers a new Chrome before the old one is gone. Rejected: an `ldd` of each Chrome in the step, a second copy of
+  T3's check. The binary is `~/.t3/runtime/versions/<v>/t3`, not the npm launcher: under `sudo` the launcher would
   download a runtime into root's home.
+- **After the run as root the step runs the setup as the user again**, and what it still finds missing is a `!!`
+  line (review of #561). Otherwise a root run that exits 0 and fixes nothing would run apt at every Launch, `done`
+  and never `already`.
+- **The Kitchen base image gets the same list** (`images/kitchen-base/bootstrap.sh`, review of #561); a test compares
+  the two lists, since the file's "keep equal" comment alone had already been missed once.
+- **The image build stops when the browser's list fails**, as it does for a plugin; a Launch only warns.
 - **A failed apt of the browser's list is a warning** (`apt_install` now returns its failure; the step `packages`
   goes on with `failed`), since the issue says a failed setup does not fail a Launch. The rest of the list still
   stops a Launch, as before.
-- **After a run as root, anything under `~/.t3` not owned by the user goes back to the user.** The setup writes
-  nothing there today; the chown is the issue's guarantee for a later T3.
+- **After a run as root, what under `~/.t3` it made not the user's goes back to the user**: the step lists what is
+  not the user's before and after, and changes only the difference. A sweep of all of `~/.t3` would take a
+  worktree's Docker data from its container's user (review of #561). The setup writes nothing there today; this is
+  the issue's guarantee for a later T3.

@@ -6878,7 +6878,8 @@ session. **PASS:** every row.
 | **54b** an older Box after a relaunch | relaunch `$B`: the step `packages` ends `done`, the step `browser` ends `done` or `already`, the T3 threads that ran before go on (the unit's `MainPID` is unchanged), and 54a passes on `$B` |
 | **54c** a second Launch | launch `$N` again: the step `browser` ends `already`, and `/var/log/apt/history.log` has no new entry |
 | **54d** a new T3 | after `mise run image:box:update` moves T3 and a Launch with **Update T3**, 54a passes with the new version, and the step `browser` names no `!!` |
-| **54e** `~/.t3` stays the user's | `find ~/.t3 ! -user $USER` prints nothing after every row above |
+| **54e** `~/.t3` stays the user's | `find ~/.t3 ! -user $USER` prints nothing after every row above, apart from what was another user's before (a worktree's Docker data) |
+| **54f** a Box from the Kitchen base | on a Box from a Repository image built `FROM sandcastle/kitchen-base` with this `bootstrap.sh`, the first Launch's step `packages` installs nothing for the browser (no `apt-get` in its output) and 54a passes |
 
 **Run 2026-12-23 by hand on a Kitchen Box (T3 0.1.17), in part.** Before the step the browser answered `This host is
 missing libraries T3's browser needs (libnspr4.so, libnss3.so, …)`. The step's function, run against the real T3
@@ -6887,7 +6888,8 @@ libnssutil3.so; setup installs them.`, installed them under `sudo` and ended `do
 The running T3, not restarted, then started a new Chrome with its sandbox and rendered `Example Domain` (54a, 54c,
 54e **pass** on that Box). A new Ubuntu 26.04 container with the Box's apt list and the browser's list has no
 library missing for Chrome 158 and renders a page (part of 54a for an image). Not run: a Box from a rebuilt image,
-54b, 54d.
+54b, 54d, 54f. The ownership fix-up ran for real with `sudo` in a scratch home: a file the root run made went
+back to the user, one of uid 999 that was there before stayed.
 
 ## Phase 39 — Personal jot access on Boxes (#388)
 

@@ -751,12 +751,12 @@ T3's built-in browser is a headless Chrome that T3 downloads on first use into
 each part changes something only when that part is missing:
 
 - An AppArmor profile, `/etc/apparmor.d/t3-chrome-headless-shell`, written and loaded only where
-  `/proc/sys/kernel/apparmor_restrict_unprivileged_userns` is `1`. A Box's kernel does not show that file, and an
-  unprivileged Box makes user namespaces, so Chrome's sandbox works without the profile and with the sandbox on.
+  `/proc/sys/kernel/apparmor_restrict_unprivileged_userns` is `1`. A container Box's kernel does not show that file,
+  and an unprivileged Box makes user namespaces, so Chrome's sandbox works without the profile, with the sandbox on.
   Nothing on a Box turns the sandbox off (`T3CODE_SERVER_BROWSER_SANDBOX=0`).
-- Chrome's libraries by apt, without recommends, when `ldd` finds one missing in the Chrome T3 downloaded. Before
-  the download the setup cannot tell.
-- `fontconfig` and `fonts-liberation`, when `fc-match sans-serif` finds no font.
+- Chrome's libraries by apt, without recommends, from a list in T3, when `ldd` finds one missing in the first Chrome
+  it finds under `~/.t3/tools`, whichever T3's Chrome that is. Before the first download the setup cannot tell.
+- `fontconfig` and `fonts-liberation`, when `fc-match sans-serif` finds no font. No CJK font: such a page shows boxes.
 
 It writes nothing under `~/.t3`, and a running T3 starts its next Chrome with the new libraries, so it needs no
 restart. Only a font installed while browser tabs are open needs one, and the image has the fonts.
@@ -764,20 +764,24 @@ restart. Only a font installed while browser tabs are open needs one, and the im
 Two places do the same on a Box:
 
 - The step `packages` installs the libraries and fonts of T3 0.1.17's setup, `browser_packages` in `box.sh`,
-  without recommends. The image has them, so a new Box needs nothing more, and an older Box gets them at its next
-  Launch. `libgbm1` brings Mesa and LLVM: the list adds about 125 MB to the image, and 12 s to the build. A list that
-  does not install is the line `!! the packages of T3's browser did not install: the next Launch tries again`, the
-  step ends `failed`, and the Launch goes on.
+  without recommends. The Box image has them, and so has the Kitchen base image (`images/kitchen-base/bootstrap.sh`,
+  whose list `images/boxtest/tools.sh` compares). A new Box needs nothing more, and an older Box gets them at its
+  next Launch. `libgbm1` brings Mesa and LLVM: the list adds about 125 MB to the image, and 12 s to its build. At a
+  Launch a list that does not install is the line `!! the packages of T3's browser did not install: the next Launch
+  tries again`, the step ends `failed`, and the Launch goes on. `box.sh tools`, the image build, stops instead.
 - The step `browser`, after `t3`, runs `~/.t3/runtime/versions/<version>/t3 browser setup --base-dir ~/.t3` for the
-  T3 that serves and for the one installed, as the user first, where it changes nothing. When it says `This needs
-  root`, because a newer Chrome needs another library, the step prints what it found and runs it again under
-  `sudo`. Nothing missing ends the step `already`, in about 3 s; no runtime yet ends it `skipped`. A setup that
-  fails, as the user or as root, is a `!!` line and the step ends `failed`; the Launch goes on. After a run as root,
-  any file under `~/.t3` that is not the user's goes back to the user.
+  T3 that serves and for the one installed, each with its own list, as the user first, where it changes nothing.
+  When it says `This needs root`, the step prints what it found, runs it under `sudo`, and as the user again: what
+  is still missing then is a `!!` line. Nothing missing ends the step `already`, in about 3 s; no runtime yet ends
+  it `skipped`. A setup that fails, as the user or as root, is a `!!` line and the step ends `failed`; the Launch
+  goes on. A file under `~/.t3` that the run as root made not the user's goes back to the user; one that was
+  another user's before, such as a worktree's Docker data, stays.
 
 The version in the path comes from T3 and `mise current npm:t3`, not from `box.sh`, so a new T3 needs no change
-here. `t3 browser setup` has no flag that prints what it would do, so the step reads its words. A later T3 that says
-it in other words leaves the step `already` while something is missing: check the words when the T3 pin moves.
+here. Two limits remain. The setup checks the first Chrome it finds, so after T3 moves to a new Chrome its missing
+libraries show only once the old Chrome is gone; until then the list in `packages` is what covers the new one. And
+`t3 browser setup` has no flag that prints what it would do, so the step reads its words: a later T3 that says it in
+other words leaves the step `already` while something is missing. Check both when the T3 pin moves.
 
 ## Compaction in the thread
 

@@ -24,9 +24,16 @@ stock='ubuntu-minimal systemd systemd-sysv udev dbus netplan.io systemd-resolved
 # box.sh's packages: the slow ones, from the distribution. Keep this list equal to box.sh's.
 box='git curl ca-certificates gnupg python3 build-essential jq file tmux unzip xz-utils zstd ripgrep sqlite3 acl
   less docker.io docker-compose-v2 incus-client'
+# box.sh's browser_packages: what T3's built-in browser needs, installed without recommends as box.sh does. Keep
+# this list equal to box.sh's; images/boxtest/tools.sh compares them.
+browser='libnss3 libglib2.0-0t64 libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libdbus-1-3 libx11-6 libxcb1
+  libxcomposite1 libxdamage1 libxext6 libxfixes3 libxrandr2 libxkbcommon0 libgbm1 libasound2t64 libexpat1 fontconfig
+  fonts-liberation'
 apt-get update
 # shellcheck disable=SC2086 # the lists are meant to split
 apt-get install -y $stock $box
+# shellcheck disable=SC2086 # the list is meant to split
+apt-get install -y --no-install-recommends $browser
 
 # As distrobuilder does for the cloud variant: networkd brings eth0 up from cloud-init's netplan, resolved
 # answers DNS, UTC and en_US.UTF-8.

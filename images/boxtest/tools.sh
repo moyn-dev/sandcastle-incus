@@ -1492,13 +1492,16 @@ update_t3 1 >/dev/null
 exact "a T3 that runs the installed version is not restarted" "$((restarts_before + 1))" t3_restarts
 # The step browser (#561) runs `t3 browser setup` of each T3 runtime here. A runtime's setup finds the host ready
 # unless $HOME/browser-missing-<version> is there. As the user it then asks for root, and under sudo, which the stub
-# runs, it installs and removes the file. $HOME/browser-fails fails it as the user, $HOME/browser-root-fails as root.
+# runs, it installs and removes the file. $HOME/browser-fails fails it as the user, $HOME/browser-root-fails as root,
+# and $HOME/browser-root-noop makes the root run end well and change nothing.
 t3_runtime() { # t3_runtime <version>
   mkdir -p "$lb/.t3/runtime/versions/$1"
   cat > "$lb/.t3/runtime/versions/$1/t3" <<'SH'
 #!/usr/bin/env bash
 v=$(basename "$(dirname "$0")")
-echo "runtime $v $* in $PWD as ${DEBIAN_FRONTEND:+root}${DEBIAN_FRONTEND:-user}" >> "$HOME/calls"
+who=user
+[ -z "${DEBIAN_FRONTEND:-}" ] || who=root
+echo "runtime $v $* in $PWD as $who" >> "$HOME/calls"
 [ ! -e "$HOME/browser-fails" ] || { echo "the setup broke"; exit 3; }
 [ -e "$HOME/browser-missing-$v" ] || { echo "This host is ready for T3's browser."; exit 0; }
 if [ -z "${DEBIAN_FRONTEND:-}" ]; then
@@ -1506,7 +1509,7 @@ if [ -z "${DEBIAN_FRONTEND:-}" ]; then
   exit 0
 fi
 [ ! -e "$HOME/browser-root-fails" ] || { echo "E: Could not get lock /var/lib/dpkg/lock-frontend"; exit 100; }
-rm "$HOME/browser-missing-$v"
+[ -e "$HOME/browser-root-noop" ] || rm "$HOME/browser-missing-$v"
 printf "Installed the browser's libraries.\nThis host is ready for T3's browser.\n"
 SH
   chmod +x "$lb/.t3/runtime/versions/$1/t3"
@@ -1515,10 +1518,13 @@ browser_line="-- browser: what T3's built-in browser needs on this host, by t3 b
 check "a Box whose T3 has no runtime yet skips the step browser" "$(printf '%s\n   skipped' "$browser_line")" echo "$first"
 # shellcheck disable=SC2329 # exact calls it
 as_root() { grep -c "sudo env DEBIAN_FRONTEND=noninteractive $lb/.t3/runtime/versions/$1/t3 browser setup --base-dir $lb/.t3" "$lb/calls"; }
+noruntime=$(update_t3 '')
+check "a T3 whose runtime is not there yet is said, and the step skipped" "$(printf '%s\n%s\n   skipped' "$browser_line" "T3 0.1.17 has no runtime in ~/.t3/runtime/versions yet: its first start downloads it, the next Launch sets it up")" echo "$noruntime"
 t3_runtime 0.1.17
 touch "$lb/browser-missing-0.1.17"
+calls_before=$(wc -l < "$lb/calls")
 browser=$(update_t3 '')
-check "the step browser runs the setup of the T3 that serves, as the user first" "runtime 0.1.17 browser setup --base-dir $lb/.t3 in / as user" cat "$lb/calls"
+exact "the step browser runs the setup of the T3 that serves as the user, as root, then as the user again" "userrootuser" sh -c "tail -n +$((calls_before + 1)) '$lb/calls' | sed -n 's/^runtime 0.1.17 browser setup --base-dir .* in \\/ as //p'"
 check "it says what the setup finds missing" "$(printf "%s\nT3 0.1.17: T3's browser is missing libnss3.so; setup installs them. \n" "$browser_line")" echo "$browser"
 exact "then runs it as root, once" "1" as_root 0.1.17
 check "which readies the host" "$(printf "This host is ready for T3's browser.\n   done")" echo "$browser"
@@ -1547,6 +1553,16 @@ failed=$(update_t3 '')
 check "a setup that fails as the user is a warning" "$(printf '%s\n%s\n' "!! t3 browser setup of T3 0.1.17 failed (exit 3): the setup broke" "!! t3 browser setup of T3 0.1.18 failed (exit 3): the setup broke")" echo "$failed"
 exact "and the Launch ends well" "rc=0" tail -1 <<<"$failed"
 rm "$lb/browser-fails"
+touch "$lb/browser-missing-0.1.18" "$lb/browser-root-noop"
+noop=$(update_t3 '')
+check "a root run that leaves something missing is a warning" "!! t3 browser setup of T3 0.1.18 ran as root and still finds the above missing: This host is ready for T3's browser." echo "$noop"
+check "and the step fails" "$(printf "still finds the above missing: This host is ready for T3's browser.\n   failed")" echo "$noop"
+rm "$lb/browser-root-noop" "$lb/browser-missing-0.1.18"
+# words_of <file> <variable>: the words of a list in single quotes, which may span lines, one a line.
+words_of() { awk -v v="$2" 'index($0, v "='"'"'") == 1 { on = 1; $0 = substr($0, length(v) + 3) }
+  on { if (sub(/'"'"'.*/, "")) { print; exit } print }' "$1" | tr -s ' ' '\n' | grep .; }
+exact "box.sh's browser packages are those of the Kitchen base image" "" diff <(words_of images/box/box.sh browser_packages) <(words_of images/kitchen-base/bootstrap.sh browser)
+exact "and the list is not empty" "19" echo "$(words_of images/kitchen-base/bootstrap.sh browser | wc -l)"
 touch "$lb/browser-apt-missing"
 apt=$(update_t3 '')
 check "the step packages installs the browser's packages without recommends, as t3 browser setup does" "sudo env DEBIAN_FRONTEND=noninteractive sh -c apt-get update -q && apt-get install -y -q --no-install-recommends libnss3 " cat "$lb/calls"
@@ -1554,6 +1570,8 @@ touch "$lb/apt-fails"
 apt=$(update_t3 '')
 check "packages of the browser that fail to install are a warning" "$(printf '%s\n%s\n   failed' "E: Unable to fetch some archives" "!! the packages of T3's browser did not install: the next Launch tries again")" echo "$apt"
 exact "and the Launch ends well" "rc=0" tail -1 <<<"$apt"
+imagefail=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+check "the image build stops instead, so no image lacks them" "$(printf 'box.sh: the packages of T3'"'"'s browser did not install (above)\nrc=1')" echo "$imagefail"
 rm "$lb/apt-fails" "$lb/browser-apt-missing"
 rm -rf "$lb/.t3/runtime"
 rm "$lb/t3-runs" "$lb/t3-installed"

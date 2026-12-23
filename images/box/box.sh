@@ -134,8 +134,12 @@ tools() {
   apt_install "$packages"
   local base_installed=$installed
   # T3's browser is no reason to stop a Launch: without these the step browser tries again.
-  apt_install "$browser_packages" --no-install-recommends ||
-    { echo "!! the packages of T3's browser did not install: the next Launch tries again"; outcome=failed; }
+  # The image build stops instead: an image without them would make every Box install them.
+  if ! apt_install "$browser_packages" --no-install-recommends; then
+    [ -z "${image_build:-}" ] || { echo "box.sh: the packages of T3's browser did not install (above)" >&2; exit 1; }
+    echo "!! the packages of T3's browser did not install: the next Launch tries again"
+    outcome=failed
+  fi
   [ -n "$base_installed$installed" ] || [ "$outcome" = failed ] || already
 
   # systemd sets /dev/kvm to 0660 and the group kvm at boot, whatever mode Incus gave the device. msb needs it.
@@ -767,6 +771,7 @@ plugins() {
 
 if [ "${1:-}" = tools ]; then
   one_stream
+  image_build=1
   tools
   plugins image
   end
@@ -1623,13 +1628,29 @@ fi
 echo "T3 answers on http://$(hostname -f):$port (${title:-$slug})"
 
 # T3's built-in browser is a headless Chrome that T3 downloads into ~/.t3/tools on first use (#561). `t3 browser
-# setup` readies the host for it: an AppArmor profile where the kernel restricts user namespaces, which a Box's
-# kernel does not show it, and Chrome's libraries and fonts by apt, which the step packages put in the image. Each T3
-# pins its Chrome, so the step runs the setup of the T3 that serves and of the one installed. As the user the setup
-# only reports, and says "This needs root" when it would change something; only then does it run under sudo. It
-# writes nothing under ~/.t3 and a running T3 finds the libraries without a restart. A failed setup is a warning.
+# setup` readies the host for it: an AppArmor profile where the kernel restricts user namespaces, which a container
+# Box's kernel does not show it, and Chrome's libraries and fonts by apt, which the step packages put in the image. The
+# setup checks the first Chrome it finds under ~/.t3/tools, whichever T3 runs it, and installs its own T3's list, so
+# the step runs the setup of the T3 that serves and of the one installed. As the user the setup only reports, and
+# says "This needs root" when it would change something; only then does it run under sudo, and once more as the user
+# to see that it is done. It writes nothing under ~/.t3 and a running T3 finds the libraries without a restart. A
+# failed setup is a warning.
+browser_needs_root() { # browser_needs_root <runtime>: 0 when its setup, run as the user, would change the host
+  local out rc=0
+  out=$(cd / && "$1" browser setup --base-dir "$HOME/.t3" 2>&1) || rc=$?
+  if [ "$rc" != 0 ]; then
+    echo "!! t3 browser setup of T3 $v failed (exit $rc): $(tail -1 <<<"$out")"
+    outcome=failed
+    return 1
+  fi
+  grep -q 'This needs root' <<<"$out" || return 1
+  echo "T3 $v: $(grep -v -e '^[[:space:]]*$' -e 'This needs root' -e 'browser setup' <<<"$out" | tr '\n' ' ')"
+}
+# not_mine   what under ~/.t3 the login user does not own, one path a line. A worktree's Docker data may be another
+# user's on purpose, so the step gives back only what a root run added.
+not_mine() { find "$HOME/.t3" -xdev ! -uid "$(id -u)" 2>/dev/null | sort; }
 browser_step() {
-  local v bin out rc runs changed='' ran=''
+  local v bin out rc runs before added changed='' ran=''
   runs=$(curl -fs -m 3 "http://127.0.0.1:$port/.well-known/t3/environment" | jq -r '.serverVersion // empty' 2>/dev/null || true)
   for v in $(printf '%s\n' "$runs" "$t3_installed" | awk 'NF && !seen[$0]++'); do
     bin=$HOME/.t3/runtime/versions/$v/t3
@@ -1638,30 +1659,31 @@ browser_step() {
       continue
     fi
     ran=1
-    rc=0
-    out=$(cd / && "$bin" browser setup --base-dir "$HOME/.t3" 2>&1) || rc=$?
-    if [ "$rc" != 0 ]; then
-      echo "!! t3 browser setup of T3 $v failed (exit $rc): $(tail -1 <<<"$out")"
-      outcome=failed
-      continue
-    fi
-    grep -q 'This needs root' <<<"$out" || continue
-    echo "T3 $v: $(grep -v -e '^[[:space:]]*$' -e 'This needs root' -e 'browser setup' <<<"$out" | tr '\n' ' ')"
+    browser_needs_root "$bin" || continue
+    before=$(not_mine)
     rc=0
     out=$(cd / && sudo env DEBIAN_FRONTEND=noninteractive "$bin" browser setup --base-dir "$HOME/.t3" 2>&1) || rc=$?
     changed=1
+    # The setup runs as root, so what it left under ~/.t3 goes back to the user.
+    added=$(comm -13 <(printf '%s\n' "$before") <(not_mine))
+    if [ -z "$added" ]; then
+      :
+    elif tr '\n' '\0' <<<"$added" | sudo xargs -0 chown -h "$(id -u):$(id -g)"; then
+      echo "what the setup left under ~/.t3 belongs to $(id -un) again"
+    else
+      echo "!! what the setup left under ~/.t3 is not $(id -un)'s: $(head -1 <<<"$added")"
+      outcome=failed
+    fi
     if [ "$rc" != 0 ]; then
       echo "!! t3 browser setup of T3 $v as root failed (exit $rc): $(tail -1 <<<"$out")"
+      outcome=failed
+    elif browser_needs_root "$bin"; then
+      echo "!! t3 browser setup of T3 $v ran as root and still finds the above missing: $(tail -1 <<<"$out")"
       outcome=failed
     else
       tail -1 <<<"$out"
     fi
   done
-  # The setup runs as root, so whatever it left under ~/.t3 goes back to the user.
-  if [ -n "$changed" ] && [ -n "$(find "$HOME/.t3" -xdev ! -uid "$(id -u)" -print -quit 2>/dev/null)" ]; then
-    sudo find "$HOME/.t3" -xdev ! -uid "$(id -u)" -exec chown -h "$(id -u):$(id -g)" {} +
-    echo "what the setup left under ~/.t3 belongs to $(id -un) again"
-  fi
   if [ "$outcome" = failed ] || [ -n "$changed" ]; then
     :
   elif [ -n "$ran" ]; then
