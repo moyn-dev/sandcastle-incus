@@ -88,6 +88,12 @@ decisions live in `docs/adr/`. Newest first.
   from the page and costs no bytes.
 - **A failure with an old listing has its own line**, `Sandcastle did not answer lately, so the states of the Boxes are
   the last it gave.`: the old line says the states are unknown, which is not true while the last states are shown.
+- **The MCP tools' token for a pull request status is found behind the answer** (review of step 1). In launcher
+  mode `GitHubSource::Mcp` may renew the person's grant at GitHub, under a lock it waits 15 seconds for, and it ran
+  before the ask behind was spawned. Now only the session's token is read before the answer. The price: without a
+  session token the first answer is `refreshing`, not `stale`, until the ask behind finds no token and keeps the
+  failure. Alternative: tell a missing grant from one that needs renewing before the answer, which reads the grant
+  table on every status and splits one rule in two.
 - **A stored access answer counts for five minutes, not a day** (review of step 1). Kept a day, a GitHub that kept
   failing let an allow from before a revocation count for a day. Five minutes is the web terminal's
   `GITHUB_TOLERANCE`, the furthest behind GitHub the Kitchen already lets anything be. The entry is kept for those five

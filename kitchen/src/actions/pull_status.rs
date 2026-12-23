@@ -21,7 +21,7 @@ use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, IssueState, 
 use crate::actions::launch::TargetKind;
 use crate::actions::task_outcomes::{self, Learned};
 use crate::actions::visibility::Viewer;
-use crate::models::{BoxRecord, TargetState};
+use crate::models::{BoxRecord, TargetState, User};
 
 /// The server and the queue worker share it, as they share the database.
 const STORE: &str = "database";
@@ -107,7 +107,7 @@ pub struct BoxStatus {
 
 /// The Box's status for a person who sees the Box, at once: the last answer GitHub gave, and
 /// while it is older than 20 seconds GitHub is asked behind it with the person's token
-/// (`refreshing`). Without any token of theirs, or when the last ask behind it failed, the last
+/// (`refreshing`). When the last ask behind it failed, without any token of theirs too, the last
 /// answer known, marked stale.
 pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<BoxStatus> {
     let store = cache::store(STORE)?;
@@ -122,34 +122,46 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
         return Ok(last.clone());
     }
 
-    match token(viewer).await {
-        Ok(token) => {
-            let failed = store.has(&failed_key(&key)).await?;
-            refresh_behind(token, viewer.user.id, record.clone(), key).await?;
-            Ok(BoxStatus {
-                stale: failed,
-                refreshing: true,
-                ..last.unwrap_or_else(|| stale(None, record))
-            })
-        }
+    // The session's token is at hand. Without it the MCP tools' token is used, which may renew a
+    // grant at GitHub, so it is found behind the answer, never before it.
+    let token = match viewer.token().await {
+        Ok(token) => Some(token.clone()),
+        Err(error) if error.is::<GitHubTokenNeeded>() => None,
         Err(error) => {
             tracing::info!(machine = %record.machine, %error, "a Box's pull request status is stale");
-            Ok(stale(last, record))
+            return Ok(stale(last, record));
         }
-    }
+    };
+    let failed = store.has(&failed_key(&key)).await?;
+    refresh_behind(token, viewer.user.clone(), record.clone(), key).await?;
+    Ok(BoxStatus {
+        stale: failed,
+        refreshing: true,
+        ..last.unwrap_or_else(|| stale(None, record))
+    })
 }
 
-/// Asks GitHub for the Box's status in the background and keeps the answer. A failure is kept
-/// beside the answer, which stays GitHub's own, as the Warnings read it. One ask per Box runs at
-/// a time, across the Kitchen's processes.
-async fn refresh_behind(token: Token, person: u64, record: BoxRecord, key: String) -> laravel::Result<()> {
+/// Asks GitHub for the Box's status in the background and keeps the answer, with the session's
+/// token or else the one the MCP tools ask with: the newest sign-in's, or the person's grant. A
+/// session keeps its token for an hour at most and hands it to a launch, while the Dashboard
+/// stays open. A failure, no token at all among them, is kept beside the answer, which stays
+/// GitHub's own, as the Warnings read it. One ask per Box runs at a time, across the Kitchen's
+/// processes.
+async fn refresh_behind(token: Option<Token>, person: User, record: BoxRecord, key: String) -> laravel::Result<()> {
     let claim = format!("{key}:refreshing");
     if !cache::store(STORE)?.add(&claim, true, 2.minutes()).await? {
         return Ok(());
     }
     task::background(async move {
         let store = cache::store(STORE)?;
-        match asked(&token, person, &record).await {
+        let asked = async {
+            let token = match token {
+                Some(token) => token,
+                None => GitHubSource::Mcp.token(&person).await?,
+            };
+            asked(&token, person.id, &record).await
+        };
+        match asked.await {
             Ok(status) => {
                 store.put(&key, &status, 7.days()).await?;
                 store.forget(&failed_key(&key)).await?;
@@ -166,16 +178,6 @@ async fn refresh_behind(token: Token, person: u64, record: BoxRecord, key: Strin
 
 fn failed_key(key: &str) -> String {
     format!("{key}:failed")
-}
-
-/// The person's token. A session keeps one for an hour at most and hands it to a launch, while the Dashboard stays
-/// open, so without it the one the MCP tools ask with is used: the newest sign-in's, or the person's grant.
-async fn token(viewer: &mut Viewer<'_>) -> laravel::Result<Token> {
-    match viewer.token().await {
-        Ok(token) => Ok(token.clone()),
-        Err(error) if error.is::<GitHubTokenNeeded>() => GitHubSource::Mcp.token(viewer.user).await,
-        Err(error) => Err(error),
-    }
 }
 
 /// The last status GitHub gave for the Box, from the cache alone: GitHub is not asked.

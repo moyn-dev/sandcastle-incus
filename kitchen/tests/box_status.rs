@@ -2,12 +2,17 @@
 
 mod support;
 
-use app::actions::github;
+use std::time::Duration;
+
+use app::actions::{github, github_grant};
 use app::models::{BoxRecord, TargetState, User};
+use laravel::auth::social::Token;
+use laravel::cache;
 use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::process::{self, ProcessFake};
 use laravel::testing::TestResponse;
+use laravel::time::Timestamp;
 use laravel::testing::prelude::*;
 use serde_json::json;
 use support::answered;
@@ -231,16 +236,23 @@ async fn an_issue_box_lists_every_pull_request_made_for_the_issue(app: Applicati
 }
 
 /// A Kitchen with a real GitHub client.
+const LIVE: [(&str, &str); 6] = [
+    ("APP_URL", "https://kitchen.example.dev"),
+    ("GITHUB_CLIENT_ID", "Iv23-kitchen"),
+    ("GITHUB_CLIENT_SECRET", "kitchen-secret"),
+    ("KITCHEN_GITHUB_ORG", "moyn-dev"),
+    ("KITCHEN_SC_BIN", "sc"),
+    ("KITCHEN_LAUNCH_PROJECT", PROJECT),
+];
+
 fn live_app() -> Application {
+    app::testing::configure().with_envs(LIVE).create()
+}
+
+/// A live Kitchen that hands Boxes their launcher's token, so it keeps each person's grant.
+fn launcher_app() -> Application {
     app::testing::configure()
-        .with_envs([
-            ("APP_URL", "https://kitchen.example.dev"),
-            ("GITHUB_CLIENT_ID", "Iv23-kitchen"),
-            ("GITHUB_CLIENT_SECRET", "kitchen-secret"),
-            ("KITCHEN_GITHUB_ORG", "moyn-dev"),
-            ("KITCHEN_SC_BIN", "sc"),
-            ("KITCHEN_LAUNCH_PROJECT", PROJECT),
-        ])
+        .with_envs(LIVE.into_iter().chain([("KITCHEN_BOX_TOKEN", "launcher")]))
         .create()
 }
 
@@ -257,11 +269,9 @@ async fn alice_through_github(app: &Application) -> TestResponse {
         .await
 }
 
-#[laravel::test(app = live_app)]
-async fn the_page_renders_without_github_and_the_status_comes_from_github_after(
-    app: Application,
-) -> laravel::Result<()> {
-    let _processes = sc_listing();
+/// GitHub as `alice_through_github` meets it, where pull request 21 was opened from `issues/7`
+/// of `moyn-dev/kitchen`: its checks pass, it was approved, and it conflicts.
+fn github_with_pull_21() -> client::HttpFake {
     let pull = json!({
         "number": 21,
         "html_url": "https://github.com/moyn-dev/kitchen/pull/21",
@@ -274,7 +284,7 @@ async fn the_page_renders_without_github_and_the_status_comes_from_github_after(
         "head": { "sha": "abc123" },
         "updated_at": "2026-12-15T10:00:00Z",
     });
-    let http = client::fake()
+    client::fake()
         .with(
             "github.com/login/oauth/access_token",
             json!({ "access_token": "ghu_alice", "refresh_token": "ghr_alice", "expires_in": 28800 }),
@@ -311,7 +321,15 @@ async fn the_page_renders_without_github_and_the_status_comes_from_github_after(
             json!({ "state": "pending", "statuses": [{ "state": "success" }] }),
         )
         .with("api.github.com/repos/moyn-dev/kitchen/commits/abc123/check-runs?*", 403)
-        .prevent_stray_requests();
+        .prevent_stray_requests()
+}
+
+#[laravel::test(app = live_app)]
+async fn the_page_renders_without_github_and_the_status_comes_from_github_after(
+    app: Application,
+) -> laravel::Result<()> {
+    let _processes = sc_listing();
+    let http = github_with_pull_21();
     let alice = alice_through_github(&app).await;
     let machine = boxed("alice", "issues", 7, "issues/7").await?;
 
@@ -413,6 +431,45 @@ async fn a_status_answers_at_once_and_github_is_asked_behind_it(app: Application
         "stale": false,
         "refreshing": true,
     }));
+
+    Ok(())
+}
+
+/// Without the session's token the status is asked with the person's grant, which may first be
+/// renewed at GitHub. That happens behind the answer: with the renewal held up, the cached status
+/// comes back at once.
+#[laravel::test(app = launcher_app)]
+async fn a_status_waits_for_no_renewal_of_a_grant(app: Application) -> laravel::Result<()> {
+    let _processes = sc_listing();
+    let _http = github_with_pull_21();
+    let alice = alice_through_github(&app).await;
+    let machine = boxed("alice", "issues", 7, "issues/7").await?;
+    let path = format!("/boxes/{machine}/status");
+    answered(&app, &alice, &path)
+        .await
+        .assert_json(json!({ "pull": { "number": 21 }, "stale": false }));
+
+    // The session's token is gone after an hour, and the grant ends within ten minutes, so it is
+    // renewed first. Another renewal holds the grant's lock.
+    let user = User::first_where(User::login.eq("alice")).await?.expect("signed in");
+    let ends = Token {
+        access: "ghu_AliceGrant1234567890abcdefghijklmnop".to_owned(),
+        refresh: Some("ghr_AliceRefresh1234567890abcdefghijklmnopqrstuvwxyz".to_owned()),
+        expires_at: Some(Timestamp::from(laravel::now()) + 70.minutes()),
+        scopes: Vec::new(),
+    };
+    github_grant::keep(&user, &ends).await?;
+    app.travel(61.minutes());
+    let renewal = cache::store("database")?.lock(&format!("github-grant:refresh:{}", user.id), 1.minute());
+    assert!(renewal.acquire().await?);
+
+    let status = tokio::time::timeout(Duration::from_secs(5), app.get(&path).with_cookies_from(&alice))
+        .await
+        .expect("the status answers while the grant's renewal is held");
+    status
+        .assert_ok()
+        .assert_json(json!({ "pull": { "number": 21 }, "stale": false, "refreshing": true }));
+    renewal.release().await?;
 
     Ok(())
 }
