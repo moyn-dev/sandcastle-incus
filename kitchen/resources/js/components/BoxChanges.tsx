@@ -1,15 +1,30 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 
 import type { ChangeHistory, ChangePreview, ChangeSummary } from '@/types/changes';
-import type { ListedBox } from '@/types/lists';
+import type { ListedBox, T3Versions } from '@/types/lists';
 import BoxIcon, { iconButton } from './BoxIcon';
 import { EndingThreads, HistoryList, PreviewList } from './ChangeLists';
 import When from './When';
 
-/** A button that relaunches the Box once the person confirms in the dialog. `post` sends exactly what the button sent before #548. */
+/** The T3 a relaunch leaves installed beside the one that runs (#552). */
+export interface Restart {
+    from: string;
+    to: string;
+}
+
+/** A button that relaunches the Box once the person confirms in the dialog (#548). `post` adds `update_t3` only for `true`. */
 export interface Confirm {
-    label: 'Launch again' | 'Start Box' | 'Update T3';
-    post: () => void;
+    label: 'Update / relaunch box' | 'Start Box';
+    post: (restartT3: boolean) => void;
+    /** Set when the relaunch would leave an older T3 running: the dialog offers the restart, never chosen for the person. */
+    restart: Restart | null;
+}
+
+/** The restart a relaunch would offer: T3 has an update, or an earlier relaunch installed one that does not run yet. */
+export function restartOf(versions: T3Versions | null): Restart | null {
+    if (!versions?.running) return null;
+    const to = versions.update ?? (versions.installed !== versions.running ? versions.installed : null);
+    return to ? { from: versions.running, to } : null;
 }
 
 type Load<T> = { state: 'loading' } | { state: 'failed'; why: string } | { state: 'done'; value: T };
@@ -133,6 +148,7 @@ export default function BoxChanges({ box, confirm, busy, close }: Props) {
     const id = useId();
     const [tab, setTab] = useState<Tab>('preview');
     const [seen, setSeen] = useState<Record<Tab, boolean>>({ preview: true, history: false });
+    const [restart, setRestart] = useState(false);
     const base = `/boxes/${encodeURIComponent(box.machine)}`;
     const preview = useAnswer(`${base}/changes`, readPreview);
     const history = useAnswer(seen.history ? `${base}/history` : null, readHistory);
@@ -202,8 +218,34 @@ export default function BoxChanges({ box, confirm, busy, close }: Props) {
                     {confirm?.label === 'Start Box' && (
                         <p className="m-0 text-muted">The Box is stopped. Starting it launches it again.</p>
                     )}
-                    {confirm?.label === 'Update T3' && (
-                        <EndingThreads preview={loaded} reading={preview.load.state === 'loading'} />
+                    {confirm?.restart && (
+                        <div className="space-y-2 rounded-lg border border-warn/40 bg-warn/5 p-3 text-xs">
+                            <label className="flex cursor-pointer items-start gap-2 text-sm font-semibold">
+                                <input
+                                    type="checkbox"
+                                    checked={restart}
+                                    onChange={(event) => setRestart(event.target.checked)}
+                                    aria-describedby={`${id}-restart`}
+                                    className="mt-1 focus-visible:outline-2 focus-visible:outline-accent"
+                                />
+                                <span>
+                                    Restart T3 now:{' '}
+                                    <span className="font-mono tabular-nums wrap-anywhere">
+                                        {confirm.restart.from} → {confirm.restart.to}
+                                    </span>
+                                </span>
+                            </label>
+                            <div id={`${id}-restart`} className="space-y-2">
+                                <p className="m-0">
+                                    <strong>
+                                        A restart ends every agent session that runs on the Box. Threads and files stay.
+                                    </strong>{' '}
+                                    Without it, the relaunch installs T3 {confirm.restart.to} and T3{' '}
+                                    {confirm.restart.from} keeps running with its sessions.
+                                </p>
+                                <EndingThreads preview={loaded} reading={preview.load.state === 'loading'} />
+                            </div>
+                        </div>
                     )}
                     <div
                         role="tabpanel"
@@ -238,11 +280,11 @@ export default function BoxChanges({ box, confirm, busy, close }: Props) {
                             className="primary disabled:cursor-not-allowed disabled:opacity-40"
                             disabled={busy}
                             onClick={() => {
-                                confirm.post();
+                                confirm.post(!!confirm.restart && restart);
                                 close();
                             }}
                         >
-                            {confirm.label}
+                            {confirm.restart && restart ? `${confirm.label} and restart T3` : confirm.label}
                         </button>
                     </footer>
                 )}

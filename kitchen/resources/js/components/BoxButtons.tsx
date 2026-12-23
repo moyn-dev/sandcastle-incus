@@ -1,8 +1,8 @@
 import { router } from '@inertiajs/react';
 
 import type { ListPage } from '@/types/boxes';
-import type { ListedBox } from '@/types/lists';
-import type { Confirm } from './BoxChanges';
+import type { ListedBox, T3Versions } from '@/types/lists';
+import { restartOf, type Confirm } from './BoxChanges';
 import BoxIcon, { iconButton } from './BoxIcon';
 import ConnectLinks from './ConnectLinks';
 import SessionsLink from './SessionsLink';
@@ -10,6 +10,8 @@ import TerminalLink from './TerminalLink';
 
 interface Props {
     box: ListedBox;
+    /** The Box's T3 versions, which decide whether the relaunch dialog offers a T3 restart (#552). */
+    t3: T3Versions | null;
     busy: boolean;
     unused: boolean;
     waiting: boolean;
@@ -20,13 +22,14 @@ interface Props {
     ask: (confirm: Confirm) => void;
 }
 
-export default function BoxButtons({ box, busy, unused, waiting, open, from, ask }: Props) {
+export default function BoxButtons({ box, t3, busy, unused, waiting, open, from, ask }: Props) {
     const running = box.state === 'running';
     const path = `/boxes/${box.machine}`;
     const back = { return: from };
 
-    function launch() {
-        router.post(box.target.path, { ...back, machine: box.machine }, { preserveScroll: true });
+    function launch(restartT3: boolean) {
+        const data = { ...back, machine: box.machine, ...(restartT3 ? { update_t3: true } : {}) };
+        router.post(box.target.path, data, { preserveScroll: true });
     }
 
     return (
@@ -94,16 +97,31 @@ export default function BoxButtons({ box, busy, unused, waiting, open, from, ask
                             <BoxIcon name="stop" />
                         </button>
                     )}
-                    <button
-                        title={running ? 'Launch again' : 'Start Box (launch again)'}
-                        aria-label={running ? 'Launch again' : 'Start Box'}
-                        aria-haspopup="dialog"
-                        className={iconButton}
-                        disabled={busy}
-                        onClick={() => ask({ label: running ? 'Launch again' : 'Start Box', post: launch })}
-                    >
-                        <BoxIcon name="start" />
-                    </button>
+                    {running ? (
+                        <button
+                            type="button"
+                            aria-haspopup="dialog"
+                            title="What a relaunch changes, then relaunch"
+                            className="rounded-md border border-accent bg-card px-2 py-1 text-xs font-semibold text-accent hover:bg-accent/10 focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-40"
+                            disabled={busy}
+                            onClick={() =>
+                                ask({ label: 'Update / relaunch box', post: launch, restart: restartOf(t3) })
+                            }
+                        >
+                            Update / relaunch box
+                        </button>
+                    ) : (
+                        <button
+                            title="Start Box (launch again)"
+                            aria-label="Start Box"
+                            aria-haspopup="dialog"
+                            className={iconButton}
+                            disabled={busy}
+                            onClick={() => ask({ label: 'Start Box', post: launch, restart: null })}
+                        >
+                            <BoxIcon name="start" />
+                        </button>
+                    )}
                     <button
                         title="Delete Box"
                         aria-label="Delete Box"

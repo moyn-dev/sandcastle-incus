@@ -204,6 +204,8 @@ async fn t3_running_with(record: &BoxRecord, threads: Vec<(&str, ThreadState)>) 
             .collect(),
         linked_devices: 0,
         versions: Default::default(),
+        devices: Vec::new(),
+        pairings: Vec::new(),
     };
     put_t3(record, &T3State::Running(snapshot)).await
 }

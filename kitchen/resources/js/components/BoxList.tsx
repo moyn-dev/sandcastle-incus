@@ -1,18 +1,20 @@
 import { Link } from '@inertiajs/react';
 import { useEffect, useReducer, useState, type ReactNode } from 'react';
 
+import useNow from '@/hooks/useNow';
 import useBoxStatus from '@/hooks/useBoxStatus';
 import type { ListPage } from '@/types/boxes';
 import type { ActivityPoint, BoxActivity, BoxUsage, ListedBox } from '@/types/lists';
 import BoxButtons from './BoxButtons';
 import BoxChanges, { ChangesLine, type Confirm } from './BoxChanges';
+import { duration } from './Age';
 import BoxIcon from './BoxIcon';
 import JobStateTag from './JobStateTag';
 import Sparkline from './Sparkline';
 import T3Sheet from './T3Sheet';
 import ThreadLines from './ThreadLines';
 import T3Version from './T3Version';
-import { remaining, useT3, type T3 } from './useT3';
+import { ageMs, remaining, unavailable, useT3, type T3 } from './useT3';
 import When from './When';
 import WorkProgress, { TargetBadge } from './WorkProgress';
 
@@ -239,6 +241,18 @@ function Numbers({
     );
 }
 
+/** How old the card's T3 state is, by the Kitchen's age and this page's clock (#552), ticking, in the format of `Age`. */
+function T3Age({ state }: { state: T3 }) {
+    const now = useNow();
+    const ms = ageMs(state, now);
+    const at = new Date(now - ms).toISOString();
+    return (
+        <time dateTime={at} title={new Date(at).toLocaleString()} className="tabular-nums">
+            {duration(ms / 1000)} ago
+        </time>
+    );
+}
+
 /** One Box as a card (#462): who and what on top, then its T3 and threads, its numbers, and its launch and buttons. */
 function Card({ box, from }: { box: ListedBox; from: ListPage }) {
     const [open, setOpen] = useState(false);
@@ -250,9 +264,14 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
     const enabled = box.reach && box.state === 'running' && !busy;
     const t3 = useT3(box.machine, enabled, open);
     const state = enabled ? t3.state : undefined;
-    const waiting = state?.threads.filter((t) => t.state === 'waiting').length ?? 0;
-    const working = state?.threads.filter((t) => t.state === 'working').length ?? 0;
-    const countdown = remaining(state, Date.now());
+    // The last known state stays through a failed read (#552); only repeated failures or an old state are "unavailable".
+    const down = !enabled || unavailable(t3.failures, state, Date.now());
+    // An unavailable card counts no threads and no link: what it knows may be over.
+    const live = down ? undefined : state;
+    const waiting = live?.threads.filter((t) => t.state === 'waiting').length ?? 0;
+    const working = live?.threads.filter((t) => t.state === 'working').length ?? 0;
+    const countdown = remaining(live, Date.now());
+    const old = !!state && (state.stale || t3.failures > 0);
     const github = useBoxStatus(box.machine);
     const issueState = github.status ? github.status.issue_state : box.issue_state;
     const title = github.status?.title ?? box.title;
@@ -348,7 +367,7 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
             )}
 
             <section aria-label="T3" className="space-y-1.5 border-t border-border pt-3">
-                {state ? (
+                {state && !down ? (
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                         <span
                             className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ${waiting ? flame : 'bg-ok/10 text-ok'}`}
@@ -358,19 +377,34 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
                         </span>
                         <DeviceLine devices={state.devices} />
                         {countdown && <span className="text-xs font-medium text-accent tabular-nums">{countdown}</span>}
+                        {old && (
+                            <span className="text-xs text-muted italic" title="T3 did not answer the last read.">
+                                as of <T3Age state={state} />
+                            </span>
+                        )}
                     </div>
                 ) : (
                     <div className="text-xs text-muted">
-                        {!box.reach
-                            ? 'Restricted'
-                            : box.state === 'stopped' || box.state === 'absent'
-                              ? 'T3 off'
-                              : !enabled || state === null
-                                ? 'T3 unavailable'
-                                : 'Checking T3…'}
+                        {!box.reach ? (
+                            'Restricted'
+                        ) : box.state === 'stopped' || box.state === 'absent' ? (
+                            'T3 off'
+                        ) : down ? (
+                            <>
+                                T3 unavailable
+                                {state && (
+                                    <>
+                                        {' '}
+                                        · last read <T3Age state={state} />
+                                    </>
+                                )}
+                            </>
+                        ) : (
+                            'Checking T3…'
+                        )}
                     </div>
                 )}
-                {threads?.t3 && <T3Version box={box} versions={threads.t3} busy={busy} from={from} ask={ask} />}
+                {threads?.t3 && !(box.reach && down) && <T3Version versions={threads.t3} />}
                 {github.status?.changes && (
                     <ChangesLine changes={github.status.changes} open={() => setChanges({ confirm: null })} />
                 )}
@@ -405,6 +439,7 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
                 </div>
                 <BoxButtons
                     box={box}
+                    t3={threads?.t3 ?? null}
                     busy={busy}
                     unused={!!countdown}
                     waiting={waiting > 0}

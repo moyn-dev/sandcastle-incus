@@ -300,7 +300,7 @@ fn tool_entry(tool: &Tool, state: Option<&BoxState>, known: &Known, detail: bool
             }
             entry.from = running.map(str::to_owned);
             entry.note = Some(format!(
-                "Installed, but T3 {} still runs. Update T3 restarts it, which ends every agent session on the Box.",
+                "Installed, but T3 {} still runs. Restart T3 now, in Update / relaunch box, restarts it, which ends every agent session on the Box.",
                 running.unwrap_or_default()
             ));
         }
@@ -309,9 +309,9 @@ fn tool_entry(tool: &Tool, state: Option<&BoxState>, known: &Known, detail: bool
     if is_t3 && entry.note.is_none() {
         entry.note = Some(match running {
             Some(running) => format!(
-                "Launch again installs it and leaves T3 {running} running. Update T3 also restarts T3, which ends every agent session on the Box."
+                "A relaunch installs it and leaves T3 {running} running. Restart T3 now, in Update / relaunch box, also restarts T3, which ends every agent session on the Box."
             ),
-            None => "Launch again installs it; T3 starts with it when it does not answer.".into(),
+            None => "A relaunch installs it; T3 starts with it when it does not answer.".into(),
         });
     }
     if detail && let Some(repo) = &tool.repo {

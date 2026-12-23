@@ -256,54 +256,42 @@ function Upstream({ upstream }: { upstream: ChangePreview['upstream'] }) {
     );
 }
 
-/** The threads an Update T3 restart would end, and what it keeps. */
+/** The threads a T3 restart would end (#552): the ones that work or wait now. */
 export function EndingThreads({ preview, reading }: { preview: ChangePreview | null; reading: boolean }) {
-    return (
-        <div className="space-y-2 rounded-lg border border-warn/40 bg-warn/5 p-3 text-xs">
-            <p className="m-0">
-                This launches the Box again, which also updates its other tools, and restarts T3.{' '}
-                <strong>The restart ends every agent session that runs on the Box. Threads and files stay.</strong>
+    if (!preview)
+        return (
+            <p className="m-0 text-muted">
+                {reading ? 'Reading which threads work now…' : 'Which threads work now is not known.'}
             </p>
-            {preview && (preview.t3.running || preview.t3.pinned) && preview.t3.running !== preview.t3.pinned && (
-                <p className="m-0">
-                    T3 <FromTo from={preview.t3.running} to={preview.t3.pinned} />
-                    {preview.t3.installed &&
-                        preview.t3.installed !== preview.t3.running &&
-                        ` (${preview.t3.installed} installed)`}
-                </p>
-            )}
-            {!preview ? (
-                <p className="m-0 text-muted">
-                    {reading ? 'Reading which threads work now…' : 'Which threads work now is not known.'}
-                </p>
-            ) : preview.working_observed_at === null ? (
-                <p className="m-0 text-warn">T3 was not read, so the threads that work now are not known.</p>
-            ) : preview.working.length === 0 ? (
-                <p className="m-0 text-muted">
-                    No thread works or waits now (read <When at={preview.working_observed_at} />
-                    ).
-                </p>
-            ) : (
-                <>
-                    <p className="m-0">
-                        These threads work or wait now (read <When at={preview.working_observed_at} />
-                        ), and their agent sessions end:
-                    </p>
-                    <ul className="m-0 list-none space-y-1 p-0">
-                        {preview.working.map((thread, i) => (
-                            <li key={i} className="flex items-center gap-2">
-                                <span
-                                    className={`rounded-full px-2 py-0.5 font-semibold ${thread.state === 'waiting' ? 'bg-orange-500/15 text-orange-800 dark:text-orange-300' : 'bg-ok/10 text-ok'}`}
-                                >
-                                    {thread.state}
-                                </span>
-                                <span className="min-w-0 wrap-anywhere">{thread.title}</span>
-                            </li>
-                        ))}
-                    </ul>
-                </>
-            )}
-        </div>
+        );
+    if (preview.working_observed_at === null)
+        return <p className="m-0 text-warn">T3 was not read, so the threads that work now are not known.</p>;
+    if (preview.working.length === 0)
+        return (
+            <p className="m-0 text-muted">
+                No thread works or waits now (read <When at={preview.working_observed_at} />
+                ).
+            </p>
+        );
+    return (
+        <>
+            <p className="m-0">
+                These threads work or wait now (read <When at={preview.working_observed_at} />
+                ), and a restart ends their agent sessions:
+            </p>
+            <ul className="m-0 list-none space-y-1 p-0">
+                {preview.working.map((thread, i) => (
+                    <li key={i} className="flex items-center gap-2">
+                        <span
+                            className={`rounded-full px-2 py-0.5 font-semibold ${thread.state === 'waiting' ? 'bg-orange-500/15 text-orange-800 dark:text-orange-300' : 'bg-ok/10 text-ok'}`}
+                        >
+                            {thread.state}
+                        </span>
+                        <span className="min-w-0 wrap-anywhere">{thread.title}</span>
+                    </li>
+                ))}
+            </ul>
+        </>
     );
 }
 
@@ -362,7 +350,7 @@ function Launch({ launch }: { launch: LaunchedChanges }) {
                 </span>
                 {launch.update_t3 && (
                     <span className="rounded-full bg-accent/10 px-2 py-0.5 text-xs font-semibold text-accent">
-                        Update T3
+                        T3 restart asked
                     </span>
                 )}
                 <span className="text-xs text-muted">

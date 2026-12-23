@@ -17,7 +17,7 @@ use super::upstream::Known;
 use super::{HISTORY_DAYS, HISTORY_KEPT};
 use crate::models::{BoxId, BoxRecord, Job, KitchenFile, LaunchChange, LaunchOutcome};
 
-/// The T3 that answers, which only Update T3 changes.
+/// The T3 that answers, which only a relaunch that restarts T3 changes.
 pub const T3_RUNNING: &str = "T3 (running)";
 
 /// The value of a part, as the history compares it before and after a Launch.
