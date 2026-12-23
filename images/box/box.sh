@@ -1651,7 +1651,7 @@ browser_needs_root() { # browser_needs_root <runtime>: 0 when its setup, run as 
 # A directory it cannot read, such as a database's, is no failure.
 not_mine() { { find "$HOME/.t3" -xdev ! -uid "$(id -u)" 2>/dev/null || true; } | sort; }
 browser_step() {
-  local v bin out rc runs before added changed='' ran=''
+  local v bin out rc runs before added was changed='' ran=''
   runs=$(curl -fs -m 3 "http://127.0.0.1:$port/.well-known/t3/environment" | jq -r '.serverVersion // empty' 2>/dev/null || true)
   for v in $(printf '%s\n' "$runs" "$t3_installed" | awk 'NF && !seen[$0]++'); do
     bin=$HOME/.t3/runtime/versions/$v/t3
@@ -1660,6 +1660,7 @@ browser_step() {
       continue
     fi
     ran=1
+    was=$outcome
     browser_needs_root "$bin" || continue
     before=$(not_mine)
     rc=0
@@ -1681,7 +1682,7 @@ browser_step() {
     elif browser_needs_root "$bin"; then
       echo "!! t3 browser setup of T3 $v ran as root and still finds the above missing: $(tail -1 <<<"$out")"
       outcome=failed
-    elif [ "$outcome" != failed ]; then
+    elif [ "$outcome" = "$was" ]; then
       tail -1 <<<"$out"
     fi
   done
