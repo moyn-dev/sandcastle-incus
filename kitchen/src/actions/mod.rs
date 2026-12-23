@@ -11,6 +11,7 @@ pub mod box_usage;
 pub mod boxes;
 pub mod brain;
 pub mod capture_merge;
+pub mod cards;
 pub mod cleanup;
 pub mod cli;
 pub mod cli_tokens;

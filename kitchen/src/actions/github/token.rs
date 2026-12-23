@@ -91,18 +91,26 @@ fn expired(token: &Token, now: Timestamp) -> bool {
 /// The signed-in person's GitHub token. Without one that is theirs and still fresh, it fails
 /// with [`GitHubTokenNeeded`], which sends a browser to GitHub and back to the same page.
 pub fn token(session: &Session, user: &User) -> Result<Token, GitHubTokenNeeded> {
-    let held: Option<HeldToken> = session
-        .get::<String>(SESSION_KEY)
-        .and_then(|encrypted| crypt::decrypt(&encrypted).ok());
+    held(session.get::<String>(SESSION_KEY).as_deref(), user).inspect_err(|_| forget_token(session))
+}
+
+/// [`token`] from a session's stored attributes, for work that outlives its request and reads
+/// the session again: the Dashboard's stream (#567). Nothing is forgotten here.
+pub fn token_in(
+    attributes: &serde_json::Map<String, serde_json::Value>,
+    user: &User,
+) -> Result<Token, GitHubTokenNeeded> {
+    held(attributes.get(SESSION_KEY).and_then(serde_json::Value::as_str), user)
+}
+
+fn held(encrypted: Option<&str>, user: &User) -> Result<Token, GitHubTokenNeeded> {
+    let held: Option<HeldToken> = encrypted.and_then(|encrypted| crypt::decrypt(encrypted).ok());
 
     match held {
         Some(held) if held.github_id == user.github_id && Timestamp::from(laravel::now()) < held.until => {
             Ok(held.token)
         }
-        _ => {
-            forget_token(session);
-            Err(GitHubTokenNeeded)
-        }
+        _ => Err(GitHubTokenNeeded),
     }
 }
 
