@@ -279,6 +279,8 @@ so it runs after `secrets` at least once. It changes nothing else on the Box.
 | `box.sh tools` | The packages and the pinned tools, then the check, then the step `plugins` at the pins. Reads no secrets. The image build runs this |
 | `box.sh browser [<port>]` | What a Launch starts in the background when the Box is not set up for its T3: the browser's packages, then `t3 browser setup` of the T3 on `<port>` and the one installed, then the note. Appends to `~/.kitchen-setup/browser.log`. See "T3's built-in browser" |
 | `box.sh plugins` | The step `plugins` alone, as a Launch runs it: every plugin the repository wants, moved to its latest release. Reads no secrets |
+| `box.sh pack <name>` | The step `plugins` for one entry of `plugins.toml`, as `~/.kitchen-setup/packs.json` and `kitchen-setup.toml` have it: installed at its latest release, or removed. Exit 2 for a name no entry can have (`^[A-Za-z0-9][A-Za-z0-9._-]*$`), 1 when a command of it failed or `plugins.toml` has no such entry. `sc-skills` runs it, after it checked the name. Reads no secrets |
+| `box.sh packs` | Every entry of `plugins.toml`: on or off, why, and per agent on the Box the version it has (the commit of a set of skills), `-` for none. `sc-skills` with no argument prints it. Reads no secrets |
 | `box.sh kitchen` | What `~/.kitchen-setup/kitchen-setup.toml` asks for, run alone. Needs `~/.kitchen-setup/env` |
 | `box.sh branch <issues\|pull> <n>` | In a clone: switch to the branch for `<n>`. Needs `~/.kitchen-setup/env` |
 | `box.sh setup` | In a clone: the repository's mise task `setup`, if it has one. Needs `~/.kitchen-setup/env` |
@@ -336,7 +338,8 @@ T3's process tree, as from an agent's shell, it refuses and changes nothing (see
 | Step | What goes | What stays |
 |---|---|---|
 | `t3` | A setup of T3's browser that runs in the background (`kitchen-browser.service`) ends first: the step waits up to 10 minutes for it, else fails, since an image saved during its apt would hold a half-done dpkg. Then `kitchen-t3-keep.target` and `kitchen-t3.service` are stopped and disabled first, in one job, so T3 and its agents write nothing after and the keeper does not start T3 again. A Box without the keeper's file has the unit alone stopped. `~/.t3/userdata`: pairings, threads, sessions, settings, and T3's secret store | T3's runtime and both unit files. Disabled, neither starts at the image's first boot without a Launch's environment; the Launch's step `t3` enables and starts both |
-| `kitchen-setup` | In `~/.kitchen-setup`: `github-renewal`, `github-refresh`, `jot-token`, `t3-antigravity-key`, `ports-opened`, `t3.log`, `t3.log.1`, `ghcr-login`, `browser.log`, `kitchen-setup.toml`, `github-token.lock`, `github-grants/`, `repository`, every `*.new`. `env` and `agent.env` are emptied | `box/` and `shell.sh`. `env` and `agent.env` stay as empty files, because `shell.sh` sources both in every shell before the next Launch writes them |
+| `kitchen-setup` | In `~/.kitchen-setup`: `github-renewal`, `github-refresh`, `jot-token`, `t3-antigravity-key`, `ports-opened`, `t3.log`, `t3.log.1`, `ghcr-login`, `browser.log`, `kitchen-setup.toml`, `github-token.lock`, `github-grants/`, `repository`, `packs.json` (the launcher's
+choices of `sc-skills`), `packs.lock`, `plugins.lock`, every `*.new`. `env` and `agent.env` are emptied | `box/` and `shell.sh`. `env` and `agent.env` stay as empty files, because `shell.sh` sources both in every shell before the next Launch writes them |
 | `git` | `user.name` and `user.email` in git's global config. The step `github` sets them only where they are unset, so a name left here would sign every later launcher's commits | The rest of git's config, the credential helper `box/bin/git-credential-kitchen` and `useHttpPath` among it |
 | `agents` | Claude Code's sessions, projects, history, todos, shell snapshots, statsig, file history, paste cache, debug, plans, backups, `.credentials.json` and `~/.claude.json`. Codex's sessions, archived sessions, history, log, `auth.json`, shell snapshots and its state, log, memory, goal and queue databases. The model proxy, as a Launch without a proxy removes it | Plugins, skills, instructions, `pstack-models.md`, Codex's other tables and agy's other settings |
 | `history` | The histories of bash, zsh, fish, Python, Node, less, sqlite, psql, mysql and vim | |
@@ -604,11 +607,13 @@ start that finds `t3.log` over 10 MiB moves it to `t3.log.1` first, replacing th
 
 ## The agent plugins
 
-Every Box has pstack (the poteto-mode skills, `michael-denyer/pstack-claude`) and mattpocock-skills
-(`mattpocock/skills`) in Claude Code, Codex and agy, each one only where its program is on the Box. `plugins.toml` has
+Every Box has pstack (the poteto-mode skills, `michael-denyer/pstack-claude`), mattpocock-skills (`mattpocock/skills`)
+and ponytail (`DietrichGebert/ponytail`) in Claude Code, Codex and agy, each one only where its program is on the Box.
+With tstack, a set of skills, these are the Box's four packs. `plugins.toml` has
 a table per plugin: `marketplace` (the GitHub repository), `version` (the pin), `plugin` (`plugin@marketplace`, as
-Claude Code and Codex name it), `tag_prefix` (`v` for the tag `v0.9.188`) and `agy` (`npm:open-pstack`, which runs `npx
-open-pstack --only agy`, or `git`, which installs a shallow clone of the release's tag).
+Claude Code and Codex name it), `tag_prefix` (`v` for the tag `v0.9.188`), `agy` (`npm:open-pstack`, which runs `npx
+open-pstack --only agy`, or `git`, which installs a shallow clone of the release's tag) and, optional, `codex = "local"`
+(see "Codex and `codex = "local"`" below).
 
 - **The image** (`box.sh tools`) installs each plugin at its pin: Claude Code and Codex add the marketplace at the
   release's tag (`claude plugin marketplace add <repo>#<tag>`, `codex plugin marketplace add <repo> --ref <tag>`) and
@@ -633,13 +638,51 @@ open-pstack --only agy`, or `git`, which installs a shallow clone of the release
   a list of plugin names. `[]` is none. A Launch **removes** each plugin of `plugins.toml` the repository does not list,
   in every agent that has it (`claude plugin uninstall <plugin>@<marketplace>`, `codex plugin remove <plugin>@<marketplace>`,
   `agy plugin uninstall <name>`), as a line `pstack removed (claude)`; a second Launch finds nothing to do (`already`).
-  pstack's `pstack-models.md` goes with it only when it is still what the Launch wrote.
+  pstack's `pstack-models.md` goes with it only when it is still what the Launch wrote. A choice made on the Box with
+  `sc-skills` wins over the list (see "Turning a pack on or off").
+- **One at a time.** The step holds `~/.kitchen-setup/plugins.lock` (`flock`), so a Launch and `sc-skills` never run it
+  at once; one that waits past the step's budget is a line `!! another plugin step held ...` and leaves the step out.
+- **Codex and `codex = "local"`.** ponytail's entry in the tag's `.agents/plugins/marketplace.json` has a `url`
+  source that points at its `main`, so a git marketplace at the tag would install that branch. Its table in
+  `plugins.toml` has `codex = "local"`: Codex gets the clone of the tag as a local marketplace instead,
+  `~/.kitchen-setup/marketplaces/<marketplace>-<tag>`, with the plugin's entry there made
+  `{"source": "local", "path": "./"}`, added with `codex plugin marketplace add <dir>`. The clone of the tag before it
+  goes once the new one is added. A clone that fails is a `!!` line, never a fallback to the git marketplace, which
+  would install `main`. pstack and mattpocock-skills, without the key, keep the git marketplace.
 - **Versions** are read from Claude Code's `~/.claude/plugins/installed_plugins.json` and Codex's
   `~/.codex/plugins/cache/<marketplace>/<plugin>/<version>`, never from `codex plugin list`, which waits for a terminal
   when it has none. mattpocock-skills comes from the `mattpocock` marketplace only; from `claude-plugins-official` too
   every skill would be there twice.
 - **The Kitchen's own Machine** has none of this: it runs no agent.
 - `mise run image:box:update` moves the pins of `plugins.toml` to the latest GitHub release of each.
+
+### ponytail
+
+[ponytail](https://github.com/DietrichGebert/ponytail) (MIT) has seven skills (`ponytail`, `ponytail-audit`,
+`ponytail-debt`, `ponytail-gain`, `ponytail-help`, `ponytail-review`, `ponytail-task-to-pr`) and hooks. Upstream it is
+always on: a SessionStart hook adds its rules to every session, and in Claude Code a SubagentStart hook to every
+subagent. That competes with pstack's own session hook and its `no-comments`, the `tdd` skills and `deliver-issue`.
+So the Box installs it, with its skills available, and turns always-on off. Before each install of ponytail, also one
+that then fails, the step `plugins` writes its defaults:
+
+- `${XDG_CONFIG_HOME:-~/.config}/ponytail/config.json` gets `{"defaultMode": "off"}` when it is not there or empty, and
+  the key `defaultMode` added when it is a JSON object without it (`ponytail: <file> written, always-on off`). A
+  `defaultMode` of the user's stays, and so does a file that is not a JSON object, with a `!!` line.
+- Claude Code's `settings.json` gets `pluginConfigs["ponytail@ponytail"].options.ledger = false`, where
+  `claude plugin configure` keeps it, when it has no `ledger`. The ledger is a CSV per project under
+  `~/.config/ponytail/band/`, written by Claude Code's band module; Codex and agy have none. Its webhook is empty by
+  default and stays empty: nothing is sent.
+- With mode `off`, the SessionStart hook writes no rules and the SubagentStart hook exits. `/ponytail` turns it on,
+  `stop ponytail` off. Codex runs the same SessionStart hook from the plugin; agy gets the skills (and ponytail's
+  commands, as skills) with no hook.
+- **Picked by itself.** Always-on off keeps ponytail's rules out of a session, not its skills. On an ordinary coding
+  task ("make `total()` take a discount"), Codex read `ponytail/SKILL.md` on its own in 3 of 3 runs; Claude Code and
+  agy used no ponytail skill (2026-12-23, ponytail 5.4.0, [docs/box-skills-matrix.md](../../docs/box-skills-matrix.md)).
+  A Box that wants none of that turns ponytail off with `sc-skills off ponytail`.
+- **The mode is one flag per Box**, `~/.claude/.ponytail-active`, not one per thread. A `/ponytail` in one thread
+  reaches the subagents of another, and a new session started anywhere on the Box clears the flag (with default
+  `off`, ponytail's SessionStart hook does), so one thread's `/ponytail` can end when another thread starts.
+- When ponytail goes off, `config.json` and the `ledger` setting stay: they are the user's, and harmless without it.
 
 ### tstack: a set of skills, copied
 
@@ -688,6 +731,7 @@ Every pack is in every agent, with each skill's supporting files (references, sc
 |---|---|---|---|
 | pstack | plugin, `pstack:<skill>` | plugin | plugin (`npx open-pstack --only agy`), `~/.gemini/config/plugins/pstack` |
 | mattpocock-skills | plugin, `mattpocock-skills:<skill>` | plugin | plugin (clone of the tag), `~/.gemini/config/plugins/mattpocock-skills` |
+| ponytail | plugin, `ponytail:<skill>`, hooks with always-on off | plugin from a local marketplace of the tag, its SessionStart hook | plugin (clone of the tag), `~/.gemini/config/plugins/ponytail`, no hook |
 | tstack | copy, `~/.claude/skills` | copy, `~/.codex/skills` | copy, `~/.gemini/config/skills` |
 
 **agy in T3.** T3 starts `agy acp` with a `GEMINI_HOME` of its own, under `~/.t3/userdata/providers/antigravity/`,
@@ -707,6 +751,35 @@ types; the agent does not pick it on its own. Codex also leaves out of its own l
 has `allow_implicit_invocation: false` (pstack's 24 `principle-*` skills); another skill or the user names them. `bash images/boxtest/skills-live.sh` checks a Box after a Launch: each
 skill's files in each agent, the agents' own lists, and one skill of each pack used through a file beside its
 `SKILL.md`. [docs/box-skills-matrix.md](../../docs/box-skills-matrix.md) records its last run.
+
+### Turning a pack on or off
+
+`sc-skills` (in `box/bin`, on every shell's PATH) turns one pack on or off on this Box, the same way for each of the
+four and for Claude Code, Codex and agy, agy in T3 included:
+
+```
+sc-skills                  # every pack: on or off, why (default, kitchen-setup.toml or this Box), what each agent has
+sc-skills off ponytail
+sc-skills on ponytail
+```
+
+- The choice goes in `~/.kitchen-setup/packs.json`, `{"<pack>": "on" | "off"}`, written under
+  `~/.kitchen-setup/packs.lock` (temp file and rename, mode 0644). A choice wins over `[agents] plugins`; a pack nobody
+  chose follows it. Deleting a key, or the file, gives the pack back to the repository. A Launch replaces `box/` and
+  `kitchen-setup.toml` but never this file, and `box.sh generalize` takes it out.
+- Then `box.sh pack <name>` installs the pack at its latest release, or removes it, as a Launch would (a tstack skill
+  the user changed stays), and rebuilds `~/.kitchen-setup/agy-skills.json` for agy in T3. Every Launch after keeps
+  the choice: a new release of a pack turned off is never installed.
+- **Sessions.** New agent sessions get the change. Sessions already running keep the skills they listed: Claude Code
+  keeps a removed plugin's files for a while (`claude plugin uninstall` marks them orphaned), but Codex, agy and every
+  tstack copy lose them at once, so a running session may fail to use one.
+- `sc-skills` with no argument runs `box.sh packs`. An unknown name, or one that is not
+  `^[A-Za-z0-9][A-Za-z0-9._-]*$` (`-epstack`), exits 2 before `packs.json` is written, with
+  `unknown pack <name>; known: pstack, mattpocock-skills, ponytail, tstack`. A failed
+  install or removal (no GitHub) keeps the choice and exits 1; the next Launch, or the same command, tries again.
+- `kitchen.py packs <plugins.toml> <kitchen-setup.toml> <packs.json>` prints the same as four TAB fields: name,
+  `on|off`, why, and `plugin@marketplace` (`-` for a set of skills). A `packs.json` that is not a JSON object, a name `plugins.toml` lacks, or a value that is not `on` or
+  `off` is a warning and no choice, never a failed step. The Kitchen's relaunch preview and history read it too.
 
 ## Antigravity in T3
 
@@ -1281,7 +1354,7 @@ Everything a Launch writes is under `~/.kitchen-setup`: `box/`, `kitchen-setup.t
 `github-grants/` (a file per grant, see "Grants"), `repository` (the Box's repository, `owner/name`), `agent.env` (the proxy's variables for Claude Code and agy; empty without a proxy), `shell.sh` (sourced from the top of
 `~/.bashrc`; a caller that needs the Box's environment sources it too), `t3.log` (T3's output, a dated
 `-- T3 starts` line at each start) and `t3.log.1` (the log before the start that found it over 10 MiB), `github-token.lock`, `ghcr-login` (a `docker login ghcr.io` made on the Box) `ports-opened` (empty: the step `ports` opened 8000 to 8999 once), `browser-ready` (the note of T3's browser) and `browser.log` (the background setup's runs). Outside it: T3's runtime and the pinned Chrome under `~/.t3` from the image build, the clone `~/<repo>`, `~/.bashrc` (one line at its top),
-`~/.codex/config.toml` (with a proxy, its provider, and what Codex writes for its plugins; every top-level `model_provider` of the user's is replaced by the proxy's, a profile's own stays), `~/.gemini/antigravity-cli/settings.json` with a proxy (a file that is not JSON is left alone, with a `!!` line), `providerInstances.antigravity` in `~/.t3/userdata/settings.json` with a proxy and an `agy`, `skills/sandcastle/` and `skills/publish-port/` in `~/.claude`, `skills/sandcastle/` in `~/.codex`, `skills/github-access/`, `skills/deliver-issue/`, `skills/slice-handoff/` and `skills/quiet-wait/` in `~/.claude`, `~/.codex` and `~/.gemini/config`, `~/.claude/plugins/`, `~/.codex/plugins/`, `~/.gemini/config/plugins/` and each agent's `pstack-models.md`, `skills/<name>/` of tstack in `~/.claude` and `~/.codex` (each with `.kitchen-skill`), `~/.kitchen-setup/plugins/` (the versions agy was given, and the tstack commit each of Claude Code and Codex was given), the section between `<!-- kitchen-box: begin, written by box/box.sh -->` and
+`~/.codex/config.toml` (with a proxy, its provider, and what Codex writes for its plugins; every top-level `model_provider` of the user's is replaced by the proxy's, a profile's own stays), `~/.gemini/antigravity-cli/settings.json` with a proxy (a file that is not JSON is left alone, with a `!!` line), `providerInstances.antigravity` in `~/.t3/userdata/settings.json` with a proxy and an `agy`, `skills/sandcastle/` and `skills/publish-port/` in `~/.claude`, `skills/sandcastle/` in `~/.codex`, `skills/github-access/`, `skills/deliver-issue/`, `skills/slice-handoff/` and `skills/quiet-wait/` in `~/.claude`, `~/.codex` and `~/.gemini/config`, `~/.claude/plugins/`, `~/.codex/plugins/`, `~/.gemini/config/plugins/` and each agent's `pstack-models.md`, `skills/<name>/` of tstack in `~/.claude` and `~/.codex` (each with `.kitchen-skill`), `~/.kitchen-setup/plugins/` (the versions agy was given, and the tstack commit each of Claude Code and Codex was given), `~/.kitchen-setup/packs.json` (the choices of `sc-skills`) with `packs.lock` and `plugins.lock`, `~/.kitchen-setup/marketplaces/` (Codex's local marketplace of ponytail's tag), `~/.config/ponytail/config.json` and `pluginConfigs` in `~/.claude/settings.json` (ponytail's defaults), the section between `<!-- kitchen-box: begin, written by box/box.sh -->` and
 `<!-- kitchen-box: end -->` in `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, the global git config, `credHelpers` in `~/.docker/config.json`, the user unit
 `~/.config/systemd/user/kitchen-t3.service` and its keeper `~/.config/systemd/user/kitchen-t3-keep.target`, `~/.config/mise/` from `box.sh tools`, and, with `sudo`,
 `/etc/systemd/network/10-netplan-eth0.network.d/kitchen-setup-dhcp.conf` and `/etc/ssh/sshd_config.d/10-kitchen-box.conf`, `/etc/docker/daemon.json` and the link `/usr/local/bin/docker-credential-kitchen`.

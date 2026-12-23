@@ -114,6 +114,7 @@ echo "gh $*" >> "$CALLS"
 case $2 in
   repos/michael-denyer/pstack-claude/releases/latest) echo "${PSTACK_TAG-v9.9.9}" ;;
   repos/mattpocock/skills/releases/latest) echo v1.3.2 ;;
+  repos/DietrichGebert/ponytail/releases/latest) echo v5.4.0 ;;
   repos/t3dotgg/tstack/commits/main) echo "${TSTACK_HEAD-ffffffffffffffffffffffffffffffffffffffff}" ;;
   *) exit 1 ;;
 esac
@@ -147,17 +148,19 @@ check "update then bumps the lock within every pin" "mise lock --bump --platform
 check "update checks that every pin is locked for every platform" "lock-check: every pin is locked for linux-x64 linux-arm64 macos-arm64" echo "$out"
 
 
-check "update plans the plugins' pins" "2. plugins   in images/box/plugins.toml, to the latest GitHub release of each: pstack mattpocock-skills" run $b update --dry-run
+check "update plans the plugins' pins" "2. plugins   in images/box/plugins.toml, to the latest GitHub release of each: pstack mattpocock-skills ponytail" run $b update --dry-run
 check "and the commits of the sets of skills" "3. skills    in images/box/plugins.toml, to the head of its branch: tstack" run $b update --dry-run
 new_copy
 : > "$CALLS"
 out=$(cd "$copy" && run $b update)
 check "update says which plugin moves" "pstack 0.9.188 -> 9.9.9" echo "$out"
 check "update says which plugin stays" "mattpocock-skills 1.3.2" echo "$out"
+check "ponytail's too" "ponytail 5.4.0" echo "$out"
 check "update writes the new pin" 'version = "9.9.9"' sed -n '/^\[pstack\]/,/^$/p' "$copy/images/box/plugins.toml"
 check "update leaves the other plugin's pin" 'version = "1.3.2"' sed -n "/^\\[mattpocock-skills\\]/,\$p" "$copy/images/box/plugins.toml"
 check "update leaves the rest of the file" 'tag_prefix = "v"' cat "$copy/images/box/plugins.toml"
 check "update asks GitHub for each plugin's latest release" "gh api repos/mattpocock/skills/releases/latest --jq .tag_name" cat "$CALLS"
+check "ponytail's among them" "gh api repos/DietrichGebert/ponytail/releases/latest --jq .tag_name" cat "$CALLS"
 check "update moves tstack to the head of main" "tstack $(python3 images/box/kitchen.py skills images/box/plugins.toml /dev/null | cut -f4 | cut -c1-7) -> fffffff" echo "$out"
 check "and writes the whole commit" 'commit = "ffffffffffffffffffffffffffffffffffffffff"' sed -n "/^\\[tstack\\]/,\$p" "$copy/images/box/plugins.toml"
 check "and leaves the set's branch" 'branch = "main"' sed -n "/^\\[tstack\\]/,\$p" "$copy/images/box/plugins.toml"

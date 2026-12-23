@@ -103,6 +103,14 @@ pub fn skill_sets() -> &'static [SkillSet] {
     &REGISTRY.sets
 }
 
+/// Every skill pack this Kitchen knows: the plugins and the skill sets of `plugins.toml`.
+pub fn pack_names() -> impl Iterator<Item = &'static str> {
+    plugins()
+        .iter()
+        .map(|plugin| plugin.name.as_str())
+        .chain(skill_sets().iter().map(|set| set.name.as_str()))
+}
+
 /// Every repository the refresh asks about, once.
 pub fn upstreams() -> Vec<Upstream> {
     let mut seen = BTreeSet::new();
@@ -245,5 +253,20 @@ mod tests {
                 .iter()
                 .any(|set| set.name == "tstack" && set.branch == "main")
         );
+    }
+
+    #[test]
+    fn a_plugin_added_to_plugins_toml_is_one_more_pack_with_no_name_of_its_own_here() {
+        let (plugins, sets) = read_plugins(
+            "[pstack]\nmarketplace = \"a/b\"\nplugin = \"pstack@b\"\n\n\
+             [ponytail]\nmarketplace = \"DietrichGebert/ponytail\"\nversion = \"5.4.0\"\n\
+             plugin = \"ponytail@ponytail\"\ntag_prefix = \"v\"\nagy = \"git\"\ncodex = \"local\"\n\n\
+             [tstack]\nskills = \"t3dotgg/tstack\"\nbranch = \"main\"\n",
+        );
+        let ponytail = plugins.iter().find(|plugin| plugin.name == "ponytail").unwrap();
+        assert_eq!(ponytail.repo, "DietrichGebert/ponytail");
+        assert_eq!(ponytail.codex_key(), "ponytail/ponytail");
+        assert_eq!(plugins.len(), 2);
+        assert_eq!(sets.len(), 1);
     }
 }

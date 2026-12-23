@@ -112,6 +112,29 @@ printf '[agents]\nplugins = "pstack"\n' > "$kt/bad.toml"
 check "[agents] plugins that is no list is refused" "[agents] plugins must be a list of plugin names" kp plugins images/box/plugins.toml "$kt/bad.toml"
 printf '[agents]\nskills = []\n' > "$kt/agents.toml"
 check "an unknown key of [agents] is left out with a warning" "kitchen.py: [agents] skills is unknown to this version and left out" kp box "$kt/agents.toml"
+# packs.json, the choices of sc-skills: each wins over [agents] plugins, and an entry without one follows it.
+check "every entry of plugins.toml is a pack, on by default, with its plugin@marketplace" "$(printf 'pstack\ton\tdefault\tpstack@pstack-claude\nmattpocock-skills\ton\tdefault\tmattpocock-skills@mattpocock\nponytail\ton\tdefault\tponytail@ponytail\ntstack\ton\tdefault\t-')" kp packs images/box/plugins.toml "$kt/nope.toml" "$kt/nope.json"
+check "ponytail is a plugin line, agy from a clone of its tag, Codex from a local marketplace" "$(printf 'ponytail\tponytail@ponytail\tDietrichGebert/ponytail\t5.4.0\tv\tgit\tlocal')" kp plugins images/box/plugins.toml "$kt/nope.toml"
+check "a plugin without codex has Codex's git marketplace" "$(printf 'mattpocock-skills\tmattpocock-skills@mattpocock\tmattpocock/skills\t1.3.2\tv\tgit\t-')" kp plugins images/box/plugins.toml "$kt/nope.toml"
+printf '[ponytail]\nmarketplace = "DietrichGebert/ponytail"\nversion = "5.4.0"\nplugin = "ponytail@ponytail"\ncodex = "git"\n' > "$kt/registry.toml"
+check "codex is \"local\" or nothing" "[ponytail] codex must be \"local\", got 'git'" kp plugins "$kt/registry.toml" "$kt/nope.toml"
+printf '[agents]\nplugins = ["pstack"]\n' > "$kt/agents.toml"
+printf '{"ponytail": "on", "pstack": "off"}\n' > "$kt/packs.json"
+check "a pack turned on wins over [agents] plugins, one turned off over it too" "$(printf 'pstack\toff\tthis Box\tpstack@pstack-claude\nmattpocock-skills\toff\tkitchen-setup.toml\tmattpocock-skills@mattpocock\nponytail\ton\tthis Box\tponytail@ponytail\ntstack\toff\tkitchen-setup.toml\t-')" kp packs images/box/plugins.toml "$kt/agents.toml" "$kt/packs.json"
+exact "the plugins to install follow it" "ponytail" sh -c "python3 images/box/kitchen.py plugins images/box/plugins.toml '$kt/agents.toml' '$kt/packs.json' | cut -f1"
+exact "without packs.json [agents] plugins decides as before" "pstack" sh -c "python3 images/box/kitchen.py plugins images/box/plugins.toml '$kt/agents.toml' '$kt/nope.json' | cut -f1"
+printf '{"tstack": "off"}\n' > "$kt/packs.json"
+exact "a set of skills turned off over the default is not copied" "" kp skills images/box/plugins.toml "$kt/nope.toml" "$kt/packs.json"
+printf '{"nope": "on", "ponytail": "maybe", "tstack": "off"}\n' > "$kt/packs.json"
+check "a pack plugins.toml does not have is a warning" "kitchen.py: $kt/packs.json names nope, which plugins.toml does not have" kp packs images/box/plugins.toml "$kt/nope.toml" "$kt/packs.json"
+check "a value that is not on or off too" "kitchen.py: $kt/packs.json: ponytail must be \"on\" or \"off\", got 'maybe'" kp packs images/box/plugins.toml "$kt/nope.toml" "$kt/packs.json"
+exact "and the rest is read" "tstackoffthisBox-" sh -c "python3 images/box/kitchen.py packs images/box/plugins.toml '$kt/nope.toml' '$kt/packs.json' 2>/dev/null | grep ^tstack"
+printf '["ponytail"]\n' > "$kt/packs.json"
+check "a packs.json that is no JSON object is a warning" "is not a JSON object, so no pack is turned on or off on this box" kp packs images/box/plugins.toml "$kt/nope.toml" "$kt/packs.json"
+exact "and no choice, never a failure: three plugins, one set of skills" "31" sh -c "python3 images/box/kitchen.py plugins images/box/plugins.toml '$kt/nope.toml' '$kt/packs.json' 2>/dev/null | wc -l; python3 images/box/kitchen.py skills images/box/plugins.toml '$kt/nope.toml' '$kt/packs.json' 2>/dev/null | wc -l"
+printf 'not json\n' > "$kt/packs.json"
+check "nor is one that is not JSON" "could not be read, so no pack is turned on or off on this box" kp plugins images/box/plugins.toml "$kt/nope.toml" "$kt/packs.json"
+exact "kitchen-setup.toml is the second argument, with or without packs.json" "pstack" sh -c "python3 images/box/kitchen.py plugins images/box/plugins.toml '$kt/agents.toml' /dev/null | cut -f1"
 
 exact "the box makes nothing group-writable, for msb: box.sh and its shells set umask 022" "2" grep -c "^umask 022" images/box/box.sh
 check "T3 starts without GH_TOKEN, so it asks box/bin/gh for the token of the moment" "env -u GH_TOKEN t3 serve" cat images/box/box.sh
@@ -815,8 +838,8 @@ ln -s "$lb/origin.git" "$lb/upstream/moyn-dev/foo.git"
 # shellcheck disable=SC2016 # the scripts expand them
 fake_lib='
 latest() { cat "$HOME/upstream/$1"; }
-plug_of() { case $1 in pstack-claude) echo pstack ;; *) echo mattpocock-skills ;; esac; }
-mkt_of() { case $1 in michael-denyer/pstack-claude) echo pstack-claude ;; *) echo mattpocock ;; esac; }
+plug_of() { case $1 in pstack-claude) echo pstack ;; ponytail) echo ponytail ;; *) echo mattpocock-skills ;; esac; }
+mkt_of() { case $1 in michael-denyer/pstack-claude) echo pstack-claude ;; DietrichGebert/ponytail) echo ponytail ;; *) echo mattpocock ;; esac; }
 down() { [ ! -e "$HOME/plugins-down" ] || { echo "$0: could not reach github.com" >&2; exit 1; }; }
 '
 {
@@ -873,7 +896,13 @@ down
 c=$HOME/.codex cfg=$HOME/.codex/config.toml
 mkdir -p "$c/.fake"
 touch "$cfg"
-if [ "$2" = marketplace ]; then
+if [ "$2 $3" = "marketplace add" ] && [ -d "$4" ]; then
+  # A local marketplace: its .agents/plugins/marketplace.json names it, and the plugin is the directory as it is.
+  m=$(jq -r .name "$4/.agents/plugins/marketplace.json")
+  cat "$4/VERSION" > "$c/.fake/$m"
+  echo "$4" > "$c/.fake/$m.ref"
+  printf '\n[marketplaces.%s]\nsource_type = "local"\nsource = "%s"\n' "$m" "$4" >> "$cfg"
+elif [ "$2" = marketplace ]; then
   case $3 in
     add)
       repo=$4 ref=''
@@ -951,6 +980,17 @@ printf '{"name": "mattpocock-skills", "skills": ["./skills/engineering/tdd", "./
 for s in engineering/tdd engineering/triage productivity/grilling; do echo "name: ${s#*/}" > "$mp/skills/$s/SKILL.md"; done
 git -C "$mp" add -A
 release mattpocock/skills mattpocock-skills 1.3.2
+# ponytail, as v5.4.0 has it: Codex's marketplace entry points at the url of its main branch, which is ahead of the tag.
+pt=$lb/upstream/DietrichGebert/ponytail.git
+git init -q -b main "$pt"
+mkdir -p "$pt/.agents/plugins" "$pt/skills/ponytail" "$pt/skills/ponytail-review"
+printf '{"name": "ponytail", "plugins": [{"name": "ponytail", "source": {"source": "url", "url": "https://github.com/DietrichGebert/ponytail.git", "ref": "main"}}]}\n' > "$pt/.agents/plugins/marketplace.json"
+printf '{"name": "ponytail", "skills": "./skills/"}\n' > "$pt/plugin.json"
+for s in ponytail ponytail-review; do echo "name: $s" > "$pt/skills/$s/SKILL.md"; done
+git -C "$pt" add -A
+release DietrichGebert/ponytail ponytail 5.4.0
+echo main > "$pt/VERSION"
+git -C "$pt" -c user.name=t -c user.email=t@t commit -q -am "main, after the tag"
 # tstack: no release, a branch whose skills/ box.sh copies. The Box's plugins.toml pins its first commit.
 ts=$lb/upstream/t3dotgg/tstack.git
 git init -q -b main "$ts"
@@ -1144,10 +1184,11 @@ exact "a second Launch opens no port" "1" grep -c "^sc-port open" "$lb/calls"
 # newest release in each agent, and the fakes above keep what a real one keeps.
 # shellcheck disable=SC2329 # check calls it
 plugins_of() { sed -n '/^-- plugins: /,/^   [a-z]* [0-9]*s$/p' <<<"$1"; }
-# Every pack in every agent: the nine combinations of images/box/README.md, "The agent plugins".
+# Every pack in every agent: the twelve combinations of images/box/README.md, "The agent plugins".
 for h in claude codex agy; do
   check "a first Launch installs pstack in $h" "$h: pstack none → 0.9.188" plugins_of "$first"
   check "and mattpocock-skills" "$h: mattpocock-skills none → 1.3.2" plugins_of "$first"
+  check "and ponytail" "$h: ponytail none → 5.4.0" plugins_of "$first"
   check "and copies tstack at the head of main" "$h: tstack none → ${ts1:0:7}" plugins_of "$first"
 done
 check "the step ends done" "   done " plugins_of "$first"
@@ -1176,10 +1217,26 @@ exact "agy's provider is the Gemini API, which the proxy serves" "gemini" jq -r 
 # T3 gives agy a GEMINI_HOME of its own that links skills.json, never plugins/: the plugins' skills reach it this way.
 pl=$lb/.gemini/config/plugins
 exact "agy-skills.json names each agy plugin's skill directories, as its plugin.json lists them" \
-  "{\"entries\":[{\"path\":\"$pl/mattpocock-skills/skills/engineering\",\"include_only\":[\"tdd\"]},{\"path\":\"$pl/mattpocock-skills/skills/productivity\",\"include_only\":[\"grilling\"]},{\"path\":\"$pl/pstack/skills\"}]}" \
+  "{\"entries\":[{\"path\":\"$pl/mattpocock-skills/skills/engineering\",\"include_only\":[\"tdd\"]},{\"path\":\"$pl/mattpocock-skills/skills/productivity\",\"include_only\":[\"grilling\"]},{\"path\":\"$pl/ponytail/skills\"},{\"path\":\"$pl/pstack/skills\"}]}" \
   jq -c . "$lb/.kitchen-setup/agy-skills.json"
 exact "agy's skills.json inherits it" "{\"inherits\":[{\"path\":\"$lb/.kitchen-setup/agy-skills.json\"}]}" jq -c . "$lb/.gemini/config/skills.json"
 check "which the step says" "agy: $lb/.gemini/config/skills.json inherits $lb/.kitchen-setup/agy-skills.json" plugins_of "$first"
+# ponytail is installed, but not always on, and without its ledger (images/box/README.md, "ponytail").
+exact "ponytail's config is written with always-on off" '{"defaultMode":"off"}' jq -c . "$lb/.config/ponytail/config.json"
+check "which the step says" "ponytail: $lb/.config/ponytail/config.json written, always-on off" plugins_of "$first"
+exact "Claude Code's ledger for ponytail is off" "false" jq '.pluginConfigs["ponytail@ponytail"].options.ledger' "$lb/.claude/settings.json"
+exact "and the user's settings stay beside it" "dark" jq -r .theme "$lb/.claude/settings.json"
+# shellcheck disable=SC2329 # exact calls it
+first_of() { grep -m1 -oE "$2" <<<"$1"; }
+exact "ponytail's defaults come before its install" "ponytail:" first_of "$(plugins_of "$first")" '^(ponytail:|claude: ponytail)'
+# Codex: the tag's marketplace entry points at ponytail's main, so Codex gets the clone of the tag as a local marketplace.
+mpd=$lb/.kitchen-setup/marketplaces/ponytail-v5.4.0
+check "Codex adds ponytail's tag as a local marketplace" "codex plugin marketplace add $mpd" cat "$lb/calls"
+exact "whose entry is the clone itself" '{"source":"local","path":"./"}' jq -c '.plugins[0].source' "$mpd/.agents/plugins/marketplace.json"
+exact "which is the tag, not main" "5.4.0" cat "$mpd/VERSION"
+exact "and Codex has the tag's version" "5.4.0" ls "$lb/.codex/plugins/cache/ponytail/ponytail"
+check "a plugin whose entry is local keeps the git marketplace at the tag" "codex plugin marketplace add mattpocock/skills --ref v1.3.2" cat "$lb/calls"
+exact "and gets no local one" "ponytail-v5.4.0" ls "$lb/.kitchen-setup/marketplaces"
 
 # The agy wrapper: the proxy's default model when the caller names none.
 # shellcheck disable=SC2329 # check calls it
@@ -1351,6 +1408,108 @@ check "pstack taken out again leaves a model sheet the user wrote" "my own roles
 check "and removes the ones the Launch wrote" "pstack-models.md removed" plugins_of "$only"
 exact "Codex's sheet is gone" "no" sh -c "test -e '$lb/.codex/pstack-models.md' || echo no"
 rm -f "$lb/.claude/pstack-models.md"
+
+# sc-skills: a pack turned on or off on this Box, over kitchen-setup.toml's [agents] plugins (images/box/README.md,
+# "Turning a pack on or off"). The repository asks for mattpocock-skills alone.
+# shellcheck disable=SC2329 # check calls it
+sk() { on_lb env PATH="$lb/.kitchen-setup/box/bin:$lb/stub:/usr/bin:/bin" sc-skills "$@" 2>&1; echo "rc=$?"; }
+calls_mark=$(wc -l < "$lb/calls")
+listed=$(sk)
+check "sc-skills lists every pack, with why it is on or off" "$(printf '%-18s %-4s %-19s' ponytail off kitchen-setup.toml)" echo "$listed"
+check "and what each agent has" "$(printf '%-18s %-4s %-19s %-10s %-10s %-10s' mattpocock-skills on kitchen-setup.toml 1.3.3 1.3.3 1.3.3)" echo "$listed"
+check "tstack by its commit" "$(printf '%-18s %-4s %-19s %-10s' tstack off kitchen-setup.toml -)" echo "$listed"
+on=$(sk on ponytail)
+for h in claude codex agy; do
+  check "sc-skills on ponytail installs it in $h, which the repository left out" "$h: ponytail none → 5.4.0" echo "$on"
+done
+check "and says what running sessions see" "New agent sessions have ponytail; sessions already running do not." echo "$on"
+check "and ends well" "rc=0" echo "$on"
+exact "the choice is in packs.json" '{"ponytail":"on"}' jq -c . "$lb/.kitchen-setup/packs.json"
+exact "which anyone may read" "644" stat -c %a "$lb/.kitchen-setup/packs.json"
+exact "only that pack's commands run" "0" sh -c "tail -n +$((calls_mark + 1)) '$lb/calls' | grep -cE 'pstack|mattpocock|tstack'"
+check "agy in T3 gets its skills" "$lb/.gemini/config/plugins/ponytail/skills" cat "$lb/.kitchen-setup/agy-skills.json"
+check "the list says why" "$(printf '%-18s %-4s %-19s' ponytail on 'this Box')" sk
+kept_on=$(launch https://proxy.test)
+exact "a Launch keeps a pack turned on that the repository leaves out" "0" grep -c 'ponytail removed' <<<"$kept_on"
+check "and finds nothing to do" "$(printf -- "-- plugins: box/plugins.toml's plugins at their latest release, for the agents on this Box\n   already")" echo "$kept_on"
+off=$(sk off mattpocock-skills)
+for h in claude codex agy; do
+  check "sc-skills off mattpocock-skills takes it out of $h, which the repository asks for" "mattpocock-skills removed ($h)" echo "$off"
+done
+check "and says what running sessions see" "New agent sessions are without mattpocock-skills. Sessions already running still list its skills" echo "$off"
+exact "both choices are kept" '{"ponytail":"on","mattpocock-skills":"off"}' jq -c . "$lb/.kitchen-setup/packs.json"
+# A new release of each: the one turned off stays off, the one turned on moves, and Codex drops the older local
+# marketplace.
+release mattpocock/skills mattpocock-skills 1.3.4
+release DietrichGebert/ponytail ponytail 5.4.1
+calls_mark=$(wc -l < "$lb/calls")
+newer=$(launch https://proxy.test)
+exact "a Launch with a new release keeps a pack turned off" "0" sh -c "tail -n +$((calls_mark + 1)) '$lb/calls' | grep -c mattpocock"
+exact "out of Claude Code" "null" jq '.plugins["mattpocock-skills@mattpocock"]' "$lb/.claude/plugins/installed_plugins.json"
+check "and moves the one turned on" "codex: ponytail 5.4.0 → 5.4.1" plugins_of "$newer"
+exact "from a local marketplace of the new tag, in place of the old one" "ponytail-v5.4.1" ls "$lb/.kitchen-setup/marketplaces"
+# tstack, the set of skills, the same way. The user changed Claude Code's babysit-pr: it stays.
+on=$(sk on tstack)
+for h in claude codex agy; do
+  check "sc-skills on tstack copies it into $h" "$h: tstack none → ${ts2:0:7}" echo "$on"
+done
+check "and the list has its commit" "$(printf '%-18s %-4s %-19s %-10s' tstack on 'this Box' "${ts2:0:7}")" sk
+off=$(sk off tstack)
+for h in claude codex agy; do
+  check "sc-skills off tstack takes its copies out of $h" "$h: tstack's full-send removed" echo "$off"
+done
+check "but not one the user changed" "!! $lb/.claude/skills/babysit-pr was changed after the Box put it there, so it is left as it is" echo "$off"
+exact "which keeps its text" "mine" sh -c "tail -1 '$lb/.claude/skills/babysit-pr/SKILL.md'"
+check "an unknown pack is an error that lists the known ones" "$(printf 'sc-skills: unknown pack nope; known: pstack, mattpocock-skills, ponytail, tstack\nrc=2')" sk off nope
+exact "and changes no choice" '{"ponytail":"on","mattpocock-skills":"off","tstack":"off"}' jq -c . "$lb/.kitchen-setup/packs.json"
+check "a name that reads as an option is no pack either" "$(printf 'sc-skills: unknown pack -epstack; known: pstack, mattpocock-skills, ponytail, tstack\nrc=2')" sk on -epstack
+exact "and changes no choice" '{"ponytail":"on","mattpocock-skills":"off","tstack":"off"}' jq -c . "$lb/.kitchen-setup/packs.json"
+# shellcheck disable=SC2329 # check calls it
+bp() { on_lb bash "$lb/.kitchen-setup/box/box.sh" pack "$@" 2>&1; echo "rc=$?"; }
+check "box.sh pack refuses a name no entry can have" "$(printf 'box.sh pack: -epstack is not the name of an entry of box/plugins.toml\nrc=2')" bp -epstack
+check "and says a name plugins.toml lacks" "!! $lb/.kitchen-setup/box/plugins.toml has no entry nope" bp nope
+check "which fails the step" "rc=1" bp nope
+# ponytail's config the user changed stays; one without defaultMode gets it.
+printf '{"defaultMode": "full"}\n' > "$lb/.config/ponytail/config.json"
+jq '.pluginConfigs["ponytail@ponytail"].options.ledger = true' "$lb/.claude/settings.json" > "$lb/s.new" && mv "$lb/s.new" "$lb/.claude/settings.json"
+on=$(sk on ponytail)
+exact "a defaultMode of the user's stays" '{"defaultMode":"full"}' jq -c . "$lb/.config/ponytail/config.json"
+exact "and so does their ledger" "true" jq '.pluginConfigs["ponytail@ponytail"].options.ledger' "$lb/.claude/settings.json"
+exact "without a line for either" "0" grep -c '^ponytail:' <<<"$on"
+printf '{"quietStartup": true}\n' > "$lb/.config/ponytail/config.json"
+on=$(sk on ponytail)
+exact "a config without defaultMode gets it, and keeps the rest" '{"quietStartup":true,"defaultMode":"off"}' jq -c . "$lb/.config/ponytail/config.json"
+check "with a line" "ponytail: $lb/.config/ponytail/config.json has defaultMode off" echo "$on"
+# Without GitHub the choice holds, and ponytail's defaults are written before its install fails.
+sk off ponytail >/dev/null
+rm "$lb/.config/ponytail/config.json"
+touch "$lb/plugins-down"
+on=$(sk on ponytail)
+rm "$lb/plugins-down"
+check "an install that fails says the choice holds" "the on of ponytail did not finish (above); the choice holds" echo "$on"
+check "and exits 1" "rc=1" echo "$on"
+exact "ponytail's defaults are there all the same" '{"defaultMode":"off"}' jq -c . "$lb/.config/ponytail/config.json"
+exact "and the choice is kept" "on" jq -r .ponytail "$lb/.kitchen-setup/packs.json"
+retried=$(launch https://proxy.test)
+check "the next Launch installs it" "claude: ponytail none → 5.4.1" plugins_of "$retried"
+# The step holds plugins.lock: a second one waits for it, at most its budget.
+/usr/bin/flock "$lb/.kitchen-setup/plugins.lock" /usr/bin/sleep 5 &
+held=$!
+/usr/bin/sleep 0.5
+locked=$(on_lb env BOX_PLUGIN_BUDGET=1 bash "$lb/.kitchen-setup/box/box.sh" pack ponytail 2>&1; echo "rc=$?")
+kill "$held" 2>/dev/null
+wait "$held" 2>/dev/null
+check "a step that finds plugins.lock held past its budget says so" "!! another plugin step held $lb/.kitchen-setup/plugins.lock for 1s, so this one is left out" echo "$locked"
+check "and fails" "rc=1" echo "$locked"
+# Without a choice, [agents] plugins decides as before.
+rm "$lb/.kitchen-setup/packs.json"
+calls_mark=$(wc -l < "$lb/calls")
+back=$(launch https://proxy.test)
+for h in claude codex agy; do
+  check "without packs.json, the repository's list holds again: ponytail out of $h" "ponytail removed ($h)" plugins_of "$back"
+  check "and mattpocock-skills back in $h" "$h: mattpocock-skills none → 1.3.4" plugins_of "$back"
+done
+exact "and tstack stays out" "0" grep -c "tstack none" <<<"$back"
 
 # GitHub that does not answer costs one timeout, not one a plugin; and the step has a time budget.
 printf '[agents]\n' > "$lb/.kitchen-setup/kitchen-setup.toml"
@@ -1906,6 +2065,8 @@ printf '\n[marketplaces.keep]\nsource = "k"\n' >> "$lb/.codex/config.toml"
 printf '{"auths":{"quay.io":{"auth":"cTpy"}},"credsStore":"pass","credHelpers":{"ghcr.io":"kitchen"}}\n' > "$lb/.docker/config.json"
 jq '. + {"theme": "mine"}' "$lb/.gemini/antigravity-cli/settings.json" > "$lb/agy.new" && mv "$lb/agy.new" "$lb/.gemini/antigravity-cli/settings.json"
 generalize() { on_lb bash "$lb/.kitchen-setup/box/box.sh" generalize 2>&1; echo "rc=$?"; }
+# A choice of sc-skills is the launcher's, not the image's.
+echo '{"ponytail": "off"}' > "$lb/.kitchen-setup/packs.json"
 # An agent's shell, inside T3's tree (#488): the stop would end it.
 cp "$lb/cgroup" "$lb/cgroup.outside"
 echo "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-t3code.slice/app-t3code-agents.slice/t3code-claude-1.scope" > "$lb/cgroup"
@@ -1928,7 +2089,7 @@ left=''
 for f in .kitchen-setup/.env .kitchen-setup/github-renewal .kitchen-setup/github-refresh \
   .kitchen-setup/jot-token .kitchen-setup/kitchen-mcp .kitchen-setup/t3-antigravity-key .kitchen-setup/ports-opened .kitchen-setup/t3.log .kitchen-setup/t3.log.1 \
   .kitchen-setup/ghcr-login .kitchen-setup/kitchen-setup.toml .kitchen-setup/env.new .kitchen-setup/github-token.lock \
-  .kitchen-setup/github-grants .kitchen-setup/repository .t3/userdata .claude/projects .claude/history.jsonl .claude/todos .claude/shell-snapshots .claude/statsig \
+  .kitchen-setup/github-grants .kitchen-setup/repository .kitchen-setup/packs.json .kitchen-setup/plugins.lock .t3/userdata .claude/projects .claude/history.jsonl .claude/todos .claude/shell-snapshots .claude/statsig \
   .claude.json .claude/.credentials.json .codex/sessions .codex/history.jsonl .codex/log .codex/auth.json \
   .codex/state_5.sqlite .bash_history .zsh_history .python_history .node_repl_history .lesshst .config/gh/hosts.yml \
   .config/incus .sc-secrets; do
@@ -1946,7 +2107,7 @@ exact "nor Docker's auths, whose credential helpers stay" '{"credsStore":"pass",
 kept=''
 for f in .kitchen-setup/box/box.sh .kitchen-setup/shell.sh .t3/runtime/versions/v .claude/plugins/installed_plugins.json \
   .claude/skills/sandcastle/SKILL.md .claude/CLAUDE.md .claude/pstack-models.md .codex/AGENTS.md .codex/pstack-models.md \
-  .codex/skills/sandcastle/SKILL.md \
+  .codex/skills/sandcastle/SKILL.md .kitchen-setup/marketplaces/ponytail-v5.4.1 .config/ponytail/config.json \
   .claude/skills/full-send/SKILL.md .codex/skills/full-send/.kitchen-skill .config/systemd/user/kitchen-t3.service .config/systemd/user/kitchen-t3-keep.target foo/.git; do
   [ -e "$lb/$f" ] || kept+=" $f"
 done
@@ -2010,7 +2171,7 @@ moved=$(launch https://proxy.test)
 check "a Launch moves a pinned Claude Code to the newest release" "claude: pstack 0.9.188 → 0.9.191" plugins_of "$moved"
 check "by moving the marketplace to the newest tag" "claude plugin marketplace add michael-denyer/pstack-claude#v0.9.191" tail -n +"$((calls_before + 1))" "$lb/calls"
 exact "Codex's marketplaces are on the newest tag too" "2" grep -c '^ref = "v' "$lb/.codex/config.toml"
-check "agy's pinned plugin moves too" "agy: mattpocock-skills 1.3.2 → 1.3.3" plugins_of "$moved"
+check "agy's pinned plugin moves too" "agy: mattpocock-skills 1.3.2 → 1.3.4" plugins_of "$moved"
 check "and tstack to the head of main" "codex: tstack ${ts1:0:7} → ${ts2:0:7}" plugins_of "$moved"
 check "in agy too" "agy: tstack ${ts1:0:7} → ${ts2:0:7}" plugins_of "$moved"
 # The git cache at a Launch: gh's git clone goes through box/bin/git, which takes the mirror.
