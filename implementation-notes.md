@@ -5,6 +5,46 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-23: the Dashboard benchmark (#567)
+
+- **Where the GitHub delay lives.** `KITCHEN_SIMULATE_GITHUB_DELAY_MS` waits in `Source::of`, which every GitHub
+  question asked with a person's token passes, simulated or not, and only on its simulated branch. The alternative was
+  `simulated::troubled`, but only access and the pull request reads call it, not issues, files or target states.
+  `simulated_app_installed` stays without a wait (`Source::now`): it is the Kitchen's own App, not an answer to wait for.
+  Each wait logs `simulated GitHub answers`, which is how the bench counts GitHub questions without a counter in the app.
+- **Silent means "longer than anyone waits", and the server waits 30 s.** The framework's request timeout (30 s by
+  default, `laravel::http::middleware::Timeout`) answers `503` to a request that takes longer, so in the `silent` mode
+  `GET /` is a `503` after 30 s, whatever the stand-ins do after that. The simulated wait itself has no timeout and
+  ends in an answer, while the HTTP client for real GitHub gives up after 30 s with an error. A background reader (the
+  `t3-attention` tick) has no request timeout and waits for `sc`'s own timeouts (30 s for `sc ls`, 15 s for a T3 read).
+- **The browser uses the bench's session.** The bench signs in through `/auth/simulate` once, in fast mode, and the
+  browser takes that session's cookies. A sign-in asks simulated GitHub for the membership, so in the slow mode it would
+  take 5 s and in the silent mode it ends in the `503`.
+- **Usage and activity come from the Kitchen's own sampler.** The bench runs `schedule:run` twice during setup instead
+  of writing samples with SQL, so the stored rows have the shape the Kitchen writes. No scheduler runs during the
+  measurement. Its other tasks would add `sc` calls and jobs to the counts. Cleanup is off by default, repository images
+  are turned off, and `KITCHEN_UPSTREAM_API_URL` is empty, so the two runs reach nothing outside the computer.
+- **No network at all.** The Kitchen runs with an empty environment, a scratch `HOME`, and `HTTP(S)_PROXY` set to a
+  closed loopback port. Any outbound request the code might send fails, and no request reaches GitHub.
+- **Records by SQL, people by sign-in.** The people are created by `/auth/simulate`, the Kitchen's own path. The 20 Box
+  records and their launch jobs are inserted by `seed.py` with `sqlite3`, which is simpler than launching 20 Boxes
+  through the stand-in. `fleet.py` is the one list that the seed, the sign-in fields and the stand-in `sc` all read.
+- **The mode of the stand-in `sc` is a file**, because the Kitchen passes `sc` only `PATH`, `HOME` and `SANDCASTLE_*`.
+  The GitHub delay is an environment variable read at startup, so the server restarts for each mode. The T3 snapshots
+  stay in the database cache, but they expire after 60 s if the tick cannot refresh them (silent `sc`).
+- **"Last card complete"** is the end of the last `/boxes/*` request before the page has had none in flight for 3 s,
+  counted from the load event. Polls that start later are not part of it.
+- **Background calls are counted, not removed.** The `t3-attention` tick calls `sc` every 15 s whether a page is open or
+  not. The bench reports an idle count over the same window, so a reader can subtract it, rather than guess which call
+  came from which request.
+- **Build the measured binary alone.** Every worktree shares cargo's build directory
+  (`kitchen/.cargo/config.toml`), and a build in another worktree at the same time can put its own sources into this
+  one's artifacts: one test run here compiled another worktree's `tests/box_list.rs`. The baseline binary was built
+  with `CARGO_BUILD_BUILD_DIR` set to a directory of its own. The bench does not set it, because a private build
+  directory means a full build each time.
+- **Request counts come from Playwright's events, bytes from resource timing.** A request still waiting at the end of the
+  window (slow or silent) counts as started and unanswered. Resource timing has no entry for it.
+
 ## 2026-12-23: forks, call shares and old pull requests (#537, #542)
 
 - **Where a Codex fork's own work begins.** A copied record has no mark (codex 0.120.0 copies, 0.174.0 refers to the
