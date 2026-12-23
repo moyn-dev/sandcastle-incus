@@ -173,14 +173,14 @@ pub async fn seen(viewer: &mut Viewer<'_>, view: View) -> laravel::Result<Vec<(B
 /// The deleted Boxes whose archives the person may read. The person's token is needed only when
 /// an archive of someone else exists.
 pub async fn deleted(viewer: &mut Viewer<'_>) -> laravel::Result<Vec<(Archive, Access)>> {
-    let user: &User = viewer.user;
-    let token = match viewer.token().await {
-        Ok(token) => Some(token),
-        Err(needed) if archives::any_of_others(user).await? => return Err(needed),
-        Err(_) => None,
-    };
+    let user = viewer.user;
+    if let Err(needed) = viewer.token().await
+        && archives::any_of_others(user).await?
+    {
+        return Err(needed);
+    }
 
-    archives::readable_by(user, token).await
+    archives::readable_by(viewer).await
 }
 
 /// A Box the person sees, with its launch job and, for a person who reaches it, the pairing links

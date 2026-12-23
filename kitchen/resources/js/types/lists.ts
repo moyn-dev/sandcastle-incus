@@ -81,6 +81,8 @@ export interface BoxStatus {
     /** GitHub did not answer now: this is the last status known. */
     stale: boolean;
     checked_at: string | null;
+    /** The Kitchen asks GitHub behind this answer, which is older than 20 seconds or not GitHub's yet. */
+    refreshing: boolean;
     /** The Box's CPU and memory over the last hour; `null` when the Kitchen has no sample of it. */
     usage: BoxUsage | null;
     /** What the agents on the Box did; `null` when the Kitchen has no sample of it. */

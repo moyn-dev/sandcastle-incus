@@ -88,21 +88,30 @@ pub async fn show(
             archives.push(summary(&archive, access).await?);
         }
     }
-    // A viewer of its own, so that GitHub failing while counting says nothing on a view of the
-    // person's own Boxes. A count GitHub left out is no count.
-    let mut counter = Viewer::new(GitHubSource::Session(&session), &user);
-    if counter.token().await.is_ok() {
+    // Counts read the answers GitHub last gave (`Viewer::counting`), so the page waits for no
+    // GitHub, and each count has a viewer of its own: one GitHub left out is no count, and says
+    // nothing on a view of the person's own Boxes.
+    if Viewer::new(GitHubSource::Session(&session), &user)
+        .token()
+        .await
+        .is_ok()
+    {
         counts.others = match view {
             View::Others => viewer.github_error().is_none().then_some(boxes.len()),
-            _ => Some(box_list::seen(&mut counter, View::Others).await?.len()),
+            _ => {
+                let mut counter = Viewer::counting(GitHubSource::Session(&session), &user);
+                let seen = box_list::seen(&mut counter, View::Others).await?.len();
+                counter.github_error().is_none().then_some(seen)
+            }
         };
-        counts.deleted = Some(match view {
-            View::Deleted => archives.len(),
-            _ => box_list::deleted(&mut counter).await?.len(),
-        });
-        if counter.github_error().is_some() {
-            counts.others = None;
-        }
+        counts.deleted = match view {
+            View::Deleted => viewer.github_error().is_none().then_some(archives.len()),
+            _ => {
+                let mut counter = Viewer::counting(GitHubSource::Session(&session), &user);
+                let deleted = box_list::deleted(&mut counter).await?.len();
+                counter.github_error().is_none().then_some(deleted)
+            }
+        };
     }
 
     Ok(inertia::render(

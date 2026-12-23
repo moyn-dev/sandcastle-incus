@@ -1,15 +1,42 @@
 //! Who sees a Box, a job and its log: its launcher, and anyone GitHub lets read its repository.
 //! Who reaches a Box: its launcher, and anyone GitHub lets write to its repository. What GitHub
 //! says is asked live with the person's token, once per repository and request.
+//!
+//! Each live answer is also stored, per person and repository, for counts alone
+//! ([`Viewer::counting`]): a count on every page must not wait for GitHub. **Only a count reads
+//! a stored answer.** Every row of a list, `find_box`, `access` and the ways onto a Box ask
+//! GitHub live, so that a person whose access is gone sees nothing more than a number that is
+//! off for a minute.
 
 use std::collections::HashMap;
 
 use laravel::auth::social::Token;
+use laravel::cache;
 use laravel::prelude::*;
+use laravel::task;
+use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
 
 use crate::actions::boxes::{self, Access, Audience};
 use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, Repository, RepositoryAccess};
 use crate::models::{BoxRecord, User};
+
+const STORE: &str = "database";
+/// A stored answer older than this is asked again behind the count that reads it.
+const STORED_FRESH_SECONDS: i64 = 60;
+
+/// GitHub's last answer to what a person may do with a repository.
+#[derive(Debug, Serialize, Deserialize)]
+struct Stored {
+    access: RepositoryAccess,
+    at: Timestamp,
+}
+
+/// A count found no stored answer for a repository: the count is not known, and no Box is
+/// counted on a guess.
+#[derive(Debug, thiserror::Error)]
+#[error("GitHub has not said yet what the person may do with the repository")]
+pub struct NotKnownYet;
 
 /// The signed-in person, asking what they may see. The token is read from its source only when a
 /// question needs GitHub, so a launcher sees their own Boxes and jobs without one.
@@ -19,6 +46,7 @@ pub struct Viewer<'a> {
     token: Option<Token>,
     answers: HashMap<String, RepositoryAccess>,
     unanswered: Vec<String>,
+    counting: bool,
 }
 
 impl<'a> Viewer<'a> {
@@ -29,6 +57,26 @@ impl<'a> Viewer<'a> {
             token: None,
             answers: HashMap::new(),
             unanswered: Vec::new(),
+            counting: false,
+        }
+    }
+
+    /// A viewer that asks with a token the caller holds already; its source is never read.
+    pub fn with_token(token: Token, user: &'a User) -> Self {
+        Self {
+            token: Some(token),
+            ..Self::new(GitHubSource::Mcp, user)
+        }
+    }
+
+    /// A viewer for a count, which waits for no GitHub: it reads the answers GitHub last gave
+    /// the person, and asks again behind the count for one that is missing or older than a
+    /// minute. A missing answer is [`NotKnownYet`], which [`Self::lists`] takes as GitHub not
+    /// answering. It still needs the person's token. Never use it for what a page shows of a Box.
+    pub fn counting(source: GitHubSource<'a>, user: &'a User) -> Self {
+        Self {
+            counting: true,
+            ..Self::new(source, user)
         }
     }
 
@@ -106,10 +154,36 @@ impl<'a> Viewer<'a> {
         if let Some(known) = self.answers.get(&key) {
             return Ok(*known);
         }
-        let answer = github::repository_access(self.token().await?, repository).await?;
+        let answer = if self.counting {
+            self.stored_access(repository, &key).await?
+        } else {
+            let answer = github::repository_access(self.token().await?, repository).await?;
+            if let Err(error) = store(self.user.id, &key, answer).await {
+                tracing::warn!(%repository, %error, "a repository access was not stored for counts");
+            }
+            answer
+        };
         self.answers.insert(key, answer);
 
         Ok(answer)
+    }
+
+    async fn stored_access(&mut self, repository: &Repository, key: &str) -> laravel::Result<RepositoryAccess> {
+        let user_id = self.user.id;
+        let stored: Option<Stored> = cache::store(STORE)?
+            .get(&stored_key(user_id, key))
+            .await
+            .unwrap_or(None);
+        // A count needs the token a live answer would: without one it counts the person's own.
+        let token = self.token().await?;
+        if stored
+            .as_ref()
+            .is_none_or(|stored| seconds_since(stored.at) >= STORED_FRESH_SECONDS)
+        {
+            refresh_behind(user_id, token.clone(), repository.clone(), key.to_owned()).await?;
+        }
+
+        Ok(stored.ok_or(NotKnownYet)?.access)
     }
 
     /// The person's GitHub token. Without one it fails with [`GitHubTokenNeeded`], which sends a
@@ -122,4 +196,39 @@ impl<'a> Viewer<'a> {
 
         Ok(&*self.token.insert(token))
     }
+}
+
+fn stored_key(user_id: u64, repository: &str) -> String {
+    format!("repository-access:{user_id}:{repository}")
+}
+
+fn seconds_since(at: Timestamp) -> i64 {
+    Timestamp::from(laravel::now()).duration_since(at).as_secs()
+}
+
+async fn store(user_id: u64, key: &str, access: RepositoryAccess) -> laravel::Result<()> {
+    let stored = Stored {
+        access,
+        at: Timestamp::from(laravel::now()),
+    };
+    cache::store(STORE)?
+        .put(&stored_key(user_id, key), &stored, 1.day())
+        .await
+}
+
+/// Asks GitHub in the background and stores the answer. One ask per person and repository runs
+/// at a time, across the Kitchen's processes.
+async fn refresh_behind(user_id: u64, token: Token, repository: Repository, key: String) -> laravel::Result<()> {
+    let claim = format!("{}:refreshing", stored_key(user_id, &key));
+    if !cache::store(STORE)?.add(&claim, true, 30.seconds()).await? {
+        return Ok(());
+    }
+    task::background(async move {
+        match github::repository_access(&token, &repository).await {
+            Ok(access) => store(user_id, &key, access).await?,
+            Err(error) => tracing::info!(%repository, %error, "a stored repository access was not asked again"),
+        }
+        cache::store(STORE)?.forget(&claim).await?;
+        Ok(())
+    })
 }

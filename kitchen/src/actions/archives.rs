@@ -12,7 +12,6 @@ use laravel::stream::StreamExt;
 use laravel::time::Timestamp;
 use tokio::runtime::Handle;
 
-use laravel::auth::social::Token;
 use laravel::config::filesystems::{DiskConfig, Filesystems};
 
 use crate::actions::agent_sessions::agy;
@@ -21,11 +20,12 @@ use crate::actions::agent_sessions::native::{self, Native, Store};
 use crate::actions::box_usage;
 use crate::actions::boxes::{self, Access};
 use crate::actions::brain;
-use crate::actions::github::{self, GitHubSource, RepositoryAccess};
+use crate::actions::github::GitHubSource;
 use crate::actions::given_secrets;
 use crate::actions::redact::Redactor;
 use crate::actions::session_store;
 use crate::actions::transcript::{Entry, Session};
+use crate::actions::visibility::Viewer;
 use crate::config::archives::Archives;
 use crate::models::{Agent, Archive, BoxRecord, User};
 
@@ -42,30 +42,19 @@ pub async fn deleted() -> laravel::Result<Vec<Archive>> {
 }
 
 /// The deleted Boxes' archives a person may read, each with what the person may do with it, by
-/// the rule of [`boxes::decide`]: their own, and with a token, those of the repositories GitHub
-/// says they can read, asked once a repository. A GitHub that fails to answer hides the others' archives and fails nothing, so the
-/// home page stays up. So does a stored repository that is no name any more: the launcher is known
-/// without it, and to anyone else such an archive is not shown.
-pub async fn readable_by(user: &User, token: Option<&Token>) -> laravel::Result<Vec<(Archive, Access)>> {
-    let mut answers: Vec<(String, RepositoryAccess)> = Vec::new();
+/// the rule of [`boxes::decide`]: their own, and those of the repositories [`Viewer::lists`] lets
+/// them read. A GitHub that fails to answer hides the others' archives, which
+/// [`Viewer::github_error`] says, and fails nothing, so the home page stays up. So does a stored
+/// repository that is no name any more: the launcher is known without it, and to anyone else such
+/// an archive is not shown.
+pub async fn readable_by(viewer: &mut Viewer<'_>) -> laravel::Result<Vec<(Archive, Access)>> {
     let mut readable = Vec::new();
     for archive in deleted().await? {
-        let access = boxes::decide(user, archive.user_id, archive.audience(), async {
-            let (Some(token), Ok(repository)) = (token, archive.repository()) else {
-                return Ok(RepositoryAccess::None);
-            };
-            let key = repository.to_string().to_lowercase();
-            if let Some((_, can)) = answers.iter().find(|(name, _)| *name == key) {
-                return Ok(*can);
-            }
-            let can = github::repository_access(token, &repository)
-                .await
-                .unwrap_or(RepositoryAccess::None);
-            answers.push((key, can));
-
-            Ok(can)
-        })
-        .await?;
+        let access = match archive.repository() {
+            _ if archive.user_id == viewer.user.id => Access::Launcher,
+            Ok(repository) => viewer.lists(archive.user_id, archive.audience(), &repository).await?,
+            Err(_) => Access::None,
+        };
         if access.can_see() {
             readable.push((archive, access));
         }

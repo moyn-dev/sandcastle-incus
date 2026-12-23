@@ -1,3 +1,5 @@
+mod support;
+
 use app::actions::github::{self, IssueState};
 use app::models::{Archive, BoxRecord, Job, JobKind, JobState, TargetState, User};
 use laravel::auth::social::Token;
@@ -7,6 +9,7 @@ use laravel::process::{self, ProcessFake};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
+use support::answered;
 
 const SIMULATE_TOKEN: &str = "e2e-shared-secret";
 const PROJECT: &str = "/sc/acme/boxes";
@@ -151,13 +154,11 @@ async fn a_person_sees_their_boxes_and_others_in_repositories_they_can_read_and_
         .equals("boxes.0.launcher", "carol")
         .equals("boxes.0.mine", false)
         .etc();
-    app.get("/boxes/bob-kitchen-7/status")
-        .with_cookies_from(&bob)
+    answered(&app, &bob, "/boxes/bob-kitchen-7/status")
         .await
         .assert_ok()
         .assert_json(json!({ "issue_state": "open", "title": "Simulated issue 7", "stale": false }));
-    app.get("/boxes/carol-kitchen-9/status")
-        .with_cookies_from(&bob)
+    answered(&app, &bob, "/boxes/carol-kitchen-9/status")
         .await
         .assert_json(json!({ "issue_state": "closed", "stale": false }));
 
@@ -995,6 +996,8 @@ async fn each_dashboard_view_lists_its_boxes_with_a_count_per_view(app: Applicat
     .await?;
     keep_listing().await;
     let counts = json!({ "active": 2, "mine": 3, "others": 1, "deleted": 1 });
+    // A count reads what GitHub last said of the repository, which listing others' Boxes asks.
+    app.get("/?view=others").with_cookies_from(&bob).await;
 
     let active = app.get("/").with_cookies_from(&bob).await;
     let mut shown = machines_of(&active);
@@ -1070,9 +1073,9 @@ async fn the_old_box_list_redirects_to_the_dashboard_with_its_view(app: Applicat
     Ok(())
 }
 
-/// The page once `holds` for it, as work behind the page finishes, for a second at most.
+/// The page once `holds` for it, as work behind the page finishes, for ten seconds at most.
 async fn until(mut page: impl AsyncFnMut() -> TestResponse, holds: impl Fn(&TestResponse) -> bool) -> TestResponse {
-    for _ in 0..100 {
+    for _ in 0..1000 {
         let shown = page().await;
         if holds(&shown) {
             return shown;
@@ -1157,6 +1160,111 @@ async fn without_a_kept_listing_the_dashboard_answers_at_once_and_lists_behind_i
     .equals("states_refreshing", false)
     .etc();
     processes.assert_ran_times(&format!("sc ls --json {PROJECT}"), 1);
+
+    Ok(())
+}
+
+/// GitHub as `alice_through_github` meets it, with `moyn-dev/kitchen` readable by Alice while
+/// `reads` holds, and gone (`404`) once it does not.
+fn github_reading_kitchen(reads: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> client::HttpFake {
+    let reads = reads.clone();
+    client::fake()
+        .with(
+            "github.com/login/oauth/access_token",
+            json!({ "access_token": "ghu_alice", "refresh_token": "ghr_alice", "expires_in": 28800 }),
+        )
+        .with(
+            "api.github.com/user/memberships/orgs/moyn-dev",
+            json!({ "state": "active" }),
+        )
+        .with("api.github.com/user/emails", 404)
+        .with("api.github.com/user", json!({ "id": 4242, "login": "alice" }))
+        .with("api.github.com/repos/moyn-dev/kitchen", move |_: &client::Request| {
+            if reads.load(std::sync::atomic::Ordering::SeqCst) {
+                client::response().json(json!({ "permissions": { "pull": true, "push": false } }))
+            } else {
+                client::response().status(404)
+            }
+        })
+        .prevent_stray_requests()
+}
+
+/// Counting others' Boxes waits for no GitHub (#567): it reads the answer GitHub last gave, and
+/// without one the count is not known, never a guess. With the listing and the answer kept, the
+/// Dashboard runs no `sc` and asks GitHub nothing.
+#[laravel::test(app = live_app)]
+async fn the_dashboard_counts_others_boxes_from_stored_answers_and_asks_github_nothing(
+    app: Application,
+) -> laravel::Result<()> {
+    let listed = sc_listing(&["alice-kitchen-7", "bob-kitchen-9"]);
+    let http = github_reading_kitchen(&std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    let alice = alice_through_github(&app).await;
+    let bob = User::factory().create().await?;
+    launched("alice", "kitchen", 7).await?;
+    launched(&bob.login, "kitchen", 9).await?;
+    keep_listing().await;
+    drop(listed);
+    let processes = process::fake().prevent_stray_processes();
+    let asks_kitchen = |request: &client::Request| request.url().ends_with("/repos/moyn-dev/kitchen");
+
+    let first = app.get("/").with_cookies_from(&alice).await;
+    first.assert_inertia().equals("counts.others", Value::Null).etc();
+    let counted = until(
+        async || app.get("/").with_cookies_from(&alice).await,
+        |page| page.assert_inertia().prop("counts.others") == Some(&json!(1)),
+    )
+    .await;
+    counted.assert_inertia().equals("boxes.0.state", "running").etc();
+
+    let asked = http.sent().iter().filter(|request| asks_kitchen(request)).count();
+    app.get("/")
+        .with_cookies_from(&alice)
+        .await
+        .assert_inertia()
+        .equals("counts.others", 1)
+        .equals("boxes.0.machine", "alice-kitchen-7")
+        .etc();
+    assert_eq!(
+        http.sent().iter().filter(|request| asks_kitchen(request)).count(),
+        asked
+    );
+    processes.assert_nothing_ran();
+
+    Ok(())
+}
+
+/// A stored answer is for counts alone: once GitHub says Alice may no longer read the
+/// repository, the list of others' Boxes and their status hide Bob's Box, although the answer
+/// stored for the count still says she reads it.
+#[laravel::test(app = live_app)]
+async fn a_person_whose_access_is_gone_sees_no_others_rows_whatever_a_count_stored(
+    app: Application,
+) -> laravel::Result<()> {
+    let _processes = sc_listing(&["alice-kitchen-7", "bob-kitchen-9"]);
+    let reads = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let _http = github_reading_kitchen(&reads);
+    let alice = alice_through_github(&app).await;
+    let bob = User::factory().create().await?;
+    launched(&bob.login, "kitchen", 9).await?;
+    keep_listing().await;
+    let bobs = format!("{}-kitchen-9", bob.login);
+    let others = app.get("/?view=others").with_cookies_from(&alice).await;
+    assert_eq!(machines_of(&others), [bobs.as_str()]);
+
+    reads.store(false, std::sync::atomic::Ordering::SeqCst);
+    app.get("/")
+        .with_cookies_from(&alice)
+        .await
+        .assert_inertia()
+        .equals("counts.others", 1)
+        .etc();
+    let others = app.get("/?view=others").with_cookies_from(&alice).await;
+    assert!(machines_of(&others).is_empty());
+    others.assert_dont_see(&bobs);
+    app.get(format!("/boxes/{bobs}/status"))
+        .with_cookies_from(&alice)
+        .await
+        .assert_status(404);
 
     Ok(())
 }

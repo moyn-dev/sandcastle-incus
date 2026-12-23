@@ -14,6 +14,8 @@ import type {
 import type { ChangeSummary } from '@/types/changes';
 
 const EVERY_MS = 45_000;
+/** How soon a status the Kitchen is asking GitHub for behind it is asked again. */
+const REFRESHING_MS = 3_000;
 
 function record(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null;
@@ -260,7 +262,8 @@ function parse(value: unknown): BoxStatus | null {
         !(Array.isArray(value.pulls) && value.pulls.every(pull)) ||
         !(value.issue_state === null || oneOf(value.issue_state, ['open', 'closed', 'merged'])) ||
         !(value.title === null || typeof value.title === 'string') ||
-        typeof value.stale !== 'boolean'
+        typeof value.stale !== 'boolean' ||
+        !(value.refreshing === undefined || typeof value.refreshing === 'boolean')
     )
         return null;
     return {
@@ -268,6 +271,8 @@ function parse(value: unknown): BoxStatus | null {
         usage: (value.usage ?? null) as BoxUsage | null,
         activity: (value.activity ?? null) as BoxActivity | null,
         threads: (value.threads ?? null) as BoxThreads | null,
+        // Absent from a Kitchen before #567.
+        refreshing: value.refreshing === true,
         // Absent from a Kitchen before #548; a line the card cannot read is left out, not the whole status.
         changes: changes(value.changes) ? value.changes : null,
     };
@@ -276,7 +281,8 @@ function parse(value: unknown): BoxStatus | null {
 /**
  * Where the Box's issue and pull request stand on GitHub, asked once the row is shown and every
  * 45 seconds while the tab is visible, with the Box's CPU and memory and its agents' activity from the Kitchen's samples. A failed ask keeps
- * the last answer and sets `failed`.
+ * the last answer and sets `failed`. An answer the Kitchen is still asking GitHub for (`refreshing`) is asked again once
+ * after three seconds.
  */
 export default function useBoxStatus(machine: string) {
     const [status, setStatus] = useState<BoxStatus | null>(null);
@@ -287,6 +293,7 @@ export default function useBoxStatus(machine: string) {
         const controller = new AbortController();
         let timer: number | undefined;
         let asking = false;
+        let followed = false;
 
         async function ask() {
             if (asking) return;
@@ -308,7 +315,10 @@ export default function useBoxStatus(machine: string) {
             if (controller.signal.aborted) return;
             if (next) setStatus(next);
             setFailed(!next);
-            if (document.visibilityState === 'visible') timer = window.setTimeout(ask, EVERY_MS);
+            const follow = !!next?.refreshing && !followed;
+            followed = follow;
+            if (document.visibilityState === 'visible')
+                timer = window.setTimeout(ask, follow ? REFRESHING_MS : EVERY_MS);
         }
         function shown() {
             if (document.visibilityState === 'visible') void ask();

@@ -1,5 +1,7 @@
 //! A Box's pull request status on the Box list (#419): `/boxes/{machine}/status`.
 
+mod support;
+
 use app::actions::github;
 use app::models::{BoxRecord, TargetState, User};
 use laravel::http::client;
@@ -8,6 +10,7 @@ use laravel::process::{self, ProcessFake};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::json;
+use support::answered;
 
 const SIMULATE_TOKEN: &str = "e2e-shared-secret";
 const PROJECT: &str = "/sc/acme/boxes";
@@ -80,8 +83,7 @@ async fn a_pull_request_box_shows_its_state_checks_review_mergeable_and_link(app
     let approved = boxed("bob", "pull", 12, "simulated/12").await?;
     let draft = boxed("bob", "pull", 13, "simulated/13").await?;
 
-    app.get(format!("/boxes/{approved}/status"))
-        .with_cookies_from(&bob)
+    answered(&app, &bob, &format!("/boxes/{approved}/status"))
         .await
         .assert_ok()
         .assert_json(json!({
@@ -98,9 +100,7 @@ async fn a_pull_request_box_shows_its_state_checks_review_mergeable_and_link(app
             "title": "Simulated pull request 12",
             "stale": false,
         }));
-    app.get(format!("/boxes/{draft}/status"))
-        .with_cookies_from(&bob)
-        .await
+    answered(&app, &bob, &format!("/boxes/{draft}/status")).await
         .assert_json(json!({
             "pull": { "number": 13, "state": "draft", "checks": "pending", "review": "changes_requested", "mergeable": "conflicts" },
             "stale": false,
@@ -115,8 +115,7 @@ async fn an_issue_box_shows_the_pull_request_opened_from_its_branch(app: Applica
     let with_pull = boxed("bob", "issues", 7, "issues/7").await?;
     let without = boxed("bob", "issues", 8, "issues/8").await?;
 
-    app.get(format!("/boxes/{with_pull}/status"))
-        .with_cookies_from(&bob)
+    answered(&app, &bob, &format!("/boxes/{with_pull}/status"))
         .await
         .assert_json(json!({
             "pull": { "number": 15, "state": "open", "checks": "passing", "review": "required", "mergeable": "clean" },
@@ -124,8 +123,7 @@ async fn an_issue_box_shows_the_pull_request_opened_from_its_branch(app: Applica
             "title": "Simulated issue 7",
             "stale": false,
         }));
-    app.get(format!("/boxes/{without}/status"))
-        .with_cookies_from(&bob)
+    answered(&app, &bob, &format!("/boxes/{without}/status"))
         .await
         .assert_json(json!({ "pull": null, "issue_state": "open", "stale": false, "usage": null }));
 
@@ -144,21 +142,18 @@ async fn when_github_fails_the_last_status_known_comes_back_marked_stale(app: Ap
         target_state: TargetState::Closed
     })
     .await?;
-    app.get(format!("/boxes/{known}/status"))
-        .with_cookies_from(&bob)
+    answered(&app, &bob, &format!("/boxes/{known}/status"))
         .await
         .assert_json(json!({ "pull": { "checks": "failing" }, "stale": false }));
 
     github::set_simulated_trouble(&"moyn-dev/kitchen".parse()?, true).await?;
     app.travel(21.seconds());
 
-    app.get(format!("/boxes/{known}/status"))
-        .with_cookies_from(&bob)
+    answered(&app, &bob, &format!("/boxes/{known}/status"))
         .await
         .assert_ok()
         .assert_json(json!({ "pull": { "number": 12, "checks": "failing", "review": "approved" }, "stale": true }));
-    app.get(format!("/boxes/{never}/status"))
-        .with_cookies_from(&bob)
+    answered(&app, &bob, &format!("/boxes/{never}/status"))
         .await
         .assert_ok()
         .assert_json(json!({
@@ -179,12 +174,10 @@ async fn a_person_who_does_not_see_the_box_gets_no_status(app: Application) -> l
     let dave = sign_in(&app, "dave").await;
     let machine = boxed("bob", "pull", 12, "simulated/12").await?;
 
-    app.get(format!("/boxes/{machine}/status"))
-        .with_cookies_from(&dave)
+    answered(&app, &dave, &format!("/boxes/{machine}/status"))
         .await
         .assert_not_found();
-    app.get("/boxes/nobody-kitchen-1/status")
-        .with_cookies_from(&dave)
+    answered(&app, &dave, "/boxes/nobody-kitchen-1/status")
         .await
         .assert_not_found();
 
@@ -213,10 +206,7 @@ async fn an_issue_box_lists_every_pull_request_made_for_the_issue(app: Applicati
         .await;
     let machine = boxed("bob", "issues", 7, "issues/7").await?;
 
-    let response = app
-        .get(format!("/boxes/{machine}/status"))
-        .with_cookies_from(&bob)
-        .await;
+    let response = answered(&app, &bob, &format!("/boxes/{machine}/status")).await;
     response.assert_json(json!({
         "pull": { "number": 15 },
         "pulls": [
@@ -333,8 +323,7 @@ async fn the_page_renders_without_github_and_the_status_comes_from_github_after(
         .etc();
     http.assert_not_sent(|request| request.url().contains("/repos/"));
 
-    app.get(format!("/boxes/{machine}/status"))
-        .with_cookies_from(&alice)
+    answered(&app, &alice, &format!("/boxes/{machine}/status"))
         .await
         .assert_ok()
         .assert_json(json!({
@@ -355,8 +344,7 @@ async fn the_page_renders_without_github_and_the_status_comes_from_github_after(
 
     // The session keeps a GitHub token for an hour and loses it to a launch. The Dashboard stays open longer.
     app.travel(61.minutes());
-    app.get(format!("/boxes/{machine}/status"))
-        .with_cookies_from(&alice)
+    answered(&app, &alice, &format!("/boxes/{machine}/status"))
         .await
         .assert_json(json!({ "pull": { "number": 21 }, "issue_state": "open", "stale": false }));
 
@@ -383,19 +371,48 @@ async fn a_github_that_fails_gives_a_stale_status_not_an_error(app: Application)
     let machine = boxed("alice", "pull", 21, "fix").await?;
 
     app.get("/?view=mine").with_cookies_from(&alice).await.assert_ok();
-    app.get(format!("/boxes/{machine}/status"))
-        .with_cookies_from(&alice)
+    answered(&app, &alice, &format!("/boxes/{machine}/status"))
         .await
         .assert_ok()
         .assert_json(json!({ "pull": null, "issue_state": null, "title": "Recorded title 21", "stale": true }));
 
     // A person's own Box renders without a token, and its status is then stale too.
     app.travel(61.minutes());
-    app.get(format!("/boxes/{machine}/status"))
-        .with_cookies_from(&alice)
+    answered(&app, &alice, &format!("/boxes/{machine}/status"))
         .await
         .assert_ok()
         .assert_json(json!({ "stale": true }));
+
+    Ok(())
+}
+
+/// No status waits for GitHub (#567): without a known answer the status says it is asking
+/// GitHub, and an answer older than 20 seconds comes back at once with its time, while GitHub is
+/// asked behind it.
+#[laravel::test(app = simulated_app)]
+async fn a_status_answers_at_once_and_github_is_asked_behind_it(app: Application) -> laravel::Result<()> {
+    let bob = sign_in(&app, "bob").await;
+    let known = boxed("bob", "pull", 12, "simulated/12").await?;
+    let path = format!("/boxes/{known}/status");
+
+    app.get(&path)
+        .with_cookies_from(&bob)
+        .await
+        .assert_ok()
+        .assert_json(json!({ "pull": null, "checked_at": null, "stale": false, "refreshing": true }));
+    let first = answered(&app, &bob, &path).await;
+    first.assert_json(json!({ "pull": { "number": 12, "checks": "failing" }, "refreshing": false }));
+    let checked_at = first.json()["checked_at"].clone();
+    assert!(checked_at.is_string());
+
+    github::set_simulated_trouble(&"moyn-dev/kitchen".parse()?, true).await?;
+    app.travel(21.seconds());
+    app.get(&path).with_cookies_from(&bob).await.assert_json(json!({
+        "pull": { "number": 12, "checks": "failing" },
+        "checked_at": checked_at,
+        "stale": false,
+        "refreshing": true,
+    }));
 
     Ok(())
 }

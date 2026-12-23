@@ -34,7 +34,7 @@ impl inertia::Middleware for HandleInertiaRequests {
                 let (Some(session), Some(user)) = (counted_session, counted_user) else {
                     return Ok(None);
                 };
-                Ok(Some(job_list::running(GitHubSource::Session(&session), &user).await?))
+                job_list::running(GitHubSource::Session(&session), &user).await
             }),
             warnings_count => inertia::lazy(async move || -> laravel::Result<Option<u64>> {
                 let Some(user) = warned_user else {

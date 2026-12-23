@@ -600,8 +600,7 @@ async fn two_boxes_on_one_branch() -> laravel::Result<(BoxRecord, BoxRecord)> {
 /// A Box card asks for the Box's pull request status, with the person's own token, as an open
 /// Dashboard does every 45 seconds.
 async fn card(app: &Application, person: &TestResponse, record: &BoxRecord) {
-    app.get(format!("/boxes/{}/status", record.machine))
-        .with_cookies_from(person)
+    support::answered(app, person, &format!("/boxes/{}/status", record.machine))
         .await
         .assert_ok();
 }

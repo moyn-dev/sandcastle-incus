@@ -1,6 +1,8 @@
 //! A running Box's CPU and memory on the Box list (#423): the sampler, its history, and what
 //! `/boxes/{machine}/status` answers from the samples.
 
+mod support;
+
 use app::actions::box_usage;
 use app::models::{BoxRecord, BoxUsageSample, User};
 use laravel::model::create;
@@ -204,8 +206,7 @@ async fn the_status_of_a_running_box_carries_its_cpu_and_memory_and_runs_no_sc(
     drop(sampling);
 
     let processes = process::fake().prevent_stray_processes();
-    app.get(format!("/boxes/{sampled}/status"))
-        .with_cookies_from(&bob)
+    support::answered(&app, &bob, &format!("/boxes/{sampled}/status"))
         .await
         .assert_ok()
         .assert_json(json!({
@@ -220,8 +221,7 @@ async fn the_status_of_a_running_box_carries_its_cpu_and_memory_and_runs_no_sc(
                 "stale": false,
             },
         }));
-    app.get(format!("/boxes/{never}/status"))
-        .with_cookies_from(&bob)
+    support::answered(&app, &bob, &format!("/boxes/{never}/status"))
         .await
         .assert_ok()
         .assert_json(json!({ "issue_state": "open", "usage": null }));

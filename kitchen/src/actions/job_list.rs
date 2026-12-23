@@ -79,10 +79,11 @@ pub async fn seen(source: GitHubSource<'_>, user: &User) -> laravel::Result<JobL
 }
 
 /// How many unfinished jobs the person sees: the length of [`JobList::running`]. It is on every
-/// page, so it never sends the person through GitHub: without a token it counts only the jobs
-/// whose answer needs none, the person's own.
-pub async fn running(source: GitHubSource<'_>, user: &User) -> laravel::Result<usize> {
-    let mut viewer = Viewer::new(source, user);
+/// page, so it never sends the person through GitHub and waits for none: it reads the answers
+/// GitHub last gave ([`Viewer::counting`]), and is `None` while one is not known. Without a token
+/// it counts only the jobs whose answer needs none, the person's own.
+pub async fn running(source: GitHubSource<'_>, user: &User) -> laravel::Result<Option<usize>> {
+    let mut viewer = Viewer::counting(source, user);
     let jobs = Job::query()
         .filter(Job::state.is_in(JobState::UNFINISHED))
         .order_by(Job::id.desc())
@@ -99,5 +100,5 @@ pub async fn running(source: GitHubSource<'_>, user: &User) -> laravel::Result<u
         }
     }
 
-    Ok(count)
+    Ok(viewer.github_error().is_none().then_some(count))
 }

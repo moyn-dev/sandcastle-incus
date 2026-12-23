@@ -337,6 +337,14 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
                                 stale
                             </span>
                         )}
+                        {!github.stale && github.status?.refreshing && github.status.checked_at && (
+                            <span
+                                className="ml-2 text-xs text-muted italic"
+                                title="The last status GitHub gave. The Kitchen is asking GitHub again."
+                            >
+                                as of <When at={github.status.checked_at} />
+                            </span>
+                        )}
                     </span>
                     {targetState && <TargetBadge noun={noun} state={targetState} />}
                 </div>

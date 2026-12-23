@@ -59,6 +59,20 @@ decisions live in `docs/adr/`. Newest first.
 - **The age of the states is decided on the server.** `states_as_of` is set only once the listing is 45 seconds old,
   so the threshold lives in one place (`box_list::STATES_OLD_SECONDS`). The page reloads the list once, three seconds
   after `states_refreshing`, and not again, so a slow or failing `sc` never makes it poll.
+- **A count reads stored answers through a counting `Viewer`, not a cache in `repository_access`.** The rule that
+  only counts may read them is then the type's: `Viewer::counting` is the one way in, and every other viewer asks
+  GitHub live. A counting viewer still needs the person's token, so `running_jobs` without one counts the person's
+  own jobs as before, and the Deleted count needs the token it needed.
+- **`running_jobs` is `null` while an answer is missing.** Before, a GitHub error left the job out silently, a number
+  that was too small. The header shows no badge for `null`.
+- **`archives::readable_by` takes the `Viewer`** and asks through `lists`, so the Deleted count can read stored
+  answers. A GitHub that fails still hides others' archives, and the Deleted view now also says so (`github_error`),
+  where it was silent. `Viewer::with_token` lets the two unit tests of `readable_by` hand it a token.
+- **A failed ask behind a pull request status is kept beside the answer** (`<key>:failed`), not as a stale copy in
+  its place: the Warnings read the cached statuses as GitHub's answers alone and must not change.
+- **`stale` keeps its meaning.** A `refreshing` answer is the last one GitHub gave, with `checked_at`; it is `stale`
+  only when the last ask failed. The card says `as of <time>` beside it until the next answer, so an old status
+  never looks current.
 - **A failure with an old listing has its own line**, `Sandcastle did not answer lately, so the states of the Boxes are
   the last it gave.`: the old line says the states are unknown, which is not true while the last states are shown.
 

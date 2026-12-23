@@ -581,6 +581,7 @@ async fn what_github_said_of_the_pull_request_is_shown_and_sent(app: Application
         title: None,
         stale: false,
         checked_at: Some("2026-12-16T12:00:00Z".parse().unwrap()),
+        refreshing: false,
     };
     let key = format!("box-status:{}:{}", record.machine, record.target()?);
     cache::store("database")?.put(&key, &status, 1.hours()).await?;

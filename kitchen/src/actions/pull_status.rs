@@ -4,13 +4,15 @@
 //! Box's branch, and an issue's also those from a follow-up branch, `issues/7-second-part` beside
 //! `issues/7`. Another Box (#547) works on `box/<machine>`, which follows up no other Box's
 //! branch, so each Box shows the pull requests of its own branch. GitHub failing never fails the answer: the last one known comes back,
-//! marked stale.
+//! marked stale. No answer waits for GitHub: one older than 20 seconds comes back at once, marked
+//! `refreshing`, while GitHub is asked behind it (#567).
 
 use std::collections::BTreeMap;
 
 use laravel::auth::social::Token;
 use laravel::cache;
 use laravel::prelude::*;
+use laravel::task;
 use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
@@ -92,15 +94,21 @@ pub struct BoxStatus {
     /// is not shown, `None` for a repository's Box.
     pub issue_state: Option<IssueState>,
     pub title: Option<String>,
-    /// GitHub did not answer now, so this is the last answer known, or what the Kitchen stored.
+    /// GitHub did not answer the last ask, so this is the last answer known, or what the
+    /// Kitchen stored.
     pub stale: bool,
     /// When GitHub gave this answer. `None` when it never did.
     pub checked_at: Option<Timestamp>,
+    /// GitHub is being asked behind this answer, which is older than 20 seconds or, without
+    /// `checked_at`, what the Kitchen stored. Asked again soon, the status has GitHub's answer.
+    #[serde(default)]
+    pub refreshing: bool,
 }
 
-/// The Box's status for a person who sees the Box: GitHub's answer, asked with the person's
-/// token, or given again from the last 20 seconds. Without any token of theirs, or when GitHub fails, the
-/// last answer known, marked stale.
+/// The Box's status for a person who sees the Box, at once: the last answer GitHub gave, and
+/// while it is older than 20 seconds GitHub is asked behind it with the person's token
+/// (`refreshing`). Without any token of theirs, or when the last ask behind it failed, the last
+/// answer known, marked stale.
 pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<BoxStatus> {
     let store = cache::store(STORE)?;
     let key = key(record)?;
@@ -114,20 +122,50 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
         return Ok(last.clone());
     }
 
-    let asked = match token(viewer).await {
-        Ok(token) => asked(&token, viewer.user.id, record).await,
-        Err(error) => Err(error),
-    };
-    match asked {
-        Ok(status) => {
-            store.put(&key, &status, 7.days()).await?;
-            Ok(status)
+    match token(viewer).await {
+        Ok(token) => {
+            let failed = store.has(&failed_key(&key)).await?;
+            refresh_behind(token, viewer.user.id, record.clone(), key).await?;
+            Ok(BoxStatus {
+                stale: failed,
+                refreshing: true,
+                ..last.unwrap_or_else(|| stale(None, record))
+            })
         }
         Err(error) => {
             tracing::info!(machine = %record.machine, %error, "a Box's pull request status is stale");
             Ok(stale(last, record))
         }
     }
+}
+
+/// Asks GitHub for the Box's status in the background and keeps the answer. A failure is kept
+/// beside the answer, which stays GitHub's own, as the Warnings read it. One ask per Box runs at
+/// a time, across the Kitchen's processes.
+async fn refresh_behind(token: Token, person: u64, record: BoxRecord, key: String) -> laravel::Result<()> {
+    let claim = format!("{key}:refreshing");
+    if !cache::store(STORE)?.add(&claim, true, 2.minutes()).await? {
+        return Ok(());
+    }
+    task::background(async move {
+        let store = cache::store(STORE)?;
+        match asked(&token, person, &record).await {
+            Ok(status) => {
+                store.put(&key, &status, 7.days()).await?;
+                store.forget(&failed_key(&key)).await?;
+            }
+            Err(error) => {
+                tracing::info!(machine = %record.machine, %error, "a Box's pull request status is stale");
+                store.put(&failed_key(&key), true, 7.days()).await?;
+            }
+        }
+        store.forget(&claim).await?;
+        Ok(())
+    })
+}
+
+fn failed_key(key: &str) -> String {
+    format!("{key}:failed")
 }
 
 /// The person's token. A session keeps one for an hour at most and hands it to a launch, while the Dashboard stays
@@ -161,9 +199,14 @@ fn stale(last: Option<BoxStatus>, record: &BoxRecord) -> BoxStatus {
         title: record.title.clone(),
         stale: true,
         checked_at: None,
+        refreshing: false,
     });
 
-    BoxStatus { stale: true, ..status }
+    BoxStatus {
+        stale: true,
+        refreshing: false,
+        ..status
+    }
 }
 
 async fn asked(token: &Token, person: u64, record: &BoxRecord) -> laravel::Result<BoxStatus> {
@@ -240,6 +283,7 @@ async fn asked(token: &Token, person: u64, record: &BoxRecord) -> laravel::Resul
         title,
         stale: false,
         checked_at: Some(now()),
+        refreshing: false,
     })
 }
 
