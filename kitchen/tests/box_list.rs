@@ -1196,11 +1196,11 @@ fn github_reading_kitchen(kitchen: &Arc<AtomicU16>) -> client::HttpFake {
         .prevent_stray_requests()
 }
 
-/// Counting others' Boxes waits for no GitHub (#567): it reads the answer GitHub last gave, and
-/// without one the count is not known, never a guess. With the listing and the answer kept, the
-/// Dashboard runs no `sc` and asks GitHub nothing.
+/// Counting others' Boxes waits for no GitHub (#567): the page shows the number a count behind
+/// it stored, and without one the count is not known, never a guess. With the listing and the
+/// number kept, the Dashboard runs no `sc` and asks GitHub nothing.
 #[laravel::test(app = live_app)]
-async fn the_dashboard_counts_others_boxes_from_stored_answers_and_asks_github_nothing(
+async fn the_dashboard_counts_others_boxes_from_stored_numbers_and_asks_github_nothing(
     app: Application,
 ) -> laravel::Result<()> {
     let listed = sc_listing(&["alice-kitchen-7", "bob-kitchen-9"]);
@@ -1240,9 +1240,9 @@ async fn the_dashboard_counts_others_boxes_from_stored_answers_and_asks_github_n
     Ok(())
 }
 
-/// A stored answer is for counts alone: once GitHub says Alice may no longer read the
-/// repository, the list of others' Boxes and their status hide Bob's Box, although the answer
-/// stored for the count still says she reads it.
+/// A stored number is for counts alone: once GitHub says Alice may no longer read the
+/// repository, the list of others' Boxes and their status hide Bob's Box, although the number
+/// stored before still counts it.
 #[laravel::test(app = live_app)]
 async fn a_person_whose_access_is_gone_sees_no_others_rows_whatever_a_count_stored(
     app: Application,
@@ -1285,12 +1285,11 @@ async fn counted_others(app: &Application, alice: &TestResponse, others: Value) 
     .await
 }
 
-/// Once a count has asked GitHub again after Alice's access went, the refusal counts as the allow
-/// did: a Box someone else launches in that repository later is not counted.
+/// Counts of others' Boxes are numbers counted with live answers (#567): once Alice's access
+/// went, a Box someone else launches in that repository is in no number she sees, neither the
+/// one stored before nor the one counted after.
 #[laravel::test(app = live_app)]
-async fn a_refusal_asked_again_keeps_a_new_box_of_the_repository_out_of_the_count(
-    app: Application,
-) -> laravel::Result<()> {
+async fn a_box_launched_after_a_revocation_never_changes_the_count(app: Application) -> laravel::Result<()> {
     let _processes = sc_listing(&[]);
     let kitchen = Arc::new(AtomicU16::new(200));
     let _http = github_reading_kitchen(&kitchen);
@@ -1301,11 +1300,17 @@ async fn a_refusal_asked_again_keeps_a_new_box_of_the_repository_out_of_the_coun
     counted_others(&app, &alice, json!(1)).await;
 
     kitchen.store(404, Ordering::SeqCst);
-    app.travel(61.seconds());
-    counted_others(&app, &alice, json!(0)).await;
     let carol = User::factory().create().await?;
     launched(&carol.login, "kitchen", 11).await?;
+    app.get("/")
+        .with_cookies_from(&alice)
+        .await
+        .assert_inertia()
+        .equals("counts.others", 1)
+        .etc();
 
+    app.travel(31.seconds());
+    counted_others(&app, &alice, json!(0)).await;
     app.get("/")
         .with_cookies_from(&alice)
         .await
@@ -1316,10 +1321,10 @@ async fn a_refusal_asked_again_keeps_a_new_box_of_the_repository_out_of_the_coun
     Ok(())
 }
 
-/// A stored answer counts for five minutes at most, the web terminal's GitHub tolerance: while
-/// GitHub fails to answer again, an older allow counts nothing and the count is not known.
+/// Stored counts are shown for five minutes at most, the web terminal's GitHub tolerance: while
+/// GitHub fails to answer, older numbers are not shown and the count is not known.
 #[laravel::test(app = live_app)]
-async fn a_stored_answer_older_than_five_minutes_counts_nothing(app: Application) -> laravel::Result<()> {
+async fn counts_older_than_five_minutes_are_not_shown(app: Application) -> laravel::Result<()> {
     let _processes = sc_listing(&[]);
     let kitchen = Arc::new(AtomicU16::new(200));
     let _http = github_reading_kitchen(&kitchen);
@@ -1385,6 +1390,31 @@ async fn an_older_or_failed_listing_never_replaces_a_newer_one(app: Application)
     assert_eq!(kept.observed_at, Some(newer));
     assert_eq!(kept.failed_at, Some(newer + 1.minute()));
     assert_eq!(kept_states().await?, running);
+
+    Ok(())
+}
+
+/// A listing's read, compare and write hold a short lock (#567): while another writer holds it, a
+/// listing is not kept, so two writers never interleave and the older one never writes last.
+#[laravel::test(app = simulated_app)]
+async fn a_listing_is_kept_only_under_the_listing_lock(app: Application) -> laravel::Result<()> {
+    let listed = sc_listing(&["bob-kitchen-7"]);
+    keep_listing().await;
+    drop(listed);
+    let first = sc::kept().await?.observed_at;
+    let running = vec![("bob-kitchen-7".to_owned(), MachineState::Running)];
+
+    let writer = laravel::cache::store("database")?.lock(&format!("sc-listing:{PROJECT}:keeping"), 10.minutes());
+    assert!(writer.acquire().await?);
+    let _listed = sc_listing(&[]);
+    app.travel(1.minute());
+    keep_listing().await;
+    assert_eq!(kept_states().await?, running);
+    assert_eq!(sc::kept().await?.observed_at, first);
+
+    writer.release().await?;
+    keep_listing().await;
+    assert!(kept_states().await?.is_empty());
 
     Ok(())
 }

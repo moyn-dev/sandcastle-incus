@@ -17,10 +17,10 @@ use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
 use crate::actions::github::pulls::{self, CheckAnswer, PullAnswer, ReviewAnswer};
-use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, IssueState, Repository};
+use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, IssueState, Repository, RepositoryAccess};
 use crate::actions::launch::TargetKind;
 use crate::actions::task_outcomes::{self, Learned};
-use crate::actions::visibility::Viewer;
+use crate::actions::visibility::{self, Viewer};
 use crate::models::{BoxRecord, TargetState, User};
 
 /// The server and the queue worker share it, as they share the database.
@@ -118,6 +118,13 @@ pub struct BoxStatus {
 /// while it is older than 20 seconds GitHub is asked behind it with the person's token
 /// (`refreshing`). When the last ask behind it failed, without any token of theirs too, the last
 /// answer known, marked stale.
+///
+/// `find_box` admits a launcher without GitHub, so a launcher whose access to the repository is
+/// gone would see the cached answer. Theirs is shown only while it is younger than 20 seconds or
+/// GitHub's last answer for them and the repository is an allow younger than five minutes
+/// ([`visibility::stored`]); otherwise the status leaves GitHub's fields out until the ask behind
+/// it, which asks the repository first, says they may read it. After a refusal the repository is
+/// asked again 30 seconds later.
 pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<BoxStatus> {
     let store = cache::store(STORE)?;
     let key = key(record)?;
@@ -130,6 +137,18 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
     {
         return Ok(last.clone());
     }
+    let (shown, denied_lately) = if record.user_id == viewer.user.id {
+        let answer = visibility::stored(viewer.user.id, &record.target()?.repository).await?;
+        (
+            answer.is_some_and(|answer| answer.access >= RepositoryAccess::Read),
+            answer.is_some_and(|answer| {
+                answer.access < RepositoryAccess::Read && now().duration_since(answer.at).as_secs() < RETRY_SECONDS
+            }),
+        )
+    } else {
+        (true, false)
+    };
+    let last = if shown { last } else { None };
 
     // The session's token is at hand. Without it the MCP tools' token is used, which may renew a
     // grant at GitHub, so it is found behind the answer, never before it.
@@ -142,9 +161,9 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
         }
     };
     let failed_at: Option<Timestamp> = store.get(&failed_key(&key)).await.unwrap_or(None);
-    let refreshing = failed_at.is_none_or(|at| now().duration_since(at).as_secs() >= RETRY_SECONDS);
+    let refreshing = !denied_lately && failed_at.is_none_or(|at| now().duration_since(at).as_secs() >= RETRY_SECONDS);
     if refreshing {
-        refresh_behind(token, viewer.user.clone(), record.clone(), key).await?;
+        refresh_behind(token, viewer.user.clone(), record.clone(), key)?;
     }
     Ok(BoxStatus {
         stale: failed_at.is_some(),
@@ -156,34 +175,44 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
 /// Asks GitHub for the Box's status in the background and keeps the answer, with the session's
 /// token or else the one the MCP tools ask with: the newest sign-in's, or the person's grant. A
 /// session keeps its token for an hour at most and hands it to a launch, while the Dashboard
-/// stays open. A failure, no token at all or no answer within [`REFRESH_DEADLINE_SECONDS`] among
-/// them, is kept beside the answer with its time, and the answer stays GitHub's own, as the
-/// Warnings read it. One ask per Box runs at a time, across the Kitchen's processes.
-async fn refresh_behind(token: Option<Token>, person: User, record: BoxRecord, key: String) -> laravel::Result<()> {
-    let lock = cache::store(STORE)?.lock(&format!("{key}:refreshing"), REFRESH_LEASE_SECONDS.seconds());
-    if !lock.acquire().await? {
-        return Ok(());
-    }
+/// stays open. The repository is asked first and its answer stored, and a person GitHub no longer
+/// lets read it gets no status kept. A failure, no token at all or no answer within
+/// [`REFRESH_DEADLINE_SECONDS`] among them, is kept beside the answer with its time, and the
+/// answer stays GitHub's own, as the Warnings read it. One ask per Box runs at a time, across the
+/// Kitchen's processes, and what it learned is kept only within its deadline and while it still
+/// holds the lock.
+fn refresh_behind(token: Option<Token>, person: User, record: BoxRecord, key: String) -> laravel::Result<()> {
     task::background(async move {
         let store = cache::store(STORE)?;
-        let asked = task::timeout(REFRESH_DEADLINE_SECONDS.seconds(), async {
-            let token = match token {
-                Some(token) => token,
-                None => GitHubSource::Mcp.token(&person).await?,
-            };
-            asked(&token, person.id, &record).await
-        });
-        match asked.await.and_then(|asked| asked) {
-            Ok(status) => {
-                store.put(&key, &status, 7.days()).await?;
-                store.forget(&failed_key(&key)).await?;
-            }
-            Err(error) => {
+        let lock = store.lock(&format!("{key}:refreshing"), REFRESH_LEASE_SECONDS.seconds());
+        lock.get(|| async {
+            let asked = task::timeout(REFRESH_DEADLINE_SECONDS.seconds(), async {
+                let token = match token {
+                    Some(token) => token,
+                    None => GitHubSource::Mcp.token(&person).await?,
+                };
+                let repository = &record.target()?.repository;
+                let access = github::repository_access(&token, repository).await?;
+                visibility::store(person.id, repository, access).await?;
+                if access < RepositoryAccess::Read {
+                    return Ok(());
+                }
+                let status = asked(&token, person.id, &record).await?;
+                if lock.refresh().await? {
+                    store.put(&key, &status, 7.days()).await?;
+                    store.forget(&failed_key(&key)).await?;
+                }
+                Ok(())
+            });
+            if let Err(error) = asked.await.and_then(|asked| asked) {
                 tracing::info!(machine = %record.machine, %error, "a Box's pull request status is stale");
-                store.put(&failed_key(&key), now(), 7.days()).await?;
+                if lock.is_owned().await? {
+                    store.put(&failed_key(&key), now(), 7.days()).await?;
+                }
             }
-        }
-        lock.release().await?;
+            Ok(())
+        })
+        .await?;
         Ok(())
     })
 }

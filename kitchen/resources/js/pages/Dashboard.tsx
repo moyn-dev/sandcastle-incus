@@ -1,5 +1,5 @@
 import { router, usePoll } from '@inertiajs/react';
-import { useEffect, useRef } from 'react';
+import { useEffect } from 'react';
 
 import Age from '@/components/Age';
 import { unfinished } from '@/components/BoxJobState';
@@ -18,6 +18,8 @@ interface Props {
     view: View;
     /** How many Boxes each view holds; `others` and `deleted` are `null` without a GitHub token. */
     counts: Record<View, number | null>;
+    /** When others' Boxes and archives were counted; `null` while their counts are the rows shown or not known. */
+    counts_as_of: string | null;
     boxes: ListedBox[];
     /** The Deleted view: the deleted Boxes whose archives the person may read. */
     archives: ArchiveSummary[];
@@ -53,6 +55,7 @@ function useAttentionPoll(on: boolean) {
 const LIST = [
     'boxes',
     'counts',
+    'counts_as_of',
     'archives',
     'sandcastle_error',
     'states_as_of',
@@ -77,14 +80,46 @@ function StatesAge({ at }: { at: string }) {
     );
 }
 
-/** Reloads the list once, three seconds after the page saw the Kitchen ask Sandcastle for the states. */
-function useStatesFollowUp(refreshing: boolean) {
-    const followed = useRef(false);
+/** Counts older than this have their age shown: they are counted again behind the page after 30 seconds. */
+const COUNTS_OLD_MS = 60_000;
 
+/** The age of the counts of others' Boxes once they are old, by the page's clock. */
+function CountsAge({ at }: { at: string }) {
+    const now = useNow();
+    if (now - new Date(at).getTime() < COUNTS_OLD_MS) return null;
+
+    return (
+        <span className="text-xs text-muted">
+            others counted <Age at={at} /> ago
+        </span>
+    );
+}
+
+/** The props a follow-up reloads: the rows and their states, read from the Kitchen's cache alone. */
+const STATES = ['boxes', 'sandcastle_error', 'states_as_of', 'states_refreshing'];
+/** How often the page reloads its rows while the Kitchen asks Sandcastle for the states behind it. */
+const FOLLOW_UPS = 5;
+
+/** While the Kitchen asks Sandcastle for the states behind the page, reloads the rows every three seconds, five times at most. */
+function useStatesFollowUp(refreshing: boolean) {
     useEffect(() => {
-        if (!refreshing || followed.current) return;
-        followed.current = true;
-        const timer = window.setTimeout(() => router.reload({ only: LIST }), 3000);
+        if (!refreshing) return;
+        let left = FOLLOW_UPS;
+        let timer: number | undefined;
+        const follow = () => {
+            timer = window.setTimeout(
+                () =>
+                    router.reload({
+                        only: STATES,
+                        onSuccess: (page) => {
+                            left -= 1;
+                            if (page.props.states_refreshing && left > 0) follow();
+                        },
+                    }),
+                3000,
+            );
+        };
+        follow();
         return () => window.clearTimeout(timer);
     }, [refreshing]);
 }
@@ -113,6 +148,7 @@ function tenantPath(boxes: ListedBox[]): string | null {
 export default function Dashboard({
     view,
     counts,
+    counts_as_of,
     boxes,
     archives,
     sandcastle_error,
@@ -151,6 +187,7 @@ export default function Dashboard({
                     </option>
                 ))}
             </select>
+            {counts_as_of && <CountsAge at={counts_as_of} />}
         </div>
     );
 
@@ -168,7 +205,7 @@ export default function Dashboard({
                 }
             >
                 {sandcastle_error && <p role="alert">{sandcastle_error}</p>}
-                {states_as_of && view !== 'deleted' && boxes.length > 0 && <StatesAge at={states_as_of} />}
+                {states_as_of && view !== 'deleted' && <StatesAge at={states_as_of} />}
                 {github_error && <p role="alert">{github_error}</p>}
                 {view === 'deleted' ? (
                     <DeletedArchives archives={archives} />

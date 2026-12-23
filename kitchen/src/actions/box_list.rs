@@ -244,7 +244,7 @@ async fn rows(
         }
         States::Kept(kept) => {
             if kept.due() {
-                sc::refresh_behind().await?;
+                sc::refresh_behind()?;
             }
             let silent = match (kept.failed_at, kept.age()) {
                 (None, _) => None,

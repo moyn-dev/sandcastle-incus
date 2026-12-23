@@ -254,6 +254,24 @@ function T3Age({ state }: { state: T3 }) {
 }
 
 /** One Box as a card (#462): who and what on top, then its T3 and threads, its numbers, and its launch and buttons. */
+/** A status older than this shows its age: `pull_status::FRESH_SECONDS` on the Kitchen. */
+const STATUS_OLD_MS = 20_000;
+
+/** The age of the card's GitHub status once it is old, by the page's clock, so a status that is not asked again still ages. */
+function StatusAge({ at }: { at: string }) {
+    const now = useNow();
+    if (now - new Date(at).getTime() < STATUS_OLD_MS) return null;
+
+    return (
+        <span
+            className="ml-2 text-xs text-muted italic"
+            title="The last status GitHub gave. The Kitchen asks GitHub again."
+        >
+            as of <When at={at} />
+        </span>
+    );
+}
+
 function Card({ box, from }: { box: ListedBox; from: ListPage }) {
     const [open, setOpen] = useState(false);
     // The relaunch dialog: `confirm` is set when a relaunch button opened it (#548).
@@ -343,12 +361,13 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
                                 )}
                             </span>
                         )}
-                        {!github.stale && github.status?.refreshing && github.status.checked_at && (
+                        {!github.stale && github.status?.checked_at && <StatusAge at={github.status.checked_at} />}
+                        {!github.stale && github.status?.refreshing && !github.status.checked_at && (
                             <span
                                 className="ml-2 text-xs text-muted italic"
-                                title="The last status GitHub gave. The Kitchen is asking GitHub again."
+                                title="The Kitchen is asking GitHub for this Box's status."
                             >
-                                as of <When at={github.status.checked_at} />
+                                checking
                             </span>
                         )}
                     </span>

@@ -46,7 +46,16 @@ async fn the_running_count_is_what_jobs_lists_as_running(app: Application) -> la
             .map(Vec::len)
             .expect("the running jobs");
         assert_eq!(listed, seen);
-        assert_eq!(running_jobs(&jobs), json!(seen));
+        // Others' jobs are a number counted behind the page (#567): not known on the first page.
+        let mut counted = running_jobs(&jobs);
+        for _ in 0..1000 {
+            if counted != Value::Null {
+                break;
+            }
+            laravel::task::sleep(10.milliseconds()).await;
+            counted = running_jobs(&app.get("/jobs").with_cookies_from(browser).await);
+        }
+        assert_eq!(counted, json!(seen));
         assert_eq!(
             running_jobs(&app.get("/").with_cookies_from(browser).await),
             json!(seen)

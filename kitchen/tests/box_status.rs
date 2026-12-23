@@ -4,7 +4,7 @@ mod support;
 
 use std::time::Duration;
 
-use app::actions::{github, github_grant};
+use app::actions::{github, github_grant, visibility};
 use app::models::{BoxRecord, TargetState, User};
 use laravel::auth::social::Token;
 use laravel::cache;
@@ -235,6 +235,69 @@ async fn an_issue_box_lists_every_pull_request_made_for_the_issue(app: Applicati
     Ok(())
 }
 
+/// The launcher of a Box whose access to its repository is gone sees none of its cached GitHub
+/// fields once they are older than 20 seconds (#567): without an allow GitHub gave them in the
+/// last five minutes, the status leaves them out while the repository is asked, and GitHub's
+/// refusal keeps them out.
+#[laravel::test(app = simulated_app)]
+async fn a_launcher_who_lost_access_gets_no_cached_github_fields(app: Application) -> laravel::Result<()> {
+    let bob = sign_in(&app, "bob").await;
+    let machine = boxed("bob", "pull", 12, "simulated/12").await?;
+    let path = format!("/boxes/{machine}/status");
+    answered(&app, &bob, &path)
+        .await
+        .assert_json(json!({ "pull": { "number": 12 }, "title": "Simulated pull request 12" }));
+
+    app.travel(6.minutes());
+    let revoked = sign_in(&app, "dave").await;
+    let bob_without = app
+        .post("/auth/simulate")
+        .form([("token", SIMULATE_TOKEN), ("login", "bob"), ("read", "moyn-dev/secret")])
+        .await;
+    drop(revoked);
+    let hidden = json!({ "pull": null, "pulls": [], "title": "Recorded title 12", "checked_at": null });
+    let checking = app.get(&path).with_cookies_from(&bob_without).await;
+    checking
+        .assert_ok()
+        .assert_json(hidden.clone())
+        .assert_json(json!({ "refreshing": true }));
+    checking.assert_dont_see("Simulated pull request 12");
+
+    let user = User::first_where(User::login.eq("bob")).await?.expect("signed in");
+    let repository = "moyn-dev/kitchen".parse()?;
+    for _ in 0..1000 {
+        if visibility::stored(user.id, &repository).await?.is_some() {
+            break;
+        }
+        laravel::task::sleep(10.milliseconds()).await;
+    }
+    let refused = app.get(&path).with_cookies_from(&bob_without).await;
+    refused.assert_json(hidden).assert_json(json!({ "refreshing": false }));
+    refused.assert_dont_see("Simulated pull request 12");
+
+    Ok(())
+}
+
+/// With an allow GitHub gave the launcher in the last five minutes, the cached GitHub fields of
+/// their Box come back at once, older than 20 seconds, while GitHub is asked behind them.
+#[laravel::test(app = simulated_app)]
+async fn a_launcher_with_a_recent_allow_gets_the_cached_fields_at_once(app: Application) -> laravel::Result<()> {
+    let bob = sign_in(&app, "bob").await;
+    let machine = boxed("bob", "pull", 12, "simulated/12").await?;
+    let path = format!("/boxes/{machine}/status");
+    let first = answered(&app, &bob, &path).await;
+    let checked_at = first.json()["checked_at"].clone();
+
+    app.travel(4.minutes());
+    app.get(&path).with_cookies_from(&bob).await.assert_json(json!({
+        "pull": { "number": 12, "checks": "failing" },
+        "checked_at": checked_at,
+        "refreshing": true,
+    }));
+
+    Ok(())
+}
+
 /// A Kitchen with a real GitHub client.
 const LIVE: [(&str, &str); 6] = [
     ("APP_URL", "https://kitchen.example.dev"),
@@ -316,6 +379,10 @@ fn github_with_pull_21() -> client::HttpFake {
             ]),
         )
         .with("api.github.com/repos/moyn-dev/kitchen/pulls/21", pull.clone())
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen",
+            json!({ "permissions": { "pull": true, "push": true } }),
+        )
         .with(
             "api.github.com/repos/moyn-dev/kitchen/commits/abc123/status?*",
             json!({ "state": "pending", "statuses": [{ "state": "success" }] }),
@@ -436,8 +503,8 @@ async fn a_status_answers_at_once_and_github_is_asked_behind_it(app: Application
 }
 
 /// Without the session's token the status is asked with the person's grant, which may first be
-/// renewed at GitHub. That happens behind the answer: with the renewal held up, the cached status
-/// comes back at once.
+/// renewed at GitHub. That happens behind the answer: with the renewal held up, the status comes
+/// back at once.
 #[laravel::test(app = launcher_app)]
 async fn a_status_waits_for_no_renewal_of_a_grant(app: Application) -> laravel::Result<()> {
     let _processes = sc_listing();
@@ -466,9 +533,11 @@ async fn a_status_waits_for_no_renewal_of_a_grant(app: Application) -> laravel::
     let status = tokio::time::timeout(Duration::from_secs(5), app.get(&path).with_cookies_from(&alice))
         .await
         .expect("the status answers while the grant's renewal is held");
+    // An hour on, GitHub's allow for Alice is too old to show her cached fields: the status is
+    // the one that checks.
     status
         .assert_ok()
-        .assert_json(json!({ "pull": { "number": 21 }, "stale": false, "refreshing": true }));
+        .assert_json(json!({ "pull": null, "stale": false, "refreshing": true }));
     renewal.release().await?;
 
     Ok(())

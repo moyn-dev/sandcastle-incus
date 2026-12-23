@@ -166,6 +166,10 @@ pub const KEPT_FRESH_SECONDS: i64 = 15;
 const STORE: &str = "database";
 /// How long one refresh may hold its lock: `sc ls` times out after 30 seconds.
 const REFRESH_LEASE_SECONDS: i64 = 40;
+/// How long one write of a listing may hold its lock.
+const KEEP_LEASE_SECONDS: i64 = 5;
+/// How long a listing waits for another's write before it is not kept.
+const KEEP_WAIT_SECONDS: i64 = 2;
 
 fn kept_key() -> laravel::Result<String> {
     Ok(format!("sc-listing:{}", project()?))
@@ -181,23 +185,34 @@ fn seconds_since(at: Timestamp) -> i64 {
 
 /// Keeps a listing asked for at `asked_at`, or the time a listing failed. A failure is kept under
 /// a key of its own, so it never writes back a listing it read, and a listing replaces the kept
-/// one only when it was asked for later. That is read, compare, write: two listings that end at
-/// the same moment may still both write, but a slow one never overwrites a newer one it read.
+/// one only when it was asked for later. The read, compare and write hold a short lock, so of two
+/// listings that end together the older one never writes last. One that does not get the lock
+/// within [`KEEP_WAIT_SECONDS`] is not kept: another writer held it that long.
 async fn keep(listed: Option<&[Machine]>, asked_at: Timestamp) -> laravel::Result<()> {
     let store = cache::store(STORE)?;
     let key = kept_key()?;
     let Some(machines) = listed else {
         return store.put(&failed_key(&key), asked_at, 7.days()).await;
     };
-    let kept: Option<Listed> = store.get(&key).await.unwrap_or(None);
-    if kept.is_some_and(|kept| kept.observed_at >= asked_at) {
-        return Ok(());
+    let kept = store
+        .lock(&format!("{key}:keeping"), KEEP_LEASE_SECONDS.seconds())
+        .block(KEEP_WAIT_SECONDS.seconds())
+        .get(|| async {
+            let kept: Option<Listed> = store.get(&key).await.unwrap_or(None);
+            if kept.is_some_and(|kept| kept.observed_at >= asked_at) {
+                return Ok(());
+            }
+            let listed = Listed {
+                machines: machines.to_vec(),
+                observed_at: asked_at,
+            };
+            store.put(&key, &listed, 7.days()).await
+        })
+        .await;
+    match kept {
+        Err(error) if error.is::<cache::LockTimeout>() => Ok(()),
+        kept => kept,
     }
-    let listed = Listed {
-        machines: machines.to_vec(),
-        observed_at: asked_at,
-    };
-    store.put(&key, &listed, 7.days()).await
 }
 
 /// The listing `sc ls` last gave, with its age, from the cache alone: Sandcastle is not asked.
@@ -222,15 +237,15 @@ pub async fn kept() -> laravel::Result<Kept> {
 /// Lists the Machines in the background, so that [`kept`] is current soon. One listing runs at a
 /// time across the Kitchen's processes: its cache lock is held until it ends, or for
 /// [`REFRESH_LEASE_SECONDS`] at most.
-pub async fn refresh_behind() -> laravel::Result<()> {
-    let lock = cache::store(STORE)?.lock(&format!("{}:refreshing", kept_key()?), REFRESH_LEASE_SECONDS.seconds());
-    if !lock.acquire().await? {
-        return Ok(());
-    }
+pub fn refresh_behind() -> laravel::Result<()> {
     task::background(async move {
+        let lock = cache::store(STORE)?.lock(&format!("{}:refreshing", kept_key()?), REFRESH_LEASE_SECONDS.seconds());
         // A failure is kept by `machines` itself.
-        let _ = machines().await;
-        lock.release().await?;
+        lock.get(|| async {
+            let _ = machines().await;
+            Ok(())
+        })
+        .await?;
         Ok(())
     })
 }

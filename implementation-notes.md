@@ -117,6 +117,47 @@ decisions live in `docs/adr/`. Newest first.
   minutes alone: an older one counts nothing, so keeping it longer bought nothing. Alternative: keep the day and gate
   on age alone, which leaves dead rows in the cache.
 
+## 2026-12-23: what the second review of step 1 found (#567)
+
+- **A launcher's own Box shows its cached GitHub fields only within 20 seconds or after a recent allow.** `find_box`
+  admits a launcher without GitHub, so the cached pull status of any age reached a launcher whose access was gone.
+  Per the design amendment, the status keeps the fields while it is younger than 20 seconds or the launcher's stored
+  answer (`repository-access:<user>:<repo>`) is an allow younger than five minutes, and otherwise is the record's
+  title and state with `checked_at: null` and `refreshing: true` (the card says `checking`). The ask behind asks the
+  repository first, for every viewer: one request more per ask, and the same code for everyone. The record's title
+  and target state stay: they are what the Kitchen stored at the launch and what main showed after a `404`. A stored
+  refusal stops the ask for 30 seconds, so a launcher without access does not ask GitHub on every poll. The price,
+  which the amendment accepts: a launcher whose GitHub fails for five minutes, or who has no token for longer than
+  that, sees `checking` instead of the last status.
+- **Counts of others are stored numbers, not stored answers** (`actions::others_counts`). The per-repository answers
+  let a Box made after a revocation count for up to five minutes. A count now runs only in the background with live
+  answers, and the page shows its numbers while younger than five minutes, counted again when older than 30 seconds
+  (60 before; `running_jobs` is in the same number and a job ends in minutes). `Viewer::counting` and `NotKnownYet`
+  are gone; the stored answers stay for the launcher's Box. With no Box, archive or unfinished job of anyone else the
+  numbers are zeros without GitHub, so a Kitchen of one person never shows a count as unknown.
+- **`running_jobs` is own (live) plus the stored others' number, `null` while none is usable, own alone without a
+  token.** Own alone with a token would be a number that is too small without saying so, which step 1 already ruled
+  out. The price: others' jobs that ended are counted until the next count, 30 seconds after the last at most while
+  pages load.
+- **The counts' age is a prop of its own, `counts_as_of`,** not a field of `counts`, whose shape the page and tests
+  read per view.
+- **A large future is boxed before it is awaited.** The count lists every Box, archive and job, and its future,
+  built on the request's stack before `task::background` moves it, overflowed the 2 MB test thread's stack in debug
+  builds (`a_box_that_prints_no_link_shows_none_of_its_output`). `Box::pin(counted(..))` keeps it on the heap.
+- **Every refresh behind a page takes its lock inside the task, with `Lock::get`**, which releases it on every path,
+  a cancelled future included. A status or count is published inside its deadline and only after `Lock::refresh` says
+  the lease is still this owner's; a failure is kept only while `is_owned`. The cost is one spawned task per request
+  that finds the lock taken and ends.
+- **The read, compare and write of the kept listing hold a 5-second lock**, waited for 2 seconds at most; a writer
+  that does not get it keeps nothing, which loses at most one listing among the tick's every 15 seconds. The test
+  holds the lock and shows a listing is not kept under it; two publishers in reverse order cannot be staged, since
+  the process fake answers at once and offers no hook between the read and the write.
+- **The Dashboard follows a refresh with up to five partial reloads, three seconds apart,** of `boxes`,
+  `states_as_of`, `states_refreshing` and `sandcastle_error`, chained through `onSuccess` while `states_refreshing`
+  holds. The server still builds its other props, from the cache. The listing's age shows beside an empty view too.
+- **The card's `as of` comes from `checked_at` and the page's clock** (`StatusAge` with `useNow`), shown past 20
+  seconds, in a component of its own so the clock re-renders the label and not the card.
+
 ## 2026-12-23: forks, call shares and old pull requests (#537, #542)
 
 - **Where a Codex fork's own work begins.** A copied record has no mark (codex 0.120.0 copies, 0.174.0 refers to the

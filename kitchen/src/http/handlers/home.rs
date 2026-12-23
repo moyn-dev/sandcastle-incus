@@ -4,9 +4,11 @@ use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use serde::Serialize;
 
+use crate::actions::archives;
 use crate::actions::box_list::{self, BoxRow, States, View};
 use crate::actions::dashboard::{self, Attention};
 use crate::actions::github::GitHubSource;
+use crate::actions::others_counts::{self, Others};
 use crate::actions::sc::{self, Machine, MachineState};
 use crate::actions::visibility::Viewer;
 use crate::config::github::GitHub;
@@ -20,7 +22,8 @@ pub struct DashboardQuery {
 }
 
 /// How many Boxes each of the Dashboard's views holds. Others' Boxes and deleted ones are counted
-/// only with a GitHub token at hand: the Dashboard never sends a person through GitHub to count.
+/// only with a GitHub token at hand, since the Dashboard never sends a person through GitHub to
+/// count. They are `None` while no count younger than five minutes is stored.
 #[derive(Debug, Serialize)]
 pub struct Counts {
     pub active: usize,
@@ -88,29 +91,26 @@ pub async fn show(
             archives.push(summary(&archive, access).await?);
         }
     }
-    // Counts read the answers GitHub last gave (`Viewer::counting`), so the page waits for no
-    // GitHub, and each count has a viewer of its own: one GitHub left out is no count, and says
-    // nothing on a view of the person's own Boxes.
-    if Viewer::new(GitHubSource::Session(&session), &user)
-        .token()
-        .await
-        .is_ok()
-    {
+    // Others' Boxes and archives are the numbers a count behind the page stored
+    // (`others_counts`), so the page waits for no GitHub. A view that lists them counts its rows.
+    let others = others_counts::of(GitHubSource::Session(&session), &user).await?;
+    let listed = viewer.github_error().is_none();
+    let (stored_others, stored_deleted, counted_at) = match others {
+        Others::Known(others) => (
+            Some(others.boxes),
+            Some(own_deleted(&user).await? + others.deleted),
+            Some(others.at),
+        ),
+        Others::NoToken | Others::NotKnown => (None, None, None),
+    };
+    if others != Others::NoToken {
         counts.others = match view {
-            View::Others => viewer.github_error().is_none().then_some(boxes.len()),
-            _ => {
-                let mut counter = Viewer::counting(GitHubSource::Session(&session), &user);
-                let seen = box_list::seen(&mut counter, View::Others).await?.len();
-                counter.github_error().is_none().then_some(seen)
-            }
+            View::Others => listed.then_some(boxes.len()),
+            _ => stored_others,
         };
         counts.deleted = match view {
-            View::Deleted => viewer.github_error().is_none().then_some(archives.len()),
-            _ => {
-                let mut counter = Viewer::counting(GitHubSource::Session(&session), &user);
-                let deleted = box_list::deleted(&mut counter).await?.len();
-                counter.github_error().is_none().then_some(deleted)
-            }
+            View::Deleted => listed.then_some(archives.len()),
+            _ => stored_deleted,
         };
     }
 
@@ -119,6 +119,9 @@ pub async fn show(
         props! {
             view => view,
             counts => counts,
+            // When others' Boxes and archives were counted, for the age the page shows beside
+            // the counts.
+            counts_as_of => counted_at,
             boxes => boxes,
             archives => archives,
             sandcastle_error => sandcastle_error,
@@ -132,6 +135,14 @@ pub async fn show(
             attention => attention,
         },
     ))
+}
+
+async fn own_deleted(user: &User) -> laravel::Result<usize> {
+    Ok(archives::deleted()
+        .await?
+        .iter()
+        .filter(|archive| archive.user_id == user.id)
+        .count())
 }
 
 pub fn state(machines: Option<&[Machine]>, name: &str) -> &'static str {

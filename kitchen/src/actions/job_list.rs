@@ -4,7 +4,8 @@
 use laravel::time::Timestamp;
 use serde::Serialize;
 
-use crate::actions::github::{GitHubSource, GitHubTokenNeeded};
+use crate::actions::github::GitHubSource;
+use crate::actions::others_counts::{self, Others};
 use crate::actions::visibility::Viewer;
 use crate::models::{Job, JobKind, JobState, User};
 
@@ -79,26 +80,42 @@ pub async fn seen(source: GitHubSource<'_>, user: &User) -> laravel::Result<JobL
 }
 
 /// How many unfinished jobs the person sees: the length of [`JobList::running`]. It is on every
-/// page, so it never sends the person through GitHub and waits for none: it reads the answers
-/// GitHub last gave ([`Viewer::counting`]), and is `None` while one is not known. Without a token
-/// it counts only the jobs whose answer needs none, the person's own.
+/// page, so it never sends the person through GitHub and waits for none. Their own are counted
+/// live; others' are the number a count behind the page stored ([`others_counts`]), and while
+/// none younger than five minutes is stored the count is `None`, never a guess. Without a token
+/// it is the person's own alone.
 pub async fn running(source: GitHubSource<'_>, user: &User) -> laravel::Result<Option<usize>> {
-    let mut viewer = Viewer::counting(source, user);
+    let own = Job::query()
+        .filter(Job::state.is_in(JobState::UNFINISHED) & Job::user_id.eq(user.id))
+        .count()
+        .await? as usize;
+
+    Ok(match others_counts::of(source, user).await? {
+        Others::NoToken => Some(own),
+        Others::NotKnown => None,
+        Others::Known(others) => Some(own + others.running),
+    })
+}
+
+/// How many of other people's newest unfinished jobs the viewer sees, asked live. A GitHub that
+/// fails to answer leaves jobs out, which [`Viewer::github_error`] says.
+pub async fn others_running(viewer: &mut Viewer<'_>) -> laravel::Result<usize> {
     let jobs = Job::query()
-        .filter(Job::state.is_in(JobState::UNFINISHED))
+        .filter(Job::state.is_in(JobState::UNFINISHED) & Job::user_id.ne(viewer.user.id))
         .order_by(Job::id.desc())
         .limit(NEWEST)
         .get()
         .await?;
     let mut count = 0;
     for job in jobs {
-        match viewer.lists(job.user_id, job.audience(), &job.repository()?).await {
-            Ok(access) if access.can_see() => count += 1,
-            Ok(_) => {}
-            Err(error) if error.is::<GitHubTokenNeeded>() => {}
-            Err(error) => return Err(error),
+        if viewer
+            .lists(job.user_id, job.audience(), &job.repository()?)
+            .await?
+            .can_see()
+        {
+            count += 1;
         }
     }
 
-    Ok(viewer.github_error().is_none().then_some(count))
+    Ok(count)
 }
