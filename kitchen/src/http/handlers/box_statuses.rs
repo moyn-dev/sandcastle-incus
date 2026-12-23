@@ -3,6 +3,7 @@ use laravel::prelude::*;
 use serde::Serialize;
 
 use crate::actions::box_activity::{self, BoxActivity};
+use crate::actions::box_changes;
 use crate::actions::box_usage::{self, BoxUsage};
 use crate::actions::dashboard::{self, BoxThreads};
 use crate::actions::github::GitHubSource;
@@ -21,6 +22,8 @@ pub struct RowStatus {
     usage: Option<BoxUsage>,
     activity: Option<BoxActivity>,
     threads: Option<BoxThreads>,
+    /// What a relaunch would bring (#548), from the kept state and GitHub's cached answers.
+    changes: box_changes::Summary,
 }
 
 /// Where a Box's issue and pull request stand on GitHub, and what the Box used and its agents
@@ -40,5 +43,6 @@ pub async fn show(
         usage: box_usage::of(record.id).await?,
         activity: box_activity::of(record.id).await?,
         threads: dashboard::threads(&record).await?,
+        changes: box_changes::summary(&record).await?,
     }))
 }

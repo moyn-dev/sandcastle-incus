@@ -17,6 +17,7 @@ use super::{
     box_files_archive,
 };
 use crate::actions::archives;
+use crate::actions::box_changes;
 use crate::actions::box_github::{self, BoxGitHubToken, ForBox};
 use crate::actions::boxes::{self, T3_PORT};
 use crate::actions::github::{self, Repository};
@@ -147,6 +148,7 @@ async fn attempt(job: Job, carried: Carried<'_>, waited: Option<Waiting>) -> lar
         link_to_hub,
         update_t3,
     } = carried;
+    let begun = box_changes::launch_begins(&job).await;
     let launched = match tokio::time::timeout(
         DEADLINE,
         launch(&job, token, thread.clone(), link_to_hub, update_t3, &mut log),
@@ -166,6 +168,7 @@ async fn attempt(job: Job, carried: Carried<'_>, waited: Option<Waiting>) -> lar
     match launched {
         Ok(Launched::Done) => {
             log.end(PhaseOutcome::Done).await?;
+            box_changes::launch_ended(&job, begun, true, update_t3).await;
             conclude(&job, End::done()).await
         }
         Ok(Launched::Waits(build)) => {
@@ -179,6 +182,7 @@ async fn attempt(job: Job, carried: Carried<'_>, waited: Option<Waiting>) -> lar
         }
         Err(Failure::Stopped(stopped)) => {
             log.end(PhaseOutcome::Failed).await?;
+            box_changes::launch_ended(&job, begun, false, update_t3).await;
             conclude(&job, End::failed(stopped.exit, stopped.failure)).await
         }
         Err(Failure::Error(error)) => {

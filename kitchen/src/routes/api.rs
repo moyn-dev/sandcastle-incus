@@ -3,7 +3,9 @@ use laravel::http::middleware::{LimitBody, Throttle, Timeout};
 use laravel::prelude::*;
 
 use crate::http::guards::CliTokens;
-use crate::http::handlers::{box_github_grants, box_github_token, box_t3, github_webhook};
+use crate::http::handlers::{
+    box_changes, box_github_grants, box_github_token, box_launch_history, box_t3, github_webhook,
+};
 use crate::http::handlers::{
     cli_archive_downloads, cli_archive_sessions, cli_archives, cli_box_deletes, cli_box_pairings, cli_box_sessions,
     cli_box_stops, cli_boxes, cli_cleanup, cli_cleanup_box_runs, cli_cleanup_mode, cli_cleanup_runs,
@@ -83,6 +85,8 @@ fn cli_boxes(route: &mut Router) {
     route.get("/cli/boxes", cli_boxes::index);
     route.get("/cli/boxes/{box}", cli_boxes::show);
     route.get("/cli/boxes/{box}/t3", box_t3::cli_show);
+    route.get("/cli/boxes/{box}/changes", box_changes::cli_show);
+    route.get("/cli/boxes/{box}/history", box_launch_history::cli_index);
     route
         .delete("/cli/boxes/{box}/t3/sessions/{id}", box_t3::cli_disconnect)
         .middleware(LimitBody::bytes(SMALL_BODY));

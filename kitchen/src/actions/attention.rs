@@ -14,7 +14,7 @@ use crate::actions::github::GitHubSource;
 use crate::actions::redact::Redactor;
 use crate::actions::t3::{self, ThreadState, WaitsOn};
 use crate::actions::t3_version::Versions;
-use crate::actions::{jobs, reach, sc};
+use crate::actions::{box_changes, jobs, reach, sc};
 use crate::models::{BoxRecord, User};
 
 /// How many Boxes the tick reads at once.
@@ -274,7 +274,12 @@ pub async fn summary(user: &User, machine: &str, state: &Value) -> laravel::Resu
 /// `None` when T3 did not answer.
 async fn read(record: &BoxRecord) -> laravel::Result<Option<Snapshot>> {
     let known = Redactor::of_box(record).await?;
-    let Some(state) = t3::fetch(&record.machine, true).await? else {
+    let with_state = box_changes::state::due(record).await?;
+    let (state, box_state) = t3::fetch_with_state(&record.machine, true, with_state).await?;
+    if let Some(box_state) = box_state {
+        box_changes::state::keep(record, &box_state).await?;
+    }
+    let Some(state) = state else {
         return Ok(None);
     };
     let threads = state
