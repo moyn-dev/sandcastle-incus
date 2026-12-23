@@ -4,10 +4,10 @@ use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use serde::Serialize;
 
-use crate::actions::box_list::{self, BoxRow, View};
+use crate::actions::box_list::{self, BoxRow, STATES_OLD_SECONDS, States, View};
 use crate::actions::dashboard::{self, Attention};
 use crate::actions::github::GitHubSource;
-use crate::actions::sc::{Machine, MachineState};
+use crate::actions::sc::{self, Machine, MachineState};
 use crate::actions::visibility::Viewer;
 use crate::config::github::GitHub;
 use crate::config::herdr::Herdr;
@@ -65,8 +65,11 @@ pub async fn show(
     }
 
     let view = query.view.as_deref().map_or(View::Active, |word| View::of(Some(word)));
+    // The states are those `sc ls` last gave: the page waits for no Sandcastle.
+    let kept = sc::kept().await?;
+    let states = States::Kept(&kept);
     let mut viewer = Viewer::new(GitHubSource::Session(&session), &user);
-    let (mine, mine_error) = box_list::listed(&mut viewer, View::Mine, herdr.links, false).await?;
+    let (mine, mine_error) = box_list::listed(&mut viewer, View::Mine, herdr.links, false, states).await?;
     let mut counts = Counts {
         active: mine.iter().filter(|row| row.active()).count(),
         mine: mine.len(),
@@ -76,7 +79,7 @@ pub async fn show(
     let (boxes, sandcastle_error): (Vec<BoxRow>, _) = match view {
         View::Active => (mine.into_iter().filter(BoxRow::active).collect(), mine_error),
         View::Mine => (mine, mine_error),
-        View::Others => box_list::listed(&mut viewer, View::Others, herdr.links, false).await?,
+        View::Others => box_list::listed(&mut viewer, View::Others, herdr.links, false, states).await?,
         View::Deleted => (Vec::new(), None),
     };
     let mut archives = Vec::new();
@@ -110,6 +113,10 @@ pub async fn show(
             boxes => boxes,
             archives => archives,
             sandcastle_error => sandcastle_error,
+            // Shown beside the states once they are old, so old states never look current.
+            states_as_of => kept.observed_at.filter(|_| kept.age().is_some_and(|age| age >= STATES_OLD_SECONDS)),
+            // `sc ls` is asked behind the page: it reloads the rows once soon.
+            states_refreshing => kept.due(),
             github_error => viewer.github_error(),
             herdr => herdr.links,
             attention => attention,

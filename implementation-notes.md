@@ -44,6 +44,23 @@ decisions live in `docs/adr/`. Newest first.
   directory means a full build each time.
 - **Request counts come from Playwright's events, bytes from resource timing.** A request still waiting at the end of the
   window (slow or silent) counts as started and unanswered. Resource timing has no entry for it.
+## 2026-12-23: a Dashboard that waits for no `sc` and no GitHub (#567, step 1)
+
+- **The claim for one refresh is a cache `add`, not a process flag.** The brief asked for an atomic flag per
+  process. The database store's `add` is atomic too, holds across the server, the worker and the scheduler, and
+  belongs to one test's database, so parallel tests in one binary do not skip each other's refresh. It lasts 40
+  seconds at most (`sc ls` times out after 30), so a crash leaves no claim behind for long.
+- **A failed refresh is not asked again for 15 seconds** (`Kept::due` reads `failed_at`). Without it a Dashboard
+  whose Sandcastle is down would start an `sc ls` on every load.
+- **Only a job that ends done lists the Machines in `jobs::end`.** A failed launch, stop or delete may have stopped
+  before Sandcastle (a mode turned down, a value that cannot be decrypted), and the tests that promise such a job asks
+  Sandcastle nothing still hold. The tick lists the Machines within 15 seconds after a failed one. A launch lists them
+  itself after `sc create`, so the job-end listing matters for a stop and a delete.
+- **The age of the states is decided on the server.** `states_as_of` is set only once the listing is 45 seconds old,
+  so the threshold lives in one place (`box_list::STATES_OLD_SECONDS`). The page reloads the list once, three seconds
+  after `states_refreshing`, and not again, so a slow or failing `sc` never makes it poll.
+- **A failure with an old listing has its own line**, `Sandcastle did not answer lately, so the states of the Boxes are
+  the last it gave.`: the old line says the states are unknown, which is not true while the last states are shown.
 
 ## 2026-12-23: forks, call shares and old pull requests (#537, #542)
 

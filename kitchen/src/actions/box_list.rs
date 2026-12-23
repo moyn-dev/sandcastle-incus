@@ -108,6 +108,20 @@ pub struct ShownBox {
 }
 
 const SANDCASTLE_SILENT: &str = "Sandcastle did not answer, so the states of the Boxes are unknown.";
+const SANDCASTLE_SILENT_LATELY: &str =
+    "Sandcastle did not answer lately, so the states of the Boxes are the last it gave.";
+/// A kept listing older than this has its age shown beside the states.
+pub const STATES_OLD_SECONDS: i64 = 45;
+
+/// Where the states of a list's Boxes come from.
+#[derive(Debug, Clone, Copy)]
+pub enum States<'a> {
+    /// `sc ls`, asked now.
+    Asked,
+    /// The listing `sc ls` last gave, so that the Dashboard waits for no Sandcastle. One that is
+    /// missing or old is asked for behind the page ([`sc::refresh_behind`]).
+    Kept(&'a sc::Kept),
+}
 
 /// The Boxes of a view that the person sees, newest launch first, and the line to show when
 /// Sandcastle did not answer. The deleted view lists no Box: its rows are [`deleted`]. With
@@ -117,9 +131,10 @@ pub async fn listed(
     view: View,
     herdr: bool,
     ask_github: bool,
+    states: States<'_>,
 ) -> laravel::Result<(Vec<BoxRow>, Option<String>)> {
     let seen = seen(viewer, view).await?;
-    let (mut rows, error) = rows(viewer, seen, herdr, ask_github).await?;
+    let (mut rows, error) = rows(viewer, seen, herdr, ask_github, states).await?;
     if view == View::Active {
         rows.retain(BoxRow::active);
     }
@@ -185,7 +200,7 @@ pub async fn shown(viewer: &mut Viewer<'_>, machine: &str, herdr: bool) -> larav
             }),
         false => None,
     };
-    let (mut rows, _) = rows(viewer, vec![(record, access)], herdr, true).await?;
+    let (mut rows, _) = rows(viewer, vec![(record, access)], herdr, true, States::Asked).await?;
 
     Ok(ShownBox {
         row: rows.remove(0),
@@ -214,14 +229,30 @@ async fn rows(
     seen: Vec<(BoxRecord, Access)>,
     herdr: bool,
     ask_github: bool,
+    states: States<'_>,
 ) -> laravel::Result<(Vec<BoxRow>, Option<String>)> {
     if seen.is_empty() {
         return Ok((Vec::new(), None));
     }
 
-    let (machines, error) = match sc::machines().await {
-        Ok(machines) => (Some(machines), None),
-        Err(_) => (None, Some(SANDCASTLE_SILENT.to_owned())),
+    let asked;
+    let (machines, error): (Option<&[sc::Machine]>, _) = match states {
+        States::Asked => {
+            asked = sc::machines().await.ok();
+            (asked.as_deref(), asked.is_none().then_some(SANDCASTLE_SILENT))
+        }
+        States::Kept(kept) => {
+            if kept.due() {
+                sc::refresh_behind().await?;
+            }
+            let silent = match (kept.failed_at, kept.age()) {
+                (None, _) => None,
+                (Some(_), None) => Some(SANDCASTLE_SILENT),
+                (Some(_), Some(age)) if age >= STATES_OLD_SECONDS => Some(SANDCASTLE_SILENT_LATELY),
+                (Some(_), Some(_)) => None,
+            };
+            (kept.machines.as_deref(), silent)
+        }
     };
     let names: Vec<&str> = seen.iter().map(|(record, _)| record.machine.as_str()).collect();
     let jobs = Job::query()
@@ -253,7 +284,7 @@ async fn rows(
             },
             _ => None,
         };
-        let state = home::state(machines.as_deref(), &record.machine);
+        let state = home::state(machines, &record.machine);
         let newest = jobs.iter().find(|job| job.machine == record.machine);
         let work = record.work_since_launch();
         boxes.push(BoxRow {
@@ -294,7 +325,7 @@ async fn rows(
         });
     }
 
-    Ok((boxes, error))
+    Ok((boxes, error.map(str::to_owned)))
 }
 
 fn issue_state(stored: TargetState) -> IssueState {

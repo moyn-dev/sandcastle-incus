@@ -1,6 +1,7 @@
 import { router, usePoll } from '@inertiajs/react';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 
+import Age from '@/components/Age';
 import { unfinished } from '@/components/BoxJobState';
 import BoxList from '@/components/BoxList';
 import DashboardAttention from '@/components/DashboardAttention';
@@ -19,8 +20,12 @@ interface Props {
     boxes: ListedBox[];
     /** The Deleted view: the deleted Boxes whose archives the person may read. */
     archives: ArchiveSummary[];
-    /** Set when Sandcastle did not answer, so the states are unknown. */
+    /** Set when Sandcastle did not answer, so the states are unknown or old. */
     sandcastle_error: string | null;
+    /** When Sandcastle gave the states, set once they are old. */
+    states_as_of: string | null;
+    /** The Kitchen asks Sandcastle for the states behind the page. */
+    states_refreshing: boolean;
     github_error: string | null;
     /** Whether herdr links are on. */
     herdr: boolean;
@@ -41,6 +46,31 @@ function useAttentionPoll(on: boolean) {
             stop();
         };
     }, [on, start, stop]);
+}
+
+/** The props of the Box list, which a poll reloads. */
+const LIST = [
+    'boxes',
+    'counts',
+    'archives',
+    'sandcastle_error',
+    'states_as_of',
+    'states_refreshing',
+    'github_error',
+    'running_jobs',
+    'status',
+];
+
+/** Reloads the list once, three seconds after the page saw the Kitchen ask Sandcastle for the states. */
+function useStatesFollowUp(refreshing: boolean) {
+    const followed = useRef(false);
+
+    useEffect(() => {
+        if (!refreshing || followed.current) return;
+        followed.current = true;
+        const timer = window.setTimeout(() => router.reload({ only: LIST }), 3000);
+        return () => window.clearTimeout(timer);
+    }, [refreshing]);
 }
 
 const VIEWS: { view: View; label: string; empty: string }[] = [
@@ -70,6 +100,8 @@ export default function Dashboard({
     boxes,
     archives,
     sandcastle_error,
+    states_as_of,
+    states_refreshing,
     github_error,
     herdr,
     attention,
@@ -78,8 +110,9 @@ export default function Dashboard({
     const from: ListPage = view === 'active' ? '/' : `/?view=${view}`;
     usePollWhile(
         boxes.some((box) => unfinished(box.job)),
-        ['boxes', 'counts', 'archives', 'sandcastle_error', 'github_error', 'running_jobs', 'status'],
+        LIST,
     );
+    useStatesFollowUp(states_refreshing);
     useAttentionPoll(view !== 'deleted');
 
     const filter = (
@@ -119,6 +152,11 @@ export default function Dashboard({
                 }
             >
                 {sandcastle_error && <p role="alert">{sandcastle_error}</p>}
+                {states_as_of && view !== 'deleted' && boxes.length > 0 && (
+                    <p className="text-sm text-muted">
+                        Box states as of <Age at={states_as_of} /> ago
+                    </p>
+                )}
                 {github_error && <p role="alert">{github_error}</p>}
                 {view === 'deleted' ? (
                     <DeletedArchives archives={archives} />

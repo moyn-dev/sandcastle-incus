@@ -107,6 +107,11 @@ fn sc_listing(running: &'static [&'static str]) -> ProcessFake {
         .prevent_stray_processes()
 }
 
+/// What `sc ls` answers now, kept for the Dashboard as the `t3-attention` tick keeps it.
+async fn keep_listing() {
+    let _ = app::actions::sc::machines().await;
+}
+
 fn machines_of(response: &TestResponse) -> Vec<String> {
     response
         .assert_inertia()
@@ -124,6 +129,7 @@ async fn a_person_sees_their_boxes_and_others_in_repositories_they_can_read_and_
 ) -> laravel::Result<()> {
     let _processes = sc_listing(&["bob-kitchen-7", "carol-kitchen-9", "dave-secret-1"]);
     let (bob, _carol, dave) = everyones_boxes(&app).await?;
+    keep_listing().await;
 
     let mine = app.get("/?view=mine").with_cookies_from(&bob).await;
     assert_eq!(machines_of(&mine), ["bob-kitchen-7"]);
@@ -174,6 +180,7 @@ async fn the_list_says_so_when_sandcastle_does_not_answer(app: Application) -> l
         )
         .prevent_stray_processes();
     let (bob, _, _) = everyones_boxes(&app).await?;
+    keep_listing().await;
 
     app.get("/?view=mine")
         .with_cookies_from(&bob)
@@ -551,6 +558,7 @@ async fn a_box_that_prints_no_link_shows_none_of_its_output(app: Application) ->
 async fn with_herdr_links_on_a_running_box_has_one_and_the_handler_is_served(app: Application) -> laravel::Result<()> {
     let _processes = sc_listing(&["bob-kitchen-7"]);
     let (bob, _, _) = everyones_boxes(&app).await?;
+    keep_listing().await;
 
     app.get("/?view=mine")
         .with_cookies_from(&bob)
@@ -985,6 +993,7 @@ async fn each_dashboard_view_lists_its_boxes_with_a_count_per_view(app: Applicat
         deleted_at: laravel::now(),
     })
     .await?;
+    keep_listing().await;
     let counts = json!({ "active": 2, "mine": 3, "others": 1, "deleted": 1 });
 
     let active = app.get("/").with_cookies_from(&bob).await;
@@ -1057,6 +1066,97 @@ async fn the_old_box_list_redirects_to_the_dashboard_with_its_view(app: Applicat
     ] {
         app.get(old).with_cookies_from(&bob).await.assert_redirect_to(new);
     }
+
+    Ok(())
+}
+
+/// The page once `holds` for it, as work behind the page finishes, for a second at most.
+async fn until(mut page: impl AsyncFnMut() -> TestResponse, holds: impl Fn(&TestResponse) -> bool) -> TestResponse {
+    for _ in 0..100 {
+        let shown = page().await;
+        if holds(&shown) {
+            return shown;
+        }
+        laravel::task::sleep(10.milliseconds()).await;
+    }
+    panic!("the page never showed what was waited for");
+}
+
+/// The Dashboard renders the Machine states `sc ls` last gave (#567): it runs no `sc`, and old
+/// states carry their age.
+#[laravel::test(app = simulated_app)]
+async fn the_dashboard_shows_the_kept_states_and_their_age_without_running_sc(app: Application) -> laravel::Result<()> {
+    let listed = sc_listing(&["bob-kitchen-7"]);
+    let (bob, _, _) = everyones_boxes(&app).await?;
+    keep_listing().await;
+    drop(listed);
+    let processes = process::fake().prevent_stray_processes();
+
+    let shown = app.get("/?view=mine").with_cookies_from(&bob).await;
+    shown
+        .assert_inertia()
+        .equals("boxes.0.state", "running")
+        .equals("states_as_of", Value::Null)
+        .equals("states_refreshing", false)
+        .equals("sandcastle_error", Value::Null)
+        .etc();
+    processes.assert_nothing_ran();
+
+    // Old states keep their age, and `sc ls` is asked behind the page. Here it fails, which the
+    // page says next to the last states it has.
+    app.travel(50.seconds());
+    let old = app.get("/?view=mine").with_cookies_from(&bob).await;
+    old.assert_inertia()
+        .equals("boxes.0.state", "running")
+        .equals("states_refreshing", true)
+        .etc();
+    assert!(old.assert_inertia().prop("states_as_of").is_some_and(Value::is_string));
+    until(
+        async || app.get("/?view=mine").with_cookies_from(&bob).await,
+        |page| {
+            page.assert_inertia()
+                .prop("sandcastle_error")
+                .is_some_and(Value::is_string)
+        },
+    )
+    .await
+    .assert_inertia()
+    .equals("boxes.0.state", "running")
+    .equals(
+        "sandcastle_error",
+        "Sandcastle did not answer lately, so the states of the Boxes are the last it gave.",
+    )
+    .etc();
+
+    Ok(())
+}
+
+/// Without a kept listing the Dashboard answers at once with unknown states, and lists the
+/// Machines behind the page for its next load.
+#[laravel::test(app = simulated_app)]
+async fn without_a_kept_listing_the_dashboard_answers_at_once_and_lists_behind_it(
+    app: Application,
+) -> laravel::Result<()> {
+    let processes = sc_listing(&["bob-kitchen-7"]);
+    let (bob, _, _) = everyones_boxes(&app).await?;
+
+    let shown = app.get("/?view=mine").with_cookies_from(&bob).await;
+    shown
+        .assert_inertia()
+        .equals("boxes.0.state", "unknown")
+        .equals("states_refreshing", true)
+        .equals("sandcastle_error", Value::Null)
+        .etc();
+
+    until(
+        async || app.get("/?view=mine").with_cookies_from(&bob).await,
+        |page| page.assert_inertia().prop("boxes.0.state") == Some(&json!("running")),
+    )
+    .await
+    .assert_inertia()
+    .equals("states_refreshing", false)
+    .etc();
+    processes.assert_ran_times(&format!("sc ls --json {PROJECT}"), 1);
 
     Ok(())
 }
