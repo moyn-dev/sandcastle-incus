@@ -4,7 +4,7 @@ use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use serde::Serialize;
 
-use crate::actions::box_list::{self, BoxRow, STATES_OLD_SECONDS, States, View};
+use crate::actions::box_list::{self, BoxRow, States, View};
 use crate::actions::dashboard::{self, Attention};
 use crate::actions::github::GitHubSource;
 use crate::actions::sc::{self, Machine, MachineState};
@@ -122,8 +122,9 @@ pub async fn show(
             boxes => boxes,
             archives => archives,
             sandcastle_error => sandcastle_error,
-            // Shown beside the states once they are old, so old states never look current.
-            states_as_of => kept.observed_at.filter(|_| kept.age().is_some_and(|age| age >= STATES_OLD_SECONDS)),
+            // When Sandcastle gave the states. The page shows their age once they are old, by its
+            // own clock, so a page whose list is not reloaded still ages them.
+            states_as_of => kept.observed_at,
             // `sc ls` is asked behind the page: it reloads the rows once soon.
             states_refreshing => kept.due(),
             github_error => viewer.github_error(),

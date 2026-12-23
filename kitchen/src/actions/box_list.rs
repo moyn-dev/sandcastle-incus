@@ -110,8 +110,9 @@ pub struct ShownBox {
 const SANDCASTLE_SILENT: &str = "Sandcastle did not answer, so the states of the Boxes are unknown.";
 const SANDCASTLE_SILENT_LATELY: &str =
     "Sandcastle did not answer lately, so the states of the Boxes are the last it gave.";
-/// A kept listing older than this has its age shown beside the states.
-pub const STATES_OLD_SECONDS: i64 = 45;
+/// A kept listing older than this is old: a failure beside it has its own line, and the
+/// Dashboard shows its age (`STATES_OLD_MS` in `pages/Dashboard.tsx`).
+const STATES_OLD_SECONDS: i64 = 45;
 
 /// Where the states of a list's Boxes come from.
 #[derive(Debug, Clone, Copy)]

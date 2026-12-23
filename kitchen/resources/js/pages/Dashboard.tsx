@@ -6,6 +6,7 @@ import { unfinished } from '@/components/BoxJobState';
 import BoxList from '@/components/BoxList';
 import DashboardAttention from '@/components/DashboardAttention';
 import DeletedArchives from '@/components/DeletedArchives';
+import useNow from '@/hooks/useNow';
 import usePollWhile from '@/hooks/usePollWhile';
 import AppLayout from '@/layouts/AppLayout';
 import type { ArchiveSummary, ListPage } from '@/types/boxes';
@@ -22,7 +23,7 @@ interface Props {
     archives: ArchiveSummary[];
     /** Set when Sandcastle did not answer, so the states are unknown or old. */
     sandcastle_error: string | null;
-    /** When Sandcastle gave the states, set once they are old. */
+    /** When Sandcastle gave the states; `null` before it ever did. */
     states_as_of: string | null;
     /** The Kitchen asks Sandcastle for the states behind the page. */
     states_refreshing: boolean;
@@ -60,6 +61,21 @@ const LIST = [
     'running_jobs',
     'status',
 ];
+
+/** States older than this have their age shown: `box_list::STATES_OLD_SECONDS` on the Kitchen. */
+const STATES_OLD_MS = 45_000;
+
+/** The age of the Box states once they are old, by the page's clock, so a list that is not reloaded still ages. */
+function StatesAge({ at }: { at: string }) {
+    const now = useNow();
+    if (now - new Date(at).getTime() < STATES_OLD_MS) return null;
+
+    return (
+        <p className="text-sm text-muted">
+            Box states as of <Age at={at} /> ago
+        </p>
+    );
+}
 
 /** Reloads the list once, three seconds after the page saw the Kitchen ask Sandcastle for the states. */
 function useStatesFollowUp(refreshing: boolean) {
@@ -152,11 +168,7 @@ export default function Dashboard({
                 }
             >
                 {sandcastle_error && <p role="alert">{sandcastle_error}</p>}
-                {states_as_of && view !== 'deleted' && boxes.length > 0 && (
-                    <p className="text-sm text-muted">
-                        Box states as of <Age at={states_as_of} /> ago
-                    </p>
-                )}
+                {states_as_of && view !== 'deleted' && boxes.length > 0 && <StatesAge at={states_as_of} />}
                 {github_error && <p role="alert">{github_error}</p>}
                 {view === 'deleted' ? (
                     <DeletedArchives archives={archives} />

@@ -1104,10 +1104,11 @@ async fn the_dashboard_shows_the_kept_states_and_their_age_without_running_sc(ap
     shown
         .assert_inertia()
         .equals("boxes.0.state", "running")
-        .equals("states_as_of", Value::Null)
         .equals("states_refreshing", false)
         .equals("sandcastle_error", Value::Null)
         .etc();
+    let as_of = shown.assert_inertia().prop("states_as_of").cloned();
+    assert!(as_of.as_ref().is_some_and(Value::is_string));
     processes.assert_nothing_ran();
 
     // Old states keep their age, and `sc ls` is asked behind the page. Here it fails, which the
@@ -1118,7 +1119,8 @@ async fn the_dashboard_shows_the_kept_states_and_their_age_without_running_sc(ap
         .equals("boxes.0.state", "running")
         .equals("states_refreshing", true)
         .etc();
-    assert!(old.assert_inertia().prop("states_as_of").is_some_and(Value::is_string));
+    // The page shows the age by its own clock, from when Sandcastle gave the states.
+    assert_eq!(old.assert_inertia().prop("states_as_of").cloned(), as_of);
     until(
         async || app.get("/?view=mine").with_cookies_from(&bob).await,
         |page| {

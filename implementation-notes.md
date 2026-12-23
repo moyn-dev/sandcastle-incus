@@ -58,9 +58,13 @@ decisions live in `docs/adr/`. Newest first.
   before Sandcastle (a mode turned down, a value that cannot be decrypted), and the tests that promise such a job asks
   Sandcastle nothing still hold. The tick lists the Machines within 15 seconds after a failed one. A launch lists them
   itself after `sc create`, so the job-end listing matters for a stop and a delete.
-- **The age of the states is decided on the server.** `states_as_of` is set only once the listing is 45 seconds old,
-  so the threshold lives in one place (`box_list::STATES_OLD_SECONDS`). The page reloads the list once, three seconds
-  after `states_refreshing`, and not again, so a slow or failing `sc` never makes it poll.
+- **The age of the states is decided in the browser.** `states_as_of` is always the listing's `observed_at`, and the
+  page shows "Box states as of ... ago" once it is 45 seconds old by its own clock, checked every second. The first
+  version set the prop only past 45 seconds on the server, so an idle tab, which reloads `attention` and not the list,
+  kept showing old states as current (review of step 1). The threshold is now in two places,
+  `box_list::STATES_OLD_SECONDS` for the failure line and `STATES_OLD_MS` in `Dashboard.tsx`, each naming the other. A
+  browser clock that is off moves the age by as much, as every other `Age` on the page does. The page reloads the list
+  once, three seconds after `states_refreshing`, and not again, so a slow or failing `sc` never makes it poll.
 - **A count reads stored answers through a counting `Viewer`, not a cache in `repository_access`.** The rule that
   only counts may read them is then the type's: `Viewer::counting` is the one way in, and every other viewer asks
   GitHub live. A counting viewer still needs the person's token, so `running_jobs` without one counts the person's
@@ -73,8 +77,8 @@ decisions live in `docs/adr/`. Newest first.
 - **A failed ask behind a pull request status is kept beside the answer** (`<key>:failed`), not as a stale copy in
   its place: the Warnings read the cached statuses as GitHub's answers alone and must not change.
 - **`stale` keeps its meaning.** A `refreshing` answer is the last one GitHub gave, with `checked_at`; it is `stale`
-  only when the last ask failed. The card says `as of <time>` beside it until the next answer, so an old status
-  never looks current.
+  only when the last ask failed. The card says `as of <time>` beside it until the next answer, and `stale · as of
+  <time>` beside a stale one, so an old status never looks current.
 - **Compression runs first in the `web` group (`prepend`), not last.** Appended after `HandleInertiaRequests` it
   never saw the page: Inertia renders the HTML outside the layers after it, and `GET /` went out uncompressed
   (measured in `tests/compression.rs` before the move). Only the `web` group is compressed, as asked; the `/api`

@@ -335,6 +335,12 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
                                 title="GitHub did not answer, so this is the last status known."
                             >
                                 stale
+                                {github.status?.checked_at && (
+                                    <>
+                                        {' '}
+                                        · as of <When at={github.status.checked_at} />
+                                    </>
+                                )}
                             </span>
                         )}
                         {!github.stale && github.status?.refreshing && github.status.checked_at && (
