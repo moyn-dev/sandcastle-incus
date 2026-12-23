@@ -12,7 +12,7 @@ use super::preview::{
     versions_phrase,
 };
 use super::sources;
-use super::state::{self, BoxState, Harness, Observed, hex};
+use super::state::{self, BoxState, Choice, Harness, Observed, hex};
 use super::upstream::Known;
 use super::{HISTORY_DAYS, HISTORY_KEPT};
 use crate::models::{BoxId, BoxRecord, Job, KitchenFile, LaunchChange, LaunchOutcome};
@@ -27,6 +27,30 @@ pub struct PartChange {
     pub name: String,
     pub from: Option<String>,
     pub to: Option<String>,
+    /// A skill pack turned on or off on this Box (`sc-skills`) between the two states: the change
+    /// is that choice's, not a surprise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turned: Option<Turned>,
+}
+
+/// What became of a pack's choice on the Box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Turned {
+    On,
+    Off,
+    /// The choice was taken away: the pack follows the default again.
+    Default,
+}
+
+impl From<Option<Choice>> for Turned {
+    fn from(choice: Option<Choice>) -> Self {
+        match choice {
+            Some(Choice::On) => Self::On,
+            Some(Choice::Off) => Self::Off,
+            None => Self::Default,
+        }
+    }
 }
 
 /// Each part of a state with the value the history compares, by group and name.
@@ -95,19 +119,35 @@ fn digest_of(words: &[&str]) -> String {
     hex(&sha.finalize()[..4])
 }
 
-/// What changed between two states, part by part.
+/// What changed between two states, part by part. A skill pack turned on or off on the Box between
+/// them is a change of its own, marked with the choice it has now, also when its version stayed.
 pub fn changes(before: Option<&BoxState>, after: &BoxState) -> Vec<PartChange> {
+    let turned: BTreeMap<&str, Turned> = before
+        .into_iter()
+        .flat_map(|before| {
+            sources::pack_names().filter_map(move |name| {
+                let now = after.packs.get(name).copied();
+                (before.packs.get(name).copied() != now).then_some((name, Turned::from(now)))
+            })
+        })
+        .collect();
     let before = before.map(parts).unwrap_or_default();
     let after = parts(after);
-    let keys: BTreeSet<&(Group, String)> = before.keys().chain(after.keys()).collect();
+    let packs = turned.keys().map(|name| (Group::SkillPacks, (*name).to_owned()));
+    let keys: BTreeSet<(Group, String)> = before.keys().chain(after.keys()).cloned().chain(packs).collect();
     keys.into_iter()
         .filter_map(|key| {
-            let (from, to) = (before.get(key), after.get(key));
-            (from != to).then(|| PartChange {
+            let (from, to) = (before.get(&key), after.get(&key));
+            let turned = match key.0 {
+                Group::SkillPacks => turned.get(key.1.as_str()).copied(),
+                _ => None,
+            };
+            (from != to || turned.is_some()).then(|| PartChange {
                 group: key.0,
-                name: key.1.clone(),
+                name: key.1,
                 from: from.cloned(),
                 to: to.cloned(),
+                turned,
             })
         })
         .collect()
@@ -124,6 +164,7 @@ pub fn expected(built: &Built) -> Vec<PartChange> {
             name: entry.name.clone(),
             from: entry.from.clone(),
             to: entry.to.clone(),
+            turned: None,
         })
         .collect()
 }
@@ -135,10 +176,16 @@ fn reached(group: Group, expected: &str, got: &str) -> bool {
 }
 
 /// Where the result differs from the preview: a part it expected to change that did not, or did
-/// to another version, and a part that changed unexpected. [`T3_RUNNING`] is the restart's.
+/// to another version, and a part that changed unexpected. [`T3_RUNNING`] is the restart's, and a
+/// pack turned on or off on the Box meanwhile is that choice's.
 pub fn differences(expected: &[PartChange], changes: &[PartChange]) -> Vec<Difference> {
+    let turned = |want: &PartChange| {
+        changes
+            .iter()
+            .any(|change| change.turned.is_some() && change.group == want.group && change.name == want.name)
+    };
     let mut found = Vec::new();
-    for want in expected {
+    for want in expected.iter().filter(|want| !turned(want)) {
         match changes
             .iter()
             .find(|change| change.group == want.group && change.name == want.name)
@@ -164,7 +211,7 @@ pub fn differences(expected: &[PartChange], changes: &[PartChange]) -> Vec<Diffe
             Some(_) => {}
         }
     }
-    for change in changes {
+    for change in changes.iter().filter(|change| change.turned.is_none()) {
         let expected = expected
             .iter()
             .any(|want| want.group == change.group && want.name == change.name)
@@ -372,4 +419,118 @@ pub async fn history(record: &BoxRecord) -> laravel::Result<History> {
             })
             .collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::actions::box_changes::state::Plugins;
+
+    /// A Box with Claude Code alone and pstack at `version`, or without it.
+    fn with_pstack(version: Option<&str>, choice: Option<Choice>) -> BoxState {
+        let pstack = sources::plugins()
+            .iter()
+            .find(|plugin| plugin.name == "pstack")
+            .unwrap();
+        BoxState {
+            agents: vec![Harness::Claude],
+            plugins: Plugins {
+                claude: Some(
+                    version
+                        .map(|version| (pstack.id.clone(), Some(version.to_owned())))
+                        .into_iter()
+                        .collect(),
+                ),
+                codex: None,
+            },
+            packs: choice.map(|choice| ("pstack".to_owned(), choice)).into_iter().collect(),
+            ..BoxState::default()
+        }
+    }
+
+    fn pstack_expected(to: &str) -> PartChange {
+        PartChange {
+            group: Group::SkillPacks,
+            name: "pstack".into(),
+            from: Some("1.0.0".into()),
+            to: Some(to.into()),
+            turned: None,
+        }
+    }
+
+    #[test]
+    fn a_pack_turned_off_on_the_box_meanwhile_is_that_choice_and_no_difference() {
+        let before = with_pstack(Some("1.0.0"), None);
+        let after = with_pstack(None, Some(Choice::Off));
+
+        let changes = changes(Some(&before), &after);
+
+        assert_eq!(
+            changes,
+            [PartChange {
+                group: Group::SkillPacks,
+                name: "pstack".into(),
+                from: Some("1.0.0".into()),
+                to: None,
+                turned: Some(Turned::Off),
+            }]
+        );
+        assert_eq!(differences(&[pstack_expected("1.0.1")], &changes), []);
+        assert_eq!(
+            differences(&[], &changes),
+            [],
+            "a removal nobody expected is still the choice's"
+        );
+    }
+
+    #[test]
+    fn a_pack_turned_on_again_or_back_to_the_default_is_shown_also_when_its_version_stayed() {
+        let off = with_pstack(Some("1.0.0"), Some(Choice::Off));
+        let on = with_pstack(Some("1.0.0"), Some(Choice::On));
+        let default = with_pstack(Some("1.0.1"), None);
+
+        let turned_on = changes(Some(&off), &on);
+        assert_eq!(turned_on.len(), 1);
+        assert_eq!(
+            (
+                turned_on[0].from.as_deref(),
+                turned_on[0].to.as_deref(),
+                turned_on[0].turned
+            ),
+            (Some("1.0.0"), Some("1.0.0"), Some(Turned::On))
+        );
+        assert_eq!(differences(&[pstack_expected("1.0.1")], &turned_on), []);
+        assert_eq!(changes(Some(&on), &default)[0].turned, Some(Turned::Default));
+    }
+
+    #[test]
+    fn without_a_change_of_choice_a_pack_that_differs_from_the_preview_is_a_difference() {
+        let before = with_pstack(Some("1.0.0"), Some(Choice::On));
+        let after = with_pstack(None, Some(Choice::On));
+
+        let changes = changes(Some(&before), &after);
+
+        assert_eq!(changes[0].turned, None);
+        assert_eq!(
+            differences(&[], &changes),
+            [Difference {
+                group: Group::SkillPacks,
+                name: "pstack".into(),
+                expected: None,
+                got: Some("removed".into()),
+            }]
+        );
+        assert!(
+            super::changes(None, &with_pstack(None, Some(Choice::Off))).is_empty(),
+            "a Box never read before has no choice that changed"
+        );
+    }
+
+    #[test]
+    fn a_kept_change_from_before_the_choice_reads_back_without_one() {
+        let row: Vec<PartChange> =
+            serde_json::from_str(r#"[{"group":"skill_packs","name":"pstack","from":"1.0.0","to":"1.0.1"}]"#).unwrap();
+        assert_eq!(row, [pstack_expected("1.0.1")]);
+        assert!(!serde_json::to_string(&row).unwrap().contains("turned"));
+    }
 }

@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# sc-skills   turns a skill pack of box/plugins.toml (pstack, mattpocock-skills, ponytail, tstack) on or off on this Box,
+# the same way for Claude Code, Codex and agy (images/box/README.md, "Turning a pack on or off").
+#   sc-skills               every pack: on or off, why (default, kitchen-setup.toml or this Box), and what each agent
+#                           on the Box has of it
+#   sc-skills on <pack>     the choice goes in ~/.kitchen-setup/packs.json, where it wins over kitchen-setup.toml's
+#   sc-skills off <pack>    [agents] plugins and every Launch keeps it; then box.sh pack <pack> installs or removes it
+# Exit 2 for an unknown pack, 1 when the install or the removal failed: the choice holds, and the next Launch, or the
+# same command again, tries once more.
+set -euo pipefail
+home=$HOME/.kitchen-setup
+packs=$home/packs.json
+
+die() { echo "sc-skills: $1" >&2; exit "${2:-1}"; }
+
+case "${1:-}" in
+  '') [ $# -eq 0 ] || die "usage: sc-skills [on|off <pack>]" 2; exec bash "$home/box/box.sh" packs ;;
+  on | off) [ $# -eq 2 ] || die "usage: sc-skills $1 <pack>" 2 ;;
+  *) die "usage: sc-skills [on|off <pack>]" 2 ;;
+esac
+choice=$1 name=$2
+# The name is checked here, once, before it goes in packs.json: a name an entry of plugins.toml can have, and one it has.
+known=$(python3 "$home/box/kitchen.py" packs "$home/box/plugins.toml" /dev/null /dev/null 2>/dev/null | cut -f1) ||
+  die "$home/box/plugins.toml could not be read"
+if ! [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || ! grep -qxF -- "$name" <<<"$known"; then
+  die "unknown pack $name; known: $(paste -sd, <<<"$known" | sed 's/,/, /g')" 2
+fi
+
+# One writer at a time: the read, the change and the rename under packs.lock.
+exec 9> "$home/packs.lock"
+flock -w 30 9 || die "another sc-skills held $home/packs.lock for 30s"
+was='{}'
+if [ -e "$packs" ]; then
+  if jq -e 'type == "object"' "$packs" >/dev/null 2>&1; then
+    was=$(cat "$packs")
+  else
+    echo "!! $packs was not a JSON object, so it is written anew with this choice alone"
+  fi
+fi
+new=$(mktemp "$home/.packs.json.XXXXXX")
+# shellcheck disable=SC2016 # $n and $c are jq's
+jq --arg n "$name" --arg c "$choice" '.[$n] = $c' <<<"$was" > "$new"
+chmod 644 "$new"
+mv "$new" "$packs"
+exec 9>&-
+echo "$name is $choice on this Box, in $packs"
+
+rc=0
+bash "$home/box/box.sh" pack "$name" || rc=$?
+if [ "$choice" = on ]; then
+  echo "New agent sessions have $name; sessions already running do not."
+else
+  echo "New agent sessions are without $name. Sessions already running still list its skills: Claude Code keeps a removed plugin's files for a while, but Codex, agy and every copy of tstack lose them at once."
+fi
+[ "$rc" = 0 ] || die "the $choice of $name did not finish (above); the choice holds, and the next Launch or sc-skills $choice $name tries again"

@@ -1,4 +1,5 @@
-# docs/e2e-sc2.md Phase 40: pstack and mattpocock-skills in Claude Code, Codex and agy on every Box (#390). 40a reads
+# docs/e2e-sc2.md Phase 40: pstack, mattpocock-skills and ponytail in Claude Code, Codex and agy on every Box (#390,
+# #560), and sc-skills, which turns a pack on or off on one Box. 40a reads
 # a Machine made from the Box image of 8f; the others launch the Box of mock-launch again, against kitchen-mock,
 # whose step plugins talks to the real GitHub. Before 69-mock-last.sh, which deletes that Box.
 # shellcheck shell=bash
@@ -178,12 +179,53 @@ plugins_choose() {
   plugins_have "$MOCK_BOX" "$(while read -r name id pin repo prefix; do echo "$name $id $(plugin_latest "$repo" "$prefix")"; done < <(plugin_registry))"
 }
 
+# plugins_ponytail: ponytail on the Box of mock-launch, with its defaults: always-on off and its ledger off. Codex has
+# it from a local marketplace of the tag, since the tag's marketplace entry points at ponytail's main.
+plugins_ponytail() {
+  plugins_mock_box
+  rc_of box "$MOCK_BOX" 'jq -c . ~/.config/ponytail/config.json; jq -c ".pluginConfigs[\"ponytail@ponytail\"].options.ledger" ~/.claude/settings.json'
+  same "$out" '{"defaultMode":"off"}'$'\n''false' "ponytail's config.json and Claude Code's ledger for it"
+  rc_of box "$MOCK_BOX" 'awk "/^\[marketplaces.ponytail\]/{on=1;next} /^\[/{on=0} on" ~/.codex/config.toml'
+  has "$out" 'source_type = "local"' "Codex's marketplace of ponytail"
+  has "$out" '.kitchen-setup/marketplaces/ponytail-v' "Codex's marketplace of ponytail"
+}
+
+# plugins_switch: sc-skills turns ponytail off and on in the three agents, and a Launch keeps the choice.
+plugins_switch() {
+  plugins_mock_box
+  # shellcheck disable=SC2088 # the Box's shell expands it
+  local sk='~/.kitchen-setup/box/bin/sc-skills'
+  # Whatever ends the step, the Box has no choice and ponytail again for the steps after it.
+  trap 'box "$MOCK_BOX" "rm -f ~/.kitchen-setup/packs.json && bash ~/.kitchen-setup/box/box.sh pack ponytail" >/dev/null 2>&1 || true' EXIT
+  rc_of box "$MOCK_BOX" "$sk off ponytail 2>&1"
+  same "$rc" 0 "sc-skills off ponytail"
+  for h in claude codex agy; do has "$out" "ponytail removed ($h)" "sc-skills off ponytail"; done
+  has "$out" "New agent sessions are without ponytail." "sc-skills off ponytail"
+  rc_of box "$MOCK_BOX" "$sk"
+  matches "$out" "^ponytail +off +this Box " "sc-skills"
+  plugins_launch job-plugins-switch.json
+  rc_of plugins_block job-plugins-switch.json
+  hasnt "$out" "ponytail none" "the step plugins of a Launch after sc-skills off ponytail"
+  hasnt "$out" "!! " "the step plugins of a Launch after sc-skills off ponytail"
+  rc_of box "$MOCK_BOX" 'jq -r ".plugins[\"ponytail@ponytail\"] // \"none\"" ~/.claude/plugins/installed_plugins.json; ls ~/.gemini/config/plugins'
+  has "$out" "none" "ponytail in ~/.claude/plugins/installed_plugins.json"
+  hasnt "$out" "ponytail" "agy's plugins"
+  rc_of box "$MOCK_BOX" "$sk off nope 2>&1"
+  same "$rc" 2 "sc-skills off nope"
+  has "$out" "known: pstack, mattpocock-skills, ponytail, tstack" "sc-skills off nope"
+  rc_of box "$MOCK_BOX" "$sk on ponytail 2>&1"
+  same "$rc" 0 "sc-skills on ponytail"
+  for h in claude codex agy; do matches "$out" "^$h: ponytail none → [0-9]" "sc-skills on ponytail"; done
+}
+
 plugins_skills() { skip "kitchen-mock answers every model request with its one reply, so no agent can name its skills here"; }
 plugins_upstream() { skip "needs a release of pstack or mattpocock-skills published between two Launches"; }
 
-step 40a "the Box image has pstack and mattpocock-skills in Claude Code, Codex and agy at their pins, and agy at its pin" plugins_image
+step 40a "the Box image has pstack, mattpocock-skills and ponytail in Claude Code, Codex and agy at their pins, and agy at its pin" plugins_image
 step 40b "every agent on a Box lists both skill sets" plugins_skills
 step 40c-config "a Launch with a model proxy points agy at it: settings.json and agent.env" plugins_proxy
 step 40d "the first Launch moves the plugins to their latest release; the next is already" plugins_relaunch
 step 40e "a new upstream release: a Launch moves the plugins to it" plugins_upstream
 step 40g "kitchen-setup.toml's [agents] plugins: [] takes them out, then skipped; [\"pstack\"] puts pstack alone back" plugins_choose
+step 40o "ponytail on the Box: always-on off, no ledger, Codex from the tag" plugins_ponytail
+step 40p "sc-skills turns ponytail off and on in Claude Code, Codex and agy, and a Launch keeps it off" plugins_switch

@@ -87,6 +87,8 @@ export interface PartChange {
     name: string;
     from: string | null;
     to: string | null;
+    /** A skill pack turned on or off on this Box (`sc-skills`) meanwhile, or back to the default. */
+    turned?: 'on' | 'off' | 'default';
 }
 
 export interface Difference {

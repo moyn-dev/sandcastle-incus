@@ -20,6 +20,10 @@
 #                                                         kitchen()
 #   box.sh pair                                           print a T3 pairing link
 #   box.sh compaction                                     only the step compaction, see compaction_step()
+#   box.sh pack <name>                                    only the step plugins, for that entry of box/plugins.toml,
+#                                                         as ~/.kitchen-setup/packs.json has it. sc-skills runs it
+#   box.sh packs                                          every entry of box/plugins.toml: on or off, why, and
+#                                                         what each agent has of it. sc-skills prints it
 #   box.sh generalize                                     take out what the Launch left (its secrets, the launcher's
 #                                                         git name, T3's state, the agents' sessions, histories,
 #                                                         credentials, the journal) before the Box is saved as a
@@ -343,7 +347,7 @@ try() {
   shift
   plugin_gate || return 1
   wait=$(plugin_wait)
-  out=$(timeout "$wait" "$@" </dev/null 2>&1) && return 0
+  out=$(timeout "$wait" "$@" </dev/null {plugins_lock}>&- 2>&1) && return 0
   rc=$?
   plugin_failed=1
   if [ "$rc" = 124 ]; then
@@ -375,21 +379,61 @@ claude_sync() {
     try "claude plugin install $p_id" claude plugin install "$p_id"
   fi
 }
+# Codex's marketplace is a git one at the tag, or, for an entry of plugins.toml with codex = "local", a local one: the
+# clone of the tag in ~/.kitchen-setup/marketplaces/<marketplace>-<tag>, with the plugin's entry in its
+# .agents/plugins/marketplace.json made {"source": "local", "path": "./"}. ponytail's entry there points at its main
+# branch, so a git marketplace at the tag would install main. have is the ref of the git marketplace, "-" for none, or
+# local:<dir>.
 codex_sync() {
-  local have want=${1:--} ref=()
+  local have want=${1:--} ref=() dir d
   [ -z "${1:-}" ] || ref=(--ref "$1")
   have=$(awk -v s="[marketplaces.$p_mkt]" '
     $0 == s { seen = 1; inside = 1; next }
     /^\[/ { inside = 0 }
     inside && /^ref[ ]*=/ { r = $0; sub(/^ref[ ]*=[ ]*"/, "", r); sub(/"$/, "", r) }
-    END { if (seen) print (r == "" ? "-" : r) }' "$HOME/.codex/config.toml" 2>/dev/null || true)
-  if [ "$have" = "$want" ]; then
-    [ "$want" != - ] || try "codex plugin marketplace upgrade $p_mkt" codex plugin marketplace upgrade "$p_mkt" || return 1
-  else
-    { [ -z "$have" ] || try "codex plugin marketplace remove $p_mkt" codex plugin marketplace remove "$p_mkt"; } &&
-      try "codex plugin marketplace add $p_repo" codex plugin marketplace add "$p_repo" "${ref[@]}" || return 1
-  fi
+    inside && /^source_type[ ]*=[ ]*"local"/ { l = 1 }
+    inside && /^source[ ]*=/ { d = $0; sub(/^source[ ]*=[ ]*"/, "", d); sub(/"$/, "", d) }
+    END { if (seen) print (l ? "local:" d : r == "" ? "-" : r) }' "$HOME/.codex/config.toml" 2>/dev/null || true)
+  case $p_codex in
+    local)
+      dir=$home/marketplaces/$p_mkt-$1
+      if [ "$have" != "local:$dir" ] || [ ! -d "$dir" ]; then
+        codex_local "$1" "$dir" &&
+          { [ -z "$have" ] || try "codex plugin marketplace remove $p_mkt" codex plugin marketplace remove "$p_mkt"; } &&
+          try "codex plugin marketplace add $dir" codex plugin marketplace add "$dir" || return 1
+        for d in "$home/marketplaces/$p_mkt"-*; do [ "$d" = "$dir" ] || rm -rf "$d"; done
+      fi
+      ;;
+    *)
+      if [ "$have" = "$want" ]; then
+        [ "$want" != - ] || try "codex plugin marketplace upgrade $p_mkt" codex plugin marketplace upgrade "$p_mkt" || return 1
+      else
+        { [ -z "$have" ] || try "codex plugin marketplace remove $p_mkt" codex plugin marketplace remove "$p_mkt"; } &&
+          try "codex plugin marketplace add $p_repo" codex plugin marketplace add "$p_repo" "${ref[@]}" || return 1
+      fi
+      ;;
+  esac
   try "codex plugin add $p_id" codex plugin add "$p_id"
+}
+# codex_local <tag> <dir>   the clone of the tag at dir, with the plugin's marketplace entry made local
+codex_local() {
+  local tmp m=.agents/plugins/marketplace.json new
+  mkdir -p "$home/marketplaces"
+  tmp=$(mktemp -d "$home/marketplaces/.new-XXXXXX")
+  if ! try "git clone $p_repo at $1" git clone -q --depth 1 --branch "$1" "https://github.com/$p_repo.git" "$tmp"; then
+    rm -rf "$tmp"
+    return 1
+  fi
+  # shellcheck disable=SC2016 # $p is jq's
+  if ! new=$(jq -e --arg p "${p_id%@*}" '.plugins |= map(if .name == $p then .source = {source: "local", path: "./"} else . end)' "$tmp/$m" 2>/dev/null); then
+    echo "!! $p_repo has no $m at $1 that Codex could read"
+    plugin_failed=1
+    rm -rf "$tmp"
+    return 1
+  fi
+  printf '%s\n' "$new" > "$tmp/$m"
+  rm -rf "$2"
+  mv "$tmp" "$2"
 }
 # agy_sync <version>   installs the plugin at the release and notes the version. pstack comes from its npm package at
 # that version, which stages the plugin and runs agy plugin install; the other plugins from a shallow clone of the tag.
@@ -417,7 +461,7 @@ ls_remote() {
   out=''
   plugin_gate || return 1
   wait=$(plugin_wait)
-  out=$(timeout "$wait" git ls-remote "https://github.com/$p_repo.git" "$1" </dev/null 2>/dev/null) && rc=0 || rc=$?
+  out=$(timeout "$wait" git ls-remote "https://github.com/$p_repo.git" "$1" </dev/null {plugins_lock}>&- 2>/dev/null) && rc=0 || rc=$?
   if [ "$rc" = 124 ]; then
     plugins_stalled=1
     plugin_failed=1
@@ -433,6 +477,70 @@ latest_tag() {
   ls_remote 'refs/tags/*' || return 1
   latest=$(sed -n "s|.*refs/tags/$p_prefix\([0-9][0-9.]*\)\$|\1|p" <<<"$out" | sort -V | tail -1)
   [ -n "$latest" ]
+}
+# pack_hook <when> [<arg>...]   runs <pack>_<when> for the pack p_name (a "-" in its name is "_"), when box.sh has
+# one: what a pack needs beside its install. The step calls it at three points:
+#   before             ahead of the install in the agents on the Box, whether that succeeds or not
+#   after              once the agents were given the release
+#   removed <harness>  after the pack is taken out of the harness
+pack_hook() {
+  local f=${p_name//-/_}_$1
+  ! declare -F "$f" >/dev/null || "$f" "${@:2}"
+}
+# ponytail_before   ponytail installed but not always on, and without its ledger: its config.json gets
+# "defaultMode": "off" when it has no defaultMode, and Claude Code's settings.json ledger false for ponytail when it has
+# no ledger. A value already there is the user's and stays; so does a file that is not a JSON object, with a line.
+# Before the install, so no session starts with ponytail on. Sets changed when it wrote.
+ponytail_before() {
+  local cfg=${XDG_CONFIG_HOME:-$HOME/.config}/ponytail/config.json settings=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json new
+  mkdir -p "${cfg%/*}"
+  if [ ! -e "$cfg" ] || ! grep -q '[^[:space:]]' "$cfg"; then
+    jq -n '{defaultMode: "off"}' > "$cfg"
+    echo "ponytail: $cfg written, always-on off"
+    changed=1
+  elif ! new=$(jq -e 'if type != "object" then error elif has("defaultMode") then false else .defaultMode = "off" end' "$cfg" 2>/dev/null); then
+    [ "$new" = false ] || echo "!! $cfg is not a JSON object, so it is left alone and ponytail keeps its own default mode"
+  else
+    printf '%s\n' "$new" > "$cfg"
+    echo "ponytail: $cfg has defaultMode off"
+    changed=1
+  fi
+  [[ " ${present[*]} " == *" claude "* ]] || return 0
+  mkdir -p "${settings%/*}"
+  # shellcheck disable=SC2016 # $id is jq's
+  if new=$({ cat "$settings" 2>/dev/null || true; } | jq -s -e --arg id "$p_id" '(.[0] // {}) |
+    if type != "object" then error elif (.pluginConfigs[$id].options // {}) | has("ledger") then false
+    else .pluginConfigs[$id].options.ledger = false end' 2>/dev/null); then
+    wrote=''
+    put "$settings" <<<"$new"
+    echo "ponytail: Claude Code's ledger is off in $settings"
+    changed=1
+  elif [ "$new" != false ]; then
+    echo "!! $settings is not a JSON object, so ponytail's ledger is left as it is"
+  fi
+}
+# pstack_after   each agent's pstack-models.md, when it has none: every role on the session's model
+pstack_after() {
+  local h sheet
+  for h in "${present[@]}"; do
+    sheet=$(pstack_sheet "$h")
+    [ ! -e "$sheet" ] || continue
+    mkdir -p "${sheet%/*}"
+    pstack_models > "$sheet"
+    echo "$h: $sheet written, every pstack role on the session's model"
+    changed=1
+  done
+}
+# pstack_removed <harness>   the harness's pstack-models.md goes, but only the one the Launch wrote: one the user
+# changed stays.
+pstack_removed() {
+  local sheet
+  sheet=$(pstack_sheet "$1")
+  if [ -e "$sheet" ] && cmp -s "$sheet" <(pstack_models); then
+    rm "$sheet"
+    echo "$1: $sheet removed"
+    changed=1
+  fi
 }
 # pstack_sheet <harness>   where the harness reads pstack's model configuration
 pstack_sheet() {
@@ -585,10 +693,12 @@ skillset_drop() {
     changed=1
   done
 }
+# skillset_version <harness>   the commit of p_name the harness was last given; empty for none
+skillset_version() { head -1 "$home/plugins/$1-$p_name" 2>/dev/null || true; }
 # skillset_current <harness> <commit>   whether the harness was given p_name at the commit and still has each skill
 skillset_current() {
   local name rec=$home/plugins/$1-$p_name
-  [ "$(head -1 "$rec" 2>/dev/null)" = "$2" ] || return 1
+  [ "$(skillset_version "$1")" = "$2" ] || return 1
   while IFS= read -r name; do
     [ -e "$(skills_dir "$1")/$name" ] || return 1
   done < <(tail -n +2 "$rec")
@@ -618,7 +728,7 @@ skillset_sync() {
     return 1
   fi
   for h in "${need[@]}"; do
-    before=$(head -1 "$home/plugins/$h-$p_name" 2>/dev/null || true)
+    before=$(skillset_version "$h")
     ok=1 put=''
     mkdir -p "$(skills_dir "$h")" "$home/plugins"
     for name in "${names[@]}"; do
@@ -641,42 +751,73 @@ skillset_sync() {
   done
   rm -rf "$tmp"
 }
+# plugins <image|update> [<name>]   with a name, the step for that entry alone (box.sh pack). The step holds
+# ~/.kitchen-setup/plugins.lock, so a Launch and sc-skills never run it at once; it waits for the other one at most its
+# budget. A Launch reads the choices of ~/.kitchen-setup/packs.json (sc-skills) after kitchen-setup.toml's; the image
+# has every entry.
 plugins() {
-  local mode=$1 h present=() list sets all='' all_sets='' before after ref sheet changed='' sheets none_asked='' target
+  local mode=$1 only=${2:-} h present=() list sets all='' all_sets='' before after ref changed='' sheets packs none_asked='' target
   plugin_failed='' plugins_stalled=''
   if [ "$mode" = image ]; then
     plugin_timeout=900
     plugin_budget=86400
     step "plugins: box/plugins.toml's plugins at their pins, for the agents on this Box"
-    sheets=/dev/null
+    sheets=/dev/null packs=/dev/null
   else
     plugin_timeout=${BOX_PLUGIN_TIMEOUT:-90}
     plugin_budget=${BOX_PLUGIN_BUDGET:-300}
-    step "plugins: box/plugins.toml's plugins at their latest release, for the agents on this Box"
-    sheets=$home/kitchen-setup.toml
+    if [ -n "$only" ]; then
+      step "plugins: $only as this Box and kitchen-setup.toml have it, at its latest release, for the agents on this Box"
+    else
+      step "plugins: box/plugins.toml's plugins at their latest release, for the agents on this Box"
+    fi
+    sheets=$home/kitchen-setup.toml packs=$home/packs.json
   fi
   plugins_deadline=$((SECONDS + plugin_budget))
+  mkdir -p "$home"
+  # plugins_lock is the descriptor of plugins.lock. Every agent and network command of the step runs through try or
+  # ls_remote, which close it for that command, so a process one leaves running (a Codex app-server) never holds the
+  # lock past the step.
+  exec {plugins_lock}> "$home/plugins.lock"
+  if ! flock -w "$plugin_budget" "$plugins_lock"; then
+    echo "!! another plugin step held $home/plugins.lock for ${plugin_budget}s, so this one is left out"
+    exec {plugins_lock}>&-
+    plugin_failed=1 outcome=failed
+    [ "$mode" != image ] || exit 1
+    return 0
+  fi
   for h in claude codex agy; do ! command -v "$h" >/dev/null || present+=("$h"); done
-  # The second read warns of nothing new: the first printed what kitchen-setup.toml has wrong.
-  if ! list=$(python3 "$home/box/kitchen.py" plugins "$home/box/plugins.toml" "$sheets") ||
-    ! sets=$(python3 "$home/box/kitchen.py" skills "$home/box/plugins.toml" "$sheets" 2>/dev/null); then
+  # The second read warns of nothing new: the first printed what kitchen-setup.toml and packs.json have wrong.
+  if ! list=$(python3 "$home/box/kitchen.py" plugins "$home/box/plugins.toml" "$sheets" "$packs") ||
+    ! sets=$(python3 "$home/box/kitchen.py" skills "$home/box/plugins.toml" "$sheets" "$packs" 2>/dev/null); then
     echo "!! the plugins could not be read, so none is installed, updated or removed"
     plugin_failed=1
     list='' sets=''
-  elif [ -z "$list$sets" ]; then
+  elif [ -z "$list$sets" ] && [ -z "$only" ]; then
     echo "no plugin is asked for"
     none_asked=1
   fi
-  # A Launch also takes out the plugins of the registry that the repository does not list.
+  # A Launch also takes out the plugins of the registry that the repository or this Box leaves out.
   if [ "$mode" != image ] && [ -z "$plugin_failed" ]; then
     all=$(python3 "$home/box/kitchen.py" plugins "$home/box/plugins.toml" /dev/null) || all=''
     all_sets=$(python3 "$home/box/kitchen.py" skills "$home/box/plugins.toml" /dev/null) || all_sets=''
   fi
-  while IFS=$'\t' read -r p_name p_id p_repo p_version p_prefix p_agy; do
+  if [ -n "$only" ]; then
+    list=$(awk -F'\t' -v n="$only" '$1 == n' <<<"$list")
+    sets=$(awk -F'\t' -v n="$only" '$1 == n' <<<"$sets")
+    all=$(awk -F'\t' -v n="$only" '$1 == n' <<<"$all")
+    all_sets=$(awk -F'\t' -v n="$only" '$1 == n' <<<"$all_sets")
+    if [ -z "$plugin_failed$all$all_sets" ]; then
+      echo "!! $home/box/plugins.toml has no entry $only"
+      plugin_failed=1
+    fi
+  fi
+  while IFS=$'\t' read -r p_name p_id p_repo p_version p_prefix p_agy p_codex; do
     [ -n "$p_name" ] || continue
     [ "$p_prefix" != - ] || p_prefix=''
     p_mkt=${p_id#*@}
     latest=''
+    [ "${#present[@]}" -eq 0 ] || pack_hook before
     if [ "$mode" != image ] && [ "${#present[@]}" -gt 0 ] && ! latest_tag; then
       if [ -z "$plugins_stalled" ]; then
         echo "!! $p_name's releases at $p_repo could not be listed"
@@ -708,32 +849,15 @@ plugins() {
         changed=1
       fi
     done
-    if [ "$p_name" = pstack ]; then
-      for h in "${present[@]}"; do
-        sheet=$(pstack_sheet "$h")
-        [ ! -e "$sheet" ] || continue
-        mkdir -p "${sheet%/*}"
-        pstack_models > "$sheet"
-        echo "$h: $sheet written, every pstack role on the session's model"
-        changed=1
-      done
-    fi
+    pack_hook after
   done <<<"$list"
-  while IFS=$'\t' read -r p_name p_id p_repo p_version p_prefix p_agy; do
+  while IFS=$'\t' read -r p_name p_id p_repo p_version p_prefix p_agy p_codex; do
     [ -n "$p_name" ] || continue
     grep -q "^$p_name"$'\t' <<<"$list" && continue
     p_mkt=${p_id#*@}
     for h in "${present[@]}"; do
       plugin_remove "$h"
-      if [ "$p_name" = pstack ]; then
-        # Only the file the Launch wrote: one the user changed stays.
-        sheet=$(pstack_sheet "$h")
-        if [ -e "$sheet" ] && cmp -s "$sheet" <(pstack_models); then
-          rm "$sheet"
-          echo "$h: $sheet removed"
-          changed=1
-        fi
-      fi
+      pack_hook removed "$h"
     done
   done <<<"$all"
   [[ " ${present[*]} " != *" agy "* ]] || agy_skills
@@ -762,6 +886,7 @@ plugins() {
       rm -f "$home/plugins/$h-$p_name"
     done
   done <<<"$all_sets"
+  exec {plugins_lock}>&-
   if [ "$mode" = image ] && [ -n "$plugin_failed" ]; then
     echo "box.sh: a plugin did not install (above)" >&2
     exit 1
@@ -783,6 +908,41 @@ if [ "${1:-}" = plugins ]; then
   one_stream
   plugins update
   end
+  exit 0
+fi
+
+# The step plugins for one entry of box/plugins.toml (sc-skills). Exit 1 when a command of it failed: the choice holds,
+# and the next Launch, or this again, tries once more.
+if [ "${1:-}" = pack ]; then
+  one_stream
+  if ! [[ ${2:-} =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    echo "box.sh pack: ${2:-<name>} is not the name of an entry of box/plugins.toml" >&2
+    exit 2
+  fi
+  plugins update "$2"
+  end
+  [ -z "$plugin_failed" ]
+  exit
+fi
+
+# The packs of box/plugins.toml as this Box has them (sc-skills): pack, on or off, why (default, kitchen-setup.toml or
+# this Box), and per agent on the Box the version it has, or the commit of a set of skills; "-" for none.
+if [ "${1:-}" = packs ]; then
+  rows=$(python3 "$home/box/kitchen.py" packs "$home/box/plugins.toml" "$home/kitchen-setup.toml" "$home/packs.json") || exit 1
+  present=()
+  for h in claude codex agy; do ! command -v "$h" >/dev/null || present+=("$h"); done
+  printf '%-18s %-4s %-19s' PACK ON WHY
+  for h in "${present[@]}"; do printf ' %-10s' "$h"; done
+  printf '\n'
+  while IFS=$'\t' read -r p_name state why p_id; do
+    p_mkt=${p_id#*@}
+    printf '%-18s %-4s %-19s' "$p_name" "$state" "$why"
+    for h in "${present[@]}"; do
+      if [ "$p_id" = - ]; then v=$(skillset_version "$h" | cut -c1-7); else v=$("${h}_version"); fi
+      printf ' %-10s' "${v:--}"
+    done
+    printf '\n'
+  done <<<"$rows"
   exit 0
 fi
 
@@ -924,7 +1084,7 @@ generalize() {
     codex mcp remove kitchen
   fi
   gone "$home"/{.env,github-renewal,github-refresh,jot-token,kitchen-mcp,t3-antigravity-key,ports-opened,t3.log,t3.log.1,ghcr-login} \
-    "$home"/{kitchen-setup.toml,github-token.lock,github-grants,repository} "$home"/*.new
+    "$home"/{kitchen-setup.toml,github-token.lock,github-grants,repository,packs.json,packs.lock,plugins.lock} "$home"/*.new
   # What the user gave the agents in a session (box/session.md, "Secrets").
   gone "$HOME/.sc-secrets"
   [ -n "$removed" ] || already

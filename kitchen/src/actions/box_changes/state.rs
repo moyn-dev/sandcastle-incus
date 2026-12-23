@@ -67,6 +67,40 @@ pub struct BoxState {
     /// The T3 that answers now.
     #[serde(default)]
     pub t3_running: Option<String>,
+    /// `~/.kitchen-setup/packs.json`: the packs someone turned on or off on this Box with
+    /// `sc-skills`, which win over `[agents] plugins`. A pack not named follows the default.
+    #[serde(default, deserialize_with = "choices")]
+    pub packs: BTreeMap<String, Choice>,
+}
+
+/// A choice made on the Box with `sc-skills on|off <pack>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Choice {
+    On,
+    Off,
+}
+
+impl Choice {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+}
+
+/// The choices the Box wrote, each value on its own: one that is not `on` or `off`, or a part that
+/// is no object, is left out, never the whole state.
+fn choices<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<String, Choice>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let serde_json::Value::Object(map) = value else {
+        return Ok(BTreeMap::new());
+    };
+    Ok(map
+        .into_iter()
+        .filter_map(|(pack, choice)| Some((pack, serde_json::from_value(choice).ok()?)))
+        .collect())
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -216,5 +250,23 @@ mod tests {
         assert_eq!(state.t3_running.as_deref(), Some("0.1.13"));
         assert_eq!(BoxState::parse("Box: not json"), None);
         assert_eq!(BoxState::parse(""), None);
+    }
+
+    #[test]
+    fn a_bad_choice_is_left_out_and_never_empties_the_state() {
+        let state = BoxState::parse(
+            r#"Box: {"agents":["claude"],"packs":{"ponytail":"off","pstack":"on","tstack":"maybe","x":1,"y":null}}"#,
+        )
+        .unwrap();
+        assert!(state.has(Harness::Claude));
+        assert_eq!(
+            state.packs,
+            BTreeMap::from([("ponytail".into(), Choice::Off), ("pstack".into(), Choice::On)])
+        );
+        for packs in ["[\"off\"]", "\"off\"", "null", "3"] {
+            let state = BoxState::parse(&format!(r#"Box: {{"agents":["codex"],"packs":{packs}}}"#)).unwrap();
+            assert!(state.has(Harness::Codex) && state.packs.is_empty(), "{packs}");
+        }
+        assert!(BoxState::parse(r#"Box: {"agents":[]}"#).unwrap().packs.is_empty());
     }
 }

@@ -53,6 +53,13 @@ Stay in this thread. Never start a new one on your own, however large the contex
 and not at a switch to another issue. A large context is compacted in place and the thread goes on. Start a thread, by
 the `slice-handoff` skill, only when the user asks for one. Wait for long-running work by the `quiet-wait` skill.
 
+## Skill packs
+
+The Box has four skill packs in Claude Code, Codex and agy: pstack, mattpocock-skills, ponytail and tstack. When the
+user asks to turn one off or on for this Box, run `sc-skills off <pack>` or `sc-skills on <pack>`; `sc-skills` alone
+lists them. The choice stays across Launches. Tell the user that it applies to new sessions, not to this one.
+ponytail is installed but not always on: `/ponytail` turns it on for a session, `stop ponytail` off.
+
 ## T3
 
 Every agent session on the Box, yours included, runs inside T3. Never stop, restart or kill `kitchen-t3.service`,
