@@ -17,12 +17,5 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.unique(["user_id", "key"]);
             table.timestamp("dismissed_at");
         })
-        .await?;
-    // Since which turn a session's context is large, without a break (`Metrics::large_since_turn`):
-    // a large context's occurrence, which a compaction ends.
-    tx.schema()
-        .alter("agent_sessions", |table| {
-            table.big_integer("large_since_turn").nullable();
-        })
         .await
 }
