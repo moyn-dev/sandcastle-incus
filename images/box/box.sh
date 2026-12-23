@@ -20,6 +20,9 @@
 #                                                         kitchen()
 #   box.sh pair                                           print a T3 pairing link
 #   box.sh compaction                                     only the step compaction, see compaction_step()
+#   box.sh browser [<port>]                               T3's browser for the T3 on <port> and the one installed: its
+#                                                         packages and t3 browser setup, then the note. A Launch
+#                                                         starts it in the background, see image_browser()
 #   box.sh pack <name>                                    only the step plugins, for that entry of box/plugins.toml,
 #                                                         as ~/.kitchen-setup/packs.json has it. sc-skills runs it
 #   box.sh packs                                          every entry of box/plugins.toml: on or off, why, and
@@ -134,17 +137,9 @@ sshd_penalises_noauth() {
 }
 
 tools() {
-  step "packages: $packages $browser_packages"
+  step "packages: $packages"
   apt_install "$packages"
-  local base_installed=$installed
-  # T3's browser is no reason to stop a Launch: without these the step browser tries again.
-  # The image build stops instead: an image without them would make every Box install them.
-  if ! apt_install "$browser_packages" --no-install-recommends; then
-    [ -z "${image_build:-}" ] || { echo "box.sh: the packages of T3's browser did not install (above)" >&2; exit 1; }
-    echo "!! the packages of T3's browser did not install: the next Launch tries again"
-    outcome=failed
-  fi
-  [ -n "$base_installed$installed" ] || [ "$outcome" = failed ] || already
+  [ -n "$installed" ] || already
 
   # systemd sets /dev/kvm to 0660 and the group kvm at boot, whatever mode Incus gave the device. msb needs it.
   step "kvm: $USER in the group kvm, for msb's microVMs on /dev/kvm"
@@ -894,11 +889,197 @@ plugins() {
   if [ -n "$changed$plugin_failed" ]; then :; elif [ -n "$none_asked" ]; then skipped; else already; fi
 }
 
+# T3's built-in browser (#561) is a headless Chrome. T3 downloads it on first use into
+# ~/.t3/tools/chrome-headless-shell/<platform>/<version>/, and `t3 browser setup` readies the host for it: an AppArmor
+# profile where the kernel restricts user namespaces, which a container Box's kernel does not show it, and Chrome's
+# libraries and fonts by apt. The setup checks the first Chrome it finds under ~/.t3/tools, whichever T3 runs it, and
+# installs its own T3's list. The image build does all of it: the packages, T3's runtime, the Chrome box/browser.tsv
+# pins for the image's T3, verified as T3 verifies it, then the setup. It leaves a note, ~/.kitchen-setup/browser-ready,
+# of the package list and the T3 versions the setup ran for. A Launch compares only the note. When it lacks a line,
+# on an older Box or with another T3, `box.sh browser` installs what is missing in the background, and writes the
+# note when it is done.
+browser_note=$home/browser-ready
+browser_log=$home/browser.log
+browser_platform() { case $(uname -m) in x86_64 | amd64) echo linux64 ;; aarch64 | arm64) echo linux-arm64 ;; esac; }
+# browser_note_lines <t3 version...>   the lines a note of a Box set up for these versions holds
+# browser_pin <t3 version>   box/browser.tsv's row for that T3 on this platform: <chrome> TAB <platform> TAB <bytes>
+# TAB <sha256>, or nothing
+browser_pin() {
+  awk -F'\t' -v t="$1" -v p="$(browser_platform)" '$1 == t && $3 == p { print $2 "\t" $3 "\t" $4 "\t" $5 }' "$home/box/browser.tsv"
+}
+# browser_executable <t3 version>   where T3 finds the Chrome box/browser.tsv pins for it, or nothing
+browser_executable() {
+  local chrome platform
+  IFS=$'\t' read -r chrome platform _ <<<"$(browser_pin "$1")"
+  [ -z "$chrome" ] || echo "$HOME/.t3/tools/chrome-headless-shell/$platform/$chrome/chrome-headless-shell"
+}
+browser_note_lines() {
+  local v exe
+  echo "packages $(printf '%s' "$browser_packages" | sha256sum | cut -c1-64)"
+  for v in "$@"; do
+    echo "t3 $v"
+    exe=$(browser_executable "$v")
+    [ -z "$exe" ] || echo "chrome $exe"
+  done
+}
+# browser_ready <t3 version...>   0 when the note has every line those versions need, and each Chrome it names is there
+browser_ready() {
+  local line
+  [ $# -gt 0 ] && [ -f "$browser_note" ] || return 1
+  while read -r line; do
+    grep -qxF "$line" "$browser_note" || return 1
+    [ "${line%% *}" != chrome ] || [ -x "${line#chrome }" ] || return 1
+  done < <(browser_note_lines "$@")
+}
+# browser_chrome <t3 version>   the Chrome that box/browser.tsv pins for that T3, in the place T3 looks, checked as T3
+# checks its download: its size and sha256. It is unpacked beside its place and renamed into it, as T3 does, so no
+# half of it is ever there. It must start, which needs every library. 1 and a line when it cannot.
+browser_chrome() {
+  local v=$1 chrome platform bytes sha dir tmp url
+  IFS=$'\t' read -r chrome platform bytes sha <<<"$(browser_pin "$v")"
+  [ -n "$chrome" ] || { echo "box/browser.tsv pins no Chrome for T3 $v on $(uname -m)"; return 1; }
+  dir=$HOME/.t3/tools/chrome-headless-shell/$platform/$chrome
+  if [ ! -x "$dir/chrome-headless-shell" ]; then
+    url=https://storage.googleapis.com/chrome-for-testing-public/$chrome/$platform/chrome-headless-shell-$platform.zip
+    mkdir -p "${dir%/*}" || return 1
+    # What a run that was killed left.
+    rm -rf "${dir%/*}"/.kitchen-install-*
+    tmp=$(mktemp -d "${dir%/*}/.kitchen-install-XXXXXX") || return 1
+    # A download that stalls for a minute ends, so no run waits for ever.
+    curl -fsSL --retry 3 --speed-limit 10000 --speed-time 60 -o "$tmp/chrome.zip" "$url" ||
+      { rm -rf "$tmp"; echo "$url did not download"; return 1; }
+    if [ "$(stat -c %s "$tmp/chrome.zip")" != "$bytes" ] || ! echo "$sha  $tmp/chrome.zip" | sha256sum -c --quiet >/dev/null 2>&1; then
+      rm -rf "$tmp"; echo "$url is not the Chrome T3 $v pins: its size or sha256 differ"; return 1
+    fi
+    unzip -q "$tmp/chrome.zip" "chrome-headless-shell-$platform/*" -d "$tmp" || { rm -rf "$tmp"; echo "$url does not unpack"; return 1; }
+    rm -rf "$dir"
+    mv "$tmp/chrome-headless-shell-$platform" "$dir" || { rm -rf "$tmp"; echo "Chrome $chrome did not move into ~/.t3/tools"; return 1; }
+    rm -rf "$tmp"
+    echo "Chrome $chrome for T3 $v in ~/.t3/tools"
+  fi
+  "$dir/chrome-headless-shell" --version >/dev/null 2>&1 || { echo "Chrome $chrome does not start: a library is missing"; return 1; }
+}
+# browser_needs_root <runtime>   0 when its setup, run as the user, would change the host
+browser_needs_root() {
+  local out rc=0
+  out=$(cd / && "$1" browser setup --base-dir "$HOME/.t3" 2>&1) || rc=$?
+  if [ "$rc" != 0 ]; then
+    echo "!! t3 browser setup of T3 $v failed (exit $rc): $(tail -1 <<<"$out")"
+    outcome=failed
+    return 1
+  fi
+  grep -q 'This needs root' <<<"$out" || return 1
+  echo "T3 $v: $(grep -v -e '^[[:space:]]*$' -e 'This needs root' -e 'browser setup' <<<"$out" | tr '\n' ' ')"
+}
+# not_mine   what under ~/.t3 the login user does not own, one path a line. A worktree's Docker data may be another
+# user's on purpose, so the setup gives back only what a root run added. A directory it cannot read is no failure.
+not_mine() { { find "$HOME/.t3" -xdev ! -uid "$(id -u)" 2>/dev/null || true; } | sort; }
+# browser_setup <t3 version...>   `t3 browser setup` of each version's runtime: as the user, under sudo only when it
+# says "This needs root", then as the user again. What the root run left under ~/.t3 goes back to the user. A failure
+# is a !! line and sets outcome failed. Writes the note when every version's setup ran and found nothing missing.
+browser_setup() {
+  local v bin out rc before added was ran=''
+  for v in "$@"; do
+    bin=$HOME/.t3/runtime/versions/$v/t3
+    if [ ! -x "$bin" ]; then
+      echo "!! T3 $v has no runtime in ~/.t3/runtime/versions yet: its first start downloads it, the next Launch sets it up"
+      outcome=failed
+      continue
+    fi
+    was=$outcome
+    if browser_needs_root "$bin"; then
+      before=$(not_mine)
+      rc=0
+      out=$(cd / && sudo env DEBIAN_FRONTEND=noninteractive "$bin" browser setup --base-dir "$HOME/.t3" 2>&1) || rc=$?
+      added=$(comm -13 <(printf '%s\n' "$before") <(not_mine))
+      if [ -z "$added" ]; then
+        :
+      elif tr '\n' '\0' <<<"$added" | sudo xargs -0 chown -h "$(id -u):$(id -g)"; then
+        echo "what the setup left under ~/.t3 belongs to $(id -un) again"
+      else
+        echo "!! what the setup left under ~/.t3 is not $(id -un)'s: $(head -1 <<<"$added")"
+        outcome=failed
+      fi
+      if [ "$rc" != 0 ]; then
+        echo "!! t3 browser setup of T3 $v as root failed (exit $rc): $(tail -1 <<<"$out")"
+        outcome=failed
+      elif browser_needs_root "$bin"; then
+        echo "!! t3 browser setup of T3 $v ran as root and still finds the above missing: $(tail -1 <<<"$out")"
+        outcome=failed
+      elif [ "$outcome" = "$was" ]; then
+        tail -1 <<<"$out"
+      fi
+    fi
+    [ "$outcome" != "$was" ] || ran+=" $v"
+  done
+  [ "$outcome" != failed ] || return 0
+  # shellcheck disable=SC2086 # one version a word
+  browser_note_lines $ran > "$browser_note.new" && mv "$browser_note.new" "$browser_note"
+}
+
+# The image build's step browser: the packages, T3's runtime, its Chrome and the setup, else the build stops: an
+# image without them would make every Box do it.
+image_browser() {
+  step "browser: T3's built-in browser, complete: its packages, T3's runtime, the Chrome it pins and t3 browser setup"
+  local v
+  rm -f "$browser_note"
+  apt_install "$browser_packages" --no-install-recommends ||
+    { echo "box.sh: the packages of T3's browser did not install (above)" >&2; exit 1; }
+  v=$(cd && mise current npm:t3 2>/dev/null || true)
+  [ -n "$v" ] || { echo "box.sh: no T3 is installed, so T3's browser cannot be set up" >&2; exit 1; }
+  # The npm package is a launcher that downloads T3's runtime on its first run.
+  [ -x "$HOME/.t3/runtime/versions/$v/t3" ] || (cd && t3 --version >/dev/null) ||
+    { echo "box.sh: T3 $v's runtime did not download (above)" >&2; exit 1; }
+  browser_chrome "$v" >&2 || { echo "box.sh: T3's browser is not in the image (above)" >&2; exit 1; }
+  browser_setup "$v"
+  [ "$outcome" != failed ] || { echo "box.sh: t3 browser setup did not finish (above)" >&2; exit 1; }
+  browser_ready "$v" || { echo "box.sh: t3 browser setup left no note" >&2; exit 1; }
+}
+
+# box.sh browser [<port>]: what a Launch starts in the background when the note lacks a line. Each run begins with a
+# dated line in browser.log, and its !! lines are what the next Launch reports.
+if [ "${1:-}" = browser ]; then
+  one_stream
+  outcome='done'
+  echo "-- browser $(date -u +%FT%TZ)"
+  # A note is only ever the word of a run that went through: until this one does, the Box is not set up.
+  rm -f "$browser_note"
+  # An agent or the repository's setup may hold apt's lock while this runs: it waits for it a while.
+  if ! apt_install "$browser_packages" "--no-install-recommends -o DPkg::Lock::Timeout=300"; then
+    echo "!! the packages of T3's browser did not install: the next Launch tries again"
+    outcome=failed
+  fi
+  mapfile -t versions < <({ curl -fs -m 3 "http://127.0.0.1:${2:-0}/.well-known/t3/environment" | jq -r '.serverVersion // empty' 2>/dev/null || true
+    (cd && mise current npm:t3 2>/dev/null) || true; } | awk 'NF && !seen[$0]++')
+  [ "${#versions[@]}" -gt 0 ] || { echo "!! no T3 is installed"; exit 0; }
+  # A T3 installed after the one that serves has no runtime until it first runs: the npm launcher downloads it, as
+  # Update T3 does, while the old T3 serves.
+  installed_t3=$(cd && mise current npm:t3 2>/dev/null || true)
+  if [ -n "$installed_t3" ] && [ ! -x "$HOME/.t3/runtime/versions/$installed_t3/t3" ]; then
+    # A download that never ends would hold the unit, and every Launch after, for ever.
+    (cd && timeout 900 t3 --version >/dev/null) || echo "!! T3 $installed_t3's runtime did not download"
+  fi
+  # The Chrome each T3 pins, as the image has it, so T3 downloads nothing on first use.
+  for v in "${versions[@]}"; do
+    [ -n "$(browser_pin "$v")" ] || continue
+    if out=$(browser_chrome "$v"); then
+      [ -z "$out" ] || echo "$out"
+    else
+      # What it did, then why it stopped: the last line.
+      sed '$s/^/!! /' <<<"$out"
+      outcome=failed
+    fi
+  done
+  browser_setup "${versions[@]}"
+  [ "$outcome" = failed ] || echo "T3's browser is ready for T3 ${versions[*]}"
+  exit 0
+fi
+
 if [ "${1:-}" = tools ]; then
   one_stream
-  image_build=1
   tools
   plugins image
+  image_browser
   end
   exit 0
 fi
@@ -1059,6 +1240,18 @@ generalize() {
   # file, so a Box from before the keeper names the unit alone.
   step "t3: $keep and $unit stopped and disabled, T3's userdata removed; its runtime stays"
   removed=''
+  # The browser's setup in the background may be in the middle of apt: it ends first, or no image is saved.
+  local waited=0
+  while systemctl --user -q is-active kitchen-browser.service 2>/dev/null; do
+    if [ "$waited" -ge 600 ]; then
+      echo "!! kitchen-browser.service still runs after 10 minutes: an image now could hold a half-done apt"
+      outcome=failed failed=1
+      break
+    fi
+    [ "$waited" != 0 ] || echo "waiting for T3's browser setup, kitchen-browser.service, to end"
+    sleep 1
+    waited=$((waited + 1))
+  done
   units=("$unit")
   [ ! -e "$HOME/.config/systemd/user/$keep" ] || units=("$keep" "$unit")
   if systemctl --user -q is-enabled "${units[@]}" 2>/dev/null || systemctl --user -q is-active "${units[@]}" 2>/dev/null; then
@@ -1083,7 +1276,7 @@ generalize() {
     jq -e --arg bridge "$home/kitchen-mcp/bridge.py" '.transport.command == "python3" and .transport.args == [$bridge]' >/dev/null; then
     codex mcp remove kitchen
   fi
-  gone "$home"/{.env,github-renewal,github-refresh,jot-token,kitchen-mcp,t3-antigravity-key,ports-opened,t3.log,t3.log.1,ghcr-login} \
+  gone "$home"/{.env,github-renewal,github-refresh,jot-token,kitchen-mcp,t3-antigravity-key,ports-opened,t3.log,t3.log.1,ghcr-login,browser.log} \
     "$home"/{kitchen-setup.toml,github-token.lock,github-grants,repository,packs.json,packs.lock,plugins.lock} "$home"/*.new
   # What the user gave the agents in a session (box/session.md, "Secrets").
   gone "$HOME/.sc-secrets"
@@ -1787,75 +1980,26 @@ fi
 [ -n "$wrote" ] || already
 echo "T3 answers on http://$(hostname -f):$port (${title:-$slug})"
 
-# T3's built-in browser is a headless Chrome that T3 downloads into ~/.t3/tools on first use (#561). `t3 browser
-# setup` readies the host for it: an AppArmor profile where the kernel restricts user namespaces, which a container
-# Box's kernel does not show it, and Chrome's libraries and fonts by apt, which the step packages put in the image. The
-# setup checks the first Chrome it finds under ~/.t3/tools, whichever T3 runs it, and installs its own T3's list, so
-# the step runs the setup of the T3 that serves and of the one installed. As the user the setup only reports, and
-# says "This needs root" when it would change something; only then does it run under sudo, and once more as the user
-# to see that it is done. It writes nothing under ~/.t3 and a running T3 finds the libraries without a restart. A
-# failed setup is a warning.
-browser_needs_root() { # browser_needs_root <runtime>: 0 when its setup, run as the user, would change the host
-  local out rc=0
-  out=$(cd / && "$1" browser setup --base-dir "$HOME/.t3" 2>&1) || rc=$?
-  if [ "$rc" != 0 ]; then
-    echo "!! t3 browser setup of T3 $v failed (exit $rc): $(tail -1 <<<"$out")"
-    outcome=failed
-    return 1
-  fi
-  grep -q 'This needs root' <<<"$out" || return 1
-  echo "T3 $v: $(grep -v -e '^[[:space:]]*$' -e 'This needs root' -e 'browser setup' <<<"$out" | tr '\n' ' ')"
-}
-# not_mine   what under ~/.t3 the login user does not own, one path a line. A worktree's Docker data may be another
-# user's on purpose, so the step gives back only what a root run added.
-# A directory it cannot read, such as a database's, is no failure.
-not_mine() { { find "$HOME/.t3" -xdev ! -uid "$(id -u)" 2>/dev/null || true; } | sort; }
-browser_step() {
-  local v bin out rc runs before added was changed='' ran=''
-  runs=$(curl -fs -m 3 "http://127.0.0.1:$port/.well-known/t3/environment" | jq -r '.serverVersion // empty' 2>/dev/null || true)
-  for v in $(printf '%s\n' "$runs" "$t3_installed" | awk 'NF && !seen[$0]++'); do
-    bin=$HOME/.t3/runtime/versions/$v/t3
-    if [ ! -x "$bin" ]; then
-      echo "T3 $v has no runtime in ~/.t3/runtime/versions yet: its first start downloads it, the next Launch sets it up"
-      continue
-    fi
-    ran=1
-    was=$outcome
-    browser_needs_root "$bin" || continue
-    before=$(not_mine)
-    rc=0
-    out=$(cd / && sudo env DEBIAN_FRONTEND=noninteractive "$bin" browser setup --base-dir "$HOME/.t3" 2>&1) || rc=$?
-    changed=1
-    # The setup runs as root, so what it left under ~/.t3 goes back to the user.
-    added=$(comm -13 <(printf '%s\n' "$before") <(not_mine))
-    if [ -z "$added" ]; then
-      :
-    elif tr '\n' '\0' <<<"$added" | sudo xargs -0 chown -h "$(id -u):$(id -g)"; then
-      echo "what the setup left under ~/.t3 belongs to $(id -un) again"
-    else
-      echo "!! what the setup left under ~/.t3 is not $(id -un)'s: $(head -1 <<<"$added")"
-      outcome=failed
-    fi
-    if [ "$rc" != 0 ]; then
-      echo "!! t3 browser setup of T3 $v as root failed (exit $rc): $(tail -1 <<<"$out")"
-      outcome=failed
-    elif browser_needs_root "$bin"; then
-      echo "!! t3 browser setup of T3 $v ran as root and still finds the above missing: $(tail -1 <<<"$out")"
-      outcome=failed
-    elif [ "$outcome" = "$was" ]; then
-      tail -1 <<<"$out"
-    fi
-  done
-  if [ "$outcome" = failed ] || [ -n "$changed" ]; then
-    :
-  elif [ -n "$ran" ]; then
-    already
+# T3's browser at a Launch: the note decides, with no T3 run. A Box the image set up for this T3 is `already` at once.
+# Else `box.sh browser` installs what is missing in the background, so the Launch does not wait; the next Launch
+# reports what that run could not do.
+step "browser: T3's built-in browser, set up for the T3 that serves and the one installed"
+# shellcheck disable=SC2046 # one version a word
+if browser_ready $(printf '%s\n' "$t3_runs" "$t3_installed" | awk 'NF && !seen[$0]++'); then
+  already
+elif systemctl --user -q is-active kitchen-browser.service 2>/dev/null; then
+  echo "its setup runs in the background already: $browser_log"
+else
+  last=$(awk '/^-- browser /{run = ""} {run = run $0 "\n"} END {printf "%s", run}' "$browser_log" 2>/dev/null | grep '^!! ' || true)
+  [ -z "$last" ] || printf '%s\n' "$last" | sed 's/^!! /!! the last setup in the background: /'
+  if systemd-run --user --quiet --collect --unit=kitchen-browser -p "StandardOutput=append:$browser_log" \
+    -p StandardError=inherit /bin/bash "$home/box/box.sh" browser "$port"; then
+    echo "its setup runs in the background: $browser_log"
   else
-    skipped
+    echo "!! the setup of T3's browser did not start: the next Launch tries again"
+    outcome=failed
   fi
-}
-step "browser: what T3's built-in browser needs on this host, by t3 browser setup"
-browser_step
+fi
 
 # The tenant sidecar ends HTTPS for the Box's names (ADR-0037): <box>.<domain> goes to the Box's default port, T3's,
 # which the Kitchen's sc create sets, and <port>-<box>.<domain> to a port on the Box's open list. The Box opens T3's

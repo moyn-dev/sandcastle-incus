@@ -172,4 +172,13 @@ out=$(cd "$copy" && PATH=$tmp/bin:$PATH PSTACK_TAG=v9.9.9 TSTACK_HEAD=main scrip
 check "a head that is no commit stops the update" "GitHub gave no commit for the head of t3dotgg/tstack's branch main, but 'main'" echo "$out"
 out=$(cd "$copy" && PATH=$tmp/bin:$PATH PSTACK_TAG=nightly scripts/box-image.sh update 2>&1; echo "rc=$?")
 check "a release whose tag lacks the prefix stops the update" "does not start with the tag prefix 'v'" echo "$out"
+# scripts/t3-chrome-pins.sh reads the Chrome a T3 runtime pins from its bundle, as T3 0.1.17 keeps it.
+mkdir -p "$tmp/versions/9.9.9"
+# shellcheck disable=SC2016 # T3's backquotes, not the shell's
+printf 'junk\0cK=`158.0.8127.88`,lK={linux64:{bytes:0x7df8ec9,sha256:`%s`},"linux-arm64":{bytes:0x7bec2f9,sha256:`%s`},"mac-arm64":{}}\0junk' \
+  "$(printf 'a%.0s' $(seq 64))" "$(printf 'b%.0s' $(seq 64))" > "$tmp/versions/9.9.9/t3"
+check "t3-chrome-pins prints a row a Linux platform, for the runtime's T3 version" "$(printf '9.9.9\t158.0.8127.88\tlinux64\t132091593\t%s\n9.9.9\t158.0.8127.88\tlinux-arm64\t129942265\t%s' "$(printf 'a%.0s' $(seq 64))" "$(printf 'b%.0s' $(seq 64))")" scripts/t3-chrome-pins.sh "$tmp/versions/9.9.9/t3"
+printf 'no pins here' > "$tmp/versions/9.9.9/t3"
+check "t3-chrome-pins refuses a runtime without them" "holds no Chrome pins in the form this script knows" scripts/t3-chrome-pins.sh "$tmp/versions/9.9.9/t3"
+exact "and exits 1" "1" sh -c "scripts/t3-chrome-pins.sh '$tmp/versions/9.9.9/t3' >/dev/null 2>&1; echo \$?"
 exit $bad
