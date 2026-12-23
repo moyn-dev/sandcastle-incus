@@ -80,6 +80,12 @@ decisions live in `docs/adr/`. Newest first.
 - **A refused terminal handshake goes out compressed** when the client sent `Accept-Encoding`. A browser never reads
   that body, and the upgrade itself is untouched; `tests/terminal.rs` opens its sockets with the header, as a
   browser does, and reads refusals without it.
+- **Thread details stay in `/status`.** Measured with the four threads of `tests/dashboard_attention.rs`
+  (`troubled`): `detail` is 520 of 3,881 bytes of the status (13 %), 17 % of the threads alone, and a card with
+  usage and activity samples is larger still. The line itself shows `detail.agent` and `detail.last_tool`, so the
+  field cannot leave the status without a second request per card. The folded `<details>` bodies (Why and details,
+  and the Threads table) are rendered only once opened (`Folded` in `ThreadLines.tsx`), which removes their elements
+  from the page and costs no bytes.
 - **A failure with an old listing has its own line**, `Sandcastle did not answer lately, so the states of the Boxes are
   the last it gave.`: the old line says the states are unknown, which is not true while the last states are shown.
 
