@@ -1,11 +1,13 @@
 import { Link } from '@inertiajs/react';
 import { useEffect, useReducer, useState, type ReactNode } from 'react';
 
+import useNow from '@/hooks/useNow';
 import useBoxStatus from '@/hooks/useBoxStatus';
 import type { ListPage } from '@/types/boxes';
 import type { ActivityPoint, BoxActivity, BoxUsage, ListedBox } from '@/types/lists';
 import BoxButtons from './BoxButtons';
 import BoxChanges, { ChangesLine, type Confirm } from './BoxChanges';
+import { duration } from './Age';
 import BoxIcon from './BoxIcon';
 import JobStateTag from './JobStateTag';
 import Sparkline from './Sparkline';
@@ -239,15 +241,14 @@ function Numbers({
     );
 }
 
-/** How old the card's T3 state is, by the Kitchen's age and this page's clock (#552), in seconds under a minute. */
-function Age({ state }: { state: T3 }) {
-    const now = Date.now();
-    const seconds = Math.round(ageMs(state, now) / 1000);
-    const at = new Date(now - seconds * 1000).toISOString();
-    if (seconds >= 60) return <When at={at} />;
+/** How old the card's T3 state is, by the Kitchen's age and this page's clock (#552), ticking, in the format of `Age`. */
+function T3Age({ state }: { state: T3 }) {
+    const now = useNow();
+    const ms = ageMs(state, now);
+    const at = new Date(now - ms).toISOString();
     return (
-        <time dateTime={at} title={new Date(at).toLocaleString()}>
-            {seconds} s ago
+        <time dateTime={at} title={new Date(at).toLocaleString()} className="tabular-nums">
+            {duration(ms / 1000)} ago
         </time>
     );
 }
@@ -378,7 +379,7 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
                         {countdown && <span className="text-xs font-medium text-accent tabular-nums">{countdown}</span>}
                         {old && (
                             <span className="text-xs text-muted italic" title="T3 did not answer the last read.">
-                                as of <Age state={state} />
+                                as of <T3Age state={state} />
                             </span>
                         )}
                     </div>
@@ -394,7 +395,7 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
                                 {state && (
                                     <>
                                         {' '}
-                                        · last read <Age state={state} />
+                                        · last read <T3Age state={state} />
                                     </>
                                 )}
                             </>

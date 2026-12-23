@@ -14516,5 +14516,6 @@ that a following `git log` prints, because after a refused commit it is the one 
 - **A stale answer has no countdown** (review of #552): the list clears the snapshot's pairings when it is stale or
   `Unknown`, and the card counts no threads or link while it says unavailable. A link may have been used or revoked
   since the old read, which is what the page's "a failed ask removes the countdown" promises.
-- **The card shows a stale age in seconds under a minute** with its own `Age`, because stale starts at 45 seconds and
-  `When` says "just now" below a minute; `When` is unchanged for its other users.
+- **The card's T3 age ticks in `Age.tsx`'s format** (`50s ago`, `2m 05s ago`, `T3Age` over `useNow`), because stale
+  starts at 45 seconds and `When` says "just now" below a minute, and an age read once per render froze between
+  polls. It is the format the thread lines beside it already use. `When` is unchanged for its other users.
