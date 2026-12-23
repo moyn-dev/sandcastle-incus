@@ -1056,7 +1056,8 @@ if [ "${1:-}" = browser ]; then
   # Update T3 does, while the old T3 serves.
   installed_t3=$(cd && mise current npm:t3 2>/dev/null || true)
   if [ -n "$installed_t3" ] && [ ! -x "$HOME/.t3/runtime/versions/$installed_t3/t3" ]; then
-    (cd && t3 --version >/dev/null) || echo "!! T3 $installed_t3's runtime did not download"
+    # A download that never ends would hold the unit, and every Launch after, for ever.
+    (cd && timeout 900 t3 --version >/dev/null) || echo "!! T3 $installed_t3's runtime did not download"
   fi
   # The Chrome each T3 pins, as the image has it, so T3 downloads nothing on first use.
   for v in "${versions[@]}"; do
