@@ -723,11 +723,18 @@ esac'
 case "$*" in
   *user.sandcastle.v2.default-port*) cat "$HOME/default-port" 2>/dev/null || exit 22 ;;
   *127.0.0.1:3773/.well-known/t3/environment) cat "$HOME/t3-runs" 2>/dev/null || exit 22 ;;
+  *storage.googleapis.com/chrome-for-testing-public/*) while [ "$1" != -o ]; do shift; done; cp "$HOME/chrome.zip" "$2" ;;
   *127.0.0.1:3773) n=$(cat "$HOME/t3-down" 2>/dev/null || echo 0)
     [ "$n" -le 0 ] || { echo $((n - 1)) > "$HOME/t3-down"; exit 7; } ;;
 esac'
   # No test waits a second for a unit: each sleep is a line.
   stub sleep 'echo sleep >> "$HOME/sleeps"'
+  # systemd-run runs the unit's command at once, into the file its StandardOutput appends to.
+  stub systemd-run 'echo "systemd-run $*" >> "$HOME/calls"
+[ ! -e "$HOME/systemd-run-fails" ] || { echo "Failed to start transient service unit" >&2; exit 1; }
+log=/dev/null
+while [ $# -gt 0 ] && [ "$1" != /bin/bash ]; do case $1 in StandardOutput=append:*) log=${1#StandardOutput=append:} ;; esac; shift; done
+"$@" >> "$log" 2>&1'
   for c in claude codex agy msb make docker incus op; do stub "$c" 'exit 0'; done
   # The step docker writes /etc/docker/daemon.json with jq.
   command -v jq >/dev/null || stub jq 'exit 0'
@@ -1497,10 +1504,10 @@ mv "$lb/cgroup.outside" "$lb/cgroup"
 echo '{"serverVersion":"0.1.17"}' > "$lb/t3-runs"
 update_t3 1 >/dev/null
 exact "a T3 that runs the installed version is not restarted" "$((restarts_before + 1))" t3_restarts
-# The step browser (#561) runs `t3 browser setup` of each T3 runtime here. A runtime's setup finds the host ready
-# unless $HOME/browser-missing-<version> is there. As the user it then asks for root, and under sudo, which the stub
-# runs, it installs and removes the file. $HOME/browser-fails fails it as the user, $HOME/browser-root-fails as root,
-# and $HOME/browser-root-noop makes the root run end well and change nothing.
+# T3's browser (#561). A runtime's `t3 browser setup` finds the host ready unless $HOME/browser-missing-<version> is
+# there. As the user it then asks for root, and under sudo, which the stub runs, it installs and removes the file.
+# $HOME/browser-fails fails it as the user, $HOME/browser-root-fails as root, and $HOME/browser-root-noop makes the root
+# run end well and change nothing. systemd-run runs the background setup at once, into its log.
 t3_runtime() { # t3_runtime <version>
   mkdir -p "$lb/.t3/runtime/versions/$1"
   cat > "$lb/.t3/runtime/versions/$1/t3" <<'SH'
@@ -1522,80 +1529,166 @@ printf "Installed the browser's libraries.\nThis host is ready for T3's browser.
 SH
   chmod +x "$lb/.t3/runtime/versions/$1/t3"
 }
-browser_line="-- browser: what T3's built-in browser needs on this host, by t3 browser setup"
-check "a Box whose T3 has no runtime yet skips the step browser" "$(printf '%s\n   skipped' "$browser_line")" echo "$first"
+browser_line="-- browser: T3's built-in browser, set up for the T3 that serves and the one installed"
+blog=$lb/.kitchen-setup/browser.log
+note=$lb/.kitchen-setup/browser-ready
 # shellcheck disable=SC2329 # exact calls it
 as_root() { grep -c "sudo env DEBIAN_FRONTEND=noninteractive $lb/.t3/runtime/versions/$1/t3 browser setup --base-dir $lb/.t3" "$lb/calls"; }
-noruntime=$(update_t3 '')
-check "a T3 whose runtime is not there yet is said, and the step skipped" "$(printf '%s\n%s\n   skipped' "$browser_line" "T3 0.1.17 has no runtime in ~/.t3/runtime/versions yet: its first start downloads it, the next Launch sets it up")" echo "$noruntime"
+# shellcheck disable=SC2329 # exact calls it
+runtime_calls() { grep -c "^runtime $1 " "$lb/calls"; }
+# shellcheck disable=SC2329 # check calls it
+last_run() { awk '/^-- browser /{run = ""} {run = run $0 "\n"} END {printf "%s", run}' "$blog"; }
+check "a Box with no note starts the setup in the background" "$(printf '%s\nits setup runs in the background: %s\n   done' "$browser_line" "$blog")" echo "$first"
+check "as a transient user unit, into its log" "systemd-run --user --quiet --collect --unit=kitchen-browser -p StandardOutput=append:$blog -p StandardError=inherit /bin/bash $lb/.kitchen-setup/box/box.sh browser 3773" cat "$lb/calls"
+check "which says when no T3 is installed" "!! no T3 is installed" cat "$blog"
+update_t3 '' >/dev/null
+check "a T3 whose runtime is not there yet is said in the log" "!! T3 0.1.17 has no runtime in ~/.t3/runtime/versions yet" last_run
+exact "and leaves no note" "0" sh -c "ls '$note' 2>/dev/null | wc -l"
 t3_runtime 0.1.17
 touch "$lb/browser-missing-0.1.17"
 calls_before=$(wc -l < "$lb/calls")
 browser=$(update_t3 '')
-exact "the step browser runs the setup of the T3 that serves as the user, as root, then as the user again" "userrootuser" sh -c "tail -n +$((calls_before + 1)) '$lb/calls' | sed -n 's/^runtime 0.1.17 browser setup --base-dir .* in \\/ as //p'"
-check "it says what the setup finds missing" "$(printf "%s\nT3 0.1.17: T3's browser is missing libnss3.so; setup installs them. \n" "$browser_line")" echo "$browser"
+check "the Launch reports what the run before could not do" "$(printf '%s\n%s' "$browser_line" "!! the last setup in the background: T3 0.1.17 has no runtime in ~/.t3/runtime/versions yet")" echo "$browser"
+check "and does not wait for this one" "$(printf 'its setup runs in the background: %s\n   done' "$blog")" echo "$browser"
+exact "the setup of the T3 that serves runs as the user, as root, then as the user again" "userrootuser" sh -c "tail -n +$((calls_before + 1)) '$lb/calls' | sed -n 's/^runtime 0.1.17 browser setup --base-dir .* in \\/ as //p'"
+check "the log says what the setup finds missing" "T3 0.1.17: T3's browser is missing libnss3.so; setup installs them. " last_run
 exact "then runs it as root, once" "1" as_root 0.1.17
-check "which readies the host" "$(printf "This host is ready for T3's browser.\n   done")" echo "$browser"
+check "and says when it is ready" "$(printf "This host is ready for T3's browser.\nT3's browser is ready for T3 0.1.17")" last_run
+check "the note names the package list and the T3 it was set up for" "$(printf 'packages %s\nt3 0.1.17' "$(printf '%s' "$(sed -n "s/^browser_packages='\(.*\)'/\1/p" images/box/box.sh)" | sha256sum | cut -c1-64)")" cat "$note"
 exact "and the Launch ends well" "rc=0" tail -1 <<<"$browser"
 exact "the setup left nothing under ~/.t3 to the root, so nothing is chowned" "0" grep -c chown "$lb/calls"
+calls_before=$(runtime_calls 0.1.17)
 again=$(update_t3 '')
-check "a second Launch finds the browser set up" "$(printf '%s\n   already' "$browser_line")" echo "$again"
-exact "and runs no setup as root" "1" as_root 0.1.17
+check "a second Launch reads only the note: already, in no time" "$(printf '%s\n   already 0s' "$browser_line")" echo "$again"
+exact "and runs no setup" "$calls_before" runtime_calls 0.1.17
+exact "and starts nothing" "0" sh -c "tail -5 '$lb/calls' | grep -c systemd-run"
+# The package list changed since the note: the Box sets up again.
+sed -i 's/^packages .*/packages 0000/' "$note"
+check "a note of another package list starts the setup" "its setup runs in the background" echo "$(update_t3 '')"
+check "which installs the browser's packages without recommends, as t3 browser setup does" "sudo env DEBIAN_FRONTEND=noninteractive sh -c apt-get update -q && apt-get install -y -q --no-install-recommends libnss3 " sh -c "touch '$lb/browser-apt-missing'; sed -i 's/^packages .*/packages 0000/' '$note'; env -i HOME='$lb' USER=tester PATH='$lb/stub:/usr/bin:/bin' XDG_RUNTIME_DIR='$lb/run' bash '$lb/.kitchen-setup/box/box.sh' browser 3773 >/dev/null 2>&1; rm '$lb/browser-apt-missing'; cat '$lb/calls'"
+touch "$lb/browser-apt-missing" "$lb/apt-fails"
+sed -i 's/^packages .*/packages 0000/' "$note"
+update_t3 '' >/dev/null
+check "packages that fail to install are a warning in the log" "!! the packages of T3's browser did not install: the next Launch tries again" last_run
+check "which the next Launch reports" "!! the last setup in the background: the packages of T3's browser did not install" echo "$(update_t3 '')"
+rm "$lb/apt-fails" "$lb/browser-apt-missing"
+update_t3 '' >/dev/null
+check "the run after it sets the Box up" "T3's browser is ready for T3 0.1.17" last_run
 # T3 moves on: 0.1.18 is installed and 0.1.17 still serves. 0.1.18's Chrome needs more.
 t3_runtime 0.1.18
 echo 0.1.18 > "$lb/t3-installed"
 touch "$lb/browser-missing-0.1.18"
 newer=$(update_t3 '')
-check "after T3 moves to a new version, the step sets up the installed T3 too" "$(printf "%s\nT3 0.1.18: T3's browser is missing" "$browser_line")" echo "$newer"
+check "after T3 moves to a new version, the Launch starts the setup" "its setup runs in the background" echo "$newer"
+check "which sets up the installed T3 too" "T3 0.1.18: T3's browser is missing" last_run
 exact "as root" "1" as_root 0.1.18
-exact "and leaves the T3 that serves, which is set up" "1" as_root 0.1.17
-exact "the path of neither is fixed in box.sh" "0" grep -c "runtime/versions/0\." images/box/box.sh
+check "and notes both" "$(printf 't3 0.1.17\nt3 0.1.18')" cat "$note"
+exact "the path of no runtime is fixed in box.sh" "0" grep -c "runtime/versions/0\." images/box/box.sh
+check "the Launch after it is already" "$(printf '%s\n   already 0s' "$browser_line")" echo "$(update_t3 '')"
+# Failures: each is a !! line in the log, leaves the note as it was, and the next Launch reports it and tries again.
+newnote() { sed -i '/^t3 0.1.18$/d' "$note"; }
+newnote
 touch "$lb/browser-missing-0.1.18" "$lb/browser-root-fails"
+update_t3 '' >/dev/null
+check "a setup that fails as root is a warning" "$(printf '%s\n%s' "T3 0.1.18: T3's browser is missing libnss3.so; setup installs them. " "!! t3 browser setup of T3 0.1.18 as root failed (exit 100): E: Could not get lock /var/lib/dpkg/lock-frontend")" last_run
+exact "and notes nothing" "0" grep -c "t3 0.1.18" "$note"
 failed=$(update_t3 '')
-check "a setup that fails as root is a warning" "$(printf '%s\n%s\n   failed' "T3 0.1.18: T3's browser is missing libnss3.so; setup installs them. " "!! t3 browser setup of T3 0.1.18 as root failed (exit 100): E: Could not get lock /var/lib/dpkg/lock-frontend")" echo "$failed"
-check "and the Launch goes on" "-- ports: " echo "$failed"
+check "the next Launch reports it" "!! the last setup in the background: t3 browser setup of T3 0.1.18 as root failed (exit 100)" echo "$failed"
 exact "and ends well" "rc=0" tail -1 <<<"$failed"
 rm "$lb/browser-root-fails" "$lb/browser-missing-0.1.18"
+newnote
 touch "$lb/browser-fails"
-failed=$(update_t3 '')
-check "a setup that fails as the user is a warning" "$(printf '%s\n%s\n' "!! t3 browser setup of T3 0.1.17 failed (exit 3): the setup broke" "!! t3 browser setup of T3 0.1.18 failed (exit 3): the setup broke")" echo "$failed"
-exact "and the Launch ends well" "rc=0" tail -1 <<<"$failed"
+update_t3 '' >/dev/null
+check "a setup that fails as the user is a warning" "$(printf '%s\n%s\n' "!! t3 browser setup of T3 0.1.17 failed (exit 3): the setup broke" "!! t3 browser setup of T3 0.1.18 failed (exit 3): the setup broke")" last_run
 rm "$lb/browser-fails"
 # A worktree's database is another user's and unreadable; the root run leaves a file of root's behind.
+newnote
 echo "$lb/.t3/worktrees/w/db" > "$lb/not-mine"
 touch "$lb/browser-missing-0.1.18" "$lb/browser-root-leaves"
-owned=$(update_t3 '')
-check "what the root run left goes back to the user, and an unreadable directory stops nothing" "$(printf "what the setup left under ~/.t3 belongs to %s again\nThis host is ready for T3's browser.\n   done" "$(id -un)")" echo "$owned"
+update_t3 '' >/dev/null
+check "what the root run left goes back to the user, and an unreadable directory stops nothing" "$(printf "what the setup left under ~/.t3 belongs to %s again\nThis host is ready for T3's browser." "$(id -un)")" last_run
 exact "only what it left, a name with a space too" "$lb/.t3/userdata/madebyroot" cat "$lb/chowned"
-exact "and the Launch ends well" "rc=0" tail -1 <<<"$owned"
+newnote
 echo "$lb/.t3/worktrees/w/db" > "$lb/not-mine"
 touch "$lb/browser-missing-0.1.18" "$lb/chown-fails"
-owned=$(update_t3 '')
-check "a chown that fails is a warning" "$(printf "!! what the setup left under ~/.t3 is not %s's: %s" "$(id -un)" "$lb/.t3/userdata/made by root")" echo "$owned"
-check "and the step fails, without the setup's ready line" "$(printf "%s\n   failed" "$lb/.t3/userdata/made by root")" echo "$owned"
+update_t3 '' >/dev/null
+check "a chown that fails is a warning, without the setup's ready line" "$(printf "!! what the setup left under ~/.t3 is not %s's: %s\n" "$(id -un)" "$lb/.t3/userdata/made by root")" last_run
+exact "and the run is not ready" "0" sh -c "last_run() { awk '/^-- browser /{run = \"\"} {run = run \$0 \"\\\\n\"} END {printf \"%s\", run}' '$blog'; }; last_run | grep -c 'is ready for T3'"
 rm "$lb/chown-fails" "$lb/browser-root-leaves" "$lb/not-mine" "$lb/chowned"
+newnote
 touch "$lb/browser-missing-0.1.18" "$lb/browser-root-noop"
-noop=$(update_t3 '')
-check "a root run that leaves something missing is a warning" "!! t3 browser setup of T3 0.1.18 ran as root and still finds the above missing: This host is ready for T3's browser." echo "$noop"
-check "and the step fails" "$(printf "still finds the above missing: This host is ready for T3's browser.\n   failed")" echo "$noop"
+update_t3 '' >/dev/null
+check "a root run that leaves something missing is a warning" "!! t3 browser setup of T3 0.1.18 ran as root and still finds the above missing: This host is ready for T3's browser." last_run
 rm "$lb/browser-root-noop" "$lb/browser-missing-0.1.18"
+newnote
+echo kitchen-browser.service >> "$lb/active"
+check "a setup still running is not started again" "$(printf '%s\nits setup runs in the background already: %s\n   done' "$browser_line" "$blog")" echo "$(update_t3 '')"
+sed -i '/^kitchen-browser.service$/d' "$lb/active"
+touch "$lb/systemd-run-fails"
+started=$(update_t3 '')
+check "a setup that does not start is a warning" "$(printf "!! the setup of T3's browser did not start: the next Launch tries again\n   failed")" echo "$started"
+exact "and the Launch ends well" "rc=0" tail -1 <<<"$started"
+rm "$lb/systemd-run-fails"
+update_t3 '' >/dev/null
 # words_of <file> <variable>: the words of a list in single quotes, which may span lines, one a line.
 words_of() { awk -v v="$2" 'index($0, v "='"'"'") == 1 { on = 1; $0 = substr($0, length(v) + 3) }
   on { if (sub(/'"'"'.*/, "")) { print; exit } print }' "$1" | tr -s ' ' '\n' | grep .; }
 exact "box.sh's browser packages are those of the Kitchen base image" "" diff <(words_of images/box/box.sh browser_packages) <(words_of images/kitchen-base/bootstrap.sh browser)
 exact "and the list is not empty" "19" echo "$(words_of images/kitchen-base/bootstrap.sh browser | wc -l)"
-touch "$lb/browser-apt-missing"
-apt=$(update_t3 '')
-check "the step packages installs the browser's packages without recommends, as t3 browser setup does" "sudo env DEBIAN_FRONTEND=noninteractive sh -c apt-get update -q && apt-get install -y -q --no-install-recommends libnss3 " cat "$lb/calls"
-touch "$lb/apt-fails"
-apt=$(update_t3 '')
-check "packages of the browser that fail to install are a warning" "$(printf '%s\n%s\n   failed' "E: Unable to fetch some archives" "!! the packages of T3's browser did not install: the next Launch tries again")" echo "$apt"
-exact "and the Launch ends well" "rc=0" tail -1 <<<"$apt"
-imagefail=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
-check "the image build stops instead, so no image lacks them" "$(printf 'box.sh: the packages of T3'"'"'s browser did not install (above)\nrc=1')" echo "$imagefail"
+# The image build's step browser: the packages, T3's runtime, the Chrome box/browser.tsv pins, the setup and the note.
+# A Chrome made for the test stands in, served by curl from $HOME/chrome.zip; box/browser.tsv in the test's box pins it.
+pins=$(sed -n 's/^npm:t3 *= *"\([0-9.]*\)".*/\1/p; s/^"npm:t3" *= *"\([0-9.]*\)".*/\1/p' images/box/mise.toml | head -1)
+for p in linux64 linux-arm64; do
+  exact "box/browser.tsv pins the Chrome of the T3 box/mise.toml pins, T3 $pins, for $p" "1" sh -c "awk -F'\t' -v t='$pins' -v p='$p' '\$1 == t && \$3 == p && \$4 ~ /^[0-9]+\$/ && \$5 ~ /^[0-9a-f]{64}\$/' images/box/browser.tsv | wc -l"
+done
+case $(uname -m) in x86_64 | amd64) plat=linux64 ;; *) plat=linux-arm64 ;; esac
+python3 - "$lb/chrome.zip" "$plat" <<'PY'
+import sys, zipfile
+z = zipfile.ZipFile(sys.argv[1], "w")
+def add(name, data, mode):
+    i = zipfile.ZipInfo(name); i.external_attr = mode << 16; z.writestr(i, data)
+add(f"chrome-headless-shell-{sys.argv[2]}/chrome-headless-shell", '#!/bin/sh\n[ ! -e "$HOME/chrome-broken" ] || { echo "error while loading shared libraries: libnss3.so" >&2; exit 127; }\necho "Google Chrome for Testing 158.0.8127.88"\n', 0o100755)
+add(f"chrome-headless-shell-{sys.argv[2]}/icudtl.dat", "icu", 0o100644)
+z.close()
+PY
+chrome_row() { printf '0.1.17\t158.0.8127.88\t%s\t%s\t%s\n' "$plat" "$(stat -c %s "$lb/chrome.zip")" "${1:-$(sha256sum "$lb/chrome.zip" | cut -c1-64)}"; }
+chrome_row > "$lb/.kitchen-setup/box/browser.tsv"
+echo 0.1.17 > "$lb/t3-installed"
+rm -f "$note"
+chrome=$lb/.t3/tools/chrome-headless-shell/$plat/158.0.8127.88
+image=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+check "the image build sets the browser up" "$(printf -- "-- browser: T3's built-in browser, complete: its packages, T3's runtime, the Chrome it pins and t3 browser setup\nChrome 158.0.8127.88 for T3 0.1.17 in ~/.t3/tools")" echo "$image"
+exact "and ends well" "rc=0" tail -1 <<<"$image"
+check "it downloads the Chrome T3 pins, from where T3 does" "-o /tmp" sh -c "grep 'curl -fsSL --retry 3 -o .* https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/$plat/chrome-headless-shell-$plat.zip' '$lb/calls'"
+check "into the place T3 finds it, unpacked as T3 unpacks it" "Google Chrome for Testing 158.0.8127.88" "$chrome/chrome-headless-shell" --version
+exact "with the rest of the archive beside it" "icu" cat "$chrome/icudtl.dat"
+exact "and the user's" "0" sh -c "find '$lb/.t3/tools' ! -uid $(id -u) | wc -l"
+check "the image notes the T3 it set up" "t3 0.1.17" cat "$note"
+calls_before=$(grep -c 'chrome-for-testing-public' "$lb/calls")
+image=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+exact "a second build downloads no Chrome" "$calls_before" grep -c 'chrome-for-testing-public' "$lb/calls"
+exact "and ends well" "rc=0" tail -1 <<<"$image"
+touch "$lb/chrome-broken"
+image=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+check "a Chrome that does not start stops the build" "$(printf "Chrome 158.0.8127.88 does not start: a library is missing\nbox.sh: T3's browser is not in the image (above)\nrc=1")" echo "$image"
+rm "$lb/chrome-broken"
+rm -rf "$lb/.t3/tools"
+chrome_row 0000000000000000000000000000000000000000000000000000000000000000 > "$lb/.kitchen-setup/box/browser.tsv"
+image=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+check "a download that is not the pinned Chrome stops the build" "is not the Chrome T3 0.1.17 pins: its size or sha256 differ" echo "$image"
+exact "and leaves no Chrome" "0" sh -c "ls -A '$lb/.t3/tools/chrome-headless-shell/$plat' 2>/dev/null | wc -l"
+exact "and exits 1" "rc=1" tail -1 <<<"$image"
+: > "$lb/.kitchen-setup/box/browser.tsv"
+check "a T3 that box/browser.tsv pins no Chrome for stops the build" "box/browser.tsv pins no Chrome for T3 0.1.17 on $plat" sh -c "env -i HOME='$lb' USER=tester PATH='$lb/stub:/usr/bin:/bin:$(dirname "$(command -v node)")' XDG_RUNTIME_DIR='$lb/run' KITCHEN_SELF_CGROUP='$lb/cgroup' bash '$lb/.kitchen-setup/box/box.sh' tools 2>&1"
+chrome_row > "$lb/.kitchen-setup/box/browser.tsv"
+touch "$lb/browser-apt-missing" "$lb/apt-fails"
+image=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+check "packages that do not install stop the build" "$(printf 'box.sh: the packages of T3'"'"'s browser did not install (above)\nrc=1')" echo "$image"
 rm "$lb/apt-fails" "$lb/browser-apt-missing"
-rm -rf "$lb/.t3/runtime"
-rm "$lb/t3-runs" "$lb/t3-installed"
+image=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+exact "the build after it ends well" "rc=0" tail -1 <<<"$image"
+# The rest of the tests run on a Box set up for T3 0.1.17: their Launches find the browser ready.
+rm "$lb/t3-runs"
 mv "$lb/stub/sc-port" "$lb/sc-port.off"
 noscport=$(launch https://proxy.test)
 mv "$lb/sc-port.off" "$lb/stub/sc-port"

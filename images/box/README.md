@@ -16,6 +16,7 @@ This file is the contract a Launch is built against; `images/boxtest/tools.sh` c
 | `bin/docker-credential-kitchen` | Docker's credential helper for `ghcr.io`: a `docker login` kept on the Box, else the Kitchen's pull token |
 | `kitchen.py` | Reads a repository's `kitchen-setup.toml` (Python 3.11 or later, no packages). The file must be TOML 1.0: `tomllib` reads TOML 1.1 only from Python 3.15, and the Kitchen refuses TOML 1.1 before a Launch reaches the Box. A table or key it does not know is left out with one line on stderr, `kitchen.py: [network] is unknown to this version and left out`, so a file written for a newer Kitchen still works; its output on stdout is unchanged. `kitchen.py plugins <plugins.toml> <kitchen-setup.toml>` prints the plugins a Box has, one TAB-separated line each |
 | `plugins.toml` | The agent plugins every Box has, pinned: pstack and mattpocock-skills. See "The agent plugins" |
+| `browser.tsv` | The Chrome of T3's built-in browser that each T3 version pins: version, platform, size and sha256, one TAB-separated row a platform. `scripts/t3-chrome-pins.sh` prints the rows of a T3 runtime. See "T3's built-in browser" |
 | `bin/agy` | Antigravity (`agy`) with the model proxy's default model when the caller names none. First on `PATH`, like `bin/gh`. `agy acp`, which T3 runs, gets no model: ACP ignores `--model`. It gets the hooks of `~/.gemini/config/hooks.json`, which T3 does not link |
 | `skills/github-access/` | The `github-access` agent skill: what an agent does when GitHub refuses it, see "Grants". The step `skill` installs it for Claude Code, Codex and agy |
 | `skills/deliver-issue/` | The `deliver-issue` agent skill: deliver an issue end to end with poteto-mode, from the tests through the pull request and its merge to the deploy, posting a handoff on the issue for each step that needs a person. The step `skill` installs it for Claude Code, Codex and agy |
@@ -45,7 +46,7 @@ writer's Launch may start from the repository's own image instead, see "Reposito
 - The build machine is an ordinary Machine. In a project with a Project Domain it gets a public hostname and a
   Machine Certificate like any other, so each build orders one certificate.
 - The build machine has `security.nesting`, as a Box has, so the step `docker` finds Docker working.
-- The image holds the apt packages, Docker Engine, Compose v2 and what T3's built-in browser needs among them, the login user's mise tools under `~/.local`, and `~/.kitchen-setup/box` as
+- The image holds the apt packages, Docker Engine and Compose v2 among them, T3's built-in browser complete ("T3's built-in browser"), the login user's mise tools under `~/.local`, and `~/.kitchen-setup/box` as
   built. It holds no secret and no repository. A Box made from it installs nothing at Launch, unless the pins
   moved since the build. Then `box.sh` installs what is missing.
 - The tools are in the login user's home on the machine the image was built on. A Box therefore must have the
@@ -276,6 +277,7 @@ so it runs after `secrets` at least once. It changes nothing else on the Box.
 | Command | |
 |---|---|
 | `box.sh tools` | The packages and the pinned tools, then the check, then the step `plugins` at the pins. Reads no secrets. The image build runs this |
+| `box.sh browser [<port>]` | What a Launch starts in the background when the Box is not set up for its T3: the browser's packages, then `t3 browser setup` of the T3 on `<port>` and the one installed, then the note. Appends to `~/.kitchen-setup/browser.log`. See "T3's built-in browser" |
 | `box.sh plugins` | The step `plugins` alone, as a Launch runs it: every plugin the repository wants, moved to its latest release. Reads no secrets |
 | `box.sh kitchen` | What `~/.kitchen-setup/kitchen-setup.toml` asks for, run alone. Needs `~/.kitchen-setup/env` |
 | `box.sh branch <issues\|pull> <n>` | In a clone: switch to the branch for `<n>`. Needs `~/.kitchen-setup/env` |
@@ -575,7 +577,7 @@ caller's `2>&1` does the same for `secrets` and `pair`. Lines a caller parses:
 
 A step that stops the script has no closing line. The steps of the main form, in order: `packages`, `kvm`,
 `docker`, `dhcp`, `sshd`, `tools`, `check`, `github`, `repo`, `kitchen-setup.toml`, `plugins`, `setup`, `proxy`, `shells`, `skill`,
-`instructions`, `compaction`, `t3`, `browser`, `ports`, `project`, `thread`. `box.sh tools` prints the first seven and then `plugins`. kitchen-setup closed phase 4 as `already` when no step printed
+`instructions`, `compaction`, `t3`, `browser`, `ports`, `project`, `thread`. `box.sh tools` prints the first seven, then `plugins` and its own `browser`. kitchen-setup closed phase 4 as `already` when no step printed
 `   done <n>s` or `   failed <n>s`.
 
 Everything T3 prints after `== 5. pairing` can hold a pairing token, as words or as a QR code. Keep none of it in a
@@ -745,43 +747,66 @@ fixed`, and the Launch goes on.
 
 ## T3's built-in browser (#561)
 
-T3's built-in browser is a headless Chrome that T3 downloads on first use into
-`~/.t3/tools/chrome-headless-shell/<platform>/<version>/`, about 130 MB. Each T3 version pins its Chrome
-(T3 0.1.17 pins 158.0.8127.88). `t3 browser setup`, which runs as root, readies the host for it in three parts, and
-each part changes something only when that part is missing:
+T3's built-in browser is a headless Chrome. T3 downloads it on first use into
+`~/.t3/tools/chrome-headless-shell/<platform>/<version>/` and uses it once `chrome-headless-shell` there is an
+executable file. Each T3 version pins its Chrome, with the size and sha256 of its download (T3 0.1.17 pins
+158.0.8127.88). `t3 browser setup`, which runs as root, readies the host for it in three parts, and each part
+changes something only when that part is missing:
 
 - An AppArmor profile, `/etc/apparmor.d/t3-chrome-headless-shell`, written and loaded only where
   `/proc/sys/kernel/apparmor_restrict_unprivileged_userns` is `1`. A container Box's kernel does not show that file,
   and an unprivileged Box makes user namespaces, so Chrome's sandbox works without the profile, with the sandbox on.
   Nothing on a Box turns the sandbox off (`T3CODE_SERVER_BROWSER_SANDBOX=0`).
 - Chrome's libraries by apt, without recommends, from a list in T3, when `ldd` finds one missing in the first Chrome
-  it finds under `~/.t3/tools`, whichever T3's Chrome that is. Before the first download the setup cannot tell.
+  it finds under `~/.t3/tools`, whichever T3's Chrome that is. Before the first download it cannot tell.
 - `fontconfig` and `fonts-liberation`, when `fc-match sans-serif` finds no font. No CJK font: such a page shows boxes.
 
 It writes nothing under `~/.t3`, and a running T3 starts its next Chrome with the new libraries, so it needs no
-restart. Only a font installed while browser tabs are open needs one, and the image has the fonts.
+restart.
 
-Two places do the same on a Box:
+### In the image
 
-- The step `packages` installs the libraries and fonts of T3 0.1.17's setup, `browser_packages` in `box.sh`,
-  without recommends. The Box image has them, and so has the Kitchen base image (`images/kitchen-base/bootstrap.sh`,
-  whose list `images/boxtest/tools.sh` compares). A new Box needs nothing more, and an older Box gets them at its
-  next Launch. `libgbm1` brings Mesa and LLVM: the list adds about 125 MB to the image, and 12 s to its build. At a
-  Launch a list that does not install is the line `!! the packages of T3's browser did not install: the next Launch
-  tries again`, the step ends `failed`, and the Launch goes on. `box.sh tools`, the image build, stops instead.
-- The step `browser`, after `t3`, runs `~/.t3/runtime/versions/<version>/t3 browser setup --base-dir ~/.t3` for the
-  T3 that serves and for the one installed, each with its own list, as the user first, where it changes nothing.
-  When it says `This needs root`, the step prints what it found, runs it under `sudo`, and as the user again: what
-  is still missing then is a `!!` line. Nothing missing ends the step `already`, in about 3 s; no runtime yet ends
-  it `skipped`. A setup that fails, as the user or as root, is a `!!` line and the step ends `failed`; the Launch
-  goes on. A file under `~/.t3` that the run as root made not the user's goes back to the user; one that was
-  another user's before, such as a worktree's Docker data, stays.
+The image build's step `browser` (`box.sh tools`, last) makes the browser complete, and stops the build when it
+cannot:
 
-The version in the path comes from T3 and `mise current npm:t3`, not from `box.sh`, so a new T3 needs no change
-here. Two limits remain. The setup checks the first Chrome it finds, so after T3 moves to a new Chrome its missing
-libraries show only once the old Chrome is gone; until then the list in `packages` is what covers the new one. And
-`t3 browser setup` has no flag that prints what it would do, so the step reads its words: a later T3 that says it in
-other words leaves the step `already` while something is missing. Check both when the T3 pin moves.
+1. `browser_packages` in `box.sh`: the libraries and fonts of T3 0.1.17's setup, without recommends. The Kitchen
+   base image (`images/kitchen-base/bootstrap.sh`) has the same list; `images/boxtest/tools.sh` compares them.
+2. T3's runtime, `~/.t3/runtime/versions/<version>`, which the npm launcher downloads on its first run, as **Update
+   T3** does. A Box from the image does not download it at T3's first start.
+3. The Chrome that `browser.tsv` pins for the image's T3, from the address T3 downloads it from. Its size and sha256
+   must be the pinned ones, as T3 checks its own download, and it is unpacked as T3 unpacks it into the place T3
+   looks, as the login user. It must start (`--version` loads every library), or the build stops. A T3 that
+   `browser.tsv` has no row for stops the build too, and a test fails while `mise.toml` pins such a T3: after
+   `image:box:update` moves T3, `scripts/t3-chrome-pins.sh ~/.t3/runtime/versions/<version>/t3` prints its rows from
+   T3's own bundle.
+4. `t3 browser setup` of that T3, as below, which writes the note.
+
+The note, `~/.kitchen-setup/browser-ready`, holds `packages <sha256 of browser_packages>` and `t3 <version>` for each
+T3 whose setup ran and found nothing missing. Only the setup writes it.
+
+The image grows by about 586 MB uncompressed: 124 MB of packages (`libgbm1` brings Mesa and LLVM), 167 MB of Chrome
+and 295 MB of T3's runtime. The build takes longer by the apt run (12 s in a test container), the Chrome download (21 s on a Kitchen Box) and T3's runtime download.
+
+### At a Launch
+
+The step `browser`, after `t3`, compares the note with the T3 that serves and the one installed, and the package
+list. When the note has every line, the step is `already` in about 15 ms and runs nothing. Otherwise, on a Box from
+an older image or after T3 moved to another version, it starts `box.sh browser <port>` as the transient user unit
+`kitchen-browser.service` and goes on, `done`, without waiting. That run installs `browser_packages`, runs the setup
+of each T3, and writes the note when every one found nothing missing. A unit that still runs is not started again.
+Its output is appended to `~/.kitchen-setup/browser.log`, each run under a line `-- browser <UTC time>`. The next
+Launch prints each `!!` line of the last run as `!! the last setup in the background: …` and starts it again.
+
+The setup of each T3 runs as the user first, where it changes nothing. When it says `This needs root`, it runs under
+`sudo`, then as the user again: what it still finds missing is a `!!` line. A file under `~/.t3` that the run as root
+made not the user's goes back to the user; one that was another user's before, such as a worktree's Docker data,
+stays, and a directory `find` cannot read stops nothing.
+
+The version in the path comes from T3 and `mise current npm:t3`, not from `box.sh`. Two limits remain. The setup
+checks the first Chrome it finds, so after T3 moves to a new Chrome its missing libraries show only once the old
+Chrome is gone; until then `browser_packages` is what covers the new one. And `t3 browser setup` has no flag that
+prints what it would do, so the step reads its words: a later T3 that says it in other words would be set up as
+ready while something is missing. Check both when the T3 pin moves.
 
 ## Compaction in the thread
 
@@ -1251,7 +1276,7 @@ GitHub, the checkout of the requested target, setup, agents, T3. A Box that exis
 Everything a Launch writes is under `~/.kitchen-setup`: `box/`, `kitchen-setup.toml`, `env`, `github-renewal`,
 `github-grants/` (a file per grant, see "Grants"), `repository` (the Box's repository, `owner/name`), `agent.env` (the proxy's variables for Claude Code and agy; empty without a proxy), `shell.sh` (sourced from the top of
 `~/.bashrc`; a caller that needs the Box's environment sources it too), `t3.log` (T3's output, a dated
-`-- T3 starts` line at each start) and `t3.log.1` (the log before the start that found it over 10 MiB), `github-token.lock`, `ghcr-login` (a `docker login ghcr.io` made on the Box) and `ports-opened` (empty: the step `ports` opened 8000 to 8999 once). Outside it: the clone `~/<repo>`, `~/.bashrc` (one line at its top),
+`-- T3 starts` line at each start) and `t3.log.1` (the log before the start that found it over 10 MiB), `github-token.lock`, `ghcr-login` (a `docker login ghcr.io` made on the Box) `ports-opened` (empty: the step `ports` opened 8000 to 8999 once), `browser-ready` (the note of T3's browser) and `browser.log` (the background setup's runs). Outside it: T3's runtime and the pinned Chrome under `~/.t3` from the image build, the clone `~/<repo>`, `~/.bashrc` (one line at its top),
 `~/.codex/config.toml` (with a proxy, its provider, and what Codex writes for its plugins; every top-level `model_provider` of the user's is replaced by the proxy's, a profile's own stays), `~/.gemini/antigravity-cli/settings.json` with a proxy (a file that is not JSON is left alone, with a `!!` line), `providerInstances.antigravity` in `~/.t3/userdata/settings.json` with a proxy and an `agy`, `skills/sandcastle/` and `skills/publish-port/` in `~/.claude`, `skills/sandcastle/` in `~/.codex`, `skills/github-access/`, `skills/deliver-issue/`, `skills/slice-handoff/` and `skills/quiet-wait/` in `~/.claude`, `~/.codex` and `~/.gemini/config`, `~/.claude/plugins/`, `~/.codex/plugins/`, `~/.gemini/config/plugins/` and each agent's `pstack-models.md`, `skills/<name>/` of tstack in `~/.claude` and `~/.codex` (each with `.kitchen-skill`), `~/.kitchen-setup/plugins/` (the versions agy was given, and the tstack commit each of Claude Code and Codex was given), the section between `<!-- kitchen-box: begin, written by box/box.sh -->` and
 `<!-- kitchen-box: end -->` in `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, the global git config, `credHelpers` in `~/.docker/config.json`, the user unit
 `~/.config/systemd/user/kitchen-t3.service` and its keeper `~/.config/systemd/user/kitchen-t3-keep.target`, `~/.config/mise/` from `box.sh tools`, and, with `sudo`,

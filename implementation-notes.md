@@ -14797,3 +14797,25 @@ status lists it while every Box of its repository has a status.
   when the changes are not known.
 - **Start Box stays an icon in the bottom row**, as the issue asks (Stop, Start and Delete stay there). The dialog and
   the payload are unchanged: `relaunch()` is the one function both buttons post through.
+
+## 2026-12-23: T3's browser complete in the Box image, and no Launch time for it (#561, follow-up)
+
+thieso2: "the browser should be part of the base image and not make launches slower".
+
+- **The image holds T3's runtime and the pinned Chrome, and a note.** The image build downloads the runtime the way
+  Update T3 does, the Chrome from where T3 downloads it, checks its size and sha256 against `browser.tsv`, unpacks it
+  where T3 looks, and runs the setup, which writes `~/.kitchen-setup/browser-ready`. The runtime was not in the image
+  before (a Box downloaded its 295 MB at T3's first start); the setup needs it at build time.
+- **The pins are a file, `images/box/browser.tsv`, not read from T3 at build time.** Reading them from the bundle
+  depends on its minified form; a file makes the build's input reviewable, and `scripts/t3-chrome-pins.sh` reads the
+  bundle once when the pin moves. A test fails while `mise.toml` pins a T3 the file has no row for. Rejected: letting
+  T3 download Chrome in the build through a running T3 server and a thread, which a build has neither of.
+- **A Launch compares only the note** (package list hash and T3 versions): 13–16 ms against 0.4–1.7 s for running the
+  setup. The note is written only by a setup run that found nothing missing, so it cannot call a browser fine that the
+  setup has not checked. A package removed later is not seen: the image build and the setup are what install them.
+  Rejected: an `ldd` of each Chrome at every Launch, which is T3's check again.
+- **What is missing is set up in the background**, as the transient user unit `kitchen-browser.service`, so a Launch
+  does not wait; its `!!` lines go to `browser.log`, and the next Launch prints them. The issue first asked for `!!`
+  in the Launch log; the follow-up prefers not holding up the Launch, so the warning comes one Launch later.
+- **The browser's packages leave the Launch's step `packages`**: the image has them, and the background run installs
+  them on an older Box.
