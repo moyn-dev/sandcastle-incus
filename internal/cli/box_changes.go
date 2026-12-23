@@ -93,6 +93,8 @@ type kitchenHistory struct {
 			Name  string  `json:"name"`
 			From  *string `json:"from"`
 			To    *string `json:"to"`
+			// Turned is set when the pack's choice on the Box (sc-skills) changed: on, off or default.
+			Turned string `json:"turned"`
 		} `json:"changes"`
 		Differences []struct {
 			Name     string  `json:"name"`
@@ -264,6 +266,13 @@ func changelogText(log kitchenChangelog) string {
 	return b.String()
 }
 
+// turnedWords are the Kitchen's own words for a pack's changed choice (ChangeLists.tsx).
+var turnedWords = map[string]string{
+	"on":      "turned on on this Box",
+	"off":     "turned off on this Box",
+	"default": "back to the default on this Box",
+}
+
 func historyText(history kitchenHistory) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s (%s)", history.Machine, history.BoxID)
@@ -286,6 +295,9 @@ func historyText(history kitchenHistory) string {
 		}
 		for _, change := range launch.Changes {
 			fmt.Fprintf(&b, "\n  %-15s %s  %s", change.Group, change.Name, fromTo(change.From, change.To))
+			if words, ok := turnedWords[change.Turned]; ok {
+				fmt.Fprintf(&b, "  (%s)", words)
+			}
 		}
 		for _, diff := range launch.Differences {
 			fmt.Fprintf(&b, "\n  ! %s: expected %s, got %s", diff.Name, orDashPointer(diff.Expected), orDashPointer(diff.Got))
