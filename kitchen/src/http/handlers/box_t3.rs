@@ -1,5 +1,6 @@
 use laravel::auth::Authenticated;
 use laravel::prelude::*;
+use laravel::time::Timestamp;
 use serde_json::json;
 
 use crate::actions::attention::{self, State as Attention};
@@ -57,9 +58,11 @@ async fn read(machine: &str, fresh: bool) -> laravel::Result<t3::State> {
         .ok_or_else(|| laravel::abort_with(503, "T3 did not answer."))
 }
 
-/// When T3 was last read and whether that is older than [`attention::STALE_AFTER`], for the list.
+/// When T3 was last read, how long ago by the Kitchen's clock, and whether that is older than
+/// [`attention::STALE_AFTER`], for the list.
 struct Observed {
-    at: laravel::time::Timestamp,
+    at: Timestamp,
+    age_seconds: i64,
     stale: bool,
 }
 
@@ -69,7 +72,7 @@ async fn listed(record: &BoxRecord) -> laravel::Result<(t3::State, Option<Observ
     if !laravel::config().section::<Tick>().tick {
         return Ok((read(&record.machine, false).await?, None));
     }
-    let (snapshot, stale) = match attention::cached(record).await? {
+    let (mut snapshot, stale) = match attention::cached(record).await? {
         Some(Attention::Stopped) => return Err(laravel::abort_with(409, "The Box is not running.")),
         Some(Attention::Running(snapshot)) => {
             let stale = !snapshot.recent();
@@ -78,8 +81,13 @@ async fn listed(record: &BoxRecord) -> laravel::Result<(t3::State, Option<Observ
         Some(Attention::Unknown(Some(snapshot))) => (snapshot, true),
         Some(Attention::Unknown(None)) | None => return Err(laravel::abort_with(503, "T3 did not answer.")),
     };
+    // A stale read may name a link that was used or revoked since: no countdown from it.
+    if stale {
+        snapshot.pairings.clear();
+    }
     let at = snapshot.observed_at;
-    Ok((snapshot.into_t3(), Some(Observed { at, stale })))
+    let age_seconds = Timestamp::from(laravel::now()).duration_since(at).as_secs().max(0);
+    Ok((snapshot.into_t3(), Some(Observed { at, age_seconds, stale })))
 }
 
 async fn status(record: BoxRecord, user: &User, view: View) -> laravel::Result<Response> {
@@ -94,8 +102,9 @@ async fn status(record: BoxRecord, user: &User, view: View) -> laravel::Result<R
         "unused_link": links.is_some(),
         "expires_at": links.as_ref().map(|(_, entry)| &entry.expires_at),
     });
-    if let Some(Observed { at, stale }) = observed {
+    if let Some(Observed { at, age_seconds, stale }) = observed {
         body["observed_at"] = json!(at);
+        body["age_seconds"] = json!(age_seconds);
         body["stale"] = json!(stale);
     }
     if matches!(view, View::Sheet) {

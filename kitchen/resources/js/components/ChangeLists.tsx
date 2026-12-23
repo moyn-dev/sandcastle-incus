@@ -343,7 +343,7 @@ function Launch({ launch }: { launch: LaunchedChanges }) {
                 </span>
                 {launch.update_t3 && (
                     <span className="rounded-full bg-accent/10 px-2 py-0.5 text-xs font-semibold text-accent">
-                        T3 restarted
+                        T3 restart asked
                     </span>
                 )}
                 <span className="text-xs text-muted">

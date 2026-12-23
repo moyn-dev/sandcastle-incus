@@ -29,6 +29,10 @@ export interface T3 {
     links: Links | null;
     /** When T3 was read: the tick's read for the list (#552), else when this page got the answer. */
     observed_at: string;
+    /** How old the read was when the answer left the Kitchen, by the Kitchen's clock (0 for a read of the Box itself). */
+    age_seconds: number;
+    /** When this page got the answer, by the browser's clock: the age grows from here, so the two clocks are never compared. */
+    received_at: number;
     /** The Kitchen's read is older than the tick's limit, or the tick's last read failed. */
     stale: boolean;
 }
@@ -38,10 +42,19 @@ export const UNAVAILABLE_AFTER_FAILURES = 3;
 /** Age of the last known state after which the card says T3 is unavailable (#552). */
 export const UNAVAILABLE_AFTER_MS = 2 * 60_000;
 
-/** Whether the card says "T3 unavailable": only after several failed reads in a row, or when what it knows is too old. */
-export function unavailable(failures: number, observedAt: string | null, now: number) {
-    if (failures >= UNAVAILABLE_AFTER_FAILURES) return true;
-    return observedAt !== null && now - Date.parse(observedAt) > UNAVAILABLE_AFTER_MS;
+/** How old the known state is now: its age at the Kitchen plus the time since the page got it. */
+export function ageMs(state: Pick<T3, 'age_seconds' | 'received_at'>, now: number) {
+    return state.age_seconds * 1000 + Math.max(0, now - state.received_at);
+}
+
+/** Whether the card says "T3 unavailable": a read failed and nothing was ever known, several reads failed in a row, or what it knows is too old. */
+export function unavailable(
+    failures: number,
+    state: Pick<T3, 'age_seconds' | 'received_at'> | null | undefined,
+    now: number,
+) {
+    if (!state) return failures > 0;
+    return failures >= UNAVAILABLE_AFTER_FAILURES || ageMs(state, now) > UNAVAILABLE_AFTER_MS;
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -83,7 +96,8 @@ function parse(value: unknown, fresh: boolean): T3 | null {
         typeof value.unused_link !== 'boolean' ||
         !nullableString(value.expires_at) ||
         (value.observed_at !== undefined && typeof value.observed_at !== 'string') ||
-        (value.stale !== undefined && typeof value.stale !== 'boolean')
+        (value.stale !== undefined && typeof value.stale !== 'boolean') ||
+        (value.age_seconds !== undefined && typeof value.age_seconds !== 'number')
     )
         return null;
 
@@ -108,6 +122,8 @@ function parse(value: unknown, fresh: boolean): T3 | null {
         expires_at: value.expires_at,
         links: pairing,
         observed_at: typeof value.observed_at === 'string' ? value.observed_at : new Date().toISOString(),
+        age_seconds: typeof value.age_seconds === 'number' && value.age_seconds > 0 ? value.age_seconds : 0,
+        received_at: Date.now(),
         stale: value.stale === true,
     };
 }

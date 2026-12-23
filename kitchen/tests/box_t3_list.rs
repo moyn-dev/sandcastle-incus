@@ -87,6 +87,8 @@ async fn an_old_or_failed_read_answers_stale_with_its_age(app: Application) -> l
     let old: serde_json::Value = app.get(LIST).with_cookies_from(&lena).await.assert_ok().json();
     assert_eq!(old["stale"], true);
     assert_eq!(old["observed_at"], first["observed_at"]);
+    assert!(old["age_seconds"].as_i64().is_some_and(|age| age >= 46), "{old}");
+    assert_eq!(old["unused_link"], false);
     drop(_processes);
 
     tick(&app, "running", process::result().exit_code(1)).await?;
@@ -95,6 +97,48 @@ async fn an_old_or_failed_read_answers_stale_with_its_age(app: Application) -> l
     assert_eq!(failed["stale"], true, "T3 did not answer the tick");
     assert_eq!(failed["observed_at"], first["observed_at"]);
     assert_eq!(failed["threads"], first["threads"]);
+    assert_eq!(failed["unused_link"], false);
+    Ok(())
+}
+
+#[laravel::test(app = with_tick)]
+async fn a_stale_read_gives_no_unused_links_countdown(app: Application) -> laravel::Result<()> {
+    let lena = launcher(&app).await?;
+    let box_ = process::fake()
+        .with("sc ls --json *", listing("running"))
+        .with(
+            "sc connect -q *box.sh pair*",
+            "Pairing id: pair-123\nPairing URL: http://0.0.0.0:3773/pair#token=sheet-secret\n\
+             App link: t3code://pair?token=sheet-secret\n",
+        )
+        .with(READ, UNUSED)
+        .prevent_stray_processes();
+    app.post(PAIRING)
+        .with_cookies_from(&lena)
+        .json(json!({}))
+        .await
+        .assert_no_content();
+    app.tick("t3-attention").await?;
+    drop(box_);
+
+    let _processes = nothing();
+    let fresh: serde_json::Value = app.get(LIST).with_cookies_from(&lena).await.assert_ok().json();
+    assert_eq!(fresh["unused_link"], true, "{fresh}");
+    assert_eq!(fresh["age_seconds"], 0, "{fresh}");
+
+    app.travel(46.seconds());
+    let old: serde_json::Value = app.get(LIST).with_cookies_from(&lena).await.assert_ok().json();
+    assert_eq!(old["stale"], true);
+    assert_eq!(old["unused_link"], false, "{old}");
+    assert_eq!(old["expires_at"], serde_json::Value::Null, "{old}");
+    drop(_processes);
+
+    tick(&app, "running", process::result().exit_code(1)).await?;
+    let _processes = nothing();
+    let failed: serde_json::Value = app.get(LIST).with_cookies_from(&lena).await.assert_ok().json();
+    assert_eq!(failed["stale"], true, "T3 did not answer the tick");
+    assert_eq!(failed["unused_link"], false, "{failed}");
+    assert_eq!(failed["expires_at"], serde_json::Value::Null, "{failed}");
     Ok(())
 }
 

@@ -14496,17 +14496,25 @@ that a following `git log` prints, because after a refused commit it is the one 
   The answer then has no `observed_at` or `stale`; the page takes the time it got it.
 - **A revoke drops the pairing from the cached snapshot** (`attention::revoked_pairing`), so a card does not count a
   revoked link down until the next tick. A new link reaches the card only with the next tick (at most 15 seconds and
-  one 30-second poll); the open sheet reads the Box and shows it at once. Not adding it to the snapshot keeps the
-  link's creation path unchanged.
+  one 30-second poll): `pairing::ask` calls `t3::forget`, a cache the list no longer reads. The open sheet reads the
+  Box and shows it at once. Not adding it to the snapshot keeps the link's creation path unchanged.
 - **"T3 unavailable" after 3 failed asks in a row, or a last known state older than 2 minutes**
   (`UNAVAILABLE_AFTER_FAILURES`, `UNAVAILABLE_AFTER_MS` in `useT3.ts`, one pure function `unavailable`). Three polls
-  are 90 seconds; two minutes is a bit more than two failed ticks past `STALE_AFTER`. A card that never got an answer
-  says "Checking T3…" until then, where it said "T3 unavailable" after the first failure. While the card says
+  are 90 seconds; two minutes is a bit more than two failed ticks past `STALE_AFTER`. A card that never knew a state says "T3
+  unavailable" at its first failed read, as before #552 (a Box the tick has no snapshot for answers `503` at once). While the card says
   unavailable it hides the `T3 … running` line, since that line is the tick's last good read.
 - **The T3 restart is a checkbox, unchecked by default**, in the relaunch sheet, shown only when `update` is set or
   `installed` differs from `running`. Default off always, not only while threads work or wait: the person chooses the
   restart, which ends every agent session. The confirm posts `update_t3: true` only when it is checked, so the launch
   routes, `sc` and MCP are unchanged.
-- **The history's badge** for a Launch with `update_t3` reads `T3 restarted` on the page; `sc box history` still
+- **The history's badge** for a Launch with `update_t3` reads `T3 restart asked` on the page, since `update_t3` records the ask, not that T3 restarted; `sc box history` still
   prints `Update T3`, since `sc` keeps its output. The sandcastle skill's mentions of Update T3 describe that `sc`
   output and stay, so `images/box/` (every Box's relaunch preview) is unchanged.
+- **The age comes from the Kitchen** (`age_seconds`, review of #552). Comparing the browser's clock with
+  `observed_at` makes a card with a skewed clock say unavailable, or never. The card adds the time since it got the
+  answer to the Kitchen's age. Rejected: sending the Kitchen's `now` and diffing, which is the same with one more key.
+- **A stale answer has no countdown** (review of #552): the list clears the snapshot's pairings when it is stale or
+  `Unknown`, and the card counts no threads or link while it says unavailable. A link may have been used or revoked
+  since the old read, which is what the page's "a failed ask removes the countdown" promises.
+- **The card shows a stale age in seconds under a minute** with its own `Age`, because stale starts at 45 seconds and
+  `When` says "just now" below a minute; `When` is unchanged for its other users.

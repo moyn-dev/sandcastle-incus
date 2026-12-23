@@ -12,7 +12,7 @@ import Sparkline from './Sparkline';
 import T3Sheet from './T3Sheet';
 import ThreadLines from './ThreadLines';
 import T3Version from './T3Version';
-import { remaining, unavailable, useT3, type T3 } from './useT3';
+import { ageMs, remaining, unavailable, useT3, type T3 } from './useT3';
 import When from './When';
 import WorkProgress, { TargetBadge } from './WorkProgress';
 
@@ -239,6 +239,19 @@ function Numbers({
     );
 }
 
+/** How old the card's T3 state is, by the Kitchen's age and this page's clock (#552), in seconds under a minute. */
+function Age({ state }: { state: T3 }) {
+    const now = Date.now();
+    const seconds = Math.round(ageMs(state, now) / 1000);
+    const at = new Date(now - seconds * 1000).toISOString();
+    if (seconds >= 60) return <When at={at} />;
+    return (
+        <time dateTime={at} title={new Date(at).toLocaleString()}>
+            {seconds} s ago
+        </time>
+    );
+}
+
 /** One Box as a card (#462): who and what on top, then its T3 and threads, its numbers, and its launch and buttons. */
 function Card({ box, from }: { box: ListedBox; from: ListPage }) {
     const [open, setOpen] = useState(false);
@@ -250,11 +263,13 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
     const enabled = box.reach && box.state === 'running' && !busy;
     const t3 = useT3(box.machine, enabled, open);
     const state = enabled ? t3.state : undefined;
-    const waiting = state?.threads.filter((t) => t.state === 'waiting').length ?? 0;
-    const working = state?.threads.filter((t) => t.state === 'working').length ?? 0;
-    const countdown = remaining(state, Date.now());
     // The last known state stays through a failed read (#552); only repeated failures or an old state are "unavailable".
-    const down = !enabled || unavailable(t3.failures, state?.observed_at ?? null, Date.now());
+    const down = !enabled || unavailable(t3.failures, state, Date.now());
+    // An unavailable card counts no threads and no link: what it knows may be over.
+    const live = down ? undefined : state;
+    const waiting = live?.threads.filter((t) => t.state === 'waiting').length ?? 0;
+    const working = live?.threads.filter((t) => t.state === 'working').length ?? 0;
+    const countdown = remaining(live, Date.now());
     const old = !!state && (state.stale || t3.failures > 0);
     const github = useBoxStatus(box.machine);
     const issueState = github.status ? github.status.issue_state : box.issue_state;
@@ -363,7 +378,7 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
                         {countdown && <span className="text-xs font-medium text-accent tabular-nums">{countdown}</span>}
                         {old && (
                             <span className="text-xs text-muted italic" title="T3 did not answer the last read.">
-                                as of <When at={state.observed_at} />
+                                as of <Age state={state} />
                             </span>
                         )}
                     </div>
@@ -379,7 +394,7 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
                                 {state && (
                                     <>
                                         {' '}
-                                        · last read <When at={state.observed_at} />
+                                        · last read <Age state={state} />
                                     </>
                                 )}
                             </>
