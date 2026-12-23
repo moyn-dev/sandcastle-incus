@@ -812,13 +812,17 @@ browser_ready() {
 browser_chrome() {
   local v=$1 chrome platform bytes sha dir tmp url
   IFS=$'\t' read -r chrome platform bytes sha <<<"$(browser_pin "$v")"
-  [ -n "$chrome" ] || { echo "box/browser.tsv pins no Chrome for T3 $v on $(browser_platform || uname -m)"; return 1; }
+  [ -n "$chrome" ] || { echo "box/browser.tsv pins no Chrome for T3 $v on $(uname -m)"; return 1; }
   dir=$HOME/.t3/tools/chrome-headless-shell/$platform/$chrome
   if [ ! -x "$dir/chrome-headless-shell" ]; then
     url=https://storage.googleapis.com/chrome-for-testing-public/$chrome/$platform/chrome-headless-shell-$platform.zip
     mkdir -p "${dir%/*}" || return 1
+    # What a run that was killed left.
+    rm -rf "${dir%/*}"/.kitchen-install-*
     tmp=$(mktemp -d "${dir%/*}/.kitchen-install-XXXXXX") || return 1
-    curl -fsSL --retry 3 -o "$tmp/chrome.zip" "$url" || { rm -rf "$tmp"; echo "$url did not download"; return 1; }
+    # A download that stalls for a minute ends, so no run waits for ever.
+    curl -fsSL --retry 3 --speed-limit 10000 --speed-time 60 -o "$tmp/chrome.zip" "$url" ||
+      { rm -rf "$tmp"; echo "$url did not download"; return 1; }
     if [ "$(stat -c %s "$tmp/chrome.zip")" != "$bytes" ] || ! echo "$sha  $tmp/chrome.zip" | sha256sum -c --quiet >/dev/null 2>&1; then
       rm -rf "$tmp"; echo "$url is not the Chrome T3 $v pins: its size or sha256 differ"; return 1
     fi
@@ -923,6 +927,12 @@ if [ "${1:-}" = browser ]; then
   mapfile -t versions < <({ curl -fs -m 3 "http://127.0.0.1:${2:-0}/.well-known/t3/environment" | jq -r '.serverVersion // empty' 2>/dev/null || true
     (cd && mise current npm:t3 2>/dev/null) || true; } | awk 'NF && !seen[$0]++')
   [ "${#versions[@]}" -gt 0 ] || { echo "!! no T3 is installed"; exit 0; }
+  # A T3 installed after the one that serves has no runtime until it first runs: the npm launcher downloads it, as
+  # Update T3 does, while the old T3 serves.
+  installed_t3=$(cd && mise current npm:t3 2>/dev/null || true)
+  if [ -n "$installed_t3" ] && [ ! -x "$HOME/.t3/runtime/versions/$installed_t3/t3" ]; then
+    (cd && t3 --version >/dev/null) || echo "!! T3 $installed_t3's runtime did not download"
+  fi
   # The Chrome each T3 pins, as the image has it, so T3 downloads nothing on first use.
   for v in "${versions[@]}"; do
     [ -n "$(browser_pin "$v")" ] || continue

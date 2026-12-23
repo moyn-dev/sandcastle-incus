@@ -795,8 +795,8 @@ The step `browser`, after `t3`, compares the note with the T3 that serves and th
 list, and checks that each Chrome the note names is an executable file. When all of it holds, the step is `already`
 in about 15 ms and runs nothing. Otherwise, on a Box from
 an older image or after T3 moved to another version, it starts `box.sh browser <port>` as the transient user unit
-`kitchen-browser.service` and goes on, `done`, without waiting. That run installs `browser_packages` (waiting up to 5
-minutes for apt's lock), fetches the Chrome `browser.tsv` pins for each T3 as the image build does, runs the setup of
+`kitchen-browser.service` and goes on, `done`, without waiting. That run installs `browser_packages` (its install waits up
+to 5 minutes for dpkg's lock), downloads the runtime of the installed T3 when it has none yet, as Update T3 does, fetches the Chrome `browser.tsv` pins for each T3 as the image build does, runs the setup of
 each T3, and writes the note when all of it went well. A unit that still runs is not started again.
 Its output is appended to `~/.kitchen-setup/browser.log`, each run under a line `-- browser <UTC time>`. The next
 Launch prints each `!!` line of the last run as `!! the last setup in the background: …` and starts it again.

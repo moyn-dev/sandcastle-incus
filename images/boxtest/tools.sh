@@ -758,10 +758,14 @@ esac'
 esac'
   stub jot '[ "$JOT_NO_AUTO_UPDATE" = 1 ] || exit 1
 echo "jot $* with ${JOT_TOKEN:-none} at ${JOT_SERVER:-none}, keyring disabled ${JOT_DISABLE_KEYRING:-0}"'
+  # The npm launcher: its first run downloads the installed T3's runtime, a copy of $HOME/runtime-template when there.
   stub t3 'if [ "$1 $2 ${4:-}" = "thread start -" ]; then
   echo "t3 $1 $2 $3 $(cat) ${*:5}" >> "$HOME/calls"
 else
   echo "t3 $*" >> "$HOME/calls"
+fi
+if [ "$*" = --version ] && [ -e "$HOME/runtime-template" ]; then
+  v=$(cat "$HOME/t3-installed") && mkdir -p "$HOME/.t3/runtime/versions/$v" && cp "$HOME/runtime-template" "$HOME/.t3/runtime/versions/$v/t3"
 fi
 case "$1 $2" in
   "serve --host") echo "links on $T3CODE_HOSTED_APP_URL, telemetry $T3CODE_TELEMETRY_ENABLED" ;;
@@ -1613,6 +1617,15 @@ check "which sets up the installed T3 too" "T3 0.1.18: T3's browser is missing" 
 exact "as root" "1" as_root 0.1.18
 check "and notes both" "$(printf 't3 0.1.17\nchrome %s/chrome-headless-shell\nt3 0.1.18' "$chrome")" cat "$note"
 exact "the path of no runtime is fixed in box.sh" "0" grep -c "runtime/versions/0\." images/box/box.sh
+# A T3 installed while another serves has no runtime yet: the background run downloads it, as Update T3 does.
+cp "$lb/.t3/runtime/versions/0.1.17/t3" "$lb/runtime-template"
+echo 0.1.19 > "$lb/t3-installed"
+update_t3 '' >/dev/null
+check "the background run downloads the runtime of an installed T3 that has none" "t3 --version" sh -c "tail -40 '$lb/calls'"
+check "and sets that T3 up too" "T3's browser is ready for T3 0.1.17 0.1.19" last_run
+rm -rf "$lb/runtime-template" "$lb/.t3/runtime/versions/0.1.19"
+echo 0.1.18 > "$lb/t3-installed"
+update_t3 '' >/dev/null
 check "the Launch after it is already" "$(printf '%s\n   already ' "$browser_line")" echo "$(update_t3 '')"
 # Failures: each is a !! line in the log, leaves the note as it was, and the next Launch reports it and tries again.
 # newnote   the note without 0.1.18, so the next Launch sets it up again
@@ -1677,7 +1690,7 @@ rm -rf "$lb/.t3/tools"
 image=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
 check "the image build sets the browser up" "$(printf -- "-- browser: T3's built-in browser, complete: its packages, T3's runtime, the Chrome it pins and t3 browser setup\nChrome 158.0.8127.88 for T3 0.1.17 in ~/.t3/tools")" echo "$image"
 exact "and ends well" "rc=0" tail -1 <<<"$image"
-check "it downloads the Chrome T3 pins, from where T3 does" "-o /tmp" sh -c "grep 'curl -fsSL --retry 3 -o .* https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/$plat/chrome-headless-shell-$plat.zip' '$lb/calls'"
+check "it downloads the Chrome T3 pins, from where T3 does" "-o /tmp" sh -c "grep 'curl -fsSL --retry 3 --speed-limit 10000 --speed-time 60 -o .* https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/$plat/chrome-headless-shell-$plat.zip' '$lb/calls'"
 check "into the place T3 finds it, unpacked as T3 unpacks it" "Google Chrome for Testing 158.0.8127.88" "$chrome/chrome-headless-shell" --version
 exact "with the rest of the archive beside it" "icu" cat "$chrome/icudtl.dat"
 exact "and the user's" "0" sh -c "find '$lb/.t3/tools' ! -uid $(id -u) | wc -l"
@@ -1697,7 +1710,7 @@ check "a download that is not the pinned Chrome stops the build" "is not the Chr
 exact "and leaves no Chrome" "0" sh -c "ls -A '$lb/.t3/tools/chrome-headless-shell/$plat' 2>/dev/null | wc -l"
 exact "and exits 1" "rc=1" tail -1 <<<"$image"
 : > "$lb/.kitchen-setup/box/browser.tsv"
-check "a T3 that box/browser.tsv pins no Chrome for stops the build" "box/browser.tsv pins no Chrome for T3 0.1.17 on $plat" sh -c "env -i HOME='$lb' USER=tester PATH='$lb/stub:/usr/bin:/bin:$(dirname "$(command -v node)")' XDG_RUNTIME_DIR='$lb/run' KITCHEN_SELF_CGROUP='$lb/cgroup' bash '$lb/.kitchen-setup/box/box.sh' tools 2>&1"
+check "a T3 that box/browser.tsv pins no Chrome for stops the build" "box/browser.tsv pins no Chrome for T3 0.1.17 on $(uname -m)" sh -c "env -i HOME='$lb' USER=tester PATH='$lb/stub:/usr/bin:/bin:$(dirname "$(command -v node)")' XDG_RUNTIME_DIR='$lb/run' KITCHEN_SELF_CGROUP='$lb/cgroup' bash '$lb/.kitchen-setup/box/box.sh' tools 2>&1"
 chrome_row > "$lb/.kitchen-setup/box/browser.tsv"
 touch "$lb/browser-apt-missing" "$lb/apt-fails"
 image=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")

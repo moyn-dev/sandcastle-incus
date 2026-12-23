@@ -14819,3 +14819,7 @@ thieso2: "the browser should be part of the base image and not make launches slo
   in the Launch log; the follow-up prefers not holding up the Launch, so the warning comes one Launch later.
 - **The browser's packages leave the Launch's step `packages`**: the image has them, and the background run installs
   them on an older Box.
+- **The background run downloads an installed T3's runtime** (`t3 --version`, as Update T3 does) when the T3 that
+  serves is older (review of #568): without it, every Launch between a pin move and Update T3 printed `!!` and ran the
+  setup again. **generalize waits for the background run**, up to 10 minutes, and fails after it: a bake saved
+  during its apt would hold a half-done dpkg in every Box made from it.
