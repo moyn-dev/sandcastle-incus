@@ -17,7 +17,7 @@ pub struct PullRequest {
 
 /// The repository's pull request with this number, when it exists and the person may read it.
 pub async fn pull_request(token: &Token, repository: &Repository, number: u64) -> laravel::Result<Option<PullRequest>> {
-    let api = match Source::of(token)? {
+    let api = match Source::of(token).await? {
         Source::Simulated(person) => return Ok(person.pull_request(repository, number)),
         Source::Live(api) => api,
     };
@@ -67,7 +67,7 @@ pub async fn pull_request(token: &Token, repository: &Repository, number: u64) -
 
 /// The repository's default branch, when the person may read the repository.
 pub async fn default_branch(token: &Token, repository: &Repository) -> laravel::Result<Option<String>> {
-    let api = match Source::of(token)? {
+    let api = match Source::of(token).await? {
         Source::Simulated(person) => return Ok(person.default_branch(repository)),
         Source::Live(api) => api,
     };

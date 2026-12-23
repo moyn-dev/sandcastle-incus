@@ -10,7 +10,7 @@ use crate::models::TargetState;
 /// Whether the issue or pull request is open, closed or merged. `None` when the token may not
 /// see it, which says nothing about its state.
 pub async fn target_state(token: &Token, repository: &Repository, number: u64) -> laravel::Result<Option<TargetState>> {
-    let api = match Source::of(token)? {
+    let api = match Source::of(token).await? {
         Source::Simulated(person) => return Ok(person.state(repository, number)),
         Source::Live(api) => api,
     };

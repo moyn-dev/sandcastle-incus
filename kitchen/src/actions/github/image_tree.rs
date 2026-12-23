@@ -133,7 +133,7 @@ pub struct Pinned<'a> {
 /// An error when the person cannot read the repository, when the name leads to another repository,
 /// or when GitHub does not answer.
 pub async fn default_tree<'a>(token: &'a Token, repository: &ResolvedRepository) -> laravel::Result<DefaultTree<'a>> {
-    let api = match Source::of(token)? {
+    let api = match Source::of(token).await? {
         Source::Simulated(person) => {
             return Ok(DefaultTree::Simulated {
                 kitchen_setup: person.file(repository.repository(), "kitchen-setup.toml"),
@@ -230,7 +230,7 @@ impl Pinned<'_> {
 /// The blob `id` of `repository`, with a person's token, outside a pinned read: by ID, so it is
 /// the bytes the pinned tree named whatever the branch does now.
 pub async fn blob_by_id(token: &Token, repository: &Repository, id: &ObjectId, size: u64) -> laravel::Result<Vec<u8>> {
-    let api = match Source::of(token)? {
+    let api = match Source::of(token).await? {
         Source::Simulated(_) => {
             return Err(laravel::Error::msg("simulated GitHub keeps no Git objects"));
         }
