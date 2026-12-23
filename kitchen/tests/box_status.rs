@@ -226,11 +226,15 @@ async fn an_issue_box_lists_every_pull_request_made_for_the_issue(app: Applicati
         ],
     }));
     response.assert_dont_see("pull/17");
-    app.get("/")
+    // One warning for the open pull request whose checks fail: a merged one fails nothing.
+    app.tick("warnings").await?;
+    app.get("/warnings")
         .with_cookies_from(&bob)
         .await
         .assert_inertia()
-        .equals("attention.summary.failing_pulls", 1)
+        .equals("warnings.0.kind", "failing_pull")
+        .equals("warnings.0.pull.number", 18)
+        .missing("warnings.1")
         .etc();
 
     Ok(())

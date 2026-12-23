@@ -1,5 +1,5 @@
-import { Link, usePage } from '@inertiajs/react';
-import type { ReactNode } from 'react';
+import { Link, router, usePage } from '@inertiajs/react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 
 import JobToast from '@/components/JobToast';
 import LaunchField from '@/components/LaunchField';
@@ -7,15 +7,19 @@ import type { SharedProps } from '@/types/shared';
 
 const PAGES = [
     { href: '/', label: 'Dashboard' },
+    { href: '/warnings', label: 'Warnings' },
     { href: '/stats', label: 'Statistics' },
     { href: '/t3-hub', label: 'T3 hub' },
     { href: '/jobs', label: 'Jobs' },
     { href: '/settings', label: 'Settings' },
 ] as const;
 
+const WARNINGS_POLL_MS = 15_000;
+
 /** The page the URL is on, for the navigation: `/jobs/12` is under Jobs, `/stats/sessions/3` under Statistics, a Box's pages under the Dashboard. */
 function section(url: string): string {
     const path = url.split('?')[0];
+    if (path === '/warnings') return '/warnings';
     if (path.startsWith('/stats')) return '/stats';
     if (path.startsWith('/t3-hub')) return '/t3-hub';
     if (path.startsWith('/jobs')) return '/jobs';
@@ -23,10 +27,81 @@ function section(url: string): string {
     return '/';
 }
 
+/**
+ * The number of warnings not dismissed (#551): the page's own prop, then `/warnings/count` every 15 seconds while the tab
+ * is visible. A fetch, never a partial reload: on some pages that would run the page's handler, which reaches a Box.
+ * Each page response that carries the prop applies it, also when its value is the one before (a poll may have moved the
+ * badge since), and a partial reload that leaves it out keeps the old value in the page, so it applies nothing. Each
+ * applied prop and each fetch takes the next number of `latest`, and only the answer to the latest fetch is shown: an
+ * older answer that arrives after a dismissal's new prop would put the old count back.
+ */
+function useWarningsCount(initial: number | null | undefined, signedIn: boolean): number | null {
+    const [count, setCount] = useState(initial ?? null);
+    const latest = useRef(0);
+
+    useEffect(() => {
+        const carrying = new Set<string>();
+        const offStart = router.on('start', ({ detail: { visit } }) => {
+            const asked = visit.only.length === 0 || visit.only.includes('warnings_count');
+            if (asked && !visit.except.includes('warnings_count')) carrying.add(visit.id);
+        });
+        const apply = (page: { props: object } | undefined, visitId: string | undefined) => {
+            if (!page || !('warnings_count' in page.props) || visitId === undefined || !carrying.has(visitId)) return;
+            const carried = (page.props as Partial<SharedProps>).warnings_count;
+            latest.current += 1;
+            setCount(typeof carried === 'number' ? carried : null);
+        };
+        // A form that fails validation answers with a page too, and the count in it is as new.
+        const offSuccess = router.on('success', ({ detail: { page, visitId } }) => apply(page, visitId));
+        const offError = router.on('error', ({ detail: { page, visitId } }) => apply(page, visitId));
+        const offFinish = router.on('finish', ({ detail: { visit } }) => {
+            carrying.delete(visit.id);
+        });
+        return () => {
+            offStart();
+            offSuccess();
+            offError();
+            offFinish();
+        };
+    }, []);
+
+    useEffect(() => {
+        if (!signedIn) return;
+        const ask = () => {
+            if (document.visibilityState !== 'visible') return;
+            const asked = ++latest.current;
+            void fetch('/warnings/count', { headers: { Accept: 'application/json' }, credentials: 'same-origin' })
+                .then((response) => (response.ok ? (response.json() as Promise<{ count: number }>) : null))
+                .then((answer) => {
+                    if (answer && asked === latest.current) setCount(answer.count);
+                })
+                .catch(() => undefined);
+        };
+        const timer = window.setInterval(ask, WARNINGS_POLL_MS);
+        document.addEventListener('visibilitychange', ask);
+        return () => {
+            window.clearInterval(timer);
+            document.removeEventListener('visibilitychange', ask);
+        };
+    }, [signedIn]);
+
+    return count;
+}
+
+function Badge({ n, label, tone }: { n: number; label: string; tone: string }) {
+    return (
+        <span className={`ml-1.5 rounded-full px-1.5 text-xs font-bold ${tone}`} title={label}>
+            <span aria-hidden="true">{n}</span>
+            <span className="sr-only">, {label}</span>
+        </span>
+    );
+}
+
 export default function AppLayout({ children, wide = false }: { children: ReactNode; wide?: boolean }) {
-    const { status, user, job_toast, running_jobs } = usePage<SharedProps>().props;
+    const { status, user, job_toast, running_jobs, warnings_count } = usePage<SharedProps>().props;
     const { url } = usePage();
     const current = section(url);
+    const warnings = useWarningsCount(warnings_count, !!user);
 
     return (
         <>
@@ -36,7 +111,7 @@ export default function AppLayout({ children, wide = false }: { children: ReactN
                 </Link>
                 {user ? (
                     <>
-                        <nav aria-label="Pages" className="flex items-center gap-1">
+                        <nav aria-label="Pages" className="flex flex-wrap items-center gap-1">
                             {PAGES.map((page) => (
                                 <Link
                                     key={page.href}
@@ -48,12 +123,18 @@ export default function AppLayout({ children, wide = false }: { children: ReactN
                                 >
                                     {page.label}
                                     {page.href === '/jobs' && !!running_jobs && (
-                                        <span
-                                            className="ml-1.5 rounded-full bg-accent px-1.5 text-xs font-bold text-accent-fg"
-                                            title={`${running_jobs} running`}
-                                        >
-                                            {running_jobs}
-                                        </span>
+                                        <Badge
+                                            n={running_jobs}
+                                            label={`${running_jobs} running`}
+                                            tone="bg-accent text-accent-fg"
+                                        />
+                                    )}
+                                    {page.href === '/warnings' && !!warnings && (
+                                        <Badge
+                                            n={warnings}
+                                            label={`${warnings} ${warnings === 1 ? 'warning' : 'warnings'} not dismissed`}
+                                            tone="bg-warn text-bg"
+                                        />
                                     )}
                                 </Link>
                             ))}

@@ -56,3 +56,4 @@ pub mod task_view;
 pub mod threads;
 pub mod transcript;
 pub mod visibility;
+pub mod warnings;

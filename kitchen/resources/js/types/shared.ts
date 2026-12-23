@@ -13,5 +13,7 @@ export interface SharedProps {
     job_toast?: ToastJob | null;
     /** How many unfinished jobs the person can see, as `/jobs` lists them; `null` for a guest. */
     running_jobs?: number | null;
+    /** How many warnings of the person's own Boxes are not dismissed; `null` for a guest. */
+    warnings_count?: number | null;
     [key: string]: unknown;
 }

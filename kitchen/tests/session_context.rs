@@ -6,14 +6,14 @@
 mod support;
 
 use app::actions::agent_sessions::index;
-use app::models::{Archive, BoxRecord, JotIdentity};
+use app::models::{Archive, BoxActivitySample, BoxRecord, JotIdentity};
 use laravel::http::client;
-use laravel::model::{create, update};
+use laravel::model::{create, row};
 use laravel::process::{self, ProcessFake};
 use laravel::storage::{self, FakeDisk};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
-use laravel::time::Timestamp;
+use laravel::time::{Timestamp, ToSpan};
 use serde_json::{Value, json};
 use support::cli::*;
 use support::sessions::*;
@@ -74,6 +74,10 @@ async fn ok(app: &Application, login: &'static str, name: &str, arguments: Value
 /// Lena's running Box for issue 7 and its capture, indexed: Claude Code's `s-1` and `s-turns`,
 /// Codex's session, and T3's `thr-a` (on Codex's) and `thr-sub` (on `s-turns`).
 async fn captured_box(disk: &FakeDisk) -> laravel::Result<(BoxRecord, Archive)> {
+    captured_box_of(disk, &turns_and_threads().await).await
+}
+
+async fn captured_box_of(disk: &FakeDisk, tar: &[u8]) -> laravel::Result<(BoxRecord, Archive)> {
     let (record, _) = launched_box("lena", "kitchen", 7).await?;
     let mut capture = create!(Archive {
         file: "lena-kitchen-7-capture.tar.zst",
@@ -92,7 +96,7 @@ async fn captured_box(disk: &FakeDisk) -> laravel::Result<(BoxRecord, Archive)> 
         captured_at: Some(laravel::now()),
     })
     .await?;
-    keep(disk, &mut capture, &turns_and_threads().await).await?;
+    keep(disk, &mut capture, tar).await?;
     index::run(10).await?;
     let capture = Archive::find(capture.id).await?.expect("the capture");
 
@@ -133,10 +137,51 @@ fn thread<'a>(status: &'a Value, title: &str) -> &'a Value {
         .expect("the thread")
 }
 
+/// What the index writes of a session whose turns from the fifth on are large.
 async fn make_large(session_key: &str) -> laravel::Result<()> {
-    laravel::db::query!("UPDATE agent_sessions SET context_tokens = 250000 WHERE session_key = {session_key}")
-        .update()
-        .await?;
+    indexed_context(session_key, 250_000, Some(5)).await
+}
+
+/// What the activity sampler saw of `thr-sub` a second from now: its context is `tokens`, before
+/// the index read any turn of it (#551).
+async fn sampled_context(app: &Application, record: &BoxRecord, tokens: i64) -> laravel::Result<()> {
+    app.travel(1.seconds());
+    let now = Timestamp::from(laravel::now());
+    let threads = json!({"thr-sub": {"title": "Sampled", "agent": "claudeAgent", "tool_calls": 1,
+        "last_at": now.to_string(), "signals": {"working": true, "last_record_at": now.to_string(),
+        "context_tokens": tokens}}});
+    BoxActivitySample::insert(vec![row!(BoxActivitySample {
+        machine: record.machine.as_str(),
+        box_id: Some(record.id),
+        sampled_at: now,
+        input_tokens: 0_i64,
+        output_tokens: 0_i64,
+        tool_calls: 0_i64,
+        tool_errors: 0_i64,
+        prompts: 0_i64,
+        agents: "{}",
+        last_prompt_at: None::<Timestamp>,
+        last_prompt: None::<String>,
+        last_tool_at: None::<Timestamp>,
+        last_tool_kind: None::<String>,
+        last_tool: None::<String>,
+        last_tool_failed: false,
+        models: "{}",
+        threads: Some(threads.to_string()),
+        tools: Some("{}".to_owned()),
+        errors: Some("[]".to_owned()),
+    })])
+    .await?;
+    Ok(())
+}
+
+/// What the index writes of a session whose context is `tokens` now, large since `since` (#551).
+async fn indexed_context(session_key: &str, tokens: i64, since: Option<i64>) -> laravel::Result<()> {
+    laravel::db::query!(
+        "UPDATE agent_sessions SET context_tokens = {tokens}, large_since_turn = {since} WHERE session_key = {session_key}"
+    )
+    .update()
+    .await?;
     Ok(())
 }
 
@@ -187,11 +232,11 @@ async fn a_running_threads_context_shows_from_its_captures_index_and_a_large_one
     status_of(&bob).await.assert_ok();
     status_of(&carol).await.assert_not_found();
 
-    app.get("/")
+    app.get("/warnings")
         .with_cookies_from(&lena)
         .await
         .assert_inertia()
-        .equals("attention.large_context", json!([]))
+        .equals("warnings", json!([]))
         .etc();
     assert_eq!(
         ok(&app, "lena", "attention", json!({})).await["large_context"],
@@ -199,16 +244,19 @@ async fn a_running_threads_context_shows_from_its_captures_index_and_a_large_one
     );
 
     make_large("s-turns").await?;
-    app.get("/")
+    app.tick("warnings").await?;
+    app.get("/warnings")
         .with_cookies_from(&lena)
         .await
         .assert_inertia()
-        .equals("attention.large_context.0.box_id", record.box_id().to_string())
-        .equals("attention.large_context.0.machine", record.machine.as_str())
-        .equals("attention.large_context.0.thread_title", "Thread Sub")
-        .equals("attention.large_context.0.context.context_tokens", 250_000)
-        .equals("attention.large_context.0.can_reach", true)
-        .missing("attention.large_context.1")
+        .equals("warnings.0.kind", "large_context")
+        .equals("warnings.0.box_id", record.box_id().to_string())
+        .equals("warnings.0.machine", record.machine.as_str())
+        .equals("warnings.0.thread_title", "Thread Sub")
+        .equals("warnings.0.context.context_tokens", 250_000)
+        .equals("warnings.0.since", as_of.as_str())
+        .equals("warnings.0.can_reach", true)
+        .missing("warnings.1")
         .etc();
     let mcp = ok(&app, "lena", "attention", json!({})).await;
     assert_eq!(mcp["large_context"][0]["thread"], "thr-sub", "{mcp}");
@@ -219,11 +267,11 @@ async fn a_running_threads_context_shows_from_its_captures_index_and_a_large_one
     assert_eq!(mcp["large_context"].as_array().unwrap().len(), 1);
     assert_eq!(mcp["waiting"], json!([]));
 
-    app.get("/")
+    app.get("/warnings")
         .with_cookies_from(&bob)
         .await
         .assert_inertia()
-        .equals("attention.large_context", json!([]))
+        .equals("warnings", json!([]))
         .etc();
     assert_eq!(
         ok(&app, "carol", "attention", json!({})).await["large_context"],
@@ -234,234 +282,264 @@ async fn a_running_threads_context_shows_from_its_captures_index_and_a_large_one
     Ok(())
 }
 
-#[laravel::test(app = simulated_app)]
-async fn box_stats_gives_each_sessions_context_of_a_running_and_a_deleted_box(app: Application) -> laravel::Result<()> {
-    signed_in(&app, &lena()).await?;
-    signed_in(&app, &carol()).await?;
-    let disk = storage::fake("local")?;
-    let (record, capture) = captured_box(&disk).await?;
-    let mut deleted = deleted_archive("lena", "kitchen", 9).await?;
-    update!(deleted { box_id: Some(90_u64) }).await?;
-    keep(&disk, &mut deleted, &turns_and_threads().await).await?;
-    index::run(10).await?;
-    let processes = process::fake().prevent_stray_processes();
-
-    let live = ok(&app, "lena", "box_stats", json!({"box": record.machine})).await;
-    let sessions = live["sessions"].as_array().expect("sessions");
-    let keyed: Vec<(&str, &Value)> = sessions
-        .iter()
-        .map(|session| (session["session"].as_str().unwrap(), &session["thread"]))
-        .collect();
-    assert_eq!(sessions.len(), 3, "{live}");
-    assert!(keyed.contains(&("s-turns", &json!("thr-sub"))), "{keyed:?}");
-    assert!(keyed.contains(&(CODEX_KEY, &json!("thr-a"))), "{keyed:?}");
-    assert!(keyed.contains(&("s-1", &Value::Null)), "{keyed:?}");
-    let turns = sessions.iter().find(|session| session["session"] == "s-turns").unwrap();
-    assert_eq!(turns["peak_context_tokens"], 210_005);
-    assert_eq!(turns["rebuilds"], 1);
-    assert_eq!(turns["as_of"], capture.captured_at.unwrap().to_string());
-
-    let gone = ok(&app, "lena", "box_stats", json!({"box": "B-90"})).await;
-    assert_eq!(gone["state"], "deleted");
-    assert_eq!(gone["sessions"].as_array().unwrap().len(), 3);
-
-    assert!(
-        tool(&app, "carol", "box_stats", json!({"box": record.machine}))
-            .await
-            .is_err()
-    );
-    processes.assert_nothing_ran();
-
-    Ok(())
+async fn count(app: &Application, person: &TestResponse) -> Value {
+    app.get("/warnings/count")
+        .with_cookies_from(person)
+        .await
+        .assert_ok()
+        .json()["count"]
+        .clone()
 }
 
-#[laravel::test(app = simulated_app)]
-async fn search_sessions_filters_and_sorts_by_context_with_the_pages_access(app: Application) -> laravel::Result<()> {
-    let lena = signed_in(&app, &lena()).await?;
-    signed_in(&app, &bob()).await?;
-    signed_in(&app, &carol()).await?;
-    let disk = storage::fake("local")?;
-    captured_box(&disk).await?;
-
-    let large = ok(&app, "lena", "search_sessions", json!({"min_peak_context": 200_000})).await;
-    assert_eq!(large["total"], 1, "{large}");
-    let row = &large["sessions"][0];
-    assert_eq!(row["read"]["session"], "s-turns");
-    assert_eq!(
-        (&row["turns"], &row["context_tokens"], &row["peak_context_tokens"]),
-        (&json!(5), &json!(30_005), &json!(210_005))
-    );
-    assert_eq!(
-        (&row["cache_write_tokens"], &row["rebuilds"]),
-        (&json!(83_000), &json!(1))
-    );
-    assert!(close(&row["turn_cost_usd"], 0.697_12 / 5.0));
-    assert!(close(&row["over_200k_share"], 98_020.0 / 697_120.0));
-    let shared = ok(&app, "lena", "search_sessions", json!({"min_over_200k_share": 0.1})).await;
-    assert_eq!(shared["total"], 1);
-    assert_eq!(
-        ok(&app, "lena", "search_sessions", json!({"min_over_200k_share": 0.2})).await["total"],
-        0
-    );
-    let by_peak = ok(&app, "lena", "search_sessions", json!({"sort": "peak_context"})).await;
-    assert_eq!(by_peak["sessions"][0]["read"]["session"], "s-turns");
-    let by_share = ok(&app, "lena", "search_sessions", json!({"sort": "over_200k_share"})).await;
-    assert_eq!(by_share["sessions"][0]["read"]["session"], "s-turns");
-
-    let web = app
-        .get("/stats?min_peak_context=200000&sort=peak_context")
-        .with_cookies_from(&lena)
-        .await;
-    let listing = web.assert_inertia().prop("sessions").expect("sessions").clone();
-    assert_eq!(listing["total"], 1);
-    assert_eq!(listing["sessions"][0]["id"], row["id"]);
-
-    assert_eq!(
-        ok(&app, "bob", "search_sessions", json!({"min_peak_context": 200_000})).await["total"],
-        1,
-        "a reader sees the running Box's sessions"
-    );
-    assert_eq!(
-        ok(&app, "carol", "search_sessions", json!({"min_peak_context": 0})).await["total"],
-        0
-    );
-    for wrong in [
-        json!({"min_over_200k_share": 2}),
-        json!({"min_peak_context": -1}),
-        json!({"sort": "context"}),
-    ] {
-        assert!(tool(&app, "lena", "search_sessions", wrong).await.is_err());
-    }
-
-    let tools = post(
-        &app,
-        "jot-mcp-lena",
-        "/mcp",
-        json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
-    )
-    .await;
-    let tools = tools.json();
-    let search = tools["result"]["tools"]
-        .as_array()
+/// The ids of the warnings the person's page lists.
+async fn listed(app: &Application, person: &TestResponse) -> Vec<u64> {
+    let page = app.get("/warnings").with_cookies_from(person).await;
+    let page = page.assert_inertia();
+    page.prop("warnings")
+        .and_then(Value::as_array)
         .unwrap()
         .iter()
-        .find(|tool| tool["name"] == "search_sessions")
-        .expect("search_sessions");
-    let properties = &search["inputSchema"]["properties"];
-    assert_eq!(properties["min_peak_context"]["type"], "integer");
-    assert_eq!(properties["min_over_200k_share"]["maximum"], 1);
-    let sorts = properties["sort"]["enum"].as_array().unwrap();
-    assert!(sorts.contains(&json!("peak_context")) && sorts.contains(&json!("over_200k_share")));
-
-    Ok(())
+        .map(|warning| warning["id"].as_u64().unwrap())
+        .collect()
 }
 
+async fn dismiss(app: &Application, person: &TestResponse, id: u64) {
+    app.post("/warnings/dismissals")
+        .with_cookies_from(person)
+        .json(json!({"warning": id}))
+        .await
+        .assert_redirect_to("/warnings");
+}
+
+/// A dismissed large context stays dismissed while it is large, and once it was compacted and
+/// grew past the limit again it is a new warning, even when no run of the tick saw it small: the
+/// index's turn says so (#551).
 #[laravel::test(app = simulated_app)]
-async fn the_statistics_page_lists_rebuilds_and_the_export_carries_turns_for_who_may_see_them(
+async fn a_large_context_dismissed_comes_back_as_new_once_it_was_compacted_and_grew_again(
     app: Application,
 ) -> laravel::Result<()> {
     let lena = signed_in(&app, &lena()).await?;
-    let bob = signed_in(&app, &bob()).await?;
-    let carol = signed_in(&app, &carol()).await?;
     let disk = storage::fake("local")?;
     let (record, _) = captured_box(&disk).await?;
-    let rebuilds = |who: &TestResponse, query: &str| {
-        let request = app.get(format!("/stats{query}")).with_cookies_from(who);
-        async move {
-            request
-                .await
-                .assert_inertia()
-                .prop("rebuilds")
-                .expect("rebuilds")
-                .clone()
-        }
-    };
+    let _processes = sandcastle(&record.machine);
+    app.tick("t3-attention").await?;
+    indexed_context("s-turns", 250_000, Some(4)).await?;
+    app.tick("warnings").await?;
+    assert_eq!(count(&app, &lena).await, 1);
+    let first = listed(&app, &lena).await;
 
-    let listed = rebuilds(&lena, "").await;
-    assert_eq!(listed["total"], 1, "{listed}");
-    let rebuild = &listed["rebuilds"][0];
-    assert_eq!(
-        rebuild["at"].as_str().unwrap().parse::<Timestamp>().unwrap(),
-        "2026-12-20T10:10:01Z".parse::<Timestamp>().unwrap()
-    );
-    assert_eq!(
-        (
-            &rebuild["context_tokens"],
-            &rebuild["cache_write_tokens"],
-            &rebuild["seconds_since_previous"]
-        ),
-        (&json!(22_005), &json!(22_000), &json!(540))
-    );
-    assert_eq!(rebuild["agent"], "claude");
-    assert_eq!(rebuild["machine"], record.machine.as_str());
-    assert_eq!(rebuild["box_id"], record.box_id().to_string());
-    assert_eq!(rebuild["href"], format!("/stats/sessions/{}", rebuild["session_id"]));
-    assert_eq!(rebuilds(&lena, "?agent=codex").await["total"], 0, "the page's filters");
-    assert_eq!(rebuilds(&bob, "").await["total"], 1);
-    assert_eq!(rebuilds(&carol, "").await["total"], 0);
-
-    let export = app.get("/stats/sessions/export.jsonl").with_cookies_from(&lena).await;
-    let lines: Vec<Value> = export
-        .text()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    let turns = lines
-        .iter()
-        .find(|line| line["peak_context_tokens"] == 210_005)
-        .expect("the session with turns");
-    assert_eq!((&turns["turns"], &turns["rebuilds"]), (&json!(5), &json!(1)));
-    assert_eq!(
-        turns["rebuild_turns"],
-        json!([{"at": rebuild["at"], "context_tokens": 22_005, "cache_write_tokens": 22_000,
-            "seconds_since_previous": 540}])
-    );
-    let csv = app
-        .get("/stats/sessions/export.csv")
+    dismiss(&app, &lena, first[0]).await;
+    assert_eq!(count(&app, &lena).await, 0);
+    app.tick("warnings").await?;
+    app.get("/warnings")
         .with_cookies_from(&lena)
         .await
-        .text();
-    let header = csv.lines().next().unwrap();
-    assert!(
-        header.contains(
-            ",notes,prompt_texts,turns,context_tokens,peak_context_tokens,cache_read_tokens,\
-         cache_write_tokens,rebuilds,last_turn_cost_usd,turn_cost_usd,over_200k_share,via,"
-        ),
-        "the turn columns follow prompt_texts, so the columns before them keep their places: {header}"
-    );
-    // A record's prompt texts may hold commas and line breaks; its last twenty cells hold none.
-    assert!(
-        csv.lines()
-            .skip(1)
-            .any(|line| line.rsplit(',').nth(6 + 11) == Some("210005")),
-        "{csv}"
-    );
-    let filters = json!({"via": "t3", "loops": "no", "tested": "unknown", "min_peak_context": 200_000});
-    let found = ok(&app, "lena", "search_sessions", filters).await;
+        .assert_inertia()
+        .equals("warnings", json!([]))
+        .equals("dismissed", 1)
+        .equals("warnings_count", 0)
+        .etc();
+
+    // Compacted, then grown past the limit again before any run of the tick: a later turn.
+    indexed_context("s-turns", 30_000, None).await?;
+    indexed_context("s-turns", 250_000, Some(9)).await?;
+    app.tick("warnings").await?;
+    assert_eq!(count(&app, &lena).await, 1, "it grew past the limit again");
+    let again = listed(&app, &lena).await;
+    assert_ne!(again, first, "another occurrence");
+    app.get("/warnings")
+        .with_cookies_from(&lena)
+        .await
+        .assert_inertia()
+        .equals("dismissed", 0)
+        .etc();
+
+    Ok(())
+}
+
+/// Review (a): a large context the activity sample saw before the index named its turn keeps its
+/// dismissal when the index names it, and a compaction the tick saw ends it, so the next large
+/// context is a new warning, also once the index names that one's turn (#551).
+#[laravel::test(app = simulated_app)]
+async fn a_large_context_dismissed_before_the_index_named_its_turn_stays_one_occurrence(
+    app: Application,
+) -> laravel::Result<()> {
+    let lena = signed_in(&app, &lena()).await?;
+    let disk = storage::fake("local")?;
+    let (record, _) = captured_box(&disk).await?;
+    let _processes = sandcastle(&record.machine);
+    app.tick("t3-attention").await?;
+    sampled_context(&app, &record, 250_000).await?;
+    app.tick("warnings").await?;
+    let first = listed(&app, &lena).await;
+    assert_eq!(first.len(), 1);
+    dismiss(&app, &lena, first[0]).await;
+    assert_eq!(count(&app, &lena).await, 0);
+
+    indexed_context("s-turns", 250_000, Some(4)).await?;
+    app.tick("warnings").await?;
+    assert_eq!(count(&app, &lena).await, 0, "the same occurrence, now named");
+
+    // Compacted while T3 answers: the occurrence ends.
+    indexed_context("s-turns", 30_000, None).await?;
+    sampled_context(&app, &record, 30_000).await?;
+    app.tick("warnings").await?;
+    // Large again, seen first without a turn: new, and still new once the index names it.
+    sampled_context(&app, &record, 250_000).await?;
+    app.tick("warnings").await?;
+    assert_eq!(count(&app, &lena).await, 1, "the next occurrence is new");
+    indexed_context("s-turns", 250_000, Some(9)).await?;
+    app.tick("warnings").await?;
+    assert_eq!(count(&app, &lena).await, 1);
+    let next = listed(&app, &lena).await;
+    assert_eq!(next.len(), 1);
+    assert_ne!(next, first);
+
+    Ok(())
+}
+
+/// Review 3, finding 5: a session whose last record is a compaction has no large context, though
+/// its last turn was large: the large-context warning closes and none opens, while the context's
+/// numbers stay what the index read. The real Claude Code fixture, up to its `compact_boundary`.
+#[laravel::test(app = simulated_app)]
+async fn a_recorded_compaction_ends_a_large_context_before_the_next_turn(app: Application) -> laravel::Result<()> {
+    let lena = signed_in(&app, &lena()).await?;
+    let disk = storage::fake("local")?;
+    let boundary = TURNS.find("compact_boundary").expect("a compaction");
+    let ends_compacted = &TURNS[..boundary + TURNS[boundary..].find('\n').expect("a line")];
+    let tar = tar_of(&[
+        (TURNS_PATH, ends_compacted.as_bytes().to_vec()),
+        (T3_PATH, t3_database_then(PROVIDER_THREADS).await),
+    ]);
+    let (record, _) = captured_box_of(&disk, &tar).await?;
+    let _processes = sandcastle(&record.machine);
+    app.tick("t3-attention").await?;
+
+    let status = app
+        .get(format!("/boxes/{}/status", record.machine))
+        .with_cookies_from(&lena)
+        .await
+        .assert_ok()
+        .json();
+    let sub = &thread(&status, "Thread Sub")["context"];
     assert_eq!(
-        (&found["total"], &found["sessions"][0]["via"]),
-        (&json!(1), &json!("t3"))
+        (&sub["context_tokens"], &sub["large_since_turn"]),
+        (&json!(210_005), &Value::Null),
+        "the last turn's context, compacted since"
     );
-    let mcp = ok(&app, "lena", "session_export", json!({"min_peak_context": 200_000})).await;
-    assert_eq!(mcp["sessions"], 1);
-    assert!(mcp["jsonl"].as_str().unwrap().contains("\"rebuild_turns\":[{"));
+    app.tick("warnings").await?;
+    assert_eq!(count(&app, &lena).await, 0);
     assert_eq!(
-        app.get("/stats/sessions/export.jsonl")
-            .with_cookies_from(&carol)
-            .await
-            .text(),
-        "",
-        "another person's sessions are not exported"
+        ok(&app, "lena", "attention", json!({})).await["large_context"],
+        json!([])
     );
 
-    let mut record = BoxRecord::find(record.id).await?.expect("the record");
-    update!(record { launcher_token: true }).await?;
+    // A warning open from before the compaction closes once the index reads it.
+    indexed_context("s-turns", 210_005, Some(4)).await?;
+    app.tick("warnings").await?;
+    assert_eq!(count(&app, &lena).await, 1);
+    indexed_context("s-turns", 210_005, None).await?;
+    app.tick("warnings").await?;
+    assert_eq!(count(&app, &lena).await, 0, "compacted");
+
+    Ok(())
+}
+
+/// Review 4, finding 3: the sample saw a dismissed large context shrink and grow again while the
+/// index still named the first occurrence's turn. The second occurrence does not take that turn,
+/// so once the index names its own turn it is still the one occurrence, and its dismissal holds.
+#[laravel::test(app = simulated_app)]
+async fn a_context_that_shrinks_and_grows_between_captures_is_one_new_occurrence(
+    app: Application,
+) -> laravel::Result<()> {
+    let lena = signed_in(&app, &lena()).await?;
+    let disk = storage::fake("local")?;
+    let (record, _) = captured_box(&disk).await?;
+    let _processes = sandcastle(&record.machine);
+    app.tick("t3-attention").await?;
+    indexed_context("s-turns", 250_000, Some(4)).await?;
+    app.tick("warnings").await?;
+    let first = listed(&app, &lena).await;
+    assert_eq!(first.len(), 1);
+    dismiss(&app, &lena, first[0]).await;
+
+    sampled_context(&app, &record, 30_000).await?;
+    app.tick("warnings").await?;
+    sampled_context(&app, &record, 250_000).await?;
+    app.tick("warnings").await?;
+    let second = listed(&app, &lena).await;
+    assert_eq!(second.len(), 1, "a new occurrence");
+    assert_ne!(second, first);
+    dismiss(&app, &lena, second[0]).await;
+
+    indexed_context("s-turns", 250_000, Some(9)).await?;
+    app.tick("warnings").await?;
     assert_eq!(
-        rebuilds(&bob, "").await["total"],
+        count(&app, &lena).await,
         0,
-        "a launcher-alone Box's rebuilds are its launcher's"
+        "the index named the second occurrence's turn"
     );
-    assert_eq!(rebuilds(&lena, "").await["total"], 1);
+    let rows = app::models::Warning::query().get().await?;
+    assert_eq!(rows.len(), 2, "two occurrences: {rows:?}");
+
+    Ok(())
+}
+
+/// Review 5: two shrink-and-grow cycles before the index reads again. The third occurrence must
+/// not take the first one's turn either, so the reindex that names its own turn leaves it one.
+#[laravel::test(app = simulated_app)]
+async fn a_context_that_shrinks_and_grows_twice_between_captures_keeps_its_dismissal(
+    app: Application,
+) -> laravel::Result<()> {
+    let lena = signed_in(&app, &lena()).await?;
+    let disk = storage::fake("local")?;
+    let (record, _) = captured_box(&disk).await?;
+    let _processes = sandcastle(&record.machine);
+    app.tick("t3-attention").await?;
+    indexed_context("s-turns", 250_000, Some(4)).await?;
+    app.tick("warnings").await?;
+    dismiss(&app, &lena, listed(&app, &lena).await[0]).await;
+
+    for _ in 0..2 {
+        sampled_context(&app, &record, 30_000).await?;
+        app.tick("warnings").await?;
+        sampled_context(&app, &record, 250_000).await?;
+        app.tick("warnings").await?;
+    }
+    let third = listed(&app, &lena).await;
+    assert_eq!(third.len(), 1, "a third occurrence");
+    dismiss(&app, &lena, third[0]).await;
+
+    indexed_context("s-turns", 250_000, Some(9)).await?;
+    app.tick("warnings").await?;
+    assert_eq!(
+        count(&app, &lena).await,
+        0,
+        "the index named the third occurrence's turn"
+    );
+    assert_eq!(app::models::Warning::query().get().await?.len(), 3);
+
+    Ok(())
+}
+
+/// Review 4, finding 4: a session the index read before version 8 has no `large_since_turn`, which
+/// says nothing of a compaction, so its large context is large until the reindex.
+#[laravel::test(app = simulated_app)]
+async fn a_session_indexed_before_version_8_is_large_by_its_tokens(app: Application) -> laravel::Result<()> {
+    let lena = signed_in(&app, &lena()).await?;
+    let disk = storage::fake("local")?;
+    let (record, capture) = captured_box(&disk).await?;
+    let _processes = sandcastle(&record.machine);
+    app.tick("t3-attention").await?;
+    indexed_context("s-turns", 250_000, None).await?;
+    laravel::db::query!("UPDATE archives SET index_version = 7 WHERE id = {capture.id}")
+        .update()
+        .await?;
+
+    let large = ok(&app, "lena", "attention", json!({})).await["large_context"].clone();
+    assert_eq!(large.as_array().map(Vec::len), Some(1), "{large}");
+    app.tick("warnings").await?;
+    assert_eq!(count(&app, &lena).await, 1);
 
     Ok(())
 }

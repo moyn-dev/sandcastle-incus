@@ -783,6 +783,7 @@ mod tests {
             turns: 0,
             context_tokens: 0,
             peak_context_tokens: 0,
+            large_since_turn: None,
             cache_read_tokens: 0,
             cache_write_tokens: 0,
             rebuilds: 0,

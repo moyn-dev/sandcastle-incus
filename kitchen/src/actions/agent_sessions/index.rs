@@ -37,7 +37,8 @@ use crate::models::{
 /// price for a model the table does not name.
 /// 6: the calls that failed (`AgentSessionCall`).
 /// 7: every call and not only those that failed, and nothing of what a Codex fork copied.
-pub const CURRENT_INDEX_VERSION: i64 = 7;
+/// 8: since which turn a context is large (`large_since_turn`, #551).
+pub const CURRENT_INDEX_VERSION: i64 = 8;
 
 /// How many archives a scheduled run reads.
 pub const BATCH: u64 = 10;
@@ -562,6 +563,7 @@ async fn write(
                         turns: metrics.turns,
                         context_tokens: metrics.context_tokens,
                         peak_context_tokens: metrics.peak_context_tokens,
+                        large_since_turn: metrics.large_since_turn,
                         cache_read_tokens: metrics.cache_read_tokens,
                         cache_write_tokens: metrics.cache_write_tokens,
                         rebuilds: metrics.rebuilds.len() as i64,
@@ -621,6 +623,7 @@ async fn write(
                         turns: metrics.turns,
                         context_tokens: metrics.context_tokens,
                         peak_context_tokens: metrics.peak_context_tokens,
+                        large_since_turn: metrics.large_since_turn,
                         cache_read_tokens: metrics.cache_read_tokens,
                         cache_write_tokens: metrics.cache_write_tokens,
                         rebuilds: metrics.rebuilds.len() as i64,
