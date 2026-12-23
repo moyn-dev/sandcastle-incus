@@ -73,6 +73,13 @@ decisions live in `docs/adr/`. Newest first.
 - **`stale` keeps its meaning.** A `refreshing` answer is the last one GitHub gave, with `checked_at`; it is `stale`
   only when the last ask failed. The card says `as of <time>` beside it until the next answer, so an old status
   never looks current.
+- **Compression runs first in the `web` group (`prepend`), not last.** Appended after `HandleInertiaRequests` it
+  never saw the page: Inertia renders the HTML outside the layers after it, and `GET /` went out uncompressed
+  (measured in `tests/compression.rs` before the move). Only the `web` group is compressed, as asked; the `/api`
+  routes for `sc` are left as they were.
+- **A refused terminal handshake goes out compressed** when the client sent `Accept-Encoding`. A browser never reads
+  that body, and the upgrade itself is untouched; `tests/terminal.rs` opens its sockets with the header, as a
+  browser does, and reads refusals without it.
 - **A failure with an old listing has its own line**, `Sandcastle did not answer lately, so the states of the Boxes are
   the last it gave.`: the old line says the states are unknown, which is not true while the last states are shown.
 

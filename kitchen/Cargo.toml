@@ -48,6 +48,9 @@ toml = { version = "0.9", default-features = false, features = ["parse", "serde"
 # The parser under `toml`, already in the tree through it. `launch/toml_1_0.rs` reads its events
 # to refuse TOML 1.1 syntax, which the Box cannot read.
 toml_parser = { version = "1.1", default-features = false, features = ["std"] }
+# Compressed responses (`src/app.rs`), through `laravel::http::layer`. The framework's own
+# tower-http, with its gzip and brotli encoders.
+tower-http = { version = "0.7", features = ["compression-br", "compression-gzip"] }
 tracing = "0.1"
 zstd = "0.13"
 

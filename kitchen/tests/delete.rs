@@ -687,12 +687,15 @@ async fn readers_read_the_archive_writers_download_it_and_others_find_none(app: 
         ])
         .await;
     for may in [&bob, &wanda] {
+        // Asked as a browser asks: the archive is compressed already and goes out as it is (#567).
         let download = app
             .get(format!("/archives/{}/download", archive.id))
+            .header("accept-encoding", "gzip, br")
             .with_cookies_from(may)
             .await;
         download
             .assert_ok()
+            .assert_header_missing("content-encoding")
             .assert_header("content-type", "application/zstd")
             .assert_header_contains("content-disposition", "attachment")
             .assert_header_contains("content-disposition", archive.file.as_str())

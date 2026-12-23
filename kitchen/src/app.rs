@@ -2,6 +2,8 @@ use laravel::foundation::ApplicationBuilder;
 use laravel::http::middleware::TrimStrings;
 use laravel::time::ToSpan;
 use laravel::{Application, inertia, model};
+use tower_http::compression::CompressionLayer;
+use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
 
 use crate::actions::github::GitHubTokenNeeded;
 use crate::actions::{attention, warnings};
@@ -62,6 +64,13 @@ pub fn configure() -> ApplicationBuilder {
             middleware.trust_proxies(["127.0.0.0/8", "::1/128"]);
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests));
+                // Pages and JSON go out with gzip or brotli when the browser takes them (#567),
+                // compressed first in the group so that it gets the page Inertia rendered. The
+                // default predicate leaves out small bodies, images and event streams; an archive
+                // is compressed already.
+                web.prepend(laravel::http::layer(CompressionLayer::new().compress_when(
+                    DefaultPredicate::new().and(NotForContentType::const_new("application/zstd")),
+                )));
             });
             // A Repository secret or jot token is kept as it was typed.
             middleware.replace(TrimStrings::except(["value"]));

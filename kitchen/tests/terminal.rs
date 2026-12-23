@@ -340,9 +340,22 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 impl Served {
     /// Asks for the terminal's socket of `machine` the way a browser on `origin` would.
     async fn ask(&self, machine: &str, origin: Option<&str>, cookies: &str) -> Result<Socket, Error> {
+        self.ask_with(machine, origin, cookies, &[]).await
+    }
+
+    async fn ask_with(
+        &self,
+        machine: &str,
+        origin: Option<&str>,
+        cookies: &str,
+        headers: &[(&'static str, &str)],
+    ) -> Result<Socket, Error> {
         let mut request = format!("ws://127.0.0.1:{}/boxes/{machine}/terminal/socket", self.port)
             .into_client_request()
             .unwrap();
+        for (name, value) in headers {
+            request.headers_mut().insert(*name, value.parse().unwrap());
+        }
         if let Some(origin) = origin {
             request.headers_mut().insert("origin", origin.parse().unwrap());
         }
@@ -355,10 +368,17 @@ impl Served {
             .map(|(socket, _)| socket)
     }
 
+    /// The socket, asked as a browser asks: the Kitchen compresses what it answers (#567), and the
+    /// upgrade must stay one.
     async fn open(&self, cookies: &str) -> Socket {
-        self.ask(BOX, Some(KITCHEN_URL), cookies)
-            .await
-            .expect("the socket opens")
+        self.ask_with(
+            BOX,
+            Some(KITCHEN_URL),
+            cookies,
+            &[("accept-encoding", "gzip, deflate, br, zstd")],
+        )
+        .await
+        .expect("the socket opens")
     }
 }
 
