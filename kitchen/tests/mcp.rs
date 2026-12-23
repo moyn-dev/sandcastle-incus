@@ -304,3 +304,68 @@ async fn launch_box_with_a_message_hands_the_launch_that_thread(app: Application
     queue.assert_pushed_times::<LaunchBox>(2);
     Ok(())
 }
+
+#[laravel::test(app = simulated_app)]
+async fn launch_box_with_new_launches_another_box_and_a_retry_gets_the_same_one(
+    app: Application,
+) -> laravel::Result<()> {
+    let _jot = support::jot::identities(["ada", "ada", "ada", "ada", "ada"]);
+    linked(&app, Person::new("ada").writes("moyn-dev/demo")).await?;
+    let queue = queue::fake();
+    let machines = Machines::default();
+    let _processes = launch_project(&machines).prevent_stray_processes();
+
+    let first = call_tool(&app, "launch_box", json!({"target":"moyn-dev/demo"})).await;
+    assert_eq!(
+        (first["machine"].clone(), first["existing"].clone()),
+        (json!("ada-demo"), json!(false))
+    );
+    let again = call_tool(&app, "launch_box", json!({"target":"moyn-dev/demo"})).await;
+    assert_eq!(again["job"], first["job"]);
+    assert_eq!(
+        (again["existing"].clone(), again["started"].clone()),
+        (json!(true), json!(false))
+    );
+
+    let another = call_tool(
+        &app,
+        "launch_box",
+        json!({"target":"moyn-dev/demo","new":true,"request_id":"agent-1"}),
+    )
+    .await;
+    assert_eq!(another["machine"], "ada-demo-i2");
+    assert_ne!(another["job"], first["job"]);
+    assert_eq!(another["started"], true);
+    let retried = call_tool(
+        &app,
+        "launch_box",
+        json!({"target":"moyn-dev/demo","new":true,"request_id":"agent-1"}),
+    )
+    .await;
+    assert_eq!(
+        (retried["machine"].clone(), retried["job"].clone()),
+        (json!("ada-demo-i2"), another["job"].clone())
+    );
+    assert!(
+        retried["note"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("This request made Box ada-demo-i2 already."),
+        "{retried}"
+    );
+    let third = call_tool(&app, "launch_box", json!({"target":"moyn-dev/demo","new":true})).await;
+    assert_eq!(third["machine"], "ada-demo-i3");
+    queue.assert_pushed_times::<LaunchBox>(3);
+
+    let listed = call_tool(&app, "list_boxes", json!({})).await;
+    let names: Vec<&str> = listed["boxes"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .filter_map(|row| row["machine"].as_str())
+        .collect();
+    for machine in ["ada-demo", "ada-demo-i2", "ada-demo-i3"] {
+        assert!(names.contains(&machine), "{machine} in {names:?}");
+    }
+    Ok(())
+}

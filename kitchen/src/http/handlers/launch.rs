@@ -4,11 +4,11 @@ use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::actions::github::{self, GitHubTokenNeeded, Repository};
-use crate::actions::launch::{self, Checked, FirstThread, LaunchTarget, Refusal, Started};
+use crate::actions::launch::{self, Checked, FirstThread, Found, LaunchTarget, Refusal, Which};
 use crate::actions::{jobs, t3_hub};
 use crate::http::handlers::github_sign_in;
 use crate::http::list_page::{self, ListPage};
-use crate::models::{Job, User};
+use crate::models::{BoxRecord, Job, JobKind, User};
 
 /// The body of a launch page's button, or of a list's: where it came from, and the first
 /// thread the launcher gave in place of the default one (#438).
@@ -24,11 +24,40 @@ pub struct LaunchForm {
     pub link_to_hub: Option<bool>,
     /// The Dashboard's Update: restart T3 when the Launch installed another version of it.
     pub update_t3: Option<bool>,
+    /// A list row's Launch again: the person's Box of that name, not the target's first one.
+    machine: Option<String>,
+    /// "Launch another": another Box for the target (#547), with the key the page rendered.
+    another: Option<bool>,
+    request_id: Option<String>,
+}
+
+/// What a person asked a Launch from a page for, besides its target.
+pub struct Asked {
+    pub back: Option<ListPage>,
+    pub thread: Option<FirstThread>,
+    pub link_to_hub: Option<bool>,
+    pub update_t3: bool,
+    pub which: Which,
 }
 
 impl LaunchForm {
-    pub fn thread(&self) -> Option<FirstThread> {
-        FirstThread::given(self.message.as_deref(), self.title.as_deref(), self.model.as_deref())
+    /// What the form asks for. A Box name or request ID that cannot be one is a `422`, and so is
+    /// a request ID without "Launch another", as on `/api/cli/launches`.
+    pub fn asked(self) -> laravel::Result<Asked> {
+        let which = Which::parse(
+            self.machine.as_deref(),
+            self.another == Some(true),
+            self.request_id.as_deref(),
+        )
+        .map_err(|invalid| laravel::abort_with(422, invalid.to_string()))?;
+
+        Ok(Asked {
+            thread: FirstThread::given(self.message.as_deref(), self.title.as_deref(), self.model.as_deref()),
+            back: self.page,
+            link_to_hub: self.link_to_hub,
+            update_t3: self.update_t3 == Some(true),
+            which,
+        })
     }
 }
 
@@ -48,15 +77,11 @@ pub async fn store(
     Params((owner, repo, number)): Params<(String, String, u64)>,
     Valid(form): Valid<LaunchForm>,
 ) -> laravel::Result<Response> {
-    let thread = form.thread();
     launch(
         &user,
         &session,
         numbered(&owner, &repo, "issues", number)?,
-        form.page,
-        thread,
-        form.link_to_hub,
-        form.update_t3 == Some(true),
+        form.asked()?,
     )
     .await
 }
@@ -65,13 +90,22 @@ pub async fn store(
 pub async fn page(user: &User, session: &Session, target: LaunchTarget) -> laravel::Result<Response> {
     let token = github::token(session, user)?;
 
-    let page = match launch::check(&token, user, target.clone()).await? {
+    let page = match launch::check(&token, user, target.clone(), &Which::First).await? {
         Ok(checked) => {
             let job = jobs::unfinished(checked.name.as_str()).await?;
-            let exists = crate::models::BoxRecord::query()
-                .filter(crate::models::BoxRecord::machine.eq(checked.name.as_str()))
+            let exists = BoxRecord::query()
+                .filter(BoxRecord::machine.eq(checked.name.as_str()))
                 .exists()
                 .await?;
+            let mut boxes = Vec::new();
+            for record in boxes_for(user, &checked.target).await? {
+                let job = jobs::unfinished(&record.machine).await?;
+                boxes.push(json!({
+                    "machine": record.machine,
+                    "branch": record.branch,
+                    "job": job.as_ref().map(job_summary),
+                }));
+            }
             let hub = t3_hub::hub_of(user)
                 .await?
                 .filter(|(_, record)| record.machine != checked.name.as_str());
@@ -86,6 +120,8 @@ pub async fn page(user: &User, session: &Session, target: LaunchTarget) -> larav
                         "machine": checked.name.as_str(),
                         "job": job.as_ref().map(job_summary),
                     })),
+                    boxes => boxes,
+                    request_id => laravel::str::random(32),
                     hub => hub.map(|(hub, record)| json!({
                         "machine": record.machine,
                         "auto_link": hub.auto_link,
@@ -110,6 +146,8 @@ pub async fn page(user: &User, session: &Session, target: LaunchTarget) -> larav
                     branch => String::new(),
                     refusal => refusal.to_string(),
                     r#box => None::<Value>,
+                    boxes => Vec::<Value>::new(),
+                    request_id => None::<String>,
                     hub => None::<Value>,
                 },
             )
@@ -121,22 +159,31 @@ pub async fn page(user: &User, session: &Session, target: LaunchTarget) -> larav
     Ok(page)
 }
 
-/// Launches a Box for a Launch Target, or brings the person's Box for it up to date. From a list
-/// (`back`) the person stays on the list, whose row shows the job, and a refusal is the list's
-/// flash (#421); from anywhere else they go to the job's page.
-pub async fn launch(
-    user: &User,
-    session: &Session,
-    target: LaunchTarget,
-    back: Option<ListPage>,
-    thread: Option<FirstThread>,
-    link_to_hub: Option<bool>,
-    update_t3: bool,
-) -> laravel::Result<Response> {
-    let Some(page) = back else {
-        return launch_from(user, session, target, None, thread, link_to_hub, update_t3).await;
+/// Every Box the person has for the target, the first one first and then by number.
+async fn boxes_for(user: &User, target: &LaunchTarget) -> laravel::Result<Vec<BoxRecord>> {
+    let mut mine = BoxRecord::user_id.eq(user.id) & BoxRecord::kind.eq(target.kind_word());
+    if let Some(number) = target.number() {
+        mine &= BoxRecord::number.eq(number);
+    }
+    let mut records = Vec::new();
+    for record in BoxRecord::query().filter(mine).get().await? {
+        if record.is_for(target)? {
+            records.push(record);
+        }
+    }
+    records.sort_by_key(|record| record.instance.unwrap_or(1));
+
+    Ok(records)
+}
+
+/// Launches the Box a page asked for, for a Launch Target: the person's first Box for it, one of
+/// theirs by name, or another. From a list (`back`) the person stays on the list, whose row shows
+/// the job, and a refusal is the list's flash (#421); from anywhere else they go to the job's page.
+pub async fn launch(user: &User, session: &Session, target: LaunchTarget, asked: Asked) -> laravel::Result<Response> {
+    let Some(page) = asked.back else {
+        return launch_from(user, session, target, asked).await;
     };
-    match launch_from(user, session, target.clone(), back, thread, link_to_hub, update_t3).await {
+    match launch_from(user, session, target.clone(), asked).await {
         Err(error) if error.is::<GitHubTokenNeeded>() => Ok(github_sign_in::reauthorize_to_list(session, page)),
         Err(error) if error.status() == StatusCode::NOT_FOUND => {
             Ok(page.back().with("status", not_found(&target)).into_response())
@@ -151,18 +198,17 @@ pub fn not_found(target: &LaunchTarget) -> String {
     format!("{target} was not found, or you cannot read it.")
 }
 
-async fn launch_from(
-    user: &User,
-    session: &Session,
-    target: LaunchTarget,
-    back: Option<ListPage>,
-    thread: Option<FirstThread>,
-    link_to_hub: Option<bool>,
-    update_t3: bool,
-) -> laravel::Result<Response> {
+async fn launch_from(user: &User, session: &Session, target: LaunchTarget, asked: Asked) -> laravel::Result<Response> {
+    let Asked {
+        back,
+        thread,
+        link_to_hub,
+        update_t3,
+        which,
+    } = asked;
     let token = github::token(session, user)?;
 
-    let checked: Checked = match launch::check(&token, user, target.clone()).await? {
+    let checked: Checked = match launch::check(&token, user, target.clone(), &which).await? {
         Ok(checked) => checked,
         Err(Refusal::NotFound) => return Err(laravel::abort(404)),
         // The person saw the issue's page, not the pull request's head branch: they see it first.
@@ -175,20 +221,28 @@ async fn launch_from(
         }
     };
 
-    let redirect = match launch::start(user, &token, &checked, thread, link_to_hub, update_t3).await? {
-        Started::Launched(job) => {
-            // The token is the Box's now. A refresh token works once, so a grant shared with the
-            // session, or with a second Box, would break at the first renewal.
-            github::forget_token(session);
-
-            list_page::after_start(back, &job, None)
+    let started = match launch::start(user, &token, &checked, thread, link_to_hub, update_t3).await? {
+        Ok(started) => started,
+        Err(refusal) => {
+            let to = back.map_or_else(|| Redirect::to(target.path()), ListPage::back);
+            return Ok(to.with("status", refusal.to_string()).into_response());
         }
-        Started::Busy(job) => list_page::after_start(
-            back,
-            &job,
-            Some(format!("{} has an unfinished {} already.", job.machine, job_kind(&job))),
-        ),
     };
+    if started.started {
+        // The token is the Box's now. A refresh token works once, so a grant shared with the
+        // session, or with a second Box, would break at the first renewal.
+        github::forget_token(session);
+    }
+    let job = &started.job;
+    // The page says what the request came to when it found the Box an earlier submit made.
+    let status = if started.found == Found::ByRequest && job.kind == JobKind::Launch {
+        Some(started.outcome().to_string())
+    } else if !started.started {
+        Some(format!("{} has an unfinished {} already.", job.machine, job_kind(job)))
+    } else {
+        None
+    };
+    let redirect = list_page::after_start(back, job, status);
     Ok(redirect.into_response())
 }
 
@@ -218,11 +272,11 @@ pub fn job_summary(job: &Job) -> Value {
 
 fn job_kind(job: &Job) -> &'static str {
     match job.kind {
-        crate::models::JobKind::Launch => "launch",
-        crate::models::JobKind::Delete => "delete",
-        crate::models::JobKind::Stop => "stop",
-        crate::models::JobKind::Bake => "bake",
-        crate::models::JobKind::Rebuild => "rebuild",
-        crate::models::JobKind::Build => "build",
+        JobKind::Launch => "launch",
+        JobKind::Delete => "delete",
+        JobKind::Stop => "stop",
+        JobKind::Bake => "bake",
+        JobKind::Rebuild => "rebuild",
+        JobKind::Build => "build",
     }
 }

@@ -56,6 +56,7 @@ what belongs to one Box. `sc kitchen` holds what belongs to the whole Kitchen.
 
 ```bash
 sc box launch <target> [--detach]       # owner/repo#n, owner/repo, a GitHub URL, or n in a clone
+sc box launch <target> --new            # another Box beside yours: <first name>-i2, -i3, ...
 sc box launch <target> --message <text> [--title <t>] [--model <m>]  # your first thread, not "please read issue N"
 sc box stop <box> [--detach]            # your own Box; notes whether its work is pushed
 sc box delete <box> [--yes] [--detach]  # your own Box; archives its sessions, then deletes
@@ -72,8 +73,17 @@ sc box delete <box> [--yes] [--detach]  # your own Box; archives its sessions, t
   tool `start_thread`. The MCP tool `launch_box` takes `message`, `title`
   and `model` the same way, so an agent gets exactly one thread.
 - `sc box launch --json` prints the launch answer instead:
-  `{"state":"ready","machine","path","url","job"}`. Pass `path` to
-  `sc connect` for a shell. A Box that is ready is not launched again. A new
+  `{"state":"ready","machine","path","url","job","existing","started","note"}`.
+  Pass `path` to `sc connect` for a shell. Without `--new` it is your first
+  Box: one that is ready is not launched again and one that is launching is
+  followed, and `existing: true`, `started: false` and `note` say so. `--new`
+  makes another Box (`-i<k>`, the lowest free k from 2); an issue's or a pull
+  request's works on its own branch `box/<its name>`, a pull request's started
+  from its head. Each run sends one request ID, so its retries make no second
+  Box, and a Kitchen too old for `--new` is an error. MCP:
+  `launch_box` with `new: true` and your own `request_id` (pass the same one
+  to retry). Stop and delete take the exact machine name, so they act on that
+  Box alone. A new
   Box uses up sc's GitHub grant, so a later launch asks for the browser again.
   The Box itself holds the Kitchen's GitHub App token for its one repository,
   never yours: commits on it are yours, pushes and pull requests show as the

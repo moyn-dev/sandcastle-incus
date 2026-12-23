@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::actions::boxes::{self, Audience};
 use crate::actions::github::{self, Repository};
-use crate::actions::launch::{BoxName, LaunchTarget, Packages, Siblings};
+use crate::actions::launch::{BoxName, LaunchTarget, Packages, RequestKey, Siblings};
 use crate::actions::reach::{self, TokenFrom};
 use crate::models::User;
 
@@ -86,6 +86,12 @@ pub struct BoxRecord {
     pub dockerfile_alias: Option<String>,
     #[serde(skip)]
     pub dockerfile_fingerprint: Option<String>,
+    /// Which of the person's Boxes for the target this is (#547): 2 and up for another Box, whose
+    /// name ends in `-i<instance>`, and `None` for the first, whose name has no suffix.
+    pub instance: Option<u32>,
+    /// The key the request for another Box carried, unique per person, so a retry finds this Box.
+    #[serde(skip)]
+    pub launch_request: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -235,6 +241,31 @@ impl BoxRecord {
 
     pub fn name(&self) -> laravel::Result<BoxName> {
         Ok(self.machine.parse()?)
+    }
+
+    /// The person's Box of this name.
+    pub async fn of(user: &User, name: &BoxName) -> laravel::Result<Option<Self>> {
+        Self::first_where(Self::machine.eq(name.as_str()) & Self::user_id.eq(user.id)).await
+    }
+
+    /// The person's Box that a request with this key made (#547).
+    pub async fn by_request(user: &User, key: &RequestKey) -> laravel::Result<Option<Self>> {
+        Self::first_where(Self::user_id.eq(user.id) & Self::launch_request.eq(key.as_str())).await
+    }
+
+    /// Whether the Box is for `target`. A repository's owner and name compare without case.
+    pub fn is_for(&self, target: &LaunchTarget) -> laravel::Result<bool> {
+        Ok(self.target()?.to_string().eq_ignore_ascii_case(&target.to_string()))
+    }
+
+    /// The branch of its own another Box of an issue or a pull request works on (#547), which
+    /// `box.sh` is told; `None` for a first Box and a repository's.
+    pub fn own_branch(&self) -> laravel::Result<Option<String>> {
+        if self.instance.is_none() {
+            return Ok(None);
+        }
+
+        Ok(self.target()?.another_branch(&self.name()?))
     }
 
     pub fn repository(&self) -> laravel::Result<Repository> {

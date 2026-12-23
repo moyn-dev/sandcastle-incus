@@ -31,11 +31,17 @@ type fakeKitchen struct {
 	launches []string
 	// launchBodies are the bodies of the launches, a first thread included.
 	launchBodies []map[string]string
-	revoked      []string
-	jobPolls     int
-	failJob      bool
-	boxPath      string
-	throttle     int // poll answers 429 this many times first
+	// launchNews are the request IDs of the launches that asked for another
+	// Box (new), failed ones included.
+	launchNews []string
+	// beforeNew makes it a Kitchen from before #547: its launch answer has
+	// no existing, started or note.
+	beforeNew bool
+	revoked   []string
+	jobPolls  int
+	failJob   bool
+	boxPath   string
+	throttle  int // poll answers 429 this many times first
 	// rateLimited is the sentence the poll answers once the approval ran into
 	// GitHub's rate limit; the sign-in is gone after it.
 	rateLimited string
@@ -99,6 +105,17 @@ func (k *fakeKitchen) serve(w http.ResponseWriter, r *http.Request) {
 			_ = conn.Close()
 		}
 	}
+	raw, _ := io.ReadAll(r.Body)
+	if route == "launch" {
+		// A launch that fails is noted too: its retry must carry the same request ID.
+		var another struct {
+			New       bool   `json:"new"`
+			RequestID string `json:"request_id"`
+		}
+		if json.Unmarshal(raw, &another) == nil && another.New {
+			k.launchNews = append(k.launchNews, another.RequestID)
+		}
+	}
 	pending := k.faults[route]
 	if fault, ok := k.faultOn[route][k.requests[route]]; ok {
 		pending = []int{fault}
@@ -114,7 +131,6 @@ func (k *fakeKitchen) serve(w http.ResponseWriter, r *http.Request) {
 		answer(pending[0], map[string]string{"message": http.StatusText(pending[0])})
 		return
 	}
-	raw, _ := io.ReadAll(r.Body)
 	var body map[string]string
 	_ = json.Unmarshal(raw, &body)
 	bearer := k.bearer(r)
@@ -221,6 +237,9 @@ func (k *fakeKitchen) serve(w http.ResponseWriter, r *http.Request) {
 		k.launches = append(k.launches, body["target"])
 		k.launchBodies = append(k.launchBodies, body)
 		box := map[string]any{"machine": "alice-kitchen-12", "path": k.boxPath, "url": k.server.URL + "/moyn-dev/kitchen/issues/12"}
+		if !k.beforeNew {
+			box["existing"], box["started"] = k.boxes[body["target"]], !k.boxes[body["target"]]
+		}
 		if k.boxes[body["target"]] {
 			box["state"] = "ready"
 			answer(200, box)

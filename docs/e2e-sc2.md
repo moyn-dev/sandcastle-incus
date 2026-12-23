@@ -6168,6 +6168,35 @@ Covered by feature tests: `tests/mcp.rs` (`launch_box_with_a_message_hands_the_l
 6. Launch an issue without a message, from the page or with `sc box launch`. PASS: exactly as before #438, one
    thread `#<n>` with `please read issue <n>`.
 
+### 33o — Another Box for a target (#547) 🚧 written, not yet run on an install
+
+Covered by feature tests: `kitchen/tests/another_box.rs` (three Boxes each of a repository, an issue and a pull request at
+once, their names and branches, a plain launch and a row's Launch again, issue 2's name, the launch page's request ID, the
+answer's `existing`, `started` and `note`, a retried request ID, two requests at once, stop and delete of one Box), `kitchen/tests/mcp.rs`
+(`launch_box_with_new_launches_another_box_and_a_retry_gets_the_same_one`), `kitchen/tests/launch.rs`
+(`another_box_is_named_apart_from_every_issue_and_pull_request`) `kitchen/tests/box_status.rs` is unchanged, the branch rule's regressions are `each_box_of_an_issue_shows_the_pull_requests_of_its_own_branch` (`tests/another_box.rs`) and `an_issues_task_keeps_its_first_boxs_branch_and_counts_every_boxs_pull_requests` (`tests/task_outcomes.rs`), and `go test ./internal/cli -run 'TestBoxLaunchNew|TestBoxLaunchSays'`.
+
+1. As alice, `sc box launch <org>/<repo>` for a repository with no Box, then the same again. PASS: the second answer's
+   `note` says the Box is ready already and nothing was launched, with `existing: true` and `started: false` in `--json`.
+2. `sc box launch <org>/<repo> --new` twice. PASS: Boxes `alice-<repo>-i2` and `alice-<repo>-i3` are launched, `sc ls`
+   lists all three running, and each is on the default branch.
+3. For an issue `<n>` and a pull request `<p>` of the repository, the launch page's Launch, then Launch another twice.
+   PASS: `alice-<repo>-<n>-i2` and `-i3` on `box/alice-<repo>-<n>-i2` and `box/alice-<repo>-<n>-i3`,
+   `alice-<repo>-pr<p>-i2` and `-i3` on `box/alice-<repo>-pr<p>-i2` and `box/alice-<repo>-pr<p>-i3` (each `on branch …`
+   in the launch log), and the launch page lists the three Boxes of each. A commit pushed from `-pr<p>-i2` lands on
+   `origin/box/alice-<repo>-pr<p>-i2`, not on the pull request's head.
+3a. Open a pull request from `box/alice-<repo>-<n>-i2`. PASS: that Box's card on the Dashboard shows it; the first Box
+   `alice-<repo>-<n>`'s card does not. As bob, `--new` for issue `<n>` makes `bob-<repo>-<n>-i2` on
+   `box/bob-<repo>-<n>-i2`, never alice's branch. Statistics count alice's pull request toward issue `<n>`.
+3b. With an `sc` of this release against a Kitchen from before #547, `sc box launch <org>/<repo> --new` fails with a
+   sentence that the Kitchen is too old for `--new`, naming the first Box.
+4. On the launch page press Launch another twice quickly. PASS: one new Box; the second press goes to the same job.
+5. MCP `launch_box` with `{"target":"<org>/<repo>","new":true,"request_id":"e2e-547"}` twice. PASS: both answers name the
+   same machine and job, the second with `note` starting `This request made Box`.
+6. `sc box stop alice-<repo>-i2`, then `sc box delete alice-<repo>-i3 --yes`. PASS: only those two Boxes change state;
+   `alice-<repo>` still runs, and `sc box list` lists each Box of the repository by its own name.
+7. Boxes launched before #547 keep their names and launch again unchanged.
+
 ## Phase 34 — Kitchen: sibling repositories for a Box ⚠️ written, not yet run: no runner run and no install has these steps
 
 A repository names sibling repositories in the `[github]` table of its

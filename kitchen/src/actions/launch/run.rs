@@ -390,9 +390,12 @@ async fn launch(
     log.begin(3, "secrets").await?;
     let command = format!(
         "{{ bash ~/.kitchen-setup/box/box.sh secrets && echo '== 4. box' && \
-         {update}bash ~/.kitchen-setup/box/box.sh {repository} {kind} {number} {proxy_url} {T3_PORT} && \
+         {update}bash ~/.kitchen-setup/box/box.sh {repository} {kind} {number} {proxy_url} {T3_PORT}{branch} && \
          echo '== 5. {PAIRING}' && bash ~/.kitchen-setup/box/box.sh pair; }} 2>&1",
         update = if update_t3 { "KITCHEN_UPDATE_T3=1 " } else { "" },
+        branch = record
+            .own_branch()?
+            .map_or_else(String::new, |branch| format!(" {branch}")),
         repository = target.repository,
         kind = target.kind_word(),
         number = target

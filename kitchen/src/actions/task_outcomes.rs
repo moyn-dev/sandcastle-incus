@@ -16,7 +16,7 @@ use crate::actions::github::{RateLimited, Repository};
 use crate::actions::github_app;
 use crate::actions::launch::{LaunchTarget, TargetKind};
 use crate::actions::pull_status::{self, Checks, PullState};
-use crate::models::{PullOutcome, TaskRefresh};
+use crate::models::{Archive, BoxRecord, PullOutcome, TaskRefresh};
 
 /// Requests to GitHub in one run, which starts every 15 minutes: 240 an hour at most, of the 5,000
 /// or more an installation has.
@@ -314,10 +314,13 @@ fn next_ask(task: &TaskRefresh, pulls: &[PullOutcome], now: Timestamp) -> Option
 
 /// Every issue and pull request with a Box or an archive has a row, due at once when it is new, when
 /// a Box was launched for it since, or when it has no next time and a pull request that is not final. A task without either any more loses its row.
+/// An issue's row keeps the first Box's branch, `issues/<n>`, whichever of its Boxes was launched
+/// last (#547); [`branches_of`] adds the other Boxes' own.
 async fn enroll(now: Timestamp) -> laravel::Result<()> {
     db::query!(
         "INSERT INTO task_refreshes (owner, repo, kind, number, branch, launched_at, next_at, attempts) \
-         SELECT lower(owner), lower(repo), kind, number, branch, max(launched_at), {now}, 0 \
+         SELECT lower(owner), lower(repo), kind, number, \
+                CASE kind WHEN 'issues' THEN 'issues/' || number ELSE branch END, max(launched_at), {now}, 0 \
          FROM (SELECT owner, repo, kind, number, branch, launched_at FROM boxes \
                UNION ALL SELECT owner, repo, kind, number, branch, launched_at FROM archives) \
          WHERE kind IN ('issues', 'pull') AND number IS NOT NULL \
@@ -338,7 +341,12 @@ async fn enroll(now: Timestamp) -> laravel::Result<()> {
             AND ((task_refreshes.kind = 'pull' AND pull.number = task_refreshes.number) \
               OR (task_refreshes.kind = 'issues' AND task_refreshes.branch <> '' \
                   AND (pull.branch = task_refreshes.branch \
-                    OR substr(pull.branch, 1, length(task_refreshes.branch) + 1) = task_refreshes.branch || '-'))))"
+                    OR substr(pull.branch, 1, length(task_refreshes.branch) + 1) = task_refreshes.branch || '-' \
+                    OR EXISTS (SELECT 1 FROM (SELECT owner, repo, kind, number, branch FROM boxes \
+                                              UNION ALL SELECT owner, repo, kind, number, branch FROM archives) made \
+                               WHERE lower(made.owner) = task_refreshes.owner AND lower(made.repo) = task_refreshes.repo \
+                                 AND made.kind = 'issues' AND made.number = task_refreshes.number \
+                                 AND made.branch = pull.branch)))))"
     )
     .update()
     .await?;
@@ -356,13 +364,55 @@ async fn enroll(now: Timestamp) -> laravel::Result<()> {
 }
 
 async fn pulls_of(task: &TaskRefresh) -> laravel::Result<Vec<PullOutcome>> {
+    let branches = branches_of(task).await?;
     Ok(PullOutcome::query()
         .filter(PullOutcome::owner.eq(&task.owner) & PullOutcome::repo.eq(&task.repo))
         .get()
         .await?
         .into_iter()
-        .filter(|pull| belongs(pull, &task.kind, task.number, &task.branch))
+        .filter(|pull| {
+            branches
+                .iter()
+                .any(|branch| belongs(pull, &task.kind, task.number, branch))
+        })
         .collect())
+}
+
+/// The branches an issue's Boxes work on: the first Box's, `issues/<n>`, which the task keeps,
+/// and the branch of its own each other Box has (#547). Pull requests from any of them, or from
+/// a follow-up of one, count toward the task, as Statistics counts them.
+async fn branches_of(task: &TaskRefresh) -> laravel::Result<Vec<String>> {
+    let mut branches = vec![task.branch.clone()];
+    if task.kind != "issues" {
+        return Ok(branches);
+    }
+    let ours =
+        |owner: &str, repo: &str| owner.eq_ignore_ascii_case(&task.owner) && repo.eq_ignore_ascii_case(&task.repo);
+    let boxes = BoxRecord::query()
+        .filter(BoxRecord::kind.eq("issues") & BoxRecord::number.eq(task.number))
+        .get()
+        .await?;
+    let archives = Archive::query()
+        .filter(Archive::kind.eq("issues") & Archive::number.eq(task.number))
+        .get()
+        .await?;
+    let made = boxes
+        .into_iter()
+        .filter(|record| ours(&record.owner, &record.repo))
+        .map(|record| record.branch)
+        .chain(
+            archives
+                .into_iter()
+                .filter(|archive| ours(&archive.owner, &archive.repo))
+                .map(|archive| archive.branch),
+        );
+    for branch in made {
+        if !branches.contains(&branch) {
+            branches.push(branch);
+        }
+    }
+
+    Ok(branches)
 }
 
 enum Asked {
@@ -407,11 +457,15 @@ impl Run {
                     self.recent.insert(repository.clone(), recent);
                 }
                 let recent = &self.recent[&repository];
+                let branches = branches_of(task).await?;
                 let mut made: Vec<PullAnswer> = recent
                     .iter()
                     .filter(|answer| {
-                        pull_status::own_branch(answer, &repository)
-                            .is_some_and(|head| head == task.branch || pull_status::continues(head, &task.branch))
+                        pull_status::own_branch(answer, &repository).is_some_and(|head| {
+                            branches
+                                .iter()
+                                .any(|branch| head == branch || pull_status::continues(head, branch))
+                        })
                     })
                     .cloned()
                     .collect();

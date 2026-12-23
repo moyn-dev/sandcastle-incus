@@ -21,17 +21,7 @@ pub async fn store(
     Params((owner, repo)): Params<(String, String)>,
     Valid(form): Valid<LaunchForm>,
 ) -> laravel::Result<Response> {
-    let thread = form.thread();
-    launch::launch(
-        &user,
-        &session,
-        target(&owner, &repo)?,
-        form.page,
-        thread,
-        form.link_to_hub,
-        form.update_t3 == Some(true),
-    )
-    .await
+    launch::launch(&user, &session, target(&owner, &repo)?, form.asked()?).await
 }
 
 fn target(owner: &str, repo: &str) -> laravel::Result<LaunchTarget> {

@@ -227,6 +227,14 @@ renewal under way finishes first. Exit 0.
 
 The branch is `issues/<n>` for an issue (the local one, else origin's, else a new one from the default branch), the
 head branch for a pull request, and the default branch for `repo`. A pull request from a fork stops the Launch.
+Another Box of an issue or pull request (#547) gets a last argument, `<branch>`, its own branch `box/<its name>`, for
+example `box/alice-kitchen-12-i2`: the local one, else origin's, else a new one, from the default branch for an issue
+and from the pull request's head for a pull request. The name holds the login and is unique, so no two Boxes push to
+one branch, and it does not start with `issues/<n>-` or a head branch, so the first Box never shows another Box's pull
+requests as follow-ups of its own. `box.sh` refuses a `<branch>` that is not `box/` and a Box name. A repository's
+other Boxes get none and stay on the default branch. `box.sh branch <issues|pull> <n> [<branch>]` takes it too, with
+the same check. A repository with a branch named `box` cannot hold `box/…` (git keeps no branch beside a directory of
+the same name), and the switch then stops the Launch.
 An issue or pull request gets a T3 thread titled `#<n>` or `PR #<n>` that asks an agent to read it; `repo` gets
 none. A Launch with a first thread changes that, see "The thread".
 

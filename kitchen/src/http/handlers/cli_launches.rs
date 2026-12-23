@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::actions::cli::{self, CliLaunch};
 use crate::actions::github::GitHubSource;
-use crate::actions::launch::{self, BoxName, FirstThread, LaunchTarget, Refusal};
+use crate::actions::launch::{self, BoxName, FirstThread, Found, LaunchTarget, Outcome, Refusal, Which};
 use crate::actions::{owners, sc};
 use crate::config::github::GitHub;
 use crate::models::User;
@@ -16,6 +16,10 @@ pub struct CliLaunchInput {
     message: Option<String>,
     title: Option<String>,
     model: Option<String>,
+    /// Another Box for the target, beside the ones the person has (#547).
+    new: Option<bool>,
+    /// The client's key for a request for another Box: a retry with it finds the Box it made.
+    request_id: Option<String>,
 }
 
 /// `sc connect <target>`: the person's Box for what they typed, ready, or launching.
@@ -34,7 +38,15 @@ pub async fn store(
         .as_ref()
         .and_then(|input| FirstThread::given(input.message.as_deref(), input.title.as_deref(), input.model.as_deref()));
 
-    let (status, body) = launch(&user, GitHubSource::Cli(&token), typed, thread, &github).await?;
+    let which = Which::parse(
+        None,
+        input.as_ref().and_then(|input| input.new) == Some(true),
+        input.as_ref().and_then(|input| input.request_id.as_deref()),
+    );
+    let (status, body) = match which {
+        Ok(which) => launch(&user, GitHubSource::Cli(&token), typed, thread, &which, &github).await?,
+        Err(invalid) => error(StatusCode::UNPROCESSABLE_ENTITY, &invalid.to_string()),
+    };
     Ok((status, Json(body)).into_response())
 }
 
@@ -43,6 +55,7 @@ pub(super) async fn launch(
     source: GitHubSource<'_>,
     typed: &str,
     thread: Option<FirstThread>,
+    which: &Which,
     github: &GitHub,
 ) -> laravel::Result<(StatusCode, Value)> {
     let org = github.org.as_deref().unwrap_or_default();
@@ -58,14 +71,20 @@ pub(super) async fn launch(
         Err(not_a_target) => return Ok(error(StatusCode::UNPROCESSABLE_ENTITY, &not_a_target.to_string())),
     };
 
-    Ok(match cli::launch(user, source, target, thread).await? {
-        CliLaunch::Ready { name, target } => {
-            let answer = answer("ready", None, &name, &target)?;
-            (StatusCode::OK, answer)
-        }
-        CliLaunch::Launching { job, name, target } => {
-            let answer = answer("launching", Some(job), &name, &target)?;
-            (StatusCode::ACCEPTED, answer)
+    Ok(match cli::launch(user, source, target, thread, which).await? {
+        CliLaunch::Box {
+            name,
+            target,
+            job,
+            found,
+            started,
+        } => {
+            let status = if job.is_some() {
+                StatusCode::ACCEPTED
+            } else {
+                StatusCode::OK
+            };
+            (status, answer(&name, &target, job, found, started)?)
         }
         CliLaunch::BeingDeleted { name } => error(
             StatusCode::CONFLICT,
@@ -99,13 +118,30 @@ pub(super) async fn launch(
     })
 }
 
-fn answer(state: &str, job: Option<u64>, name: &BoxName, target: &LaunchTarget) -> laravel::Result<serde_json::Value> {
+/// The Box, ready (no `job`) or launching, and whether it is new and its job this request's
+/// (`existing`, `started`), with `note`, the [`Outcome`] in words (#547).
+fn answer(
+    name: &BoxName,
+    target: &LaunchTarget,
+    job: Option<u64>,
+    found: Found,
+    started: bool,
+) -> laravel::Result<serde_json::Value> {
     let app_url = laravel::config().app.url.trim_end_matches('/').to_owned();
+    let outcome = Outcome {
+        name: name.as_str(),
+        job,
+        found,
+        started,
+    };
     let mut answer = json!({
-        "state": state,
+        "state": if job.is_some() { "launching" } else { "ready" },
         "machine": name.as_str(),
         "path": sc::path(name)?,
         "url": format!("{app_url}{}", target.path()),
+        "existing": found != Found::New,
+        "started": started,
+        "note": outcome.to_string(),
     });
     if let Some(job) = job {
         answer["job"] = job.into();

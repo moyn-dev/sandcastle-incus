@@ -123,9 +123,9 @@ const TOOLS: &[Tool] = &[
     ),
     tool(
         "launch_box",
-        "Launch a repository, issue or pull request. Optionally wait for the job. With a message the Box starts that thread (title and model optional, as for start_thread) in place of the default one that reads the issue or pull request; a Box that is ready or launching already answers 409, so use start_thread there.",
+        "Launch a repository, issue or pull request. Optionally wait for the job. Without new it is your first Box for the target: a Box that is ready or launching already is returned, not started again, and existing, started and note say so. new: true launches another Box beside the ones you have, named <first name>-i2, -i3 and so on; an issue's or a pull request's works on its own branch box/<its name>, a pull request's started from its head; a repository's on the default branch. Give new a request_id of your choosing and pass the same one to retry safely: it returns the Box that request made. With a message the Box starts that thread (title and model optional, as for start_thread) in place of the default one that reads the issue or pull request; a Box that is ready or launching already answers 409, so use start_thread there.",
         &["target"],
-        &["wait", "message", "title", "model"],
+        &["wait", "new", "request_id", "message", "title", "model"],
     ),
     tool(
         "job_log",
@@ -227,6 +227,12 @@ impl Tool {
                 json!({"type":"string","minLength":1,"description":"A Box's ID such as B-42, or a machine name."})
             }
             "wait" => json!({"type":"boolean"}),
+            "new" => {
+                json!({"type":"boolean","description":"Launch another Box for the target, beside the ones you have."})
+            }
+            "request_id" => {
+                json!({"type":"string","pattern":"^[A-Za-z0-9._:-]{1,128}$","description":"With new: your key for this request. The same key returns the Box it made, so a retry starts no second one."})
+            }
             "job" | "after" | "from" => json!({"type":"integer","minimum":0}),
             "page" => json!({"type":"integer","minimum":1}),
             "min_duration" | "max_duration" => json!({"type":"integer","minimum":0,"description":"Minutes."}),

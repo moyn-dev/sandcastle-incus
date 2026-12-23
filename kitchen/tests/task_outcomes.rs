@@ -6,7 +6,7 @@ mod support;
 
 use app::actions::pull_status::PullState;
 use app::actions::task_outcomes::{self, Learned, REQUESTS_PER_RUN, TASKS_PER_RUN};
-use app::models::{Archive, PullOutcome, TaskRefresh, User};
+use app::models::{Archive, BoxRecord, PullOutcome, TaskRefresh, User};
 use laravel::http::client::{self, HttpFake};
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
@@ -502,6 +502,66 @@ async fn the_token_may_read_checks_where_the_installation_has_granted_them(_app:
         assert_eq!(asked["statuses"], asked["checks"]);
         assert_eq!(asked["contents"], "read");
     }
+
+    Ok(())
+}
+
+/// The review of #549: the task took the branch of the Box launched last, so launching an issue's
+/// second Box (#547) moved it onto that Box's branch and the first Box's pull request was no
+/// longer the task's. The task keeps the first Box's branch and counts every Box's pull requests.
+#[laravel::test(app = live_app)]
+async fn an_issues_task_keeps_its_first_boxs_branch_and_counts_every_boxs_pull_requests(
+    app: Application,
+) -> laravel::Result<()> {
+    installed(granted()).await?;
+    let first = archived("issues", 7).await?;
+    app.travel(1.hours());
+    create!(BoxRecord {
+        machine: "lena-kitchen-7-i2",
+        user_id: first.user_id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "issues",
+        number: 7_u64,
+        branch: "box/lena-kitchen-7-i2",
+        launched_at: laravel::now(),
+        instance: 2_u32,
+    })
+    .await?;
+    let _http = github()
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/pulls?*",
+            json!([
+                pull(21, "box/lena-kitchen-7-i2", "open", false),
+                pull(15, "issues/7", "open", false),
+                pull(14, "main", "open", false)
+            ]),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/pulls/15",
+            whole(15, "issues/7", "open", false),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/pulls/21",
+            whole(21, "box/lena-kitchen-7-i2", "open", false),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/commits/*/check-runs?*",
+            json!({"check_runs": []}),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/commits/*/status?*",
+            json!({"statuses": []}),
+        );
+
+    assert_eq!(task_outcomes::refresh().await?, 1);
+    assert_eq!(row(7).await?.branch, "issues/7");
+    let kept: Vec<(u64, Option<i64>)> = outcomes()
+        .await?
+        .iter()
+        .map(|pull| (pull.number, pull.changed_lines))
+        .collect();
+    assert_eq!(kept, [(15, Some(42)), (21, Some(42))]);
 
     Ok(())
 }

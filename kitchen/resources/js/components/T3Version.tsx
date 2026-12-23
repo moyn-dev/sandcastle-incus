@@ -24,7 +24,11 @@ export default function T3Version({ box, versions, working, busy, from }: Props)
             'This launches the Box again, which also updates its other tools, and restarts T3. ' +
             'The restart ends every agent session that runs on the Box. Threads and files stay.';
         if (window.confirm(question)) {
-            router.post(box.target.path, { return: from, update_t3: true }, { preserveScroll: true });
+            router.post(
+                box.target.path,
+                { return: from, update_t3: true, machine: box.machine },
+                { preserveScroll: true },
+            );
         }
     }
 
