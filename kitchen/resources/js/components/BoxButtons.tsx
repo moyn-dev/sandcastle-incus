@@ -43,7 +43,7 @@ export function RelaunchButton({
             type="button"
             aria-haspopup="dialog"
             title="What a relaunch changes, then relaunch"
-            className="self-start rounded-md border border-accent bg-card px-2 py-1 text-xs font-semibold text-accent hover:bg-accent/10 focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-40"
+            className="rounded-md border border-accent bg-card px-2 py-1 text-xs font-semibold text-accent hover:bg-accent/10 focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-40"
             disabled={busy}
             onClick={() =>
                 ask({
