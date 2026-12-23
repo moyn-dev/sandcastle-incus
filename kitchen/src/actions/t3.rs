@@ -137,7 +137,8 @@ pub(crate) async fn fetch_with_state(
     };
     let result = sc::connect(&machine.parse()?, "bash -s")?
         .input(format!("questions={questions}\n{script}"))
-        .timeout(15.seconds())
+        // The Box's state runs first, in the same connection, and takes its own time.
+        .timeout((if with_state { 30 } else { 15 }).seconds())
         .run()
         .await;
     Ok(match result {

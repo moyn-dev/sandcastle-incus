@@ -9,7 +9,6 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.foreign_id("box_id").references("boxes").cascade_on_delete();
             table.unique(["box_id"]);
             table.text("state");
-            table.string("digest");
             table.timestamp("observed_at");
         })
         .await?;
@@ -24,6 +23,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.string("machine");
             table.boolean("update_t3").default(false);
             table.string("outcome");
+            table.boolean("read_after").default(false);
             table.timestamp("started_at");
             table.timestamp("ended_at");
             table.timestamp("before_at").nullable();

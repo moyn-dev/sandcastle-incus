@@ -10,7 +10,7 @@ use app::actions::attention::{self, Snapshot, State as T3State};
 use app::actions::box_changes::state::{BoxState, ChangedSkill, Harness, Plugins, SkillCopy};
 use app::actions::box_changes::{self, embedded, sources, upstream};
 use app::actions::t3::ThreadState;
-use app::models::BoxRecord;
+use app::models::{BoxRecord, LaunchOutcome};
 use laravel::cache;
 use laravel::http::client;
 use laravel::process;
@@ -648,8 +648,8 @@ async fn a_launch_keeps_what_it_changed_and_the_preview_is_then_empty(app: Appli
         )
         .prevent_stray_processes();
 
-    let begun = box_changes::launch_begins(&job).await;
-    box_changes::launch_ended(&job, begun, true, true).await;
+    let begun = box_changes::history::launch_begins(&job, true).await;
+    box_changes::history::launch_ended(&job, begun, LaunchOutcome::Done).await;
 
     let history = app
         .get(format!("/boxes/{}/history", record.machine))
@@ -734,8 +734,8 @@ async fn the_history_shows_where_a_launch_differed_from_its_preview(app: Applica
         )
         .prevent_stray_processes();
 
-    let begun = box_changes::launch_begins(&job).await;
-    box_changes::launch_ended(&job, begun, true, false).await;
+    let begun = box_changes::history::launch_begins(&job, false).await;
+    box_changes::history::launch_ended(&job, begun, LaunchOutcome::Done).await;
 
     let history = app
         .get(format!("/boxes/{}/history", record.machine))
@@ -764,8 +764,8 @@ async fn a_failed_launch_runs_nothing_to_read_the_box(app: Application) -> larav
     let (record, job) = launched_box("ada", "kitchen", 7).await?;
     let processes = process::fake().prevent_stray_processes();
 
-    let begun = box_changes::launch_begins(&job).await;
-    box_changes::launch_ended(&job, begun, false, false).await;
+    let begun = box_changes::history::launch_begins(&job, false).await;
+    box_changes::history::launch_ended(&job, begun, LaunchOutcome::Failed).await;
 
     processes.assert_nothing_ran();
     let history = app
@@ -781,5 +781,37 @@ async fn a_failed_launch_runs_nothing_to_read_the_box(app: Application) -> larav
     );
     assert_eq!(launch["changes"], json!([]));
     assert_eq!(launch["before_at"], Value::Null);
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_done_launch_whose_box_did_not_answer_says_so_not_that_nothing_changed(
+    app: Application,
+) -> laravel::Result<()> {
+    let browser = sign_in(&app, &Person::new("ada")).await;
+    let (record, job) = launched_box("ada", "kitchen", 7).await?;
+    kept(&record, &outdated_state()).await?;
+    let _processes = process::fake()
+        .with(
+            &format!("sc connect -q */{} -- *python3 -*", record.machine),
+            process::result().output("bash: python3: command not found\n"),
+        )
+        .prevent_stray_processes();
+
+    let begun = box_changes::history::launch_begins(&job, false).await;
+    box_changes::history::launch_ended(&job, begun, LaunchOutcome::Done).await;
+
+    let history = app
+        .get(format!("/boxes/{}/history", record.machine))
+        .with_cookies_from(&browser)
+        .await
+        .assert_ok()
+        .json();
+    let launch = &history["launches"][0];
+    assert_eq!(
+        (launch["outcome"].as_str(), launch["read_after"].as_bool()),
+        (Some("done"), Some(false))
+    );
+    assert_eq!(launch["changes"], json!([]));
     Ok(())
 }

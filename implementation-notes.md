@@ -14459,3 +14459,22 @@ that a following `git log` prints, because after a refused commit it is the one 
   an up-to-date Box said "Box scripts".
 - **GitHub's transport error stays in the Kitchen's log.** The preview said "GitHub did not answer: the HTTP request to
   http://… failed: Connection refused"; it now says "GitHub did not answer" and the log keeps the rest.
+- **What the reviews changed.** Two reviews of the branch (bugs and security, code quality) found no severe bug. Fixed:
+  - A done Launch whose read after it got no answer said "Nothing changed". `box_launch_changes.read_after` is now
+    stored, not taken from the outcome; the page and `sc` say the Box was not read.
+  - The read after a Launch ran before the job ended, so for up to 30 seconds the Box's one unfinished job refused a new
+    Launch, and a Kitchen restart then ran the whole Launch again. The job now ends first. The price: a crash between
+    the two loses that Launch's history row, never the Launch.
+  - The state rides `t3.sh` in the same 15-second budget, so a slow Box could lose T3's own read. The budget is 30
+    seconds when the state rides along. Rejected: a second connection when the state is due (one more `sc connect`).
+  - The row status's summary parsed every cached release note on each 45-second poll. Each repository's releases are
+    kept a second time without notes for it, and a failed summary is `changes: null`, not a failed status.
+  - `sc` printed tags, commit titles and Box-written names as they came. It now replaces control characters other than
+    newlines in the whole text, since names written by the Box reach it as well as GitHub's.
+  - `box_state.py` took every skill name an earlier Kitchen sent; it now takes at most 64, since the Box writes them.
+  - `state::keep` read and then created, and two writers could collide on the first row. It is one upsert, and the
+    digest column that only served the read is gone (the migration is unreleased, so it was edited in place).
+  - The history's code moved into `box_changes/history.rs`; the outcome is an enum; preview and history share the
+    plugin-version and set-commit helpers, which had drifted (history kept empty versions).
+  Kept: the prelude is still put after `t3.sh`'s `shell.sh` line by `replacen`, because ahead of the script it would
+  run before mise is on the `PATH`.

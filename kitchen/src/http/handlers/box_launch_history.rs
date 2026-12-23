@@ -1,7 +1,7 @@
 use laravel::auth::Authenticated;
 use laravel::prelude::*;
 
-use crate::actions::box_changes::{self, History};
+use crate::actions::box_changes::{self, history::History};
 use crate::actions::github::GitHubSource;
 use crate::actions::visibility::Viewer;
 use crate::http::cli_json;
@@ -17,7 +17,7 @@ pub async fn index(
         .find_box(&machine)
         .await?;
 
-    Ok(Json(box_changes::history(&record).await?))
+    Ok(Json(box_changes::history::history(&record).await?))
 }
 
 /// `sc box history` and MCP's `box_history`: the same history.
@@ -29,5 +29,5 @@ pub async fn cli_index(
     let token = cli_json::token(&request).await?;
     let record = Viewer::new(cli_json::source(&token), &user).find_box(&machine).await?;
 
-    Ok(Json(box_changes::history(&record).await?))
+    Ok(Json(box_changes::history::history(&record).await?))
 }

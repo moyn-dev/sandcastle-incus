@@ -362,22 +362,25 @@ function Launch({ launch }: { launch: LaunchedChanges }) {
                     <When at={launch.started_at} />
                 </span>
             </div>
-            {launch.before_at === null ? (
-                <p className="m-0 text-xs text-muted">
-                    The Box had not said what it had before, so what changed is not known.
-                </p>
-            ) : launch.changes.length === 0 ? (
-                <p className="m-0 text-xs text-muted">Nothing changed.</p>
+            {launch.changes.length === 0 ? (
+                launch.read_after && <p className="m-0 text-xs text-muted">Nothing changed.</p>
             ) : (
-                <ul className="m-0 list-none space-y-0.5 p-0 text-xs">
-                    {launch.changes.map((change, i) => (
-                        <li key={i} className="flex flex-wrap items-center gap-x-2">
-                            <span className="text-muted">{groups[change.group]}</span>
-                            <strong className="wrap-anywhere">{change.name}</strong>
-                            <FromTo from={change.from} to={change.to} />
-                        </li>
-                    ))}
-                </ul>
+                <>
+                    {launch.before_at === null && (
+                        <p className="m-0 text-xs text-muted">
+                            The Box had not said what it had before, so every part counts as new.
+                        </p>
+                    )}
+                    <ul className="m-0 list-none space-y-0.5 p-0 text-xs">
+                        {launch.changes.map((change, i) => (
+                            <li key={i} className="flex flex-wrap items-center gap-x-2">
+                                <span className="text-muted">{groups[change.group]}</span>
+                                <strong className="wrap-anywhere">{change.name}</strong>
+                                <FromTo from={change.from} to={change.to} />
+                            </li>
+                        ))}
+                    </ul>
+                </>
             )}
             {!launch.read_after && <p className="m-0 text-xs text-warn">The Box was not read after the launch.</p>}
             {launch.differences.length > 0 && (

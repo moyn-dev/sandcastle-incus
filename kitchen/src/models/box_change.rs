@@ -1,15 +1,15 @@
 use laravel::model::model;
+use laravel::prelude::*;
 use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
 
 /// What a Box last said of its tools, skill packs, skills and files (`actions::box_changes`,
-/// #548). `state` is the JSON of `box_changes::BoxState`; `digest` tells a repeated answer apart
-/// from a new one without reading it.
+/// #548). `state` is the JSON of `box_changes::BoxState`.
 #[model(table = "box_states")]
 pub struct RecordedState {
     pub id: u64,
     pub box_id: u64,
     pub state: String,
-    pub digest: String,
     pub observed_at: Timestamp,
 }
 
@@ -23,8 +23,11 @@ pub struct LaunchChange {
     pub machine: String,
     #[default]
     pub update_t3: bool,
-    /// `done` or `failed`.
-    pub outcome: String,
+    pub outcome: LaunchOutcome,
+    /// Whether the Box was read after the Launch: only after a Launch that is done, and only when
+    /// it answered. `false` leaves `changes` empty.
+    #[default]
+    pub read_after: bool,
     pub started_at: Timestamp,
     pub ended_at: Timestamp,
     /// When the state the changes are counted from was read. `None`: the Box had said nothing.
@@ -43,4 +46,12 @@ pub struct KitchenFile {
     pub path: String,
     pub content: String,
     pub seen_at: Timestamp,
+}
+
+/// How a Launch in the history ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchOutcome {
+    Done,
+    Failed,
 }

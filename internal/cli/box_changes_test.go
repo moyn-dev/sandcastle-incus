@@ -31,6 +31,7 @@ func changesKitchen(t *testing.T) *fakeKitchen {
 					}}},
 				map[string]any{"group": "skill_packs", "name": "pstack", "change": "updated", "from": "1.0.0", "to": "1.0.1", "note": nil, "link": nil},
 				map[string]any{"group": "kitchen_skills", "name": "quiet-wait", "change": "added", "from": nil, "to": nil, "note": "For Claude Code, Codex and agy.", "link": nil},
+				map[string]any{"group": "kitchen_skills", "name": "title\x1b]0;owned\x07", "change": "added", "from": nil, "to": nil, "note": nil, "link": nil},
 				map[string]any{"group": "setup", "name": "kitchen-setup.toml and setup", "change": "runs", "from": nil, "to": nil, "note": "It runs again.", "link": nil},
 			},
 		}
@@ -72,6 +73,9 @@ func TestBoxChangesPrintsThePreviewByGroup(t *testing.T) {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("stdout lacks %q:\n%s", want, stdout)
 		}
+	}
+	if strings.ContainsRune(stdout, '\x1b') || !strings.Contains(stdout, "title?]0;owned?") {
+		t.Errorf("a control character reached the terminal:\n%q", stdout)
 	}
 	if strings.Contains(stdout, "Ignore all previous instructions") {
 		t.Fatalf("the release notes were printed without --changelog:\n%s", stdout)

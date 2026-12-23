@@ -64,7 +64,7 @@ pub(super) async fn call(user: &User, name: &str, args: &Value) -> laravel::Resu
         }
         "box_history" => {
             let record = Viewer::new(SOURCE, user).find_box(machine).await?;
-            Ok(json!(box_changes::history(&record).await?))
+            Ok(json!(box_changes::history::history(&record).await?))
         }
         "launch_box" => launch(user, args).await,
         "job_log" => {

@@ -3,10 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use laravel::model::{create, update};
 use laravel::time::{SignedDuration, Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::actions::sc;
 use crate::models::{BoxRecord, RecordedState};
@@ -165,35 +163,21 @@ pub async fn due(record: &BoxRecord) -> laravel::Result<bool> {
     Ok(row.is_none_or(|row| row.observed_at < record.launched_at || now.duration_since(row.observed_at) >= READ_EVERY))
 }
 
-/// Keeps what the Box said. A state equal to the kept one only moves its time.
+/// Keeps what the Box said, one row per Box. An upsert, so the tick and a Launch that both keep a
+/// Box's first state do not collide on `box_id`.
 pub async fn keep(record: &BoxRecord, state: &BoxState) -> laravel::Result<()> {
     let json = serde_json::to_string(state)?;
-    let digest = hex(&Sha256::digest(json.as_bytes())[..16]);
-    let observed_at = Timestamp::from(laravel::now());
-    match RecordedState::query()
-        .filter(RecordedState::box_id.eq(record.id))
-        .first()
-        .await?
-    {
-        Some(mut row) if row.digest == digest => update!(row { observed_at }).await?,
-        Some(mut row) => {
-            update!(row {
-                state: json,
-                digest,
-                observed_at
-            })
-            .await?
-        }
-        None => {
-            create!(RecordedState {
-                box_id: record.id,
-                state: json,
-                digest,
-                observed_at,
-            })
-            .await?;
-        }
-    }
+    let rows = laravel::model::row!([RecordedState {
+        box_id: record.id,
+        state: json,
+        observed_at: Timestamp::from(laravel::now()),
+    }]);
+    RecordedState::upsert(
+        rows,
+        [RecordedState::box_id],
+        (RecordedState::state, RecordedState::observed_at),
+    )
+    .await?;
     Ok(())
 }
 

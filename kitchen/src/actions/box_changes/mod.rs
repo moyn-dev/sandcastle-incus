@@ -11,6 +11,7 @@
 //!   between the state before and after, what the preview expected, and where they differ.
 
 pub mod diff;
+pub mod history;
 pub mod preview;
 pub mod sources;
 pub mod state;
@@ -19,12 +20,11 @@ pub mod upstream;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
-use laravel::model::create;
 use laravel::time::{SignedDuration, Timestamp};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use self::preview::{Blobs, Built, Difference, PartChange};
+use self::preview::{Blobs, Built};
 use self::state::{BoxState, Observed};
 use self::upstream::{Health, Known};
 use crate::actions::attention::{self, State as T3State};
@@ -32,7 +32,7 @@ use crate::actions::launch;
 
 use crate::actions::t3::ThreadState;
 use crate::actions::t3_version;
-use crate::models::{BoxId, BoxRecord, Job, KitchenFile, LaunchChange, RecordedState};
+use crate::models::{BoxId, BoxRecord, KitchenFile, RecordedState};
 
 /// A state older than this is shown as the last known one, with its time.
 const CURRENT_FOR: SignedDuration = SignedDuration::from_secs(15 * 60);
@@ -176,7 +176,7 @@ async fn knowledge(record: &BoxRecord, last: Option<&Observed>) -> laravel::Resu
 /// The one line of the card, from what is kept: no Box and no GitHub is asked.
 pub async fn summary(record: &BoxRecord) -> laravel::Result<Summary> {
     let last = state::last(record).await?;
-    let known = Known::read(&last.iter().collect::<Vec<_>>()).await?;
+    let known = Known::read(&last.iter().collect::<Vec<_>>(), false).await?;
     let built = preview::build(
         last.as_ref().map(|observed| &observed.state),
         &known,
@@ -194,7 +194,7 @@ pub async fn summary(record: &BoxRecord) -> laravel::Result<Summary> {
 /// The full preview of one Box, with the changelogs, from what is kept: no Box and no GitHub is asked.
 pub async fn preview(record: &BoxRecord) -> laravel::Result<Preview> {
     let last = state::last(record).await?;
-    let known = Known::read(&last.iter().collect::<Vec<_>>()).await?;
+    let known = Known::read(&last.iter().collect::<Vec<_>>(), true).await?;
     let blobs = match &last {
         Some(observed) => blobs(&observed.state).await?,
         None => Blobs::new(),
@@ -223,7 +223,7 @@ pub async fn preview(record: &BoxRecord) -> laravel::Result<Preview> {
         up_to_date: last.is_some() && built.count == 0,
         t3: T3 {
             running: state.and_then(|state| state.t3_running.clone()),
-            installed: state.and_then(|state| state.tools.as_ref()?.get("npm:t3").cloned()),
+            installed: state.and_then(|state| state.tools.as_ref()?.get(sources::T3_MISE).cloned()),
             pinned: t3_version::pinned().map(String::from),
         },
         built,
@@ -288,187 +288,4 @@ pub async fn all_states() -> laravel::Result<Vec<Observed>> {
             })
         })
         .collect())
-}
-
-/// What a Launch noted at its start, to count its changes from.
-pub struct Begun {
-    record: BoxRecord,
-    before: Option<Observed>,
-    expected: Vec<PartChange>,
-    started_at: Timestamp,
-}
-
-/// The state before a Launch: the last one kept, which the T3 tick reads at most `READ_EVERY` ago
-/// of a running Box. It runs no `sc`, so a Launch's commands stay as they were. Never fails the
-/// Launch: any error is a line in the Kitchen's own log.
-pub async fn launch_begins(job: &Job) -> Option<Begun> {
-    match begins(job).await {
-        Ok(begun) => begun,
-        Err(error) => {
-            tracing::warn!(machine = %job.machine, %error, "the state before a Launch was not read");
-            None
-        }
-    }
-}
-
-async fn begins(job: &Job) -> laravel::Result<Option<Begun>> {
-    let Some(record) = BoxRecord::query()
-        .filter(BoxRecord::machine.eq(&job.machine))
-        .first()
-        .await?
-    else {
-        return Ok(None);
-    };
-    remember_files().await?;
-    let before = state::last(&record).await?;
-    let known = Known::read(&before.iter().collect::<Vec<_>>()).await?;
-    let built = preview::build(
-        before.as_ref().map(|observed| &observed.state),
-        &known,
-        &Blobs::new(),
-        false,
-    );
-    Ok(Some(Begun {
-        record,
-        expected: preview::expected(&built),
-        before,
-        started_at: Timestamp::from(laravel::now()),
-    }))
-}
-
-/// After a Launch ended: the Box's state now, kept, and one history row with what changed. Only a
-/// Launch that is done asks the Box, which then runs; a failed one's row has no changes.
-pub async fn launch_ended(job: &Job, begun: Option<Begun>, done: bool, update_t3: bool) {
-    let Some(begun) = begun else {
-        return;
-    };
-    if let Err(error) = ended(job, begun, done, update_t3).await {
-        tracing::warn!(machine = %job.machine, %error, "what a Launch changed was not recorded");
-    }
-}
-
-async fn ended(job: &Job, begun: Begun, done: bool, update_t3: bool) -> laravel::Result<()> {
-    let Begun {
-        record,
-        before,
-        expected,
-        started_at,
-    } = begun;
-    let after = if done {
-        state::read(&record.machine).await?
-    } else {
-        None
-    };
-    if let Some(after) = &after {
-        state::keep(&record, after).await?;
-    }
-    let changes = match &after {
-        Some(after) => preview::changes(before.as_ref().map(|observed| &observed.state), after),
-        None => Vec::new(),
-    };
-    let differences: Vec<Difference> = if after.is_some() && done {
-        preview::differences(&expected, &changes)
-    } else {
-        Vec::new()
-    };
-    create!(LaunchChange {
-        box_id: record.id,
-        job_id: job.id,
-        machine: record.machine.clone(),
-        update_t3,
-        outcome: if done { "done" } else { "failed" }.to_owned(),
-        started_at,
-        ended_at: Timestamp::from(laravel::now()),
-        before_at: before.as_ref().map(|observed| observed.observed_at),
-        changes: serde_json::to_string(&changes)?,
-        expected: serde_json::to_string(&expected)?,
-        differences: serde_json::to_string(&differences)?,
-    })
-    .await?;
-    prune(record.id).await
-}
-
-/// A year of history and at most [`HISTORY_KEPT`] rows per Box; file contents nobody saw in a year.
-async fn prune(box_id: u64) -> laravel::Result<()> {
-    let cutoff = Timestamp::from(laravel::now())
-        .checked_sub(SignedDuration::from_hours(24 * HISTORY_DAYS))
-        .map_err(|error| laravel::Error::msg(error.to_string()))?;
-    LaunchChange::query()
-        .filter(LaunchChange::ended_at.lt(cutoff))
-        .delete()
-        .await?;
-    let older: Vec<u64> = LaunchChange::query()
-        .filter(LaunchChange::box_id.eq(box_id))
-        .order_by(LaunchChange::id.desc())
-        .get()
-        .await?
-        .into_iter()
-        .skip(HISTORY_KEPT)
-        .map(|row| row.id)
-        .collect();
-    if !older.is_empty() {
-        LaunchChange::query()
-            .filter(LaunchChange::id.is_in(older))
-            .delete()
-            .await?;
-    }
-    KitchenFile::query()
-        .filter(KitchenFile::seen_at.lt(cutoff))
-        .delete()
-        .await?;
-    Ok(())
-}
-
-/// One Launch as the history shows it.
-#[derive(Debug, Clone, Serialize)]
-pub struct Launched {
-    pub job: u64,
-    pub update_t3: bool,
-    pub outcome: String,
-    pub started_at: Timestamp,
-    pub ended_at: Timestamp,
-    /// When the state the changes count from was read; `None`: the Box had not said, so every part
-    /// it has counts as new.
-    pub before_at: Option<Timestamp>,
-    pub changes: Vec<PartChange>,
-    pub differences: Vec<Difference>,
-    /// Whether the Box was read after the Launch. A failed Launch whose Box does not run is not.
-    pub read_after: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct History {
-    pub machine: String,
-    pub box_id: String,
-    pub launches: Vec<Launched>,
-}
-
-/// The Box's Launches, newest first.
-pub async fn history(record: &BoxRecord) -> laravel::Result<History> {
-    let rows = LaunchChange::query()
-        .filter(LaunchChange::box_id.eq(record.id))
-        .order_by(LaunchChange::id.desc())
-        .get()
-        .await?;
-    Ok(History {
-        machine: record.machine.clone(),
-        box_id: BoxId(record.id).to_string(),
-        launches: rows
-            .into_iter()
-            .map(|row| {
-                let changes: Vec<PartChange> = serde_json::from_str(&row.changes).unwrap_or_default();
-                Launched {
-                    read_after: row.outcome == "done" || !changes.is_empty(),
-                    job: row.job_id,
-                    update_t3: row.update_t3,
-                    outcome: row.outcome,
-                    started_at: row.started_at,
-                    ended_at: row.ended_at,
-                    before_at: row.before_at,
-                    differences: serde_json::from_str(&row.differences).unwrap_or_default(),
-                    changes,
-                }
-            })
-            .collect(),
-    })
 }

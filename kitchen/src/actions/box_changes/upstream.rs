@@ -85,6 +85,22 @@ fn releases_key(repo: &str) -> String {
     format!("upstream:releases:{repo}")
 }
 
+/// The same releases without their notes, for the summary every Box card asks for.
+fn brief_key(repo: &str) -> String {
+    format!("upstream:releases-brief:{repo}")
+}
+
+/// Keeps a repository's releases, and a copy without their notes for [`Known::read`]'s summary.
+async fn put_releases(store: &cache::Repository, repo: &str, releases: &Releases) -> laravel::Result<()> {
+    let ttl = 30.days();
+    store.put(&releases_key(repo), releases, ttl).await?;
+    let mut brief = releases.clone();
+    for release in &mut brief.items {
+        release.notes.clear();
+    }
+    store.put(&brief_key(repo), &brief, ttl).await
+}
+
 fn branch_key(repo: &str, branch: &str) -> String {
     format!("upstream:branch:{repo}:{branch}")
 }
@@ -102,14 +118,16 @@ pub struct Known {
 }
 
 impl Known {
-    /// The cached answers for every upstream, and the commit ranges these states need.
-    pub async fn read(states: &[&Observed]) -> laravel::Result<Self> {
+    /// The cached answers for every upstream, and the commit ranges these states need. Without
+    /// `notes`, the releases come without their notes, which only a changelog shows.
+    pub async fn read(states: &[&Observed], notes: bool) -> laravel::Result<Self> {
         let store = cache::store("database")?;
         let mut known = Self::default();
         for upstream in sources::upstreams() {
             match upstream {
                 Upstream::Releases(repo) => {
-                    if let Some(releases) = store.get::<Releases>(&releases_key(repo)).await.unwrap_or(None) {
+                    let key = if notes { releases_key(repo) } else { brief_key(repo) };
+                    if let Some(releases) = store.get::<Releases>(&key).await.unwrap_or(None) {
                         known.releases.insert(repo.to_owned(), releases);
                     }
                 }
@@ -220,10 +238,13 @@ pub async fn refresh() -> laravel::Result<()> {
     for (at, upstream) in upstreams.iter().enumerate() {
         let outcome = match *upstream {
             Upstream::Releases(repo) => {
-                let key = releases_key(repo);
-                let old = store.get::<Releases>(&key).await.unwrap_or(None).unwrap_or_default();
+                let old = store
+                    .get::<Releases>(&releases_key(repo))
+                    .await
+                    .unwrap_or(None)
+                    .unwrap_or_default();
                 let (new, outcome) = releases(&api, repo, old).await;
-                store.put(&key, &new, ttl).await?;
+                put_releases(&store, repo, &new).await?;
                 outcome
             }
             Upstream::Branch(repo, branch) => {
@@ -262,10 +283,13 @@ async fn skipped(upstreams: &[Upstream]) -> laravel::Result<()> {
     for upstream in upstreams {
         match *upstream {
             Upstream::Releases(repo) => {
-                let key = releases_key(repo);
-                let mut old = store.get::<Releases>(&key).await.unwrap_or(None).unwrap_or_default();
+                let mut old = store
+                    .get::<Releases>(&releases_key(repo))
+                    .await
+                    .unwrap_or(None)
+                    .unwrap_or_default();
                 old.error = Some(RATE_LIMITED.into());
-                store.put(&key, &old, ttl).await?;
+                put_releases(&store, repo, &old).await?;
             }
             Upstream::Branch(repo, branch) => {
                 let key = branch_key(repo, branch);
@@ -303,10 +327,10 @@ async fn get(url: &str, etag: Option<&str>) -> Result<Response, Asked> {
         tracing::warn!(url, %error, "GitHub did not answer");
         Asked::Failed("GitHub did not answer".into())
     })?;
-    let status = response.status().as_u16();
-    if status == 429 || (status == 403 && response.header("x-ratelimit-remaining") == Some("0")) {
+    if crate::actions::github::RateLimited::of(&response).is_some() {
         return Err(Asked::RateLimited);
     }
+    let status = response.status().as_u16();
     if status != 304 && !response.status().is_success() {
         return Err(Asked::Failed(format!("GitHub answered HTTP {status}")));
     }

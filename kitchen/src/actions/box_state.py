@@ -21,6 +21,7 @@ HOME = Path.home()
 KITCHEN = HOME / ".kitchen-setup"
 HARNESSES = ("claude", "codex", "agy")
 MAX_FILES = 2000
+MAX_SENT_SKILLS = 64
 MAX_SETUP_BYTES = 64 * 1024
 # The marker files box.sh writes beside a skill: not the skill's own content.
 MARKERS = (".sc-skill-version", ".kitchen-skill")
@@ -171,7 +172,9 @@ def setup():
 def main():
     sent = guarded(lambda: hashes(KITCHEN / "box")) or {}
     names = set(os.environ.get("kitchen_skills", "").split())
-    names |= {path.split("/")[1] for path in sent if path.startswith("skills/") and path.count("/") >= 2}
+    # Skills an earlier Kitchen sent, so the preview can say they go. Capped: the Box writes them.
+    sent_names = {path.split("/")[1] for path in sent if path.startswith("skills/") and path.count("/") >= 2}
+    names |= set(sorted(sent_names)[:MAX_SENT_SKILLS])
     state = {
         "format": 1,
         "agents": [h for h in HARNESSES if shutil.which(h)],

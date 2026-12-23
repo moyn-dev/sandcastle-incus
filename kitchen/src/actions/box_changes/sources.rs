@@ -55,12 +55,16 @@ struct Registry {
     sets: Vec<SkillSet>,
 }
 
+/// T3 as mise names it, and as the preview and the history name it.
+pub const T3_MISE: &str = "npm:t3";
+pub const T3_LABEL: &str = "T3";
+
 /// Names and changelogs of the tools whose mise name says neither.
 const KNOWN_TOOLS: &[(&str, &str, Option<&str>)] = &[
     ("claude", "Claude Code", Some("anthropics/claude-code")),
     ("codex", "Codex", Some("openai/codex")),
     ("gh", "gh", Some("cli/cli")),
-    ("npm:t3", "T3", Some("pingdotgg/t3code")),
+    (T3_MISE, T3_LABEL, Some("pingdotgg/t3code")),
     ("node", "Node", None),
     ("aqua:1password/cli", "1Password CLI", None),
     ("github:moyn-dev/homebrew-jot", "jot", Some("moyn-dev/homebrew-jot")),

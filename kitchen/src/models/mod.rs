@@ -24,7 +24,7 @@ pub use agent_session::{
 };
 pub use archive::Archive;
 pub use box_activity_sample::{BoxActivitySample, BoxActivitySampleRow};
-pub use box_change::{KitchenFile, LaunchChange, RecordedState};
+pub use box_change::{KitchenFile, LaunchChange, LaunchOutcome, RecordedState};
 pub use box_record::{BoxId, BoxPolicy, BoxRecord, LaunchResult, PendingSecret, StoredSiblings, TargetState, Work};
 pub use box_usage_sample::{BoxUsageSample, BoxUsageSampleRow};
 pub use cleanup::{Activity, BoxWatch, CleanupMode, CleanupNote, CleanupRun, NoteKind, RunState, Setting};

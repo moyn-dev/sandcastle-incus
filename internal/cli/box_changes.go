@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"unicode"
 
 	"github.com/spf13/cobra"
 )
@@ -159,13 +160,6 @@ var changeGroups = []struct{ key, title string }{
 	{"setup", "Repository setup"},
 }
 
-func deref(text *string) string {
-	if text == nil {
-		return ""
-	}
-	return *text
-}
-
 func fromTo(from, to *string) string {
 	switch {
 	case from != nil && to != nil:
@@ -177,6 +171,18 @@ func fromTo(from, to *string) string {
 	default:
 		return ""
 	}
+}
+
+// terminalSafe replaces control characters other than newlines: names,
+// tags and commit titles come from Boxes and from GitHub, and an escape
+// sequence in them must not reach the terminal.
+func terminalSafe(text string) string {
+	return strings.Map(func(r rune) rune {
+		if r != '\n' && unicode.IsControl(r) {
+			return '?'
+		}
+		return r
+	}, text)
 }
 
 func changesText(changes kitchenChanges, notes bool) string {
@@ -192,7 +198,7 @@ func changesText(changes kitchenChanges, notes bool) string {
 	}
 	if changes.T3.Running != nil || changes.T3.Pinned != nil {
 		fmt.Fprintf(&b, "T3: %s running, %s installed, %s pinned\n",
-			orDash(deref(changes.T3.Running)), orDash(deref(changes.T3.Installed)), orDash(deref(changes.T3.Pinned)))
+			orDashPointer(changes.T3.Running), orDashPointer(changes.T3.Installed), orDashPointer(changes.T3.Pinned))
 	}
 	if len(changes.Working) > 0 {
 		titles := make([]string, 0, len(changes.Working))
@@ -231,7 +237,7 @@ func changesText(changes kitchenChanges, notes bool) string {
 	if notes {
 		fmt.Fprintf(&b, "\n%s\n", changes.Untrusted)
 	}
-	return strings.TrimRight(b.String(), "\n")
+	return terminalSafe(strings.TrimRight(b.String(), "\n"))
 }
 
 func changelogText(log kitchenChangelog) string {
@@ -282,8 +288,8 @@ func historyText(history kitchenHistory) string {
 			fmt.Fprintf(&b, "\n  %-15s %s  %s", change.Group, change.Name, fromTo(change.From, change.To))
 		}
 		for _, diff := range launch.Differences {
-			fmt.Fprintf(&b, "\n  ! %s: expected %s, got %s", diff.Name, orDash(deref(diff.Expected)), orDash(deref(diff.Got)))
+			fmt.Fprintf(&b, "\n  ! %s: expected %s, got %s", diff.Name, orDashPointer(diff.Expected), orDashPointer(diff.Got))
 		}
 	}
-	return b.String()
+	return terminalSafe(b.String())
 }

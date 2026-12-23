@@ -34,7 +34,7 @@ use crate::actions::sc::{self, ImageAlias, MachineState, ScFailed};
 use crate::actions::t3_hub;
 use crate::config::box_token::BoxTokenMode;
 use crate::config::launch::Launch;
-use crate::models::{BoxRecord, GivenFrom, Job, JobState, LaunchResult, PhaseOutcome, T3Hub, User};
+use crate::models::{BoxRecord, GivenFrom, Job, JobState, LaunchOutcome, LaunchResult, PhaseOutcome, T3Hub, User};
 
 const PAIRING: &str = "pairing";
 
@@ -148,7 +148,7 @@ async fn attempt(job: Job, carried: Carried<'_>, waited: Option<Waiting>) -> lar
         link_to_hub,
         update_t3,
     } = carried;
-    let begun = box_changes::launch_begins(&job).await;
+    let begun = box_changes::history::launch_begins(&job, update_t3).await;
     let launched = match tokio::time::timeout(
         DEADLINE,
         launch(&job, token, thread.clone(), link_to_hub, update_t3, &mut log),
@@ -168,8 +168,10 @@ async fn attempt(job: Job, carried: Carried<'_>, waited: Option<Waiting>) -> lar
     match launched {
         Ok(Launched::Done) => {
             log.end(PhaseOutcome::Done).await?;
-            box_changes::launch_ended(&job, begun, true, update_t3).await;
-            conclude(&job, End::done()).await
+            // The job ends first: the read after it must not hold the Box's one unfinished job.
+            let concluded = conclude(&job, End::done()).await;
+            box_changes::history::launch_ended(&job, begun, LaunchOutcome::Done).await;
+            concluded
         }
         Ok(Launched::Waits(build)) => {
             let carried = Carried {
@@ -182,8 +184,10 @@ async fn attempt(job: Job, carried: Carried<'_>, waited: Option<Waiting>) -> lar
         }
         Err(Failure::Stopped(stopped)) => {
             log.end(PhaseOutcome::Failed).await?;
-            box_changes::launch_ended(&job, begun, false, update_t3).await;
-            conclude(&job, End::failed(stopped.exit, stopped.failure)).await
+            // The job ends first: the read after it must not hold the Box's one unfinished job.
+            let concluded = conclude(&job, End::failed(stopped.exit, stopped.failure)).await;
+            box_changes::history::launch_ended(&job, begun, LaunchOutcome::Failed).await;
+            concluded
         }
         Err(Failure::Error(error)) => {
             log.say(format!("error: {error}")).await?;

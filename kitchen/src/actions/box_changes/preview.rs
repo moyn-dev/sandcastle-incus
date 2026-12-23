@@ -93,15 +93,6 @@ pub struct FileChange {
     pub lines: Option<usize>,
 }
 
-/// The value of a part, as the history compares it before and after a Launch.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PartChange {
-    pub group: Group,
-    pub name: String,
-    pub from: Option<String>,
-    pub to: Option<String>,
-}
-
 /// Every entry and the line that sums them up.
 #[derive(Debug, Clone, Serialize)]
 pub struct Built {
@@ -245,7 +236,7 @@ fn harness_list(harnesses: &[Harness]) -> String {
 }
 
 /// Whether a mise version satisfies a pin: the same, or within it (`24` holds `24.23.0`).
-fn satisfies(have: &str, pin: &str) -> bool {
+pub(super) fn satisfies(have: &str, pin: &str) -> bool {
     have == pin || have.starts_with(&format!("{pin}."))
 }
 
@@ -280,7 +271,7 @@ fn tool_entry(tool: &Tool, state: Option<&BoxState>, known: &Known, detail: bool
         link: sources::tool_link(tool, &tool.pin),
         changelog: None,
     };
-    let is_t3 = tool.mise == "npm:t3";
+    let is_t3 = tool.mise == sources::T3_MISE;
     let running = state.and_then(|state| state.t3_running.as_deref());
     match (tools, have) {
         (None, _) => {
@@ -350,7 +341,7 @@ fn wanted_plugins(state: &BoxState) -> Wanted {
 const OFF: &str = "kitchen-setup.toml's [agents] plugins leaves it out";
 
 /// The versions per harness, as one phrase: `1.0.1`, or `1.0.0 (Claude Code), 1.0.1 (agy)`.
-fn versions_phrase(versions: &[(Harness, Option<String>)]) -> Option<String> {
+pub(super) fn versions_phrase(versions: &[(Harness, Option<String>)]) -> Option<String> {
     let mut by: BTreeMap<String, Vec<Harness>> = BTreeMap::new();
     for (harness, version) in versions {
         by.entry(version.clone().unwrap_or_else(|| "none".into()))
@@ -393,26 +384,7 @@ fn plugin_entry(
         entry.note = Some("Not known what the Box has.".into());
         return wanted.wants(&plugin.name).then_some(entry);
     };
-    let versions: Vec<(Harness, Option<String>)> = Harness::ALL
-        .into_iter()
-        .filter(|harness| state.has(*harness))
-        .map(|harness| {
-            let version = match harness {
-                Harness::Claude => state
-                    .plugins
-                    .claude
-                    .as_ref()
-                    .and_then(|p| p.get(&plugin.id).cloned().flatten()),
-                Harness::Codex => state
-                    .plugins
-                    .codex
-                    .as_ref()
-                    .and_then(|p| p.get(&plugin.codex_key()).cloned()),
-                Harness::Agy => state.records.get(&format!("agy-{}", plugin.name)).cloned(),
-            };
-            (harness, version.filter(|version| !version.is_empty()))
-        })
-        .collect();
+    let versions = plugin_versions(state, plugin);
     if versions.is_empty() {
         return None;
     }
@@ -466,7 +438,45 @@ fn plugin_entry(
     Some(entry)
 }
 
-fn short(commit: &str) -> String {
+/// A plugin's version per harness on the Box; `None` where it is not installed.
+pub(super) fn plugin_versions(state: &BoxState, plugin: &Plugin) -> Vec<(Harness, Option<String>)> {
+    Harness::ALL
+        .into_iter()
+        .filter(|harness| state.has(*harness))
+        .map(|harness| {
+            let version = match harness {
+                Harness::Claude => state
+                    .plugins
+                    .claude
+                    .as_ref()
+                    .and_then(|p| p.get(&plugin.id).cloned().flatten()),
+                Harness::Codex => state
+                    .plugins
+                    .codex
+                    .as_ref()
+                    .and_then(|p| p.get(&plugin.codex_key()).cloned()),
+                Harness::Agy => state.records.get(&format!("agy-{}", plugin.name)).cloned(),
+            };
+            (harness, version.filter(|version| !version.is_empty()))
+        })
+        .collect()
+}
+
+/// A skill set's commit per harness on the Box; `None` where the Launch never put it.
+pub(super) fn set_commits(state: &BoxState, set: &SkillSet) -> Vec<(Harness, Option<String>)> {
+    Harness::ALL
+        .into_iter()
+        .filter(|harness| state.has(*harness))
+        .map(|harness| {
+            (
+                harness,
+                sources::set_commit(&state.records, harness, &set.name).map(str::to_owned),
+            )
+        })
+        .collect()
+}
+
+pub(super) fn short(commit: &str) -> String {
     commit.chars().take(7).collect()
 }
 
@@ -486,19 +496,10 @@ fn set_entry(set: &SkillSet, state: Option<&BoxState>, wanted: &Wanted, known: &
         entry.note = Some("Not known what the Box has.".into());
         return wanted.wants(&set.name).then_some(entry);
     };
-    let present: Vec<Harness> = Harness::ALL.into_iter().filter(|h| state.has(*h)).collect();
-    if present.is_empty() {
+    let commits = set_commits(state, set);
+    if commits.is_empty() {
         return None;
     }
-    let commits: Vec<(Harness, Option<String>)> = present
-        .iter()
-        .map(|h| {
-            (
-                *h,
-                sources::set_commit(&state.records, *h, &set.name).map(str::to_owned),
-            )
-        })
-        .collect();
     let shown: Vec<(Harness, Option<String>)> = commits.iter().map(|(h, c)| (*h, c.as_deref().map(short))).collect();
     entry.from = versions_phrase(&shown);
     let given: Vec<Harness> = commits.iter().filter(|(_, c)| c.is_some()).map(|(h, _)| *h).collect();
@@ -746,7 +747,7 @@ pub const BOX_SCRIPTS: &str = "Box scripts";
 /// A file of `box/` that counts under [`BOX_SCRIPTS`]: not a skill, an instruction or a pin.
 /// `.mise/` holds mise's locks of the pins, which Tools shows, and the Box's script does not read
 /// mise's own directory, where mise also writes.
-fn is_script(path: &str) -> bool {
+pub(super) fn is_script(path: &str) -> bool {
     !path.starts_with("skills/")
         && !path.starts_with(".mise/")
         && !INSTRUCTIONS.contains(&path)
@@ -826,192 +827,6 @@ fn file_entries(state: Option<&BoxState>, files: &Embedded, blobs: &Blobs, detai
         });
     }
     entries
-}
-
-/// Each part of a state with the value the history compares, by group and name.
-pub fn parts(state: &BoxState) -> BTreeMap<(Group, String), String> {
-    let mut parts = BTreeMap::new();
-    if let Some(tools) = &state.tools {
-        for tool in sources::tools() {
-            if let Some(version) = tools.get(&tool.mise) {
-                parts.insert((Group::Tools, tool.label.clone()), version.clone());
-            }
-        }
-    }
-    if let Some(running) = &state.t3_running {
-        parts.insert((Group::Tools, "T3 (running)".into()), running.clone());
-    }
-    for plugin in sources::plugins() {
-        let versions: Vec<(Harness, Option<String>)> = Harness::ALL
-            .into_iter()
-            .filter(|h| state.has(*h))
-            .map(|h| {
-                let version = match h {
-                    Harness::Claude => state
-                        .plugins
-                        .claude
-                        .as_ref()
-                        .and_then(|p| p.get(&plugin.id).cloned().flatten()),
-                    Harness::Codex => state
-                        .plugins
-                        .codex
-                        .as_ref()
-                        .and_then(|p| p.get(&plugin.codex_key()).cloned()),
-                    Harness::Agy => state.records.get(&format!("agy-{}", plugin.name)).cloned(),
-                };
-                (h, version)
-            })
-            .collect();
-        if let Some(phrase) = versions_phrase(&versions) {
-            parts.insert((Group::SkillPacks, plugin.name.clone()), phrase);
-        }
-    }
-    for set in sources::skill_sets() {
-        let commits: Vec<(Harness, Option<String>)> = Harness::ALL
-            .into_iter()
-            .filter(|h| state.has(*h))
-            .map(|h| (h, sources::set_commit(&state.records, h, &set.name).map(short)))
-            .collect();
-        if let Some(phrase) = versions_phrase(&commits) {
-            parts.insert((Group::SkillPacks, set.name.clone()), phrase);
-        }
-    }
-    let mut skills: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for copies in state.skills.values() {
-        for (name, copy) in copies {
-            skills
-                .entry(name)
-                .or_default()
-                .extend(copy.files.values().map(String::as_str));
-        }
-    }
-    for (name, digests) in skills {
-        parts.insert((Group::KitchenSkills, name.to_owned()), digest_of(&digests));
-    }
-    for name in INSTRUCTIONS {
-        if let Some(digest) = state.sent.get(*name) {
-            parts.insert((Group::Instructions, (*name).to_owned()), short(digest));
-        }
-    }
-    let scripts: Vec<&str> = state
-        .sent
-        .iter()
-        .filter(|(path, _)| is_script(path))
-        .flat_map(|(path, digest)| [path.as_str(), digest.as_str()])
-        .collect();
-    if !scripts.is_empty() {
-        parts.insert((Group::Instructions, BOX_SCRIPTS.into()), digest_of(&scripts));
-    }
-    parts
-}
-
-fn digest_of(words: &[&str]) -> String {
-    use sha2::{Digest, Sha256};
-    let mut sha = Sha256::new();
-    for word in words {
-        sha.update(word.as_bytes());
-        sha.update(b"\0");
-    }
-    super::state::hex(&sha.finalize()[..4])
-}
-
-/// What changed between two states, part by part.
-pub fn changes(before: Option<&BoxState>, after: &BoxState) -> Vec<PartChange> {
-    let before = before.map(parts).unwrap_or_default();
-    let after = parts(after);
-    let keys: BTreeSet<&(Group, String)> = before.keys().chain(after.keys()).collect();
-    keys.into_iter()
-        .filter_map(|key| {
-            let (from, to) = (before.get(key), after.get(key));
-            (from != to).then(|| PartChange {
-                group: key.0,
-                name: key.1.clone(),
-                from: from.cloned(),
-                to: to.cloned(),
-            })
-        })
-        .collect()
-}
-
-/// What the preview at a Launch's start expected to change.
-pub fn expected(built: &Built) -> Vec<PartChange> {
-    built
-        .entries
-        .iter()
-        .filter(|entry| entry.change.counts())
-        .map(|entry| PartChange {
-            group: entry.group,
-            name: entry.name.clone(),
-            from: entry.from.clone(),
-            to: entry.to.clone(),
-        })
-        .collect()
-}
-
-/// Where the result differs from the preview: a part it expected to change that did not, or did
-/// to another version, and a part that changed unexpected. `T3 (running)` is the restart's.
-/// Whether a part ended at the version the preview expected. A tool's pin may be a prefix, as
-/// node's "24" is of "24.1.0"; a pack on several harnesses must have it on each.
-fn reached(group: Group, expected: &str, got: &str) -> bool {
-    got == expected || (group == Group::Tools && got.starts_with(&format!("{expected}.")))
-}
-
-pub fn differences(expected: &[PartChange], changes: &[PartChange]) -> Vec<Difference> {
-    let mut found = Vec::new();
-    for want in expected {
-        match changes
-            .iter()
-            .find(|change| change.group == want.group && change.name == want.name)
-        {
-            None => found.push(Difference {
-                group: want.group,
-                name: want.name.clone(),
-                expected: want.to.clone().or_else(|| Some("a change".into())),
-                got: None,
-            }),
-            Some(change)
-                if matches!(want.group, Group::Tools | Group::SkillPacks)
-                    && want.to.is_some()
-                    && change
-                        .to
-                        .as_deref()
-                        .is_some_and(|to| !reached(want.group, want.to.as_deref().unwrap_or_default(), to)) =>
-            {
-                found.push(Difference {
-                    group: want.group,
-                    name: want.name.clone(),
-                    expected: want.to.clone(),
-                    got: change.to.clone(),
-                });
-            }
-            Some(_) => {}
-        }
-    }
-    for change in changes {
-        let expected = expected
-            .iter()
-            .any(|want| want.group == change.group && want.name == change.name)
-            || (change.name == "T3 (running)" && expected.iter().any(|want| want.name == "T3"));
-        if !expected {
-            found.push(Difference {
-                group: change.group,
-                name: change.name.clone(),
-                expected: None,
-                got: change.to.clone().or_else(|| Some("removed".into())),
-            });
-        }
-    }
-    found
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Difference {
-    pub group: Group,
-    pub name: String,
-    /// What the preview expected; `None` when it expected no change.
-    pub expected: Option<String>,
-    /// What the Box has after the Launch; `None` when the part did not change.
-    pub got: Option<String>,
 }
 
 #[cfg(test)]
