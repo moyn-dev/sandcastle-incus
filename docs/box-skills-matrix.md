@@ -113,3 +113,6 @@ Recorded on the Box of #560 (`thieso2-sandcastle-incus-560`) on 2026-12-23, pony
 - **Picked by itself.** Task: "In cart.py, make total() also accept an optional discount percentage (0-100) and apply
   it to the sum." Codex (proxy model) opened `ponytail/SKILL.md` on its own in 3 of 3 runs. Claude Code (Opus 5.5) used
   no skill in 2 runs; agy used none in 1 run.
+- **agy in T3** (an Antigravity thread, Gemini 3.8 Flash) listed ponytail's skills beside pstack's and tstack's and
+  found no ponytail rules. It lists six of the seven: `ponytail-task-to-pr` sets `disable-model-invocation: true`, a
+  command the user types.
