@@ -5,7 +5,7 @@ import useNow from '@/hooks/useNow';
 import useBoxStatus from '@/hooks/useBoxStatus';
 import type { ListPage } from '@/types/boxes';
 import type { ActivityPoint, BoxActivity, BoxUsage, ListedBox } from '@/types/lists';
-import BoxButtons from './BoxButtons';
+import BoxButtons, { RelaunchButton } from './BoxButtons';
 import BoxChanges, { ChangesLine, type Confirm } from './BoxChanges';
 import { duration } from './Age';
 import BoxIcon from './BoxIcon';
@@ -408,6 +408,7 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
                 {github.status?.changes && (
                     <ChangesLine changes={github.status.changes} open={() => setChanges({ confirm: null })} />
                 )}
+                <RelaunchButton box={box} t3={threads?.t3 ?? null} busy={busy} from={from} ask={ask} />
                 {threads && (
                     // A failed ask keeps the last answer, whose threads may no longer be live.
                     <ThreadLines threads={github.failed ? { ...threads, stale: true } : threads} />
@@ -439,7 +440,6 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
                 </div>
                 <BoxButtons
                     box={box}
-                    t3={threads?.t3 ?? null}
                     busy={busy}
                     unused={!!countdown}
                     waiting={waiting > 0}

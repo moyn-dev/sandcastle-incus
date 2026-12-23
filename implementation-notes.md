@@ -14788,3 +14788,12 @@ status lists it while every Box of its repository has a status.
   worktree's Docker data from its container's user (review of #561). A directory `find` cannot read, such as a
   database's, makes `find` exit 1; under `pipefail` that ended the Launch, so the listing ignores it (second review). The setup writes nothing there today; this is
   the issue's guarantee for a later T3.
+## 2026-12-23: the Update / relaunch box button near the top of the card (#564)
+
+- **Where it goes.** `RelaunchButton` (in `BoxButtons.tsx`, beside the relaunch it posts) renders as the last line of
+  the card's T3 section's top part: after the T3 version and the `Relaunch brings` line, before `ThreadLines`. It
+  renders there unconditionally for a running Box of the person's own, so it is there when the T3 status, the
+  versions or the changes are not known. Alternative: inside `ChangesLine`, rejected because that line is absent
+  when the changes are not known.
+- **Start Box stays an icon in the bottom row**, as the issue asks (Stop, Start and Delete stay there). The dialog and
+  the payload are unchanged: `relaunch()` is the one function both buttons post through.
