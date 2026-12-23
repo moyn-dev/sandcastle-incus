@@ -90,6 +90,12 @@ decisions live in `docs/adr/`. Newest first.
   from the page and costs no bytes.
 - **A failure with an old listing has its own line**, `Sandcastle did not answer lately, so the states of the Boxes are
   the last it gave.`: the old line says the states are unknown, which is not true while the last states are shown.
+- **A failed `sc ls` is kept under its own key, and a listing is kept only when asked for later than the kept one**
+  (review of step 1). A failure used to read the snapshot and write it back with `failed_at`, so a failure that ended
+  after a newer listing wrote the older snapshot over it. `observed_at` is the time `sc ls` was asked for, not when it
+  answered: of two listings that overlap, the one asked later saw the Machines no earlier. The compare is not atomic;
+  two listings ending at the same moment may both write. Alternative: a lock around every `sc ls`, which would make
+  the tick and the jobs wait on each other.
 - **One ask behind a pull request status has a 60-second deadline under a 120-second lease, and a failed one waits 30
   seconds** (review of step 1). A grant's renewal alone may wait 15 seconds for its lock, and GitHub's calls have their
   own timeouts, so 60 seconds is the whole ask's budget, not one call's. The lease is twice that so it never ends while

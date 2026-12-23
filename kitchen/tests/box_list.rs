@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, Ordering};
 
 use app::actions::github::{self, IssueState};
+use app::actions::sc::{self, MachineState};
 use app::models::{Archive, BoxRecord, Job, JobKind, JobState, TargetState, User};
 use laravel::auth::social::Token;
 use laravel::http::client;
@@ -11,6 +12,7 @@ use laravel::model::{create, update};
 use laravel::process::{self, ProcessFake};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
 use serde_json::{Value, json};
 use support::answered;
 
@@ -1339,6 +1341,47 @@ async fn a_stored_answer_older_than_five_minutes_counts_nothing(app: Application
         .assert_inertia()
         .equals("counts.others", Value::Null)
         .etc();
+
+    Ok(())
+}
+
+/// The names and states of the kept listing.
+async fn kept_states() -> laravel::Result<Vec<(String, MachineState)>> {
+    Ok(sc::kept()
+        .await?
+        .machines
+        .unwrap_or_default()
+        .into_iter()
+        .map(|machine| (machine.name, machine.state))
+        .collect())
+}
+
+/// A listing asked for before the kept one never replaces it, and a failed one leaves it as it
+/// is: both may end after a newer listing was kept (#567).
+#[laravel::test(app = simulated_app)]
+async fn an_older_or_failed_listing_never_replaces_a_newer_one(app: Application) -> laravel::Result<()> {
+    let start = Timestamp::from(laravel::now());
+    let newer = start + 1.minute();
+    let running = vec![("bob-kitchen-7".to_owned(), MachineState::Running)];
+    let listed = sc_listing(&["bob-kitchen-7"]);
+    app.travel_to(newer);
+    keep_listing().await;
+    drop(listed);
+
+    let listed = sc_listing(&[]);
+    app.travel_to(start);
+    keep_listing().await;
+    drop(listed);
+    assert_eq!(kept_states().await?, running);
+    assert_eq!(sc::kept().await?.observed_at, Some(newer));
+
+    let _failing = process::fake().prevent_stray_processes();
+    app.travel_to(newer + 1.minute());
+    keep_listing().await;
+    let kept = sc::kept().await?;
+    assert_eq!(kept.observed_at, Some(newer));
+    assert_eq!(kept.failed_at, Some(newer + 1.minute()));
+    assert_eq!(kept_states().await?, running);
 
     Ok(())
 }

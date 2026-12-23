@@ -59,8 +59,9 @@ pub async fn running(machine: &str) -> laravel::Result<bool> {
 /// The Machines of the Launch Project: one `sc ls`. Each answer is kept ([`kept`]), and so is a
 /// failure, for pages that must not wait for Sandcastle.
 pub async fn machines() -> laravel::Result<Vec<Machine>> {
+    let asked_at = Timestamp::from(laravel::now());
     let listed = listed().await;
-    if let Err(error) = keep(listed.as_ref().ok()).await {
+    if let Err(error) = keep(listed.as_deref().ok(), asked_at).await {
         tracing::warn!(%error, "the Machines' listing was not kept");
     }
 
@@ -129,7 +130,7 @@ async fn listed() -> laravel::Result<Vec<Machine>> {
 /// What `sc ls` last answered, kept in the database cache store, which the server, the queue
 /// worker and the scheduler share. Every [`machines`] updates it, so the `t3-attention` tick and
 /// each job that lists the Machines keep it current.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct Kept {
     /// `None` before `sc ls` answered once.
     pub machines: Option<Vec<Machine>>,
@@ -152,6 +153,14 @@ impl Kept {
     }
 }
 
+/// One answer of `sc ls`, as it is stored. `observed_at` is when it was asked for, so that of two
+/// listings that overlap the one asked for later is kept.
+#[derive(Serialize, Deserialize)]
+struct Listed {
+    machines: Vec<Machine>,
+    observed_at: Timestamp,
+}
+
 /// A kept listing younger than this is not asked for again.
 pub const KEPT_FRESH_SECONDS: i64 = 15;
 const STORE: &str = "database";
@@ -162,26 +171,33 @@ fn kept_key() -> laravel::Result<String> {
     Ok(format!("sc-listing:{}", project()?))
 }
 
+fn failed_key(key: &str) -> String {
+    format!("{key}:failed")
+}
+
 fn seconds_since(at: Timestamp) -> i64 {
     Timestamp::from(laravel::now()).duration_since(at).as_secs()
 }
 
-async fn keep(listed: Option<&Vec<Machine>>) -> laravel::Result<()> {
+/// Keeps a listing asked for at `asked_at`, or the time a listing failed. A failure is kept under
+/// a key of its own, so it never writes back a listing it read, and a listing replaces the kept
+/// one only when it was asked for later. That is read, compare, write: two listings that end at
+/// the same moment may still both write, but a slow one never overwrites a newer one it read.
+async fn keep(listed: Option<&[Machine]>, asked_at: Timestamp) -> laravel::Result<()> {
     let store = cache::store(STORE)?;
     let key = kept_key()?;
-    let now = Some(Timestamp::from(laravel::now()));
-    let kept = match listed {
-        Some(machines) => Kept {
-            machines: Some(machines.clone()),
-            observed_at: now,
-            failed_at: None,
-        },
-        None => Kept {
-            failed_at: now,
-            ..store.get(&key).await.unwrap_or(None).unwrap_or_default()
-        },
+    let Some(machines) = listed else {
+        return store.put(&failed_key(&key), asked_at, 7.days()).await;
     };
-    store.put(&key, &kept, 7.days()).await
+    let kept: Option<Listed> = store.get(&key).await.unwrap_or(None);
+    if kept.is_some_and(|kept| kept.observed_at >= asked_at) {
+        return Ok(());
+    }
+    let listed = Listed {
+        machines: machines.to_vec(),
+        observed_at: asked_at,
+    };
+    store.put(&key, &listed, 7.days()).await
 }
 
 /// The listing `sc ls` last gave, with its age, from the cache alone: Sandcastle is not asked.
@@ -190,8 +206,17 @@ pub async fn kept() -> laravel::Result<Kept> {
     let Ok(key) = kept_key() else {
         return Ok(Kept::default());
     };
+    let store = cache::store(STORE)?;
     // A listing of another shape, from before a deploy, is no listing.
-    Ok(cache::store(STORE)?.get(&key).await.unwrap_or(None).unwrap_or_default())
+    let listed: Option<Listed> = store.get(&key).await.unwrap_or(None);
+    let failed_at: Option<Timestamp> = store.get(&failed_key(&key)).await.unwrap_or(None);
+    let observed_at = listed.as_ref().map(|listed| listed.observed_at);
+
+    Ok(Kept {
+        machines: listed.map(|listed| listed.machines),
+        observed_at,
+        failed_at: failed_at.filter(|failed| observed_at.is_none_or(|observed| *failed > observed)),
+    })
 }
 
 /// Lists the Machines in the background, so that [`kept`] is current soon. One listing runs at a
