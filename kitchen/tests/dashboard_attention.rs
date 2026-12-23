@@ -211,6 +211,7 @@ async fn the_dashboard_shows_the_threads_the_tick_read_and_reaches_no_box(app: A
     assert_eq!(processes.ran().len(), ran, "the poll of the attention runs no sc");
     // The failing pull request the row status cached is a warning, and neither the page, its poll
     // nor the count runs `sc`.
+    app.tick("warnings").await?;
     let warnings = app.get("/warnings").with_cookies_from(&ada).await.assert_inertia();
     let warnings = warnings
         .component("Warnings")
@@ -715,6 +716,7 @@ async fn each_thread_says_what_is_wrong_with_it_and_those_that_need_a_person_com
         .equals("attention.summary.unpriced", 2)
         .equals("attention.waiting", json!([]))
         .etc();
+    app.tick("warnings").await?;
     app.get("/warnings")
         .with_cookies_from(&ada)
         .await
@@ -774,6 +776,7 @@ async fn an_old_sample_or_an_old_t3_read_keeps_the_last_health_stale_and_counts_
             .equals("warnings", json!([]))
             .etc();
     };
+    app.tick("warnings").await?;
     no_warnings().await;
 
     sample_of(record.id, 0, troubled().1).await?;
@@ -790,6 +793,7 @@ async fn an_old_sample_or_an_old_t3_read_keeps_the_last_health_stale_and_counts_
         .assert_inertia()
         .equals("attention.summary.working", 0)
         .etc();
+    app.tick("warnings").await?;
     no_warnings().await;
 
     Ok(())
@@ -854,6 +858,7 @@ async fn a_session_run_without_t3_shows_its_health_while_t3_does_not_answer(app:
         .equals("attention.waiting.0.question", Value::Null)
         .missing("attention.waiting.1")
         .etc();
+    app.tick("warnings").await?;
     app.get("/warnings")
         .with_cookies_from(&ada)
         .await

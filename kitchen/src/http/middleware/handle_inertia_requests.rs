@@ -3,7 +3,6 @@ use laravel::prelude::*;
 use serde_json::json;
 
 use crate::actions::github::GitHubSource;
-use crate::actions::visibility::Viewer;
 use crate::actions::{job_list, job_toast, warnings};
 use crate::models::User;
 
@@ -16,7 +15,6 @@ impl inertia::Middleware for HandleInertiaRequests {
         let toast_user = user.as_ref().map(|user| user.id);
         let counted_session = toast_session.clone();
         let counted_user = user.clone();
-        let warned_session = toast_session.clone();
         let warned_user = user.clone();
 
         Ok(props! {
@@ -38,11 +36,11 @@ impl inertia::Middleware for HandleInertiaRequests {
                 };
                 Ok(Some(job_list::running(GitHubSource::Session(&session), &user).await?))
             }),
-            warnings_count => inertia::lazy(async move || -> laravel::Result<Option<usize>> {
-                let (Some(session), Some(user)) = (warned_session, warned_user) else {
+            warnings_count => inertia::lazy(async move || -> laravel::Result<Option<u64>> {
+                let Some(user) = warned_user else {
                     return Ok(None);
                 };
-                Ok(Some(warnings::count(&mut Viewer::new(GitHubSource::Session(&session), &user)).await?))
+                Ok(Some(warnings::count(&user).await?))
             }),
         })
     }

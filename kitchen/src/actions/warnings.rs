@@ -1,67 +1,56 @@
 //! The warnings of a person's own Boxes (#551): looping and stalled threads, threads with a large
-//! context and pull requests whose checks fail. The Warnings page lists them and the navigation
-//! counts those not dismissed. Everything comes from what the background cached (the
-//! `t3-attention` tick, the activity sampler, the capture index and the pull request status), so
-//! no page, prop or poll reaches a Box or asks GitHub.
+//! context and pull requests whose checks fail. Each occurrence is a stored [`Warning`] row, and
+//! [`write`], the background tick `warnings`, is the only code that opens, keeps or closes one,
+//! from what the background cached (the `t3-attention` tick, the activity sampler, the capture
+//! index and the pull request status). Pages read the rows: no page, prop or poll reaches a Box
+//! or asks GitHub, and a dismissal is a column of the occurrence it covers.
 //!
-//! A dismissal covers one occurrence, named by [`Warning::key`]. [`sweep`] removes it once the
-//! Box was observed without the warning, so a condition that clears and comes back is new. A
-//! large context's key carries the turn since which it is large, so one that was compacted and
-//! grew again between two sweeps is new too.
+//! The rules of the tick, with one `now` for each run:
+//!
+//! - A condition the caches show now is present. Presence is an observation: the caches name
+//!   only threads that count now (`dashboard::reading`) and statuses GitHub gave lately.
+//! - A present condition with no open row opens one. One whose known marker differs from the
+//!   row's known marker closes that row and opens another. A marker that is not known never splits,
+//!   and the first known one fills it.
+//! - An open row whose condition is absent closes only when its Box was observed: T3 answered
+//!   lately (and, for looping and stalled, the activity sample is fresh), or for a pull request,
+//!   a fresh status of the person's Boxes says how it stands. A Box that does not answer, is
+//!   stopped or is unknown changes nothing.
+//! - A row not seen for [`SHOWN_FOR`] is neither counted nor listed, without being closed: a Box
+//!   that answers again brings it back with its dismissal.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use laravel::cache;
 use laravel::db::{self, values};
-use laravel::time::{Timestamp, ToSpan};
+use laravel::model::update;
+use laravel::time::{SignedDuration, Timestamp};
 use serde::Serialize;
 
 use crate::actions::agent_sessions::context::Context;
 use crate::actions::box_list::{self, View};
-use crate::actions::dashboard::{self, Reading};
+use crate::actions::dashboard;
 use crate::actions::health::Health;
 use crate::actions::live::Live;
-use crate::actions::pull_status::{self, Checks, PullState};
+use crate::actions::pull_status::{self, BoxStatus, Checks, PullStatus};
 use crate::actions::visibility::Viewer;
-use crate::models::{BoxId, BoxRecord, User, WarningDismissal};
+use crate::models::{BoxId, BoxRecord, User, Warning, WarningKind};
 
-/// In the order the page lists them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Kind {
-    Looping,
-    Stalled,
-    FailingPull,
-    LargeContext,
-}
+/// A row the tick has not seen for this long is not counted or listed: its Box stopped
+/// answering, or no status of its pull request is fresh.
+pub const SHOWN_FOR: SignedDuration = SignedDuration::from_mins(2);
 
-impl Kind {
-    /// The first word of its occurrence's key.
-    fn word(self) -> &'static str {
-        match self {
-            Self::Looping => "looping",
-            Self::Stalled => "stalled",
-            Self::FailingPull => "pull",
-            Self::LargeContext => "context",
-        }
-    }
-
-    fn of_key(key: &str) -> Option<Self> {
-        let word = key.split(':').next()?;
-        [Self::Looping, Self::Stalled, Self::FailingPull, Self::LargeContext]
-            .into_iter()
-            .find(|kind| kind.word() == word)
-    }
-}
-
+/// What the Warnings page shows of one occurrence: the row, with what the caches say of it now.
+/// Every detail is `None` when the caches no longer say it, and the row is listed all the same,
+/// so the page lists exactly what the count counts.
 #[derive(Debug, Serialize)]
-pub struct Warning {
-    /// Names this occurrence, the same across ticks while the condition holds.
-    pub key: String,
-    pub kind: Kind,
-    pub box_id: BoxId,
-    pub machine: String,
+pub struct Listed {
+    /// The occurrence's row: what Dismiss sends.
+    pub id: u64,
+    pub kind: WarningKind,
+    /// The Box: a thread's own, a pull request's the one whose status is freshest.
+    pub box_id: Option<BoxId>,
+    pub machine: Option<String>,
     /// The thread's title, redacted; `None` for a pull request.
     pub thread_title: Option<String>,
     pub agent: Option<String>,
@@ -85,307 +74,128 @@ pub struct Pull {
     pub title: String,
 }
 
-/// What the Warnings page shows: the warnings not dismissed, and how many are.
+/// What the Warnings page shows: the warnings counted, and how many more are dismissed.
 #[derive(Debug, Serialize)]
 pub struct Shown {
-    pub warnings: Vec<Warning>,
-    pub dismissed: usize,
+    pub warnings: Vec<Listed>,
+    pub dismissed: u64,
 }
 
 /// Which of the person's warnings to dismiss.
-pub enum Dismiss<'a> {
-    Keys(&'a [String]),
-    /// Every warning the person has now, however many.
+pub enum Dismiss {
+    /// One open occurrence of the person's, by its row.
+    One(u64),
+    /// Every warning the person's count counts now.
     All,
 }
 
-/// The count is asked on every page and every 15 seconds; only the server reads and writes it.
-const COUNT_STORE: &str = "memory";
-const COUNT_SECONDS: i64 = 10;
-
-/// The marker of a large context whose index does not say yet since which turn it is large: the
-/// activity sample saw it before the next capture's index.
-const TURN_UNKNOWN: &str = "-";
-
-/// Every warning of the person's own Boxes, dismissed ones included.
-pub async fn of(viewer: &mut Viewer<'_>) -> laravel::Result<Vec<Warning>> {
-    let seen = box_list::seen(viewer, View::Mine).await?;
-    let mut boxes = Vec::new();
-    for (record, access) in &seen {
-        boxes.push(of_box(record, access.can_reach()).await?);
-    }
-
-    Ok(listed(boxes))
+/// The person's open warnings seen lately.
+fn shown_query(user: &User, now: Timestamp) -> db::Builder<Warning> {
+    Warning::query()
+        .filter(Warning::user_id.eq(user.id) & Warning::closed_at.is_null() & Warning::last_seen_at.ge(now - SHOWN_FOR))
 }
 
-/// The warnings not dismissed. Also keeps their number for [`count`], so a page that shows them
-/// does not read them twice for its navigation.
-pub async fn shown(viewer: &mut Viewer<'_>) -> laravel::Result<Shown> {
-    let dismissed = dismissals(viewer.user).await?;
-    let (gone, warnings): (Vec<_>, Vec<_>) = of(viewer)
-        .await?
-        .into_iter()
-        .partition(|warning| dismissed.iter().any(|dismissal| covers(&dismissal.key, &warning.key)));
-    cache::store(COUNT_STORE)?
-        .put(&count_key(viewer.user), &warnings.len(), COUNT_SECONDS.seconds())
-        .await?;
-
-    Ok(Shown {
-        warnings,
-        dismissed: gone.len(),
-    })
-}
-
-/// The number of warnings not dismissed, for the navigation: the one counted in the last ten
-/// seconds, which a dismissal forgets.
-pub async fn count(viewer: &mut Viewer<'_>) -> laravel::Result<usize> {
-    if let Some(count) = cache::store(COUNT_STORE)?
-        .get::<usize>(&count_key(viewer.user))
-        .await
-        .unwrap_or(None)
-    {
-        return Ok(count);
-    }
-
-    Ok(shown(viewer).await?.warnings.len())
-}
-
-fn count_key(user: &User) -> String {
-    format!("warnings:count:{}", user.id)
-}
-
-async fn forget_count(user: &User) -> laravel::Result<()> {
-    cache::store(COUNT_STORE)?.forget(&count_key(user)).await?;
-    Ok(())
-}
-
-/// Dismisses those of the person's warnings now that are asked for; any other key is left out,
-/// so nobody dismisses another person's warning.
-pub async fn dismiss(viewer: &mut Viewer<'_>, which: Dismiss<'_>) -> laravel::Result<usize> {
-    let user_id = viewer.user.id;
-    let asked: BTreeSet<&str> = match which {
-        Dismiss::Keys(keys) => keys.iter().map(String::as_str).collect(),
-        Dismiss::All => BTreeSet::new(),
-    };
+/// The number of warnings not dismissed, for the navigation: one count of rows.
+pub async fn count(user: &User) -> laravel::Result<u64> {
     let now = Timestamp::from(laravel::now());
-    let mut dismissed = 0;
-    for warning in of(viewer)
-        .await?
-        .into_iter()
-        .filter(|warning| matches!(which, Dismiss::All) || asked.contains(warning.key.as_str()))
-    {
-        // A pull request's warning is not one Box's: deleting one of its Boxes keeps it.
-        let box_id = (warning.kind != Kind::FailingPull).then_some(warning.box_id.0);
-        db::table("warning_dismissals")
-            .insert_or_ignore([values! {
-                user_id: user_id,
-                box_id: box_id,
-                key: warning.key.as_str(),
-                dismissed_at: now,
-            }])
-            .await?;
-        dismissed += 1;
-    }
-    forget_count(viewer.user).await?;
 
-    Ok(dismissed)
-}
-
-/// Shows every dismissed warning again.
-pub async fn restore(user: &User) -> laravel::Result<()> {
-    WarningDismissal::query()
-        .filter(WarningDismissal::user_id.eq(user.id))
-        .delete()
-        .await?;
-    forget_count(user).await
-}
-
-async fn dismissals(user: &User) -> laravel::Result<Vec<WarningDismissal>> {
-    WarningDismissal::query()
-        .filter(WarningDismissal::user_id.eq(user.id))
-        .get()
+    shown_query(user, now)
+        .filter(Warning::dismissed_at.is_null())
+        .count()
         .await
 }
 
-/// Whether a dismissal of `dismissed` covers the warning `key`: the same occurrence, or a large
-/// context dismissed before the index said since which turn it is large, which the index now names.
-fn covers(dismissed: &str, key: &str) -> bool {
-    if dismissed == key {
-        return true;
-    }
-    let Some(prefix) = dismissed.strip_suffix(TURN_UNKNOWN) else {
-        return false;
-    };
-    Kind::of_key(dismissed) == Some(Kind::LargeContext)
-        && key
-            .strip_prefix(prefix)
-            .is_some_and(|turn| !turn.is_empty() && turn.bytes().all(|b| b.is_ascii_digit()))
-}
+/// The warnings the count counts, each with what the caches say of it now, and the number
+/// dismissed. The details come through the Dashboard's paths: the threads of the person's own
+/// Boxes (`box_list::seen` with `View::Mine`, `dashboard::reading`) and the statuses of those
+/// Boxes, so visibility and redaction are the Dashboard's.
+pub async fn shown(viewer: &mut Viewer<'_>) -> laravel::Result<Shown> {
+    let now = Timestamp::from(laravel::now());
+    let (dismissed, rows): (Vec<Warning>, Vec<Warning>) = shown_query(viewer.user, now)
+        .get()
+        .await?
+        .into_iter()
+        .partition(|row| row.dismissed_at.is_some());
+    let seen = box_list::seen(viewer, View::Mine).await?;
 
-/// The background tick: removes each dismissal whose warning cleared, which is when the state of
-/// the Box it was listed under was observed without it. Each Box's caches are read once, and
-/// whether it was observed comes from the same read as its warnings, so a Box that starts to
-/// answer between two reads clears nothing. A Box that does not answer keeps its dismissals.
-pub async fn sweep() -> laravel::Result<()> {
-    let mut by_user: BTreeMap<u64, Vec<WarningDismissal>> = BTreeMap::new();
-    for dismissal in WarningDismissal::query().get().await? {
-        by_user.entry(dismissal.user_id).or_default().push(dismissal);
-    }
-    for (user_id, dismissals) in by_user {
-        let records = BoxRecord::query()
-            .filter(BoxRecord::user_id.eq(user_id))
-            .order_by(BoxRecord::launched_at.desc())
-            .get()
-            .await?;
-        let mut boxes = Vec::new();
-        for record in &records {
-            boxes.push(of_box(record, false).await?);
+    let mut threads: HashMap<u64, Vec<dashboard::DashboardThread>> = HashMap::new();
+    for (record, _) in &seen {
+        if rows.iter().any(|row| row.box_id == Some(record.id))
+            && let Some(reading) = dashboard::reading(record, now).await?
+        {
+            threads.insert(record.id, reading.threads);
         }
-        let current: BTreeSet<&str> = boxes
-            .iter()
-            .flat_map(|of| &of.warnings)
-            .map(|warning| warning.key.as_str())
-            .collect();
-        let dismissed: BTreeSet<&str> = dismissals.iter().map(|dismissal| dismissal.key.as_str()).collect();
-        for dismissal in &dismissals {
-            if current.contains(dismissal.key.as_str()) {
+    }
+    let mut pulls: BTreeMap<String, (Timestamp, PullStatus, &BoxRecord, bool)> = BTreeMap::new();
+    if rows.iter().any(|row| row.kind == WarningKind::FailingPull) {
+        for (record, access) in &seen {
+            let Some(status) = pull_status::cached(record).await? else {
                 continue;
-            }
-            // The index now says since which turn the dismissed context is large: the same
-            // occurrence, under the key that names it from now on.
-            if let Some(named) = current.iter().find(|key| covers(&dismissal.key, key)) {
-                if dismissed.contains(named) {
-                    WarningDismissal::query()
-                        .filter(WarningDismissal::id.eq(dismissal.id))
-                        .delete()
-                        .await?;
-                } else {
-                    db::table("warning_dismissals")
-                        .filter(db::col("id").eq(dismissal.id))
-                        .update(values! { key: *named })
-                        .await?;
+            };
+            let Some(checked_at) = status.checked_at else {
+                continue;
+            };
+            for pull in status.pulls {
+                let url = pull.url.to_ascii_lowercase();
+                if pulls.get(&url).is_none_or(|(at, ..)| *at < checked_at) {
+                    pulls.insert(url, (checked_at, pull, record, access.can_reach()));
                 }
-                continue;
-            }
-            if cleared(&dismissal.key, dismissal.box_id, &boxes) {
-                WarningDismissal::query()
-                    .filter(WarningDismissal::id.eq(dismissal.id))
-                    .delete()
-                    .await?;
             }
         }
     }
 
-    Ok(())
-}
-
-/// Whether a dismissal whose warning is not listed now can go: the Boxes that could list it were
-/// observed. A pull request's is cleared once every Box whose status names the pull request was
-/// observed, or none names it.
-fn cleared(key: &str, box_id: Option<u64>, boxes: &[OfBox]) -> bool {
-    match Kind::of_key(key) {
-        None => true,
-        Some(Kind::FailingPull) => {
-            let Some(url) = pull_url(key) else {
-                return true;
-            };
-            boxes
-                .iter()
-                .filter(|of| of.pull_urls.contains(url))
-                .all(|of| of.pulls_observed)
-        }
-        Some(kind) => {
-            let Some(of) = boxes.iter().find(|of| Some(of.record_id) == box_id) else {
-                return true;
-            };
-            match kind {
-                Kind::LargeContext => of.t3_answers,
-                _ => of.t3_answers && of.sampled,
-            }
-        }
-    }
-}
-
-/// The url of `pull:<url>:<head sha>`.
-fn pull_url(key: &str) -> Option<&str> {
-    Some(key.strip_prefix("pull:")?.rsplit_once(':')?.0)
-}
-
-/// One Box's warnings and what its caches were observed for, each cache read once.
-struct OfBox {
-    record_id: u64,
-    warnings: Vec<Warning>,
-    /// T3 answered lately, so a thread or a large context it does not list is gone.
-    t3_answers: bool,
-    /// The activity sample is fresh, so a thread's health it does not show is gone.
-    sampled: bool,
-    /// Every pull request url the cached status names, lower-case.
-    pull_urls: BTreeSet<String>,
-    /// GitHub gave the status: it is not a stand-in marked stale.
-    pulls_observed: bool,
-}
-
-async fn of_box(record: &BoxRecord, can_reach: bool) -> laravel::Result<OfBox> {
-    let reading = dashboard::reading(record).await?;
-    let (t3_answers, sampled) = reading
-        .as_ref()
-        .map_or((false, false), |reading| (reading.t3_answers, reading.sampled));
-    let mut warnings = reading.map_or_else(Vec::new, |reading| of_threads(record, reading, can_reach));
-    let status = pull_status::cached(record).await?;
-    // The cache holds GitHub's answers alone, each replacing the last whole, so what a status does
-    // not name is gone as of its `checked_at`, however old.
-    let pulls_observed = status.as_ref().is_some_and(|status| !status.stale);
-    let mut pull_urls = BTreeSet::new();
-    for pull in status.map(|status| status.pulls).unwrap_or_default() {
-        let url = pull.url.to_ascii_lowercase();
-        pull_urls.insert(url.clone());
-        let failing = matches!(pull.state, PullState::Open | PullState::Draft) && pull.checks == Checks::Failing;
-        if !failing {
-            continue;
-        }
-        warnings.push(Warning {
-            key: format!("pull:{url}:{}", pull.head_sha),
-            kind: Kind::FailingPull,
-            box_id: record.box_id(),
-            machine: record.machine.clone(),
+    let mut warnings = Vec::new();
+    for row in rows {
+        let mut listed = Listed {
+            id: row.id,
+            kind: row.kind,
+            box_id: None,
+            machine: None,
             thread_title: None,
             agent: None,
             direct: false,
             live: None,
             context: None,
-            since: pull.updated_at.parse().ok(),
-            pull: Some(Pull {
-                number: pull.number,
-                url: pull.url,
-                title: pull.title,
-            }),
-            can_reach,
-        });
+            pull: None,
+            since: None,
+            can_reach: false,
+        };
+        if row.kind == WarningKind::FailingPull {
+            if let Some((_, pull, record, can_reach)) = pulls.get(&row.subject) {
+                listed.box_id = Some(record.box_id());
+                listed.machine = Some(record.machine.clone());
+                listed.can_reach = *can_reach;
+                listed.since = pull.updated_at.parse().ok();
+                listed.pull = Some(Pull {
+                    number: pull.number,
+                    url: pull.url.clone(),
+                    title: pull.title.clone(),
+                });
+            }
+        } else if let Some((record, access)) = seen.iter().find(|(record, _)| Some(record.id) == row.box_id) {
+            listed.box_id = Some(record.box_id());
+            listed.machine = Some(record.machine.clone());
+            listed.can_reach = access.can_reach();
+            let thread = threads
+                .get(&record.id)
+                .into_iter()
+                .flatten()
+                .find(|thread| subject_of(row.kind, thread).is_some_and(|(subject, _)| subject == row.subject));
+            if let Some(thread) = thread {
+                listed.thread_title = Some(thread.title.clone());
+                listed.agent = thread.detail.as_ref().and_then(|detail| detail.agent.clone());
+                listed.direct = thread.direct;
+                if row.kind == WarningKind::LargeContext {
+                    listed.since = thread.context.as_ref().map(|context| context.as_of);
+                    listed.context = thread.context.clone();
+                } else {
+                    listed.since = thread.live.health.as_ref().and_then(Health::since);
+                    listed.live = Some(thread.live.clone());
+                }
+            }
+        }
+        warnings.push(listed);
     }
-
-    Ok(OfBox {
-        record_id: record.id,
-        warnings,
-        t3_answers,
-        sampled,
-        pull_urls,
-        pulls_observed,
-    })
-}
-
-/// The Boxes' warnings in the page's order, one per pull request: the first Box's that lists it.
-fn listed(boxes: Vec<OfBox>) -> Vec<Warning> {
-    let mut pulls = BTreeSet::new();
-    let mut warnings: Vec<Warning> = boxes
-        .into_iter()
-        .flat_map(|of| of.warnings)
-        .filter(|warning| {
-            warning
-                .pull
-                .as_ref()
-                .is_none_or(|pull| pulls.insert(pull.url.to_ascii_lowercase()))
-        })
-        .collect();
     warnings.sort_by_key(|warning| {
         let tokens = warning.context.as_ref().map_or(0, |context| context.context_tokens);
         (
@@ -393,128 +203,468 @@ fn listed(boxes: Vec<OfBox>) -> Vec<Warning> {
             Reverse(tokens),
             warning.since.is_none(),
             warning.since,
-            warning.box_id.0,
+            warning.id,
         )
     });
 
-    warnings
+    Ok(Shown {
+        warnings,
+        dismissed: dismissed.len() as u64,
+    })
 }
 
-fn of_threads(record: &BoxRecord, reading: Reading, can_reach: bool) -> Vec<Warning> {
-    let mut warnings = Vec::new();
-    for thread in reading.threads {
-        let agent = thread.detail.and_then(|detail| detail.agent);
-        let warning = |kind, key: String| Warning {
-            key,
-            kind,
-            box_id: record.box_id(),
-            machine: record.machine.clone(),
-            thread_title: Some(thread.title.clone()),
-            agent: agent.clone(),
-            direct: thread.direct,
-            live: None,
-            context: None,
-            pull: None,
-            since: None,
-            can_reach,
-        };
-        let id = record.id;
-        if let Some(context) = thread.context.clone().filter(Context::is_large) {
-            let turn = context
-                .large_since_turn
-                .map_or_else(|| TURN_UNKNOWN.to_owned(), |turn| turn.to_string());
-            let key = format!("context:{id}:{}:{turn}", context.session);
-            warnings.push(Warning {
-                since: Some(context.as_of),
-                context: Some(context),
-                ..warning(Kind::LargeContext, key)
-            });
-        }
-        if !dashboard::needs(&thread.live) {
-            continue;
-        }
-        let (kind, key, since) = match &thread.live.health {
-            Some(Health::Looping { since, tool, .. }) => {
-                let at = since.map_or_else(|| tool.clone(), |since| since.to_string());
-                (Kind::Looping, format!("looping:{id}:{}:{at}", thread.key), *since)
+/// Dismisses one of the person's open warnings, or all those counted now. Another person's row,
+/// or a closed one, is a `404`.
+pub async fn dismiss(user: &User, which: Dismiss) -> laravel::Result<()> {
+    let now = Timestamp::from(laravel::now());
+    match which {
+        Dismiss::One(id) => {
+            let changed = update!(Warning::query().filter(
+                Warning::id.eq(id) & Warning::user_id.eq(user.id) & Warning::closed_at.is_null()
+            ) {
+                dismissed_at: Some(now),
+            })
+            .await?;
+            if changed == 0 {
+                return Err(laravel::abort(404));
             }
-            Some(Health::Stalled { since }) => (
-                Kind::Stalled,
-                format!("stalled:{id}:{}:{since}", thread.key),
-                Some(*since),
-            ),
-            _ => continue,
-        };
-        warnings.push(Warning {
-            since,
-            live: Some(thread.live.clone()),
-            ..warning(kind, key)
-        });
+        }
+        Dismiss::All => {
+            update!(shown_query(user, now).filter(Warning::dismissed_at.is_null()) {
+                dismissed_at: Some(now),
+            })
+            .await?;
+        }
     }
 
-    warnings
+    Ok(())
+}
+
+/// Shows the person's dismissed warnings again: those still open.
+pub async fn restore(user: &User) -> laravel::Result<()> {
+    update!(Warning::query().filter(Warning::user_id.eq(user.id) & Warning::closed_at.is_null()) {
+        dismissed_at: None::<Timestamp>,
+    })
+    .await?;
+
+    Ok(())
+}
+
+/// The background tick `warnings`.
+pub async fn tick() -> laravel::Result<()> {
+    write(Timestamp::from(laravel::now())).await
+}
+
+/// One run of the writer, every freshness judged by `now`: each Box's caches are read once, and
+/// what that read observed decides which rows it may close.
+pub async fn write(now: Timestamp) -> laravel::Result<()> {
+    let open = Warning::query().filter(Warning::closed_at.is_null()).get().await?;
+    let records = BoxRecord::query().get().await?;
+
+    for record in &records {
+        let seen = observe(record, now).await?;
+        let rows: Vec<&Warning> = open.iter().filter(|row| row.box_id == Some(record.id)).collect();
+        reconcile(record.user_id, Some(record.id), &rows, &seen.present, now, |row| {
+            seen.observes(row.kind)
+        })
+        .await?;
+    }
+
+    let mut users: BTreeMap<u64, Vec<&BoxRecord>> = BTreeMap::new();
+    for record in &records {
+        users.entry(record.user_id).or_default().push(record);
+    }
+    for row in open.iter().filter(|row| row.kind == WarningKind::FailingPull) {
+        users.entry(row.user_id).or_default();
+    }
+    for (user_id, records) in users {
+        let seen = observe_pulls(&records, now).await?;
+        let rows: Vec<&Warning> = open
+            .iter()
+            .filter(|row| row.user_id == user_id && row.kind == WarningKind::FailingPull)
+            .collect();
+        reconcile(user_id, None, &rows, &seen.present, now, |row| {
+            seen.observes(row.subject)
+        })
+        .await?;
+    }
+
+    Ok(())
+}
+
+/// A condition the caches show now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Present {
+    kind: WarningKind,
+    subject: String,
+    marker: Option<String>,
+}
+
+/// What the tick decides by of an open row.
+#[derive(Debug, Clone, Copy)]
+struct Row<'a> {
+    id: u64,
+    kind: WarningKind,
+    subject: &'a str,
+    marker: Option<&'a str>,
+}
+
+impl<'a> From<&'a Warning> for Row<'a> {
+    fn from(row: &'a Warning) -> Self {
+        Self {
+            id: row.id,
+            kind: row.kind,
+            subject: &row.subject,
+            marker: row.marker.as_deref(),
+        }
+    }
+}
+
+/// What one run must do to the open rows of one Box, or of one person's pull requests.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    Open(Present),
+    /// Seen again; `Some` fills a marker that was not known.
+    Keep {
+        id: u64,
+        marker: Option<String>,
+    },
+    Close(u64),
+}
+
+/// The steps that bring `rows` (open, of one Box or one person's pull requests) to `present`.
+/// `observed` says whether the caches would show a row's condition if it held.
+fn steps(rows: &[Row], present: &[Present], observed: impl Fn(&Row) -> bool) -> Vec<Step> {
+    let mut steps = Vec::new();
+    let mut matched = BTreeSet::new();
+    for now in present {
+        let row = rows
+            .iter()
+            .find(|row| row.kind == now.kind && row.subject == now.subject);
+        match row {
+            Some(row) if matched.contains(&row.id) => {}
+            Some(row) => {
+                matched.insert(row.id);
+                match (row.marker, &now.marker) {
+                    (Some(was), Some(is)) if was != is => {
+                        steps.push(Step::Close(row.id));
+                        steps.push(Step::Open(now.clone()));
+                    }
+                    (None, Some(is)) => steps.push(Step::Keep {
+                        id: row.id,
+                        marker: Some(is.clone()),
+                    }),
+                    _ => steps.push(Step::Keep {
+                        id: row.id,
+                        marker: None,
+                    }),
+                }
+            }
+            None if steps.iter().any(
+                |step| matches!(step, Step::Open(open) if open.kind == now.kind && open.subject == now.subject),
+            ) => {}
+            None => steps.push(Step::Open(now.clone())),
+        }
+    }
+    for row in rows {
+        if !matched.contains(&row.id) && observed(row) {
+            steps.push(Step::Close(row.id));
+        }
+    }
+
+    steps
+}
+
+async fn reconcile(
+    user_id: u64,
+    box_id: Option<u64>,
+    rows: &[&Warning],
+    present: &[Present],
+    now: Timestamp,
+    observed: impl Fn(&Row) -> bool,
+) -> laravel::Result<()> {
+    let rows: Vec<Row> = rows.iter().map(|row| Row::from(*row)).collect();
+    for step in steps(&rows, present, observed) {
+        match step {
+            Step::Open(present) => {
+                // The partial unique index keeps one open row per condition, whatever ran beside.
+                db::table("warnings")
+                    .insert_or_ignore([values! {
+                        user_id: user_id,
+                        box_id: box_id,
+                        kind: word(present.kind),
+                        subject: present.subject.as_str(),
+                        marker: present.marker.as_deref(),
+                        opened_at: now,
+                        last_seen_at: now,
+                    }])
+                    .await?;
+            }
+            Step::Keep {
+                id,
+                marker: Some(marker),
+            } => {
+                update!(Warning::query().filter(Warning::id.eq(id)) {
+                    last_seen_at: now,
+                    marker: Some(marker),
+                })
+                .await?;
+            }
+            Step::Keep { id, marker: None } => {
+                update!(Warning::query().filter(Warning::id.eq(id)) { last_seen_at: now }).await?;
+            }
+            Step::Close(id) => {
+                update!(Warning::query().filter(Warning::id.eq(id) & Warning::closed_at.is_null()) {
+                    closed_at: Some(now),
+                })
+                .await?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// The stored name of a kind, as the `Enum` derive stores it.
+fn word(kind: WarningKind) -> &'static str {
+    match kind {
+        WarningKind::Looping => "looping",
+        WarningKind::Stalled => "stalled",
+        WarningKind::FailingPull => "failing_pull",
+        WarningKind::LargeContext => "large_context",
+    }
+}
+
+/// What one read of a Box's caches showed.
+struct BoxSeen {
+    present: Vec<Present>,
+    /// T3 answered lately, so a thread or a large context it does not list is gone.
+    t3_answers: bool,
+    /// The activity sample is fresh too, so a thread's health it does not show is gone.
+    sampled: bool,
+}
+
+impl BoxSeen {
+    fn observes(&self, kind: WarningKind) -> bool {
+        match kind {
+            WarningKind::LargeContext => self.t3_answers,
+            WarningKind::Looping | WarningKind::Stalled => self.t3_answers && self.sampled,
+            WarningKind::FailingPull => false,
+        }
+    }
+}
+
+async fn observe(record: &BoxRecord, now: Timestamp) -> laravel::Result<BoxSeen> {
+    let Some(reading) = dashboard::reading(record, now).await? else {
+        return Ok(BoxSeen {
+            present: Vec::new(),
+            t3_answers: false,
+            sampled: false,
+        });
+    };
+    let mut present = Vec::new();
+    for thread in &reading.threads {
+        for kind in [WarningKind::LargeContext, WarningKind::Looping, WarningKind::Stalled] {
+            if let Some((subject, marker)) = subject_of(kind, thread) {
+                present.push(Present { kind, subject, marker });
+            }
+        }
+    }
+
+    Ok(BoxSeen {
+        present,
+        t3_answers: reading.t3_answers,
+        sampled: reading.sampled,
+    })
+}
+
+/// The subject and marker of the thread's warning of `kind`, when it has one now: its large
+/// context by the session's key and the turn since which it is large, its loop or stall by the
+/// thread's key and the health's `since`.
+fn subject_of(kind: WarningKind, thread: &dashboard::DashboardThread) -> Option<(String, Option<String>)> {
+    match kind {
+        WarningKind::LargeContext => {
+            let context = thread.context.as_ref().filter(|context| context.is_large())?;
+            Some((
+                context.session.clone(),
+                context.large_since_turn.map(|turn| turn.to_string()),
+            ))
+        }
+        WarningKind::Looping | WarningKind::Stalled if dashboard::needs(&thread.live) => {
+            match (kind, thread.live.health.as_ref()?) {
+                (WarningKind::Looping, Health::Looping { since, .. }) => {
+                    Some((thread.key.clone(), since.map(|since| since.to_string())))
+                }
+                (WarningKind::Stalled, Health::Stalled { since }) => {
+                    Some((thread.key.clone(), Some(since.to_string())))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// What one person's Boxes' statuses show of their pull requests.
+#[derive(Default)]
+struct PullsSeen {
+    present: Vec<Present>,
+    /// Each pull request a fresh status names, by lower-case url: how it stands is known.
+    known: BTreeSet<String>,
+    /// Each pull request any cached status names, however old.
+    listed: BTreeSet<String>,
+    /// The repositories of the person's Boxes, lower-case `owner/name`, and those of them with a
+    /// fresh status.
+    repositories: BTreeSet<String>,
+    fresh_repositories: BTreeSet<String>,
+}
+
+impl PullsSeen {
+    /// Whether the statuses would show the pull request failing if it did: a fresh one names it,
+    /// or none names it while a Box of its repository has a fresh status or no Box is of its
+    /// repository any more.
+    fn observes(&self, url: &str) -> bool {
+        if self.known.contains(url) {
+            return true;
+        }
+        if self.listed.contains(url) {
+            return false;
+        }
+        repository_of(url).is_none_or(|repository| {
+            !self.repositories.contains(&repository) || self.fresh_repositories.contains(&repository)
+        })
+    }
+}
+
+/// `owner/name` of a pull request's url, lower-case: `…/owner/name/pull/5`.
+fn repository_of(url: &str) -> Option<String> {
+    let mut parts = url.trim_end_matches('/').rsplit('/');
+    let (_number, pull, name, owner) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+
+    (pull == "pull").then(|| format!("{owner}/{name}").to_ascii_lowercase())
+}
+
+/// How long a status GitHub gave counts as an observation of its pull requests: more than two
+/// rounds of the tick that refreshes them.
+const OBSERVED_FOR: SignedDuration = SignedDuration::from_mins(6);
+
+async fn observe_pulls(records: &[&BoxRecord], now: Timestamp) -> laravel::Result<PullsSeen> {
+    let mut seen = PullsSeen::default();
+    let mut freshest: BTreeMap<String, (Timestamp, PullStatus)> = BTreeMap::new();
+    for record in records {
+        let repository = format!("{}/{}", record.owner, record.repo).to_ascii_lowercase();
+        seen.repositories.insert(repository.clone());
+        let Some(status) = pull_status::cached(record).await? else {
+            continue;
+        };
+        let fresh = fresh_at(&status, now);
+        if fresh.is_some() {
+            seen.fresh_repositories.insert(repository);
+        }
+        for pull in status.pulls {
+            let url = pull.url.to_ascii_lowercase();
+            seen.listed.insert(url.clone());
+            if let Some(at) = fresh
+                && freshest.get(&url).is_none_or(|(known, _)| *known < at)
+            {
+                freshest.insert(url, (at, pull));
+            }
+        }
+    }
+    for (url, (_, pull)) in freshest {
+        if pull_status::is_open(pull.state) && pull.checks == Checks::Failing {
+            seen.present.push(Present {
+                kind: WarningKind::FailingPull,
+                subject: url.clone(),
+                marker: Some(pull.head_sha),
+            });
+        }
+        seen.known.insert(url);
+    }
+
+    Ok(seen)
+}
+
+/// When GitHub gave the status, if that is recent enough at `now` to count as an observation.
+fn fresh_at(status: &BoxStatus, now: Timestamp) -> Option<Timestamp> {
+    status
+        .checked_at
+        .filter(|at| !status.stale && now - OBSERVED_FOR <= *at)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn read(record_id: u64, t3_answers: bool, sampled: bool, pulls: Option<bool>) -> OfBox {
-        OfBox {
-            record_id,
-            warnings: Vec::new(),
-            t3_answers,
-            sampled,
-            pull_urls: pulls
-                .map(|_| BTreeSet::from(["https://github.com/o/r/pull/5".to_owned()]))
-                .unwrap_or_default(),
-            pulls_observed: pulls.unwrap_or(false),
+    fn row<'a>(id: u64, kind: WarningKind, subject: &'a str, marker: Option<&'a str>) -> Row<'a> {
+        Row {
+            id,
+            kind,
+            subject,
+            marker,
         }
     }
 
-    #[test]
-    fn a_dismissal_clears_only_when_the_read_that_lacks_its_warning_observed_the_box() {
-        let looping = ("looping:7:t:2026-12-23T09:51:00Z", Some(7));
-        assert!(
-            !cleared(looping.0, looping.1, &[read(7, false, true, None)]),
-            "T3 did not answer"
-        );
-        assert!(
-            !cleared(looping.0, looping.1, &[read(7, true, false, None)]),
-            "no fresh sample"
-        );
-        assert!(cleared(looping.0, looping.1, &[read(7, true, true, None)]));
-        assert!(cleared(looping.0, looping.1, &[]), "the Box's record is gone");
+    fn present(kind: WarningKind, subject: &str, marker: Option<&str>) -> Present {
+        Present {
+            kind,
+            subject: subject.to_owned(),
+            marker: marker.map(str::to_owned),
+        }
+    }
 
-        let context = ("context:7:s:4", Some(7));
-        assert!(!cleared(context.0, context.1, &[read(7, false, true, None)]));
-        assert!(cleared(context.0, context.1, &[read(7, true, false, None)]));
+    use WarningKind::{LargeContext, Looping};
+
+    #[test]
+    fn a_known_marker_that_changes_is_a_new_occurrence_and_an_unknown_one_is_none() {
+        let large = row(1, LargeContext, "s", None);
+        assert_eq!(
+            steps(&[large], &[present(LargeContext, "s", Some("4"))], |_| true),
+            [Step::Keep {
+                id: 1,
+                marker: Some("4".to_owned())
+            }],
+            "the first known marker fills the row's"
+        );
+        let named = row(1, LargeContext, "s", Some("4"));
+        assert_eq!(
+            steps(&[named], &[present(LargeContext, "s", None)], |_| true),
+            [Step::Keep { id: 1, marker: None }],
+            "an unknown marker never splits"
+        );
+        assert_eq!(
+            steps(&[named], &[present(LargeContext, "s", Some("9"))], |_| true),
+            [Step::Close(1), Step::Open(present(LargeContext, "s", Some("9")))]
+        );
     }
 
     #[test]
-    fn a_pull_requests_dismissal_clears_once_every_box_that_names_it_was_observed() {
-        let pull = ("pull:https://github.com/o/r/pull/5:abc", None);
-        assert!(!cleared(
-            pull.0,
-            pull.1,
-            &[read(1, true, true, Some(true)), read(2, true, true, Some(false))]
-        ));
-        assert!(cleared(
-            pull.0,
-            pull.1,
-            &[read(1, true, true, Some(true)), read(2, true, true, None)]
-        ));
-        assert!(cleared(pull.0, pull.1, &[]), "no Box names it");
-        assert_eq!(pull_url(pull.0), Some("https://github.com/o/r/pull/5"));
+    fn an_absent_condition_closes_only_where_it_was_observed() {
+        let looping = row(1, Looping, "t", Some("since"));
+        assert_eq!(steps(&[looping], &[], |_| false), []);
+        assert_eq!(steps(&[looping], &[], |_| true), [Step::Close(1)]);
+        assert_eq!(
+            steps(&[], &[present(Looping, "t", None), present(Looping, "t", None)], |_| {
+                true
+            }),
+            [Step::Open(present(Looping, "t", None))],
+            "one row per condition"
+        );
     }
 
     #[test]
-    fn a_context_dismissed_without_its_turn_covers_the_turn_the_index_names_and_nothing_else() {
-        assert!(covers("context:7:s:-", "context:7:s:4"));
-        assert!(covers("context:7:s:4", "context:7:s:4"));
-        assert!(!covers("context:7:s:4", "context:7:s:9"));
-        assert!(!covers("context:7:s:4", "context:7:s:-"), "compacted and large again");
-        assert!(!covers("context:7:s:-", "context:7:s2:4"));
-        assert!(!covers("context:7:s:-", "context:7:s:"));
+    fn a_pull_request_is_observed_by_a_fresh_status_or_by_no_status_naming_it_where_one_is_fresh() {
+        let url = "https://github.com/o/r/pull/5";
+        let mut seen = PullsSeen::default();
+        seen.repositories.insert("o/r".to_owned());
+        assert!(!seen.observes(url), "no status of its repository is fresh");
+        seen.listed.insert(url.to_owned());
+        seen.fresh_repositories.insert("o/r".to_owned());
+        assert!(!seen.observes(url), "an old status still names it");
+        seen.known.insert(url.to_owned());
+        assert!(seen.observes(url));
+        assert!(PullsSeen::default().observes(url), "no Box of its repository is left");
+        assert_eq!(repository_of(url).as_deref(), Some("o/r"));
+        assert_eq!(repository_of("https://github.com/O/R/pull/5/").as_deref(), Some("o/r"));
     }
 }

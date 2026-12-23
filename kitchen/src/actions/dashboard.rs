@@ -149,8 +149,8 @@ pub struct WaitingThread {
     pub can_reach: bool,
 }
 
-fn recent(snapshot: &Snapshot) -> bool {
-    Timestamp::from(laravel::now()) - attention::STALE_AFTER <= snapshot.observed_at
+fn recent(snapshot: &Snapshot, now: Timestamp) -> bool {
+    now - attention::STALE_AFTER <= snapshot.observed_at
 }
 
 /// A thread of a Box with its raw ID, which no page shows.
@@ -181,7 +181,7 @@ async fn rows_with(
     let (snapshot, stale) = match state {
         State::Stopped => return Ok(Vec::new()),
         State::Unknown(snapshot) => (snapshot.as_ref(), true),
-        State::Running(snapshot) => (Some(snapshot), !recent(snapshot)),
+        State::Running(snapshot) => (Some(snapshot), !recent(snapshot, now)),
     };
     let mut contexts = context::of_threads(record).await?;
     let sampled_at = latest.as_ref().map(|latest| latest.sampled_at);
@@ -311,8 +311,9 @@ pub async fn threads(record: &BoxRecord) -> laravel::Result<Option<BoxThreads>> 
         None | Some(State::Stopped) => return Ok(None),
         Some(state) => state,
     };
+    let now = Timestamp::from(laravel::now());
     let (observed_at, stale) = match &state {
-        State::Running(snapshot) => (Some(snapshot.observed_at), !recent(snapshot)),
+        State::Running(snapshot) => (Some(snapshot.observed_at), !recent(snapshot, now)),
         State::Unknown(snapshot) => (snapshot.as_ref().map(|snapshot| snapshot.observed_at), true),
         State::Stopped => (None, true),
     };
@@ -339,13 +340,13 @@ pub struct Reading {
     pub threads: Vec<DashboardThread>,
 }
 
-/// What the Box's cached state says now. `None` when nothing was read of it.
-pub async fn reading(record: &BoxRecord) -> laravel::Result<Option<Reading>> {
+/// What the Box's cached state says at `now`, the one time every freshness of this read is
+/// judged by. `None` when nothing was read of it.
+pub async fn reading(record: &BoxRecord, now: Timestamp) -> laravel::Result<Option<Reading>> {
     let Some(state) = attention::cached(record).await? else {
         return Ok(None);
     };
-    let t3_answers = matches!(&state, State::Running(snapshot) if recent(snapshot));
-    let now = Timestamp::from(laravel::now());
+    let t3_answers = matches!(&state, State::Running(snapshot) if recent(snapshot, now));
     let latest = match state {
         State::Stopped => None,
         _ => box_activity::latest(record.id).await?,
@@ -371,11 +372,12 @@ pub async fn reading(record: &BoxRecord) -> laravel::Result<Option<Reading>> {
 pub async fn attention(viewer: &mut Viewer<'_>) -> laravel::Result<Attention> {
     let mut summary = Summary::default();
     let mut waiting = Vec::new();
+    let now = Timestamp::from(laravel::now());
     for (record, access) in box_list::seen(viewer, View::Mine).await? {
         if let Some(activity) = box_activity::of(record.id).await? {
             summary.tokens_last_hour += activity.hour.tokens;
         }
-        let Some(reading) = reading(&record).await? else {
+        let Some(reading) = reading(&record, now).await? else {
             continue;
         };
         summary.boxes_running += usize::from(reading.t3_answers);

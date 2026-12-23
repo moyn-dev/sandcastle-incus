@@ -554,6 +554,34 @@ mod tests {
         ROLLOUT.lines().map(str::to_owned).collect()
     }
 
+    /// Codex marks a compaction with a `compacted` record and a `context_compacted` event. Either
+    /// ends a large context's run (#551).
+    #[test]
+    fn a_compaction_record_makes_the_next_large_context_another_occurrence() {
+        let count = |second: u32, total: i64, last: i64| {
+            format!(
+                r#"{{"timestamp":"2026-12-16T19:36:{second:02}.000Z","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{total},"cached_input_tokens":0,"output_tokens":10,"total_tokens":{total}}},"last_token_usage":{{"input_tokens":{last},"cached_input_tokens":{cached},"output_tokens":5,"reasoning_output_tokens":0,"total_tokens":{last}}},"model_context_window":400000}}}}}}"#,
+                cached = last - 1_000,
+            )
+        };
+        let compacted = r#"{"timestamp":"2026-12-16T19:36:20.000Z","type":"compacted","payload":{"message":"","replacement_history":[]}}"#;
+        let event =
+            r#"{"timestamp":"2026-12-16T19:36:21.000Z","type":"event_msg","payload":{"type":"context_compacted"}}"#;
+        let large_since = |compaction: &[&str]| {
+            let mut lines: Vec<String> = ROLLOUT.lines().take(3).map(str::to_owned).collect();
+            lines.push(count(10, 250_000, 250_000));
+            lines.extend(compaction.iter().map(|line| (*line).to_owned()));
+            lines.push(count(30, 500_000, 250_000));
+            let parsed = parse(PATH, lines).expect("a session");
+            metrics::of(&parsed.events).large_since_turn
+        };
+
+        assert_eq!(large_since(&[]), Some(1), "one run of large turns");
+        assert_eq!(large_since(&[compacted]), Some(2));
+        assert_eq!(large_since(&[event]), Some(2));
+        assert_eq!(large_since(&[compacted, event]), Some(2));
+    }
+
     #[test]
     fn a_codex_session_gives_its_prompts_tools_tokens_and_outcome() {
         let parsed = parse(PATH, lines()).expect("a session");

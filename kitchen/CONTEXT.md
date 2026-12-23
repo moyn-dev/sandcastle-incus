@@ -280,14 +280,19 @@ when several Boxes share it). The Warnings page lists them, and the navigation
 counts those not dismissed. A warning leaves the list when its condition
 clears.
 
-A person **dismisses** a warning for themselves alone, and the dismissal covers
-that occurrence only: when the condition clears and comes back (a thread
-recovers and stalls again, a context is compacted and grows past the limit
-again, a pull request's checks pass and fail again) it is a new warning, also
-when it came back before the Kitchen looked in between. A Box that does not
-answer clears nothing, and a pull request's dismissal is not one Box's: deleting
-one of the Boxes that share it keeps it. A thread waiting for an answer is no
-warning: it stays on the Dashboard. A failed Launch is not one either.
+The Kitchen keeps each **occurrence** of a warning: it begins when the Kitchen
+sees the condition and ends when it sees the condition clear. A person
+**dismisses** a warning for themselves alone, and the dismissal covers that
+occurrence only: when the condition clears and comes back (a thread recovers and
+stalls again, a context is compacted and grows past the limit again, a pull
+request's checks pass and fail again) it is a new occurrence. A loop or stall
+that starts again at a later time, or a context that is large since a later
+turn, is new even when the Kitchen did not see the gap. A Box that does not
+answer ends no occurrence: its warnings leave the count until it answers again,
+and come back with their dismissals. A pull request's occurrence is not one
+Box's: deleting one of the Boxes that share it keeps it. A thread waiting for an
+answer is no warning: it stays on the Dashboard. A failed Launch is not one
+either.
 
 _Avoid_: alert, notification, attention (MCP's tool of that name answers more).
 

@@ -16,10 +16,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::actions::attention::{self, State};
 use crate::actions::github::pulls::{self, CheckAnswer, PullAnswer, ReviewAnswer};
-use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, IssueState, Repository};
+use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, IssueState, RateLimited, Repository};
+use crate::actions::github_app;
 use crate::actions::launch::TargetKind;
 use crate::actions::task_outcomes::{self, Learned};
 use crate::actions::visibility::Viewer;
+use crate::config::box_token::BoxTokenMode;
 use crate::models::{BoxRecord, TargetState, User};
 
 /// The server and the queue worker share it, as they share the database.
@@ -103,32 +105,38 @@ pub struct BoxStatus {
 /// token, or given again from the last 20 seconds. Without any token of theirs, or when GitHub fails, the
 /// last answer known, marked stale.
 pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<BoxStatus> {
-    let store = cache::store(STORE)?;
-    let key = key(record)?;
     // An answer of another shape, from before a deploy, is no answer...
-    let last: Option<BoxStatus> = store.get(&key).await.unwrap_or(None);
-    if let Some(last) = &last
-        && last
-            .checked_at
-            .is_some_and(|at| now().duration_since(at).as_secs() < FRESH_SECONDS)
-    {
+    let last = cached(record).await?;
+    if let Some(last) = last.as_ref().filter(|last| fresh(last)) {
         return Ok(last.clone());
     }
 
     let asked = match token(viewer).await {
-        Ok(token) => asked(&token, viewer.user.id, record).await,
+        Ok(token) => ask(&token, viewer.user.id, record).await,
         Err(error) => Err(error),
     };
     match asked {
-        Ok(status) => {
-            store.put(&key, &status, 7.days()).await?;
-            Ok(status)
-        }
+        Ok(status) => Ok(status),
         Err(error) => {
             tracing::info!(machine = %record.machine, %error, "a Box's pull request status is stale");
             Ok(stale(last, record))
         }
     }
+}
+
+/// GitHub answered it in the last 20 seconds.
+fn fresh(status: &BoxStatus) -> bool {
+    status
+        .checked_at
+        .is_some_and(|at| now().duration_since(at).as_secs() < FRESH_SECONDS)
+}
+
+/// GitHub's answer now, kept for the next ask. An error is GitHub's or the token's.
+async fn ask(token: &Token, person: u64, record: &BoxRecord) -> laravel::Result<BoxStatus> {
+    let status = asked(token, person, record).await?;
+    cache::store(STORE)?.put(&key(record)?, &status, 7.days()).await?;
+
+    Ok(status)
 }
 
 /// The person's token. A session keeps one for an hour at most and hands it to a launch, while the Dashboard stays
@@ -146,35 +154,106 @@ pub async fn cached(record: &BoxRecord) -> laravel::Result<Option<BoxStatus>> {
     Ok(cache::store(STORE)?.get(&key(record)?).await.unwrap_or(None))
 }
 
-/// How often the background tick `pull-statuses` asks GitHub about each running Box.
-pub const REFRESH_SECONDS: i64 = 120;
+/// How often the background tick `pull-statuses` runs.
+pub const REFRESH_SECONDS: i64 = 150;
+/// A Box whose status GitHub gave this recently, to an open Dashboard for example, is not asked
+/// about again by the tick.
+const RECENT_ENOUGH_SECONDS: i64 = 60;
+/// A round stops asking once the statuses it got name this many open pull requests: each costs
+/// GitHub up to four requests. The Boxes asked about longest ago go first, so the next round goes
+/// on where this one stopped.
+pub const ROUND_PULLS: usize = 20;
+/// While this key is in the cache, GitHub limited the rate and no round asks it anything.
+const BACKOFF_KEY: &str = "pull-statuses:backoff";
+/// How long to wait after a rate limit that names no end.
+const BACKOFF_SECONDS: i64 = 15 * 60;
 
-/// The background tick (#551): asks GitHub again about each Box the `t3-attention` tick last saw
-/// running, with the token [`GitHubSource::Mcp`] gives for its launcher, so the Warnings page and
-/// its count follow the pull requests without an open Dashboard. A launcher without such a token
-/// is passed over; [`of`] keeps its 20-second reuse and its stale answer when GitHub fails.
+/// The background tick (#551): asks GitHub again about the Boxes the `t3-attention` tick last saw
+/// running, so the Warnings follow their pull requests without an open Dashboard. Each round asks
+/// about [`ROUND_PULLS`] open pull requests at most, the Boxes asked about longest ago first, and
+/// a rate limit ends the round and every round until GitHub's reset. A Box without a token
+/// ([`background_token`]) is passed over; another failure is logged and the round goes on.
 pub async fn refresh_running() -> laravel::Result<()> {
+    let store = cache::store(STORE)?;
+    if store.has(BACKOFF_KEY).await? {
+        return Ok(());
+    }
+    let mut due = Vec::new();
     for record in BoxRecord::query().get().await? {
         if !matches!(attention::cached(&record).await?, Some(State::Running(_))) {
             continue;
         }
+        let checked_at = cached(&record).await?.and_then(|status| status.checked_at);
+        if checked_at.is_some_and(|at| now().duration_since(at).as_secs() < RECENT_ENOUGH_SECONDS) {
+            continue;
+        }
+        due.push((checked_at, record));
+    }
+    due.sort_by_key(|(checked_at, record)| (*checked_at, record.id));
+
+    let mut pulls = 0;
+    for (_, record) in due {
+        if pulls >= ROUND_PULLS {
+            break;
+        }
         let Some(user) = User::find(record.user_id).await? else {
             continue;
         };
-        match GitHubSource::Mcp.token(&user).await {
-            Ok(_) => {}
-            Err(error) if error.is::<GitHubTokenNeeded>() => continue,
+        let token = match background_token(&user, &record).await {
+            Ok(Some(token)) => token,
+            Ok(None) => continue,
             Err(error) => {
                 tracing::info!(machine = %record.machine, %error, "no token to refresh a Box's pull request status");
                 continue;
             }
-        }
-        if let Err(error) = of(&mut Viewer::new(GitHubSource::Mcp, &user), &record).await {
-            tracing::warn!(machine = %record.machine, %error, "a Box's pull request status was not refreshed");
+        };
+        match ask(&token, user.id, &record).await {
+            Ok(status) => pulls += status.pulls.iter().filter(|pull| is_open(pull.state)).count().max(1),
+            Err(error) => {
+                if let Some(limited) = error.downcast_ref::<RateLimited>() {
+                    let seconds = limited
+                        .reset
+                        .map_or(BACKOFF_SECONDS, |reset| reset.as_second() - now().as_second())
+                        .clamp(60, 60 * 60);
+                    tracing::warn!(machine = %record.machine, seconds, "GitHub limited the rate: no pull request status is refreshed until its reset");
+                    store.put(BACKOFF_KEY, true, seconds.seconds()).await?;
+                    return Ok(());
+                }
+                tracing::warn!(machine = %record.machine, %error, "a Box's pull request status was not refreshed");
+            }
         }
     }
 
     Ok(())
+}
+
+pub fn is_open(state: PullState) -> bool {
+    matches!(state, PullState::Open | PullState::Draft)
+}
+
+/// The token the tick asks with for a Box: one that outlives a restart of the Kitchen and the
+/// hour of a sign-in. In `app` mode the Kitchen's own App, for the Box's repository alone
+/// ([`InstallationToken::as_pull_reader`]); in `launcher` mode the launcher's grant, which a
+/// refresh keeps current; under simulated GitHub the launcher as their last sign-in gave them.
+/// `None` when there is none: no App installed there, no grant.
+///
+/// [`InstallationToken::as_pull_reader`]: crate::actions::github_app::InstallationToken::as_pull_reader
+async fn background_token(user: &User, record: &BoxRecord) -> laravel::Result<Option<Token>> {
+    if github::is_simulated() {
+        return Ok(Some(github::remembered_simulated(&user.login).await?.token()?));
+    }
+    if !BoxTokenMode::now().is_app() {
+        return match GitHubSource::Mcp.token(user).await {
+            Ok(token) => Ok(Some(token)),
+            Err(error) if error.is::<GitHubTokenNeeded>() => Ok(None),
+            Err(error) => Err(error),
+        };
+    }
+
+    Ok(github_app::installation_token(&record.target()?.repository)
+        .await?
+        .ok()
+        .map(|token| token.as_pull_reader()))
 }
 
 fn key(record: &BoxRecord) -> laravel::Result<String> {

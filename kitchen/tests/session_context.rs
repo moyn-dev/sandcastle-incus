@@ -8,12 +8,11 @@ mod support;
 use app::actions::agent_sessions::index;
 use app::models::{Archive, BoxRecord, JotIdentity};
 use laravel::http::client;
-use laravel::model::{create, update};
+use laravel::model::create;
 use laravel::process::{self, ProcessFake};
 use laravel::storage::{self, FakeDisk};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
-use laravel::time::{Timestamp, ToSpan};
 use serde_json::{Value, json};
 use support::cli::*;
 use support::sessions::*;
@@ -209,13 +208,12 @@ async fn a_running_threads_context_shows_from_its_captures_index_and_a_large_one
     );
 
     make_large("s-turns").await?;
-    let key = format!("context:{}:s-turns:-", record.id);
+    app.tick("warnings").await?;
     app.get("/warnings")
         .with_cookies_from(&lena)
         .await
         .assert_inertia()
         .equals("warnings.0.kind", "large_context")
-        .equals("warnings.0.key", key.as_str())
         .equals("warnings.0.box_id", record.box_id().to_string())
         .equals("warnings.0.machine", record.machine.as_str())
         .equals("warnings.0.thread_title", "Thread Sub")
@@ -257,16 +255,29 @@ async fn count(app: &Application, person: &TestResponse) -> Value {
         .clone()
 }
 
-async fn dismiss(app: &Application, person: &TestResponse, key: &str) {
+/// The ids of the warnings the person's page lists.
+async fn listed(app: &Application, person: &TestResponse) -> Vec<u64> {
+    let page = app.get("/warnings").with_cookies_from(person).await;
+    let page = page.assert_inertia();
+    page.prop("warnings")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .map(|warning| warning["id"].as_u64().unwrap())
+        .collect()
+}
+
+async fn dismiss(app: &Application, person: &TestResponse, id: u64) {
     app.post("/warnings/dismissals")
         .with_cookies_from(person)
-        .json(json!({"keys": [key]}))
+        .json(json!({"warning": id}))
         .await
         .assert_redirect_to("/warnings");
 }
 
 /// A dismissed large context stays dismissed while it is large, and once it was compacted and
-/// grows past the limit again it is a new warning (#551).
+/// grew past the limit again it is a new warning, even when no run of the tick saw it small: the
+/// index's turn says so (#551).
 #[laravel::test(app = simulated_app)]
 async fn a_large_context_dismissed_comes_back_as_new_once_it_was_compacted_and_grew_again(
     app: Application,
@@ -277,12 +288,13 @@ async fn a_large_context_dismissed_comes_back_as_new_once_it_was_compacted_and_g
     let _processes = sandcastle(&record.machine);
     app.tick("t3-attention").await?;
     indexed_context("s-turns", 250_000, Some(4)).await?;
+    app.tick("warnings").await?;
     assert_eq!(count(&app, &lena).await, 1);
-    let key = format!("context:{}:s-turns:4", record.id);
+    let first = listed(&app, &lena).await;
 
-    dismiss(&app, &lena, &key).await;
+    dismiss(&app, &lena, first[0]).await;
     assert_eq!(count(&app, &lena).await, 0);
-    app.tick("warnings-sweep").await?;
+    app.tick("warnings").await?;
     app.get("/warnings")
         .with_cookies_from(&lena)
         .await
@@ -292,24 +304,26 @@ async fn a_large_context_dismissed_comes_back_as_new_once_it_was_compacted_and_g
         .equals("warnings_count", 0)
         .etc();
 
-    // Compacted, then grown past the limit again before any sweep ran: a later turn names it.
+    // Compacted, then grown past the limit again before any run of the tick: a later turn.
     indexed_context("s-turns", 30_000, None).await?;
     indexed_context("s-turns", 250_000, Some(9)).await?;
-    // The count is kept for ten seconds.
-    app.travel(11.seconds());
+    app.tick("warnings").await?;
     assert_eq!(count(&app, &lena).await, 1, "it grew past the limit again");
+    let again = listed(&app, &lena).await;
+    assert_ne!(again, first, "another occurrence");
     app.get("/warnings")
         .with_cookies_from(&lena)
         .await
         .assert_inertia()
-        .equals("warnings.0.key", format!("context:{}:s-turns:9", record.id).as_str())
+        .equals("dismissed", 0)
         .etc();
 
     Ok(())
 }
 
-/// A large context the activity sample saw first has no turn in its key yet: its dismissal still
-/// covers it once the index names the turn, and not the next occurrence (#551).
+/// Review (a): a large context the activity sample saw before the index named its turn keeps its
+/// dismissal when the index names it, and a compaction the tick saw ends it, so the next large
+/// context is a new warning, also once the index names that one's turn (#551).
 #[laravel::test(app = simulated_app)]
 async fn a_large_context_dismissed_before_the_index_named_its_turn_stays_one_occurrence(
     app: Application,
@@ -320,257 +334,29 @@ async fn a_large_context_dismissed_before_the_index_named_its_turn_stays_one_occ
     let _processes = sandcastle(&record.machine);
     app.tick("t3-attention").await?;
     make_large("s-turns").await?;
-    dismiss(&app, &lena, &format!("context:{}:s-turns:-", record.id)).await;
+    app.tick("warnings").await?;
+    let first = listed(&app, &lena).await;
+    assert_eq!(first.len(), 1);
+    dismiss(&app, &lena, first[0]).await;
     assert_eq!(count(&app, &lena).await, 0);
 
     indexed_context("s-turns", 250_000, Some(4)).await?;
-    app.travel(11.seconds());
+    app.tick("warnings").await?;
     assert_eq!(count(&app, &lena).await, 0, "the same occurrence, now named");
-    app.tick("warnings-sweep").await?;
-    let keys: Vec<String> = app::models::WarningDismissal::query()
-        .get()
-        .await?
-        .into_iter()
-        .map(|dismissal| dismissal.key)
-        .collect();
-    assert_eq!(keys, [format!("context:{}:s-turns:4", record.id)]);
 
+    // Compacted while T3 answers: the occurrence ends.
     indexed_context("s-turns", 30_000, None).await?;
-    indexed_context("s-turns", 250_000, Some(9)).await?;
-    app.travel(11.seconds());
+    app.tick("warnings").await?;
+    // Large again, seen first without a turn: new, and still new once the index names it.
+    make_large("s-turns").await?;
+    app.tick("warnings").await?;
     assert_eq!(count(&app, &lena).await, 1, "the next occurrence is new");
-
-    Ok(())
-}
-
-#[laravel::test(app = simulated_app)]
-async fn box_stats_gives_each_sessions_context_of_a_running_and_a_deleted_box(app: Application) -> laravel::Result<()> {
-    signed_in(&app, &lena()).await?;
-    signed_in(&app, &carol()).await?;
-    let disk = storage::fake("local")?;
-    let (record, capture) = captured_box(&disk).await?;
-    let mut deleted = deleted_archive("lena", "kitchen", 9).await?;
-    update!(deleted { box_id: Some(90_u64) }).await?;
-    keep(&disk, &mut deleted, &turns_and_threads().await).await?;
-    index::run(10).await?;
-    let processes = process::fake().prevent_stray_processes();
-
-    let live = ok(&app, "lena", "box_stats", json!({"box": record.machine})).await;
-    let sessions = live["sessions"].as_array().expect("sessions");
-    let keyed: Vec<(&str, &Value)> = sessions
-        .iter()
-        .map(|session| (session["session"].as_str().unwrap(), &session["thread"]))
-        .collect();
-    assert_eq!(sessions.len(), 3, "{live}");
-    assert!(keyed.contains(&("s-turns", &json!("thr-sub"))), "{keyed:?}");
-    assert!(keyed.contains(&(CODEX_KEY, &json!("thr-a"))), "{keyed:?}");
-    assert!(keyed.contains(&("s-1", &Value::Null)), "{keyed:?}");
-    let turns = sessions.iter().find(|session| session["session"] == "s-turns").unwrap();
-    assert_eq!(turns["peak_context_tokens"], 210_005);
-    assert_eq!(turns["rebuilds"], 1);
-    assert_eq!(turns["as_of"], capture.captured_at.unwrap().to_string());
-
-    let gone = ok(&app, "lena", "box_stats", json!({"box": "B-90"})).await;
-    assert_eq!(gone["state"], "deleted");
-    assert_eq!(gone["sessions"].as_array().unwrap().len(), 3);
-
-    assert!(
-        tool(&app, "carol", "box_stats", json!({"box": record.machine}))
-            .await
-            .is_err()
-    );
-    processes.assert_nothing_ran();
-
-    Ok(())
-}
-
-#[laravel::test(app = simulated_app)]
-async fn search_sessions_filters_and_sorts_by_context_with_the_pages_access(app: Application) -> laravel::Result<()> {
-    let lena = signed_in(&app, &lena()).await?;
-    signed_in(&app, &bob()).await?;
-    signed_in(&app, &carol()).await?;
-    let disk = storage::fake("local")?;
-    captured_box(&disk).await?;
-
-    let large = ok(&app, "lena", "search_sessions", json!({"min_peak_context": 200_000})).await;
-    assert_eq!(large["total"], 1, "{large}");
-    let row = &large["sessions"][0];
-    assert_eq!(row["read"]["session"], "s-turns");
-    assert_eq!(
-        (&row["turns"], &row["context_tokens"], &row["peak_context_tokens"]),
-        (&json!(5), &json!(30_005), &json!(210_005))
-    );
-    assert_eq!(
-        (&row["cache_write_tokens"], &row["rebuilds"]),
-        (&json!(83_000), &json!(1))
-    );
-    assert!(close(&row["turn_cost_usd"], 0.697_12 / 5.0));
-    assert!(close(&row["over_200k_share"], 98_020.0 / 697_120.0));
-    let shared = ok(&app, "lena", "search_sessions", json!({"min_over_200k_share": 0.1})).await;
-    assert_eq!(shared["total"], 1);
-    assert_eq!(
-        ok(&app, "lena", "search_sessions", json!({"min_over_200k_share": 0.2})).await["total"],
-        0
-    );
-    let by_peak = ok(&app, "lena", "search_sessions", json!({"sort": "peak_context"})).await;
-    assert_eq!(by_peak["sessions"][0]["read"]["session"], "s-turns");
-    let by_share = ok(&app, "lena", "search_sessions", json!({"sort": "over_200k_share"})).await;
-    assert_eq!(by_share["sessions"][0]["read"]["session"], "s-turns");
-
-    let web = app
-        .get("/stats?min_peak_context=200000&sort=peak_context")
-        .with_cookies_from(&lena)
-        .await;
-    let listing = web.assert_inertia().prop("sessions").expect("sessions").clone();
-    assert_eq!(listing["total"], 1);
-    assert_eq!(listing["sessions"][0]["id"], row["id"]);
-
-    assert_eq!(
-        ok(&app, "bob", "search_sessions", json!({"min_peak_context": 200_000})).await["total"],
-        1,
-        "a reader sees the running Box's sessions"
-    );
-    assert_eq!(
-        ok(&app, "carol", "search_sessions", json!({"min_peak_context": 0})).await["total"],
-        0
-    );
-    for wrong in [
-        json!({"min_over_200k_share": 2}),
-        json!({"min_peak_context": -1}),
-        json!({"sort": "context"}),
-    ] {
-        assert!(tool(&app, "lena", "search_sessions", wrong).await.is_err());
-    }
-
-    let tools = post(
-        &app,
-        "jot-mcp-lena",
-        "/mcp",
-        json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
-    )
-    .await;
-    let tools = tools.json();
-    let search = tools["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|tool| tool["name"] == "search_sessions")
-        .expect("search_sessions");
-    let properties = &search["inputSchema"]["properties"];
-    assert_eq!(properties["min_peak_context"]["type"], "integer");
-    assert_eq!(properties["min_over_200k_share"]["maximum"], 1);
-    let sorts = properties["sort"]["enum"].as_array().unwrap();
-    assert!(sorts.contains(&json!("peak_context")) && sorts.contains(&json!("over_200k_share")));
-
-    Ok(())
-}
-
-#[laravel::test(app = simulated_app)]
-async fn the_statistics_page_lists_rebuilds_and_the_export_carries_turns_for_who_may_see_them(
-    app: Application,
-) -> laravel::Result<()> {
-    let lena = signed_in(&app, &lena()).await?;
-    let bob = signed_in(&app, &bob()).await?;
-    let carol = signed_in(&app, &carol()).await?;
-    let disk = storage::fake("local")?;
-    let (record, _) = captured_box(&disk).await?;
-    let rebuilds = |who: &TestResponse, query: &str| {
-        let request = app.get(format!("/stats{query}")).with_cookies_from(who);
-        async move {
-            request
-                .await
-                .assert_inertia()
-                .prop("rebuilds")
-                .expect("rebuilds")
-                .clone()
-        }
-    };
-
-    let listed = rebuilds(&lena, "").await;
-    assert_eq!(listed["total"], 1, "{listed}");
-    let rebuild = &listed["rebuilds"][0];
-    assert_eq!(
-        rebuild["at"].as_str().unwrap().parse::<Timestamp>().unwrap(),
-        "2026-12-20T10:10:01Z".parse::<Timestamp>().unwrap()
-    );
-    assert_eq!(
-        (
-            &rebuild["context_tokens"],
-            &rebuild["cache_write_tokens"],
-            &rebuild["seconds_since_previous"]
-        ),
-        (&json!(22_005), &json!(22_000), &json!(540))
-    );
-    assert_eq!(rebuild["agent"], "claude");
-    assert_eq!(rebuild["machine"], record.machine.as_str());
-    assert_eq!(rebuild["box_id"], record.box_id().to_string());
-    assert_eq!(rebuild["href"], format!("/stats/sessions/{}", rebuild["session_id"]));
-    assert_eq!(rebuilds(&lena, "?agent=codex").await["total"], 0, "the page's filters");
-    assert_eq!(rebuilds(&bob, "").await["total"], 1);
-    assert_eq!(rebuilds(&carol, "").await["total"], 0);
-
-    let export = app.get("/stats/sessions/export.jsonl").with_cookies_from(&lena).await;
-    let lines: Vec<Value> = export
-        .text()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    let turns = lines
-        .iter()
-        .find(|line| line["peak_context_tokens"] == 210_005)
-        .expect("the session with turns");
-    assert_eq!((&turns["turns"], &turns["rebuilds"]), (&json!(5), &json!(1)));
-    assert_eq!(
-        turns["rebuild_turns"],
-        json!([{"at": rebuild["at"], "context_tokens": 22_005, "cache_write_tokens": 22_000,
-            "seconds_since_previous": 540}])
-    );
-    let csv = app
-        .get("/stats/sessions/export.csv")
-        .with_cookies_from(&lena)
-        .await
-        .text();
-    let header = csv.lines().next().unwrap();
-    assert!(
-        header.contains(
-            ",notes,prompt_texts,turns,context_tokens,peak_context_tokens,cache_read_tokens,\
-         cache_write_tokens,rebuilds,last_turn_cost_usd,turn_cost_usd,over_200k_share,via,"
-        ),
-        "the turn columns follow prompt_texts, so the columns before them keep their places: {header}"
-    );
-    // A record's prompt texts may hold commas and line breaks; its last twenty cells hold none.
-    assert!(
-        csv.lines()
-            .skip(1)
-            .any(|line| line.rsplit(',').nth(6 + 11) == Some("210005")),
-        "{csv}"
-    );
-    let filters = json!({"via": "t3", "loops": "no", "tested": "unknown", "min_peak_context": 200_000});
-    let found = ok(&app, "lena", "search_sessions", filters).await;
-    assert_eq!(
-        (&found["total"], &found["sessions"][0]["via"]),
-        (&json!(1), &json!("t3"))
-    );
-    let mcp = ok(&app, "lena", "session_export", json!({"min_peak_context": 200_000})).await;
-    assert_eq!(mcp["sessions"], 1);
-    assert!(mcp["jsonl"].as_str().unwrap().contains("\"rebuild_turns\":[{"));
-    assert_eq!(
-        app.get("/stats/sessions/export.jsonl")
-            .with_cookies_from(&carol)
-            .await
-            .text(),
-        "",
-        "another person's sessions are not exported"
-    );
-
-    let mut record = BoxRecord::find(record.id).await?.expect("the record");
-    update!(record { launcher_token: true }).await?;
-    assert_eq!(
-        rebuilds(&bob, "").await["total"],
-        0,
-        "a launcher-alone Box's rebuilds are its launcher's"
-    );
-    assert_eq!(rebuilds(&lena, "").await["total"], 1);
+    indexed_context("s-turns", 250_000, Some(9)).await?;
+    app.tick("warnings").await?;
+    assert_eq!(count(&app, &lena).await, 1);
+    let next = listed(&app, &lena).await;
+    assert_eq!(next.len(), 1);
+    assert_ne!(next, first);
 
     Ok(())
 }

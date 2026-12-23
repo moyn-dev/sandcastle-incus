@@ -47,10 +47,11 @@ pub fn configure() -> ApplicationBuilder {
                 .jitter(3.seconds())
                 .immediately()
                 .when(|host| host.is_server() && laravel::config().section::<Attention>().tick);
-            // Forgets the dismissals of warnings that cleared (#551), from the caches the tick above fills.
+            // The one writer of the warnings (#551), from the caches the tick above and the
+            // samplers fill.
             ticks
-                .every(15.seconds(), warnings::sweep)
-                .name("warnings-sweep")
+                .every(15.seconds(), warnings::tick)
+                .name("warnings")
                 .jitter(3.seconds())
                 .when(|host| host.is_server() && laravel::config().section::<Attention>().tick);
             // Keeps each running Box's pull request status current without an open Dashboard

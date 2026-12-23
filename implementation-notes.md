@@ -14548,3 +14548,57 @@ that a following `git log` prints, because after a refused commit it is the one 
   sweep already reads each person's Boxes once per tick.
 - **Dismiss all is the Kitchen's.** `POST /warnings/dismissals` takes `{"all": true}` and dismisses every warning the
   person has now. `keys` stays bounded at 500.
+
+## 2026-12-23: warnings are stored occurrences, written by one background tick (#551)
+
+This replaces the two entries above where they disagree: the occurrence keys computed from the
+caches at every read, the sweep that deleted dismissals, `warning_dismissals` and the count cache
+are gone. Two reviews found that deriving an occurrence's identity at read time kept breaking: the
+`:-` placeholder was renamed onto a later occurrence, the sweep judged freshness by two clocks, an
+expired status erased a dismissal, and a stopped Box's old status pinned a pull request.
+
+- **One row per occurrence.** `warnings` (`Warning`) keeps `kind`, `subject` and `marker`, the
+  times it was opened, last seen and closed, and `dismissed_at`. A dismissal is a column of the
+  row, since each row is already one person's: simpler than a second table and a join. The
+  migrations were unreleased, so 000551 was replaced, not followed by another.
+- **The writer.** Only the tick `warnings` opens and closes rows, with one `now` for the whole run
+  (`dashboard::reading` and `recent` take it now). Deviation from the brief, which said an
+  unobserved Box touches nothing: a condition that is present opens or keeps its row even when the
+  Box is not wholly observed, because the caches name only what counts now (a fresh T3 read's
+  threads, a direct session whose sample is fresh). Otherwise a direct session that stalls while
+  T3 does not answer would never be a warning. Only closing needs the observation. A Box record
+  that is deleted takes its rows by the cascade, so the tick need not close them.
+- **Markers.** A known marker that changes splits; an unknown one (`None`: a large context the
+  sample saw before the index named its turn, a loop without `since`) never splits, and the first
+  known one fills it. Residual: a context compacted and grown again with no run of the tick seeing
+  it small, all before the index names any turn, is one occurrence.
+- **`large_since_turn` and compactions.** The index ignored explicit compaction records: Claude
+  Code adds its turns after its other events, so the run is now computed over the events in time
+  order (`insights::ordered`, which the insights already use), and a `Compaction` event ends it.
+  Tests in `metrics.rs`, `claude.rs` and `codex.rs` use each agent's real record shapes.
+  `CURRENT_INDEX_VERSION` stays 8: it is unreleased, so no index was read with the old rule.
+- **The count is a SQL count** of open rows not dismissed, seen in the last 2 minutes
+  (`SHOWN_FOR`). An unobserved Box's rows leave the count without being closed and come back with
+  their dismissal. The page lists exactly those rows; a row whose details are momentarily missing
+  from the caches is listed without them (chosen over dropping it from both, which would need the
+  count to read the caches too).
+- **Pull requests.** Observed when a status GitHub gave in the last 6 minutes (`OBSERVED_FOR`,
+  over two rounds of the refresh) names the url; the freshest decides. A url no cached status
+  names closes only when a Box of its repository has a fresh status, or no Box of its repository
+  is left: an expired status is not an observation. Residual: a pass and a fail on one commit
+  within one refresh, or within the 10 minutes the checks cache keeps a pass, are one occurrence.
+- **The tick's token.** `GitHubSource::Mcp` in `app` mode is the process-local newest sign-in,
+  gone at a restart or after 8 hours. Now: `app` mode asks as the Kitchen's own App, read-only, for
+  the Box's repository alone (`installation_token`); `launcher` mode uses the launcher's grant,
+  which `github_grant` keeps and refreshes; simulated GitHub uses the person its last sign-in kept.
+  The App's token is safe here: it reads the Box's own repository, the status is cached per Box
+  and shown only behind `viewer.find_box`, to the launcher or to people GitHub says may read the
+  repository, and nothing that decides a person's access takes it. Rejected: the person's grant in
+  `app` mode, which that mode does not keep.
+- **Budget.** A round asks about the running Boxes asked about longest ago first and stops once
+  its statuses name 20 open pull requests (`ROUND_PULLS`); a Box asked about in the last minute,
+  by an open Dashboard for example, is skipped. A rate limit ends the round and sets
+  `pull-statuses:backoff` until GitHub's reset. The tick runs every 150 seconds.
+- **Dismiss one** sends the row's id (`{"warning": id}`); another person's or a closed row is a
+  `404`. Dismiss all takes the rows the count counts; Show them again clears the person's
+  dismissals of open rows.

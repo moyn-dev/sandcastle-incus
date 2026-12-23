@@ -249,11 +249,12 @@ export interface WaitingThread {
 
 /** A warning of one of the person's own Boxes (#551), in the order the page lists them. */
 export interface Warning {
-    /** Names this occurrence: a condition that clears and comes back is a new warning. */
-    key: string;
+    /** The occurrence's row: a condition that clears and comes back is a new warning. */
+    id: number;
     kind: 'looping' | 'stalled' | 'failing_pull' | 'large_context';
-    box_id: string;
-    machine: string;
+    /** `null` when the caches no longer name the Box: a pull request no fresh status lists. */
+    box_id: string | null;
+    machine: string | null;
     thread_title: string | null;
     agent: string | null;
     /** A session run without T3. */

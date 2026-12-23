@@ -6,7 +6,7 @@ use laravel::time::Timestamp;
 
 use super::commands::Outcome;
 use super::tools::{self, ToolKind};
-use super::{Event, Turn, What, pricing};
+use super::{Event, Turn, What, insights, pricing};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Metrics {
@@ -37,8 +37,9 @@ pub struct Metrics {
     pub context_tokens: i64,
     pub peak_context_tokens: i64,
     /// The turn, counted from 1, since which the context has been larger than [`LARGE_CONTEXT`]
-    /// without a break; `None` while it is not. A compaction ends the run, so a context that grows
-    /// past the limit again gets a later turn: this names one occurrence of a large context.
+    /// without a break; `None` while it is not. A turn at or under the limit and a compaction
+    /// record both end the run, so a context that is large again gets a later turn: this names one
+    /// occurrence of a large context.
     pub large_since_turn: Option<i64>,
     pub cache_read_tokens: i64,
     pub cache_write_tokens: i64,
@@ -194,8 +195,32 @@ pub fn of(events: &[Event]) -> Metrics {
         metrics.duration_seconds = end.as_second() - start.as_second();
     }
     turns.finish(&mut metrics);
+    metrics.large_since_turn = large_since_turn(events);
 
     metrics
+}
+
+/// Since which turn the context has been large without a break, in the order of time: a parser
+/// gives its turns after its other events (Claude Code's), so a compaction is placed by its time.
+fn large_since_turn(events: &[Event]) -> Option<i64> {
+    let mut turns = 0;
+    let mut since = None;
+    for event in insights::ordered(events) {
+        match &event.what {
+            What::Compaction => since = None,
+            What::Turn(turn) => {
+                turns += 1;
+                since = match since {
+                    _ if turn.context() <= LARGE_CONTEXT => None,
+                    Some(since) => Some(since),
+                    None => Some(turns),
+                };
+            }
+            _ => {}
+        }
+    }
+
+    since
 }
 
 /// What the turns add up to, as they come.
@@ -213,11 +238,6 @@ impl Turns {
         metrics.turns += 1;
         metrics.context_tokens = context;
         metrics.peak_context_tokens = metrics.peak_context_tokens.max(context);
-        metrics.large_since_turn = match metrics.large_since_turn {
-            _ if context <= LARGE_CONTEXT => None,
-            Some(since) => Some(since),
-            None => Some(metrics.turns),
-        };
         metrics.cache_read_tokens += turn.cache_read;
         metrics.cache_write_tokens += turn.cache_write();
         if let Some((previous_at, previous_context)) = self.previous
@@ -452,6 +472,15 @@ mod tests {
             Some(5),
             "grown past the limit again: another occurrence"
         );
+    }
+
+    #[test]
+    fn a_compaction_record_ends_a_large_context_even_when_the_next_turn_is_large_again() {
+        let large = |second| Event::new(at(second), turn("claude-sonnet-4", 250_000, 0));
+        let events = vec![large(0), Event::new(at(1), What::Compaction), large(2)];
+
+        assert_eq!(of(&events).large_since_turn, Some(2));
+        assert_eq!(of(&[large(0), large(2)]).large_since_turn, Some(1));
     }
 
     #[test]

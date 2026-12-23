@@ -31,11 +31,11 @@ function useWarningsPoll() {
     }, [start, stop]);
 }
 
-function dismiss(keys: string[]) {
-    router.post('/warnings/dismissals', { keys }, { preserveScroll: true });
+function dismiss(id: number) {
+    router.post('/warnings/dismissals', { warning: id }, { preserveScroll: true });
 }
 
-/** Every warning the person has now, decided by the Kitchen: however many there are. */
+/** Every warning the person's count counts now, decided by the Kitchen: however many there are. */
 function dismissAll() {
     router.post('/warnings/dismissals', { all: true }, { preserveScroll: true });
 }
@@ -113,7 +113,9 @@ function Since({ warning, at }: { warning: Warning; at: string }) {
 }
 
 function Item({ warning }: { warning: Warning }) {
-    const title = warning.pull ? warning.pull.title : warning.thread_title || 'Untitled session';
+    const title = warning.pull
+        ? warning.pull.title
+        : warning.thread_title || (warning.kind === 'failing_pull' ? 'A pull request' : 'Untitled session');
     const agent = warning.agent ?? warning.context?.agent ?? null;
     return (
         <li
@@ -132,7 +134,11 @@ function Item({ warning }: { warning: Warning }) {
                         <b>{title}</b>
                     )}{' '}
                     <span className="text-xs text-muted">
-                        <code className="rounded bg-code px-1.5 py-0.5 text-accent">{warning.box_id}</code>{' '}
+                        {warning.box_id && (
+                            <>
+                                <code className="rounded bg-code px-1.5 py-0.5 text-accent">{warning.box_id}</code>{' '}
+                            </>
+                        )}
                         {warning.machine}
                         {agent && ` · ${agent}`}
                         {warning.direct && ' · direct'}
@@ -149,12 +155,14 @@ function Item({ warning }: { warning: Warning }) {
                 </div>
             </div>
             <div className="flex items-center gap-1.5">
-                <ThreadReach machine={warning.machine} direct={warning.direct} canReach={warning.can_reach} />
+                {warning.machine && (
+                    <ThreadReach machine={warning.machine} direct={warning.direct} canReach={warning.can_reach} />
+                )}
                 <button
                     type="button"
                     className="px-2.5 py-1 text-sm"
                     aria-label={`Dismiss: ${title}`}
-                    onClick={() => dismiss([warning.key])}
+                    onClick={() => dismiss(warning.id)}
                 >
                     Dismiss
                 </button>
@@ -202,7 +210,7 @@ export default function Warnings({ warnings, dismissed }: Props) {
                 ) : (
                     <ul className="space-y-2.5">
                         {warnings.map((warning) => (
-                            <Item key={warning.key} warning={warning} />
+                            <Item key={warning.id} warning={warning} />
                         ))}
                     </ul>
                 )}

@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::LazyLock;
 
+use laravel::auth::social::Token;
 use laravel::http::client::{self, PendingRequest};
 use laravel::model::{create, update};
 use laravel::time::{Timestamp, ToSpan};
@@ -88,6 +89,20 @@ impl InstallationToken {
 
     pub fn secret(&self) -> &str {
         &self.0
+    }
+
+    /// The token as the bearer `actions::github::pulls` and `github::issue` send, for the one
+    /// caller that reads a Box's pull requests with no person behind it:
+    /// `pull_status::refresh_running` in `app` mode (#551). What it reads is of the Box's own
+    /// repository and goes to whoever sees that Box, who may read the repository anyway. Nothing
+    /// that decides a person's access may take it.
+    pub fn as_pull_reader(&self) -> Token {
+        Token {
+            access: self.0.clone(),
+            refresh: None,
+            expires_at: None,
+            scopes: Vec::new(),
+        }
     }
 }
 
