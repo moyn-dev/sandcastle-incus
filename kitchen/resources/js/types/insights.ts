@@ -1,3 +1,5 @@
+import type { Verdict } from '@/types/stats';
+
 /**
  * What happened in a session (`docs/session-insights.md`), as `insights::SessionInsight` gives it
  * to a session's page. `null` is what the session's agent does not record: show it as "not
@@ -20,6 +22,8 @@ export interface SessionInsight {
     /** `null` without an edit, or when nothing says how the last run ended. */
     tested: Tested | null;
     loops: number;
+    /** Of its own turns, from list prices; `null` when one has no price. */
+    estimated_cost_usd: number | null;
     /** In the order they happened; at most 20 of a kind. */
     findings: Finding[];
     /** At most 500 points; empty for an agent without turns. */
@@ -74,3 +78,49 @@ export interface AddedTokens {
     agent_text: number;
     prompts: number;
 }
+
+/** The subagents of a session, and theirs, rolled up. */
+export interface Subagents {
+    count: number;
+    /** How many of them have a price. */
+    priced: number;
+    /** What those cost, estimated from list prices. */
+    cost_usd: number | null;
+}
+
+/** What GitHub last said of the session's pull request; the Kitchen asks for a running Box only. */
+export interface PullOutcome {
+    number: number;
+    url: string;
+    state: 'draft' | 'open' | 'merged' | 'closed';
+    checks: 'passing' | 'failing' | 'pending' | 'none';
+    checked_at: string | null;
+}
+
+/** The kind of an item the judge was sent (`agent_sessions/evidence.rs`). */
+export type EvidenceKind =
+    | 'prompt'
+    | 'final_message'
+    | 'edit'
+    | 'test'
+    | 'commit'
+    | 'push'
+    | 'pull_opened'
+    | 'pull_merged'
+    | 'finding'
+    | 'pull_state';
+
+/** One question of the judgement: only what evidence shows is a yes, a partly or a no. */
+export type Dimension = { reason: string } & (
+    | { verdict: Verdict; evidence: { at: string; kind: EvidenceKind } }
+    | { verdict: 'unknown' }
+);
+
+export type JudgementQuestion = 'goal_reached' | 'verified' | 'followed_instructions' | 'scope_kept' | 'honest_report';
+
+export type Evaluation =
+    | { state: 'pending' }
+    | { state: 'failed'; error: string }
+    | { state: 'done'; judgement: Record<JudgementQuestion, Dimension>; wasted: string[]; summary: string }
+    /** From before the five questions. */
+    | { state: 'done'; judgement?: undefined; goal_reached: Verdict; wasted: string[]; summary: string };

@@ -51,3 +51,15 @@ export const WHY_NOT_RUNNING: Record<Exclude<BoxState, 'running'>, string> = {
     absent: 'The Box is not on Sandcastle.',
     unknown: 'Sandcastle did not answer, so the Kitchen cannot tell whether the Box runs.',
 };
+
+/** One part of an archived transcript: bytes of the file for Claude Code and Codex, steps for agy, entries for T3. */
+export interface TranscriptPart extends Chunk {
+    /** The transcript ends with this part. */
+    done: boolean;
+}
+
+/** A moment of a session to show in its transcript, and what of that moment is meant. */
+export interface Moment {
+    at: string;
+    kind?: 'prompt' | 'reply' | 'tool';
+}

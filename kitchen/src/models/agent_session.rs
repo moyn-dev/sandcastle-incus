@@ -68,9 +68,10 @@ pub struct AgentSession {
     pub notes: Option<String>,
     pub rated_by: Option<u64>,
     pub rated_at: Option<Timestamp>,
-    /// JSON: `{goal_reached, wasted, summary}` from the model proxy, asked for by a person.
+    /// JSON: `agent_sessions::evaluation::Evaluation`, from the model, asked for by a person.
     pub evaluation: Option<String>,
-    /// The evaluation's `goal_reached`, kept apart so the list can filter by it.
+    /// The evaluation's `goal_reached`, kept apart so the list can filter by it. `None` when the
+    /// model could not tell.
     pub verdict: Option<Verdict>,
     pub evaluated_at: Option<Timestamp>,
     pub indexed_at: Timestamp,

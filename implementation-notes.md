@@ -14145,6 +14145,27 @@ the operator authorized that change. Decisions not in the request:
 - **The stored document is a tagged enum** (`version`), so a new shape is a new variant. A document that does not parse
   is no insight until the archive is read again.
 
+## 2026-12-22: session insights, the session page and its judge
+
+`kitchen/docs/session-insights.md` is the contract. Decisions it did not settle:
+
+- **Cost shown first is the estimate, not what the agent said.** Findings and the cost strip use list prices, and the
+  figures must add up. What Claude Code said (`cost-state`) stays under Numbers, and leads only without an estimate.
+- **A thread's wait is used for its session only when it fits** in that session's duration: a thread can have run on
+  another session before.
+- **A jump reads one part.** For files it is a binary search by the records' times, 64 KiB a step, because a transcript
+  can be over 9 MB. An index of offsets would be faster, but needs a table and a new read of every archive. T3 and agy
+  are databases that are read whole for any part already, so there the nearest entry is looked up in memory.
+- **Parts between two loaded ones stay a visible gap** with its own button. Filling it at once would load the transcript.
+- **The judge reads the transcript again when asked.** The index keeps no replies and no outputs, and storing them for a
+  question few people ask would copy session text into the database.
+- **Of too many items the first and the newest stay**: the first prompt is the task, and the end says most of the result.
+- **Two JSON objects in an answer are no answer.** Taking the first or the last would let quoted text choose.
+- **The model can still be talked into a wrong yes** by a session's text, if it names a real item. The page shows that
+  item, so a person can check it. The schema and the delimiting do not prevent it.
+- **Waiting is green, not the prototype's yellow.** Yellow beside the orange of tools failed the colour vision check in
+  both themes (`validate_palette.js`: 3.5 of the 8 needed, dark).
+- **Pull request state comes from the Box list's cache only.** The page asks GitHub nothing, so a deleted Box has none.
 ## 2026-12-22: session insights after review
 
 - **A small shell parser instead of patterns** (`shell.rs`). Every false answer came from a pattern over a whole line. A

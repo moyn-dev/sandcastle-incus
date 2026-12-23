@@ -16,6 +16,36 @@ pub struct Counted {
     pub thread: Option<AgentSession>,
 }
 
+/// The session a row belongs to: the row with the T3 thread that runs on it, or for a thread's
+/// row the native session it runs on.
+pub async fn of(row: &AgentSession) -> laravel::Result<Counted> {
+    let same_archive = AgentSession::query().filter(AgentSession::archive_id.eq(row.archive_id));
+    let others = match (row.agent, &row.native_key) {
+        (Agent::T3, Some(native)) => {
+            same_archive
+                .filter(AgentSession::session_key.eq(native.as_str()) & AgentSession::agent.ne(Agent::T3))
+                .get()
+                .await?
+        }
+        (Agent::Claude | Agent::Codex, _) => {
+            same_archive
+                .filter(AgentSession::native_key.eq(row.session_key.as_str()) & AgentSession::agent.eq(Agent::T3))
+                .get()
+                .await?
+        }
+        _ => Vec::new(),
+    };
+    let alone = Counted {
+        session: row.clone(),
+        thread: None,
+    };
+
+    Ok(counted(std::iter::once(row.clone()).chain(others).collect())
+        .into_iter()
+        .find(|counted| counted.has(row.id))
+        .unwrap_or(alone))
+}
+
 /// The sessions of `rows`, each T3 thread merged into the session it runs on, in the order of
 /// `rows`. Of several threads on one session, the one active last is kept.
 pub fn counted(rows: Vec<AgentSession>) -> Vec<Counted> {
@@ -60,6 +90,18 @@ pub fn counted(rows: Vec<AgentSession>) -> Vec<Counted> {
 }
 
 impl Counted {
+    /// Whether the row `id` is this session or its thread.
+    pub fn has(&self, id: u64) -> bool {
+        self.session.id == id || self.thread.as_ref().is_some_and(|thread| thread.id == id)
+    }
+
+    /// Whether the session pushed work, or opened or merged a pull request.
+    pub fn reached_github(&self) -> bool {
+        std::iter::once(&self.session)
+            .chain(&self.thread)
+            .any(|row| row.pushed_branch || row.pull_opened || row.pull_merged)
+    }
+
     /// The thread's value, else the session's own.
     fn thread_first<T>(&self, value: impl Fn(&AgentSession) -> Option<T>) -> Option<T> {
         self.thread.as_ref().and_then(&value).or_else(|| value(&self.session))
@@ -71,11 +113,12 @@ impl Counted {
     }
 
     /// As it is stored: show it through `shown_text`.
-    pub fn title(&self) -> Option<&str> {
+    /// The row whose title is shown: the thread's, else the session's own.
+    pub fn titled(&self) -> &AgentSession {
         self.thread
             .as_ref()
-            .and_then(|thread| thread.title.as_deref())
-            .or(self.session.title.as_deref())
+            .filter(|thread| thread.title.is_some())
+            .unwrap_or(&self.session)
     }
 
     pub fn permission_mode(&self) -> Option<String> {

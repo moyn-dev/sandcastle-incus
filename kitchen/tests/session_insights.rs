@@ -248,7 +248,11 @@ async fn a_thread_and_the_session_it_runs_on_count_once(app: Application) -> lar
         .find(|counted| counted.session.agent == Agent::Codex)
         .expect("Codex's session");
     assert_eq!(merged.session.input_tokens, 31_554);
-    assert_eq!(merged.title(), Some("Review the diff"), "the thread's");
+    assert_eq!(
+        merged.titled().title.as_deref(),
+        Some("Review the diff"),
+        "the thread's"
+    );
     assert_eq!(merged.permission_mode().as_deref(), Some("full-access"));
     assert_eq!(merged.plan_mode(), Some(true));
     assert_eq!(merged.waiting_seconds(), Some(90), "Codex did not record it, T3 did");
