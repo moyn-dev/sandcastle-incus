@@ -112,7 +112,7 @@ pub struct T3 {
     pub pinned: Option<String>,
 }
 
-/// A thread an Update T3 would end.
+/// A thread a T3 restart would end.
 #[derive(Debug, Clone, Serialize)]
 pub struct EndingThread {
     pub title: String,
@@ -128,7 +128,7 @@ pub struct Preview {
     pub built: Built,
     pub up_to_date: bool,
     pub t3: T3,
-    /// The threads that work or wait now; an Update T3 restarts T3, which ends their agent sessions.
+    /// The threads that work or wait now; a T3 restart ends their agent sessions.
     pub working: Vec<EndingThread>,
     /// When the threads were read; `None` when T3 did not answer.
     pub working_observed_at: Option<Timestamp>,

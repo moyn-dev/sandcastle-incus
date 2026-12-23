@@ -27,6 +27,34 @@ export interface T3 {
     unused_link: boolean;
     expires_at: string | null;
     links: Links | null;
+    /** When T3 was read: the tick's read for the list (#552), else when this page got the answer. */
+    observed_at: string;
+    /** How old the read was when the answer left the Kitchen, by the Kitchen's clock (0 for a read of the Box itself). */
+    age_seconds: number;
+    /** When this page got the answer, by the browser's clock: the age grows from here, so the two clocks are never compared. */
+    received_at: number;
+    /** The Kitchen's read is older than the tick's limit, or the tick's last read failed. */
+    stale: boolean;
+}
+
+/** Failed reads in a row after which the card says T3 is unavailable (#552). */
+export const UNAVAILABLE_AFTER_FAILURES = 3;
+/** Age of the last known state after which the card says T3 is unavailable (#552). */
+export const UNAVAILABLE_AFTER_MS = 2 * 60_000;
+
+/** How old the known state is now: its age at the Kitchen plus the time since the page got it. */
+export function ageMs(state: Pick<T3, 'age_seconds' | 'received_at'>, now: number) {
+    return state.age_seconds * 1000 + Math.max(0, now - state.received_at);
+}
+
+/** Whether the card says "T3 unavailable": a read failed and nothing was ever known, several reads failed in a row, or what it knows is too old. */
+export function unavailable(
+    failures: number,
+    state: Pick<T3, 'age_seconds' | 'received_at'> | null | undefined,
+    now: number,
+) {
+    if (!state) return failures > 0;
+    return failures >= UNAVAILABLE_AFTER_FAILURES || ageMs(state, now) > UNAVAILABLE_AFTER_MS;
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -66,7 +94,10 @@ function parse(value: unknown, fresh: boolean): T3 | null {
         !Array.isArray(value.threads) ||
         !value.threads.every(thread) ||
         typeof value.unused_link !== 'boolean' ||
-        !nullableString(value.expires_at)
+        !nullableString(value.expires_at) ||
+        (value.observed_at !== undefined && typeof value.observed_at !== 'string') ||
+        (value.stale !== undefined && typeof value.stale !== 'boolean') ||
+        (value.age_seconds !== undefined && typeof value.age_seconds !== 'number')
     )
         return null;
 
@@ -90,7 +121,16 @@ function parse(value: unknown, fresh: boolean): T3 | null {
         unused_link: value.unused_link,
         expires_at: value.expires_at,
         links: pairing,
+        observed_at: typeof value.observed_at === 'string' ? value.observed_at : new Date().toISOString(),
+        age_seconds: typeof value.age_seconds === 'number' && value.age_seconds > 0 ? value.age_seconds : 0,
+        received_at: Date.now(),
+        stale: value.stale === true,
     };
+}
+
+/** What is known after a failed read: the last state, without its pairing link and countdown, which may be gone. */
+function failed(last: T3 | null | undefined): T3 | null {
+    return last ? { ...last, unused_link: false, expires_at: null, links: null, stale: true } : null;
 }
 
 export function remaining(state: T3 | null | undefined, now: number) {
@@ -104,6 +144,7 @@ export function remaining(state: T3 | null | undefined, now: number) {
 export function useT3(machine: string, enabled: boolean, open: boolean) {
     const path = `/boxes/${encodeURIComponent(machine)}/t3`;
     const [state, setState] = useState<T3 | null>();
+    const [failures, setFailures] = useState(0);
     const [pending, setPending] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
@@ -113,7 +154,7 @@ export function useT3(machine: string, enabled: boolean, open: boolean) {
         const { signal } = controller;
         let timer: number;
         async function poll() {
-            let next = null;
+            let next: T3 | null = null;
             try {
                 const response = await fetch(open ? `${path}?fresh=1` : path, {
                     signal,
@@ -125,7 +166,9 @@ export function useT3(machine: string, enabled: boolean, open: boolean) {
                 // A failed read must also clear any previously visible link.
             }
             if (signal.aborted) return;
-            setState(next);
+            const read = next;
+            setState((last) => read ?? failed(last));
+            setFailures((n) => (read ? 0 : n + 1));
             timer = window.setTimeout(poll, open ? 5000 : 30000);
         }
         void poll();
@@ -151,6 +194,7 @@ export function useT3(machine: string, enabled: boolean, open: boolean) {
                 setError(record(body) && typeof body.message === 'string' ? body.message : 'Could not update T3.');
             } else {
                 setState(undefined);
+                setFailures(0);
             }
         } catch {
             setError('Could not update T3. Check your connection and try again.');
@@ -162,7 +206,8 @@ export function useT3(machine: string, enabled: boolean, open: boolean) {
     function reset() {
         setError(null);
         setState(undefined);
+        setFailures(0);
     }
 
-    return { state, pending, error, mutate, reset };
+    return { state, failures, pending, error, mutate, reset };
 }
