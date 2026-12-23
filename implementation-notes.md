@@ -14280,3 +14280,22 @@ Known and left for an issue of its own:
   it. It is no reason to list a session under "Sessions worth reading".
 - **The judge's test runs are found in one pass.** Each run looked at the whole rest of the session before, which took over
   30 seconds for a 13 MB transcript in a debug build.
+## 2026-12-22: an answer needs its own proof (third review)
+
+- **Exit code 0 proves no test.** Every runner can end well without one, and each says so in other words. So `passed` asks for
+  a count of passed tests, and no list of "nothing to do" texts has to be complete.
+- **Playwright, ctest, bats, Deno, .NET, Maven and Gradle never answer `passed`.** Their passing line can stand beside a failure
+  that `tail` cut off, so the table has none. They are `ran`.
+- **A command before the runner that prints something makes a pass `ran`,** also at exit code 0: `cat old.log; cargo test x` can
+  show an old summary and run nothing.
+- **Outcomes need proof, and quiet commits have none.** On this Box agents write `git commit -q ..; git log -1`. None of
+  their commits is proved by the exit code or by git's words, so the commit count of the real sessions fell to 0. That is
+  the price of never counting a commit that a hook refused. Pull requests are all found.
+- **`git push` that says `Everything up-to-date` is no push,** though it exits with 0. The brief did not name it.
+
+## 2026-12-23: a quiet git that worked says nothing
+
+An outcome needed its own exit code or git's words. Agents write `git commit -q -m x; git log -1`, where neither exists, so
+none of the real sessions' commits counted. Real git was tried for each way a quiet commit or push fails: it always says why,
+but for a hook that refuses in silence. So silence proves it, when nothing can hide the reason. Rejected: the short hash
+that a following `git log` prints, because after a refused commit it is the one before.

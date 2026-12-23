@@ -4,6 +4,9 @@
 //! the line's last command; and that they failed, when what is printed is its own.
 
 use std::ops::Range;
+use std::sync::LazyLock;
+
+use regex::{Captures, Regex};
 
 use super::edits::{self, Place, Writes, written_by};
 use super::runners::{self, Report, Runner, after_assignments, is_harmless, mentions_tests, unwrapped};
@@ -33,6 +36,13 @@ pub struct Line {
     pub before: Writes,
     pub after: Writes,
     pub outcomes: Vec<Outcome>,
+    /// Those of its outcomes that its exit code 0 proves.
+    exit_proves: Vec<Outcome>,
+    /// Those that a text without a word of a failure proves ([`silence_proves`]).
+    silence_proves: Vec<Outcome>,
+    /// Where the call was made, when its record says so, and where the line went from there.
+    pub directory: Option<String>,
+    pub leaves: Option<String>,
     /// The file whose end is all it shows.
     pub shows: Option<String>,
 }
@@ -57,8 +67,10 @@ pub struct Test {
     certain: Option<Certain>,
     /// Where its output is written.
     pub files: Vec<String>,
-    /// Where it runs, and the paths it is given.
-    pub places: Vec<String>,
+    /// Where its line went before it.
+    place: Option<String>,
+    /// The paths it is given that are not below that place, or may not be.
+    paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,8 +98,9 @@ impl Line {
             None => (&line.commands[..], &[][..]),
         };
         let mut place = Place::default();
-        let mut before = edits::writes(&line, before, &mut place);
-        let after = edits::writes(&line, after, &mut place);
+        let searched = text.len() <= SEARCHED_BYTES;
+        let mut before = edits::writes(&line, before, &mut place, searched);
+        let after = edits::writes(&line, after, &mut place, searched);
         before.anything |= line.commands.is_empty() && !text.trim().is_empty();
         let test = found.map(|(test, _)| test);
 
@@ -102,6 +115,10 @@ impl Line {
                 .iter()
                 .any(|command| command.words.first().is_some_and(|word| word == "apply_patch")),
             outcomes: line.commands.iter().filter_map(outcome).collect(),
+            exit_proves: exit_proves(&line),
+            silence_proves: silence_proves(&line),
+            directory: None,
+            leaves: place.0,
             shows: match &line.commands[..] {
                 [only] if !line.doubtful => match shows_end(only) {
                     Some([file]) => Some(file.clone()),
@@ -112,6 +129,9 @@ impl Line {
         }
     }
 }
+
+/// The scripts in a longer line are not searched for what they write.
+const SEARCHED_BYTES: usize = 16 << 10;
 
 /// The commands of a line. A line that is only `bash -lc '..'`, as Codex runs every one, is the
 /// line inside.
@@ -235,6 +255,12 @@ fn passes_lines(command: &Command) -> Option<Vec<&String>> {
     }
 }
 
+/// Whether a path leads up, as `../a` and the value of `-C..` do; Go's `./...` does not.
+fn climbs(path: &str) -> bool {
+    path.split('/')
+        .any(|name| name.ends_with("..") && !name.ends_with("..."))
+}
+
 /// The runner a command starts.
 fn runner_of(command: &Command) -> Option<(Runner, bool)> {
     runners::runner(unwrapped(&command.words)?.words)
@@ -334,11 +360,19 @@ impl Test {
         );
         let mut place = Place::default();
         commands[..run.start].iter().for_each(|command| place.follow(command));
-        let mut places: Vec<String> = place.0.into_iter().collect();
-        places.extend(inner.words[1..].iter().filter_map(|word| {
-            let value = word.split_once('=').map_or(word.as_str(), |(_, value)| value);
-            value.starts_with(['/', '~']).then(|| value.to_owned())
-        }));
+        // Any argument, or a part of one, that may lead out of there. The programs' own names are none.
+        let given = after_assignments(&command.words).iter().skip(1);
+        let paths = given
+            .filter(|word| **word != inner.words[0])
+            .flat_map(|word| {
+                // `-C/other` has no blank before its value.
+                let value = word.starts_with('-').then(|| word.find(['/', '~', '$'])).flatten();
+                [word.as_str(), &word[value.unwrap_or(0)..]]
+            })
+            .flat_map(|word| word.split(['=', ':', ',']))
+            .filter(|part| part.starts_with(['/', '~', '$']) || climbs(part))
+            .map(str::to_owned)
+            .collect();
 
         let shows_the_end = filters.iter().all(|filter| {
             filter.words.first().is_some_and(|word| word == "tee")
@@ -385,7 +419,8 @@ impl Test {
                 own_output,
                 certain,
                 files,
-                places,
+                place: place.0,
+                paths,
             },
             run,
         ))
@@ -395,9 +430,9 @@ impl Test {
     pub fn passed(&self, output: &Output) -> Option<bool> {
         let said = output.report.says(self.runner);
         match output.exit {
-            Some(0) if self.success_is_its_own && !output.report.lost => {
-                let ran = (self.plain && !output.report.nothing_ran) || self.says_passed(output);
-                (output.succeeded() && said != Some(false) && ran).then_some(true)
+            // The exit code alone does not say that there was a test.
+            Some(0) if self.success_is_its_own && self.own_output && !output.report.lost => {
+                (output.succeeded() && said == Some(true)).then_some(true)
             }
             Some(1..=123) if self.failure_is_its_own && output.report.ran(self.runner) => Some(false),
             _ => self.shown(output, self.own_output),
@@ -443,6 +478,19 @@ impl Test {
             && arrived
     }
 
+    /// Whether it certainly runs in `directory`, when its call is made in `from`.
+    pub fn is_inside(&self, from: Option<&str>, directory: Option<&str>) -> bool {
+        let inside = |place: &str, from| edits::is_inside(&edits::resolved(place, from), directory);
+
+        inside(self.place.as_deref().unwrap_or("."), from)
+            && self.paths.iter().all(|path| !climbs(path) && inside(path, directory))
+    }
+
+    /// Whether its line goes to a whole path before it.
+    pub fn goes_by_itself(&self) -> bool {
+        self.place.as_ref().is_some_and(|place| place.starts_with(['/', '~']))
+    }
+
     /// Whether what a later look at its output shows takes away that it ran.
     pub fn denies_a_run(&self, output: &Output) -> bool {
         output.report.doubts_a_run() && !output.report.ran(self.runner)
@@ -482,19 +530,180 @@ fn outcome(command: &Command) -> Option<Outcome> {
                 }
             };
             match sub {
-                "commit" => (!has(&["--dry-run", "--help"])).then_some(Outcome::Commit),
-                "push" => (!has(&["--dry-run", "-n", "--help"])).then_some(Outcome::Push),
+                "commit" => (!has(&["--dry-run", "--short", "--porcelain", "--long", "--help", "-h"]))
+                    .then_some(Outcome::Commit),
+                "push" => (!has(&["--dry-run", "-n", "--delete", "-d", "--help", "-h"])).then_some(Outcome::Push),
                 _ => None,
             }
         }
         "gh" => {
             let mut words = rest.iter().skip_while(|word| *word != "pr").skip(1);
             match words.find(|word| !word.starts_with('-'))?.as_str() {
-                "create" | "new" => (!has(&["--dry-run", "--help", "--web", "-w"])).then_some(Outcome::PullCreate),
-                "merge" => (!has(&["--auto", "--disable-auto", "--help"])).then_some(Outcome::PullMerge),
+                "create" | "new" => {
+                    (!has(&["--dry-run", "--help", "-h", "--web", "-w"])).then_some(Outcome::PullCreate)
+                }
+                "merge" => (!has(&["--auto", "--disable-auto", "--help", "-h"])).then_some(Outcome::PullMerge),
                 _ => None,
             }
         }
         _ => None,
+    }
+}
+
+/// The outcomes that the line's exit code 0 proves: only `&&` stands after them, so it is theirs too.
+fn exit_proves(line: &shell::Line) -> Vec<Outcome> {
+    let commands = &line.commands;
+    let ends = |last: &Command| last.then == Then::End;
+    if line.doubtful || !commands.last().is_some_and(ends) {
+        return Vec::new();
+    }
+    let chain = commands[..commands.len() - 1]
+        .iter()
+        .rposition(|command| command.then != Then::And)
+        .map_or(0, |at| at + 1);
+    let piped = chain > 0 && commands[chain - 1].then == Then::Pipe;
+    // An `exit 0` or a `set -n` keeps what follows from running, and the line still ends well.
+    let known = |command: &Command| {
+        !changes_the_shell(command)
+            && (command.words.first().is_none_or(|word| word != "set")
+                || set_ends_at_a_failure(&command.words[1..]).is_some())
+    };
+
+    commands
+        .iter()
+        .enumerate()
+        .take_while(|(_, command)| known(command))
+        .filter(|(at, _)| *at >= chain + usize::from(piped))
+        .filter_map(|(_, command)| outcome(command))
+        .collect()
+}
+
+/// The quiet commits and pushes that certainly ran and whose failure the output would show: git says
+/// nothing with `-q` when it worked, and always why when it did not. Only a hook that refuses without
+/// a word is not seen.
+fn silence_proves(line: &shell::Line) -> Vec<Outcome> {
+    if line.doubtful {
+        return Vec::new();
+    }
+    let is_git =
+        |command: &Command, sub: &str| matches!(&command.words[..], [git, word, ..] if git == "git" && word == sub);
+    // What fails here says so too, and then what follows does not run.
+    let says_why = |command: &Command| {
+        is_git(command, "add")
+            || command
+                .words
+                .first()
+                .is_some_and(|word| matches!(word.as_str(), "cd" | "export"))
+    };
+    let shown = |command: &Command| command.redirects.iter().all(|to| to == "2>&1" || to.starts_with("<<"));
+    let quiet = |command: &Command| {
+        command.words.iter().any(|word| {
+            word == "--quiet"
+                || word.strip_prefix('-').is_some_and(|flags| {
+                    !flags.starts_with('-') && flags.starts_with(['q', 'a']) && flags.contains('q')
+                })
+        })
+    };
+    let mut certain = true;
+    let mut found = Vec::new();
+    for command in &line.commands {
+        if changes_the_shell(command) {
+            break;
+        }
+        let named = is_git(command, "commit") || is_git(command, "push");
+        if certain
+            && named
+            && quiet(command)
+            && shown(command)
+            && !matches!(command.then, Then::Pipe | Then::Background)
+        {
+            found.extend(outcome(command));
+        }
+        certain = match command.then {
+            Then::Next => true,
+            Then::And => certain && shown(command) && (named || says_why(command)),
+            _ => false,
+        };
+    }
+
+    found
+}
+
+static COMMITTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^\[[^\]\n]+ [0-9a-f]{7,40}\] ").unwrap());
+static PUSHED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^ [ +*] ?(?:[0-9a-f]+\.\.\.?[0-9a-f]+|\[new branch\]) +(\S+) +-> +(\S+)").unwrap()
+});
+static OPENED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^https?://\S+/pull/\d+\s*$").unwrap());
+static MERGED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?-u:\b)(?:Merged|Squashed and merged|Rebased and merged) pull request(?-u:\b)").unwrap()
+});
+/// It waits for something, or was done before.
+static NOT_MERGED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?-u:\b)merge queue(?-u:\b)|(?-u:\b)auto-merge(?-u:\b)|automatically merged|already merged")
+        .unwrap()
+});
+
+/// How git, a hook or `cd` say that something did not happen.
+static FAILED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)nothing to commit|no changes added|nothing added to commit|aborting|(?:error|fatal|failed|failure|hook|rejected|denied|conflict|unmerged|no such file|not found)")
+        .unwrap()
+});
+
+/// What git and gh say in a text of what they did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Said {
+    commits: usize,
+    pushed: bool,
+    opened: bool,
+    merged: bool,
+    /// They say that it did not happen, whatever the exit code is.
+    not_pushed: bool,
+    not_opened: bool,
+    not_merged: bool,
+    /// Something in the text may be a failure of git's.
+    failure: bool,
+}
+
+impl Said {
+    pub fn of(text: &str) -> Self {
+        // A fetch says `x -> origin/x`.
+        let pushed = |found: Captures| !found[2].ends_with(&format!("/{}", &found[1]));
+
+        Self {
+            commits: COMMITTED.find_iter(text).count(),
+            pushed: !text.contains("rejected") && !text.contains("error:") && PUSHED.captures_iter(text).any(pushed),
+            opened: OPENED.is_match(text),
+            merged: MERGED.is_match(text),
+            not_pushed: text.contains("Everything up-to-date"),
+            not_opened: text.contains("already exists"),
+            not_merged: NOT_MERGED.is_match(text),
+            failure: FAILED.is_match(text),
+        }
+    }
+}
+
+impl Line {
+    /// The outcomes its end proves, by its exit code or by the words of git and gh.
+    pub fn done(&self, output: &Output) -> Vec<Outcome> {
+        use Outcome::{Commit, PullCreate, PullMerge, Push};
+
+        let said = &output.said;
+        let ended_well = output.succeeded() && output.exit == Some(0);
+        let silent = output.exit.is_some() && !(output.stopped || output.refused || output.cut || said.failure);
+        [
+            (Commit, said.commits, false),
+            (Push, usize::from(said.pushed), said.not_pushed),
+            (PullCreate, usize::from(said.opened), said.not_opened),
+            (PullMerge, usize::from(said.merged), said.not_merged),
+        ]
+        .into_iter()
+        .filter(|(_, _, denied)| !denied && !output.running)
+        .flat_map(|(outcome, words, _)| {
+            let count = |outcomes: &[Outcome]| outcomes.iter().filter(|other| **other == outcome).count();
+            let by_exit = if ended_well { count(&self.exit_proves) } else { 0 };
+            let by_silence = if silent { count(&self.silence_proves) } else { 0 };
+            std::iter::repeat_n(outcome, words.max(by_exit).max(by_silence).min(count(&self.outcomes)))
+        })
+        .collect()
     }
 }

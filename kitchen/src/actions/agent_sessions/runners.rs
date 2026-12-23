@@ -102,10 +102,11 @@ static NOISE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*[A-Za
 static BEGAN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)^running [1-9]\d* tests?$|^=== RUN|^collected [1-9]\d* items?|^Ran [1-9]\d* tests?").unwrap()
 });
-/// A runner ended well without a test to run.
+/// A runner had no test to run, or its summary counts none. Any word of it will do: it only takes an
+/// answer away.
 static NOTHING: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?mi)^running 0 tests$|\bno tests? (?:files? )?(?:ran|found|to run|executed|collected)\b|no projects matched|\[no test files\]|nothing to be done|is up to date|^test result: ok\. 0 passed",
+        r"(?mi)(?-u:\b)no (?:tests?|examples|projects)(?-u:\b)|(?-u:\b)0 (?:tests?|test\(s\)|examples|runs|pass|passed|passing)(?-u:\b)|(?-u:\b)(?:tests|pass) 0$|(?-u:\b)no-source(?-u:\b)|^1\.\.0$|nothing to be done|is up to date",
     )
     .unwrap()
 });

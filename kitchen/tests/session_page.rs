@@ -366,7 +366,8 @@ async fn the_judge_gets_what_the_session_shows_redacted_and_with_its_times(app: 
     assert!(!question.contains(SECRET) && question.contains("[secret]"));
     let sent = evidence(&question);
     assert_eq!(sent[0]["numbers"]["prompts"], 2);
-    assert_eq!(sent[0]["numbers"]["tested_after_the_last_edit"], "passed");
+    let ran = "ran, the record does not show how they ended";
+    assert_eq!(sent[0]["numbers"]["tested_after_the_last_edit"], ran);
     let of = |kind: &str| -> Vec<&Value> { sent.iter().filter(|item| item["kind"] == kind).collect() };
     let texts = |kind: &str| -> Vec<&str> { of(kind).iter().map(|item| item["text"].as_str().unwrap()).collect() };
     assert_eq!(texts("prompt"), ["Fix the archive page", "Now test it"]);
@@ -377,12 +378,7 @@ async fn the_judge_gets_what_the_session_shows_redacted_and_with_its_times(app: 
     let edit = of("edit")[0];
     assert_eq!((&edit["file"], &edit["edits"]), (&json!("/work/archive.rs"), &json!(1)));
     let results: Vec<&str> = of("test").iter().map(|item| item["result"].as_str().unwrap()).collect();
-    let ran = "ran, the record does not show how they ended";
-    assert_eq!(
-        results,
-        [ran, ran, ran, "passed"],
-        "no summary of the runner in the first three; the last by its background task"
-    );
+    assert_eq!(results, [ran; 4], "no summary of the runner in any of them");
     assert!(
         of("test")[0]["output_end"]
             .as_str()
