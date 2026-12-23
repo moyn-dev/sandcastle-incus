@@ -76,7 +76,8 @@ impl<'a> Viewer<'a> {
     /// A viewer for a count, which waits for no GitHub: it reads the answers GitHub last gave
     /// the person, and asks again behind the count for one that is missing or older than a
     /// minute. A missing answer, or one older than five minutes, is [`NotKnownYet`], which
-    /// [`Self::lists`] takes as GitHub not answering. It still needs the person's token. Never use it for what a page shows of a Box.
+    /// [`Self::lists`] takes as GitHub not answering. It still needs the person's token. Never
+    /// use it for what a page shows of a Box.
     pub fn counting(source: GitHubSource<'a>, user: &'a User) -> Self {
         Self {
             counting: true,

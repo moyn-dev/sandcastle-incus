@@ -1186,12 +1186,13 @@ fn github_reading_kitchen(kitchen: &Arc<AtomicU16>) -> client::HttpFake {
         )
         .with("api.github.com/user/emails", 404)
         .with("api.github.com/user", json!({ "id": 4242, "login": "alice" }))
-        .with("api.github.com/repos/moyn-dev/kitchen", move |_: &client::Request| {
-            match kitchen.load(Ordering::SeqCst) {
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen",
+            move |_: &client::Request| match kitchen.load(Ordering::SeqCst) {
                 200 => client::response().json(json!({ "permissions": { "pull": true, "push": false } })),
                 status => client::response().status(status),
-            }
-        })
+            },
+        )
         .prevent_stray_requests()
 }
 

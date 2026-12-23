@@ -183,7 +183,6 @@ async fn refresh_behind(token: Option<Token>, person: User, record: BoxRecord, k
                 store.put(&failed_key(&key), now(), 7.days()).await?;
             }
         }
-        // Only this ask's own lock: one whose lease ended is someone else's.
         lock.release().await?;
         Ok(())
     })

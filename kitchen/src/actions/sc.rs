@@ -230,7 +230,6 @@ pub async fn refresh_behind() -> laravel::Result<()> {
     task::background(async move {
         // A failure is kept by `machines` itself.
         let _ = machines().await;
-        // Only this listing's own lock: one whose lease ended is someone else's.
         lock.release().await?;
         Ok(())
     })
