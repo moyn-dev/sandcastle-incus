@@ -5,6 +5,7 @@ import Age from '@/components/Age';
 import ThreadReach from '@/components/ThreadReach';
 import { compact, turnCost } from '@/components/statsFormat';
 import { HealthChip, Reason } from '@/components/ThreadHealth';
+import When from '@/components/When';
 import AppLayout from '@/layouts/AppLayout';
 import type { Warning } from '@/types/lists';
 
@@ -85,6 +86,27 @@ function Why({ warning }: { warning: Warning }) {
     return null;
 }
 
+/** A thread's trouble lasts since `since`; a pull request's time is its last update, a context's the capture it was read from. */
+function Since({ warning, at }: { warning: Warning; at: string }) {
+    if (warning.kind === 'failing_pull')
+        return (
+            <>
+                updated <When at={at} />
+            </>
+        );
+    if (warning.kind === 'large_context')
+        return (
+            <>
+                as of <When at={at} />
+            </>
+        );
+    return (
+        <>
+            for <Age at={at} />
+        </>
+    );
+}
+
 function Item({ warning }: { warning: Warning }) {
     const title = warning.pull ? warning.pull.title : warning.thread_title || 'Untitled session';
     const agent = warning.agent ?? warning.context?.agent ?? null;
@@ -112,7 +134,7 @@ function Item({ warning }: { warning: Warning }) {
                         {warning.since && (
                             <>
                                 {' '}
-                                · for <Age at={warning.since} />
+                                · <Since warning={warning} at={warning.since} />
                             </>
                         )}
                     </span>
