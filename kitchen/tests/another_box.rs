@@ -79,15 +79,26 @@ async fn three_boxes_of_one_repository_issue_and_pull_request_run_at_once(app: A
         machines_of("issues").await?,
         [
             ("bob-kitchen-7".to_owned(), "issues/7".to_owned(), None),
-            ("bob-kitchen-7-i2".to_owned(), "issues/7-i2".to_owned(), Some(2)),
-            ("bob-kitchen-7-i3".to_owned(), "issues/7-i3".to_owned(), Some(3)),
+            (
+                "bob-kitchen-7-i2".to_owned(),
+                "box/bob-kitchen-7-i2".to_owned(),
+                Some(2)
+            ),
+            (
+                "bob-kitchen-7-i3".to_owned(),
+                "box/bob-kitchen-7-i3".to_owned(),
+                Some(3)
+            ),
         ]
     );
     let pulls = machines_of("pull").await?;
     let pulls: Vec<(&str, &str)> = pulls.iter().map(|(m, b, _)| (m.as_str(), b.as_str())).collect();
     assert_eq!(
         &pulls[1..],
-        [("bob-kitchen-pr8-i2", "pr8-i2"), ("bob-kitchen-pr8-i3", "pr8-i3")]
+        [
+            ("bob-kitchen-pr8-i2", "box/bob-kitchen-pr8-i2"),
+            ("bob-kitchen-pr8-i3", "box/bob-kitchen-pr8-i3")
+        ]
     );
     assert_eq!(pulls[0].0, "bob-kitchen-pr8");
 
@@ -98,8 +109,8 @@ async fn three_boxes_of_one_repository_issue_and_pull_request_run_at_once(app: A
     assert_eq!(jobs, 9);
 
     // Another Box of an issue or a pull request is told its own branch; a repository's is not.
-    assert_eq!(box_sh(&processes, " issues/7-i2 && ").len(), 1);
-    assert_eq!(box_sh(&processes, " pr8-i3 && ").len(), 1);
+    assert_eq!(box_sh(&processes, " box/bob-kitchen-7-i2 && ").len(), 1);
+    assert_eq!(box_sh(&processes, " box/bob-kitchen-pr8-i3 && ").len(), 1);
     assert_eq!(
         box_sh(&processes, " 3773 && ").len(),
         5,
@@ -121,7 +132,7 @@ async fn three_boxes_of_one_repository_issue_and_pull_request_run_at_once(app: A
     app.assert_database_count("boxes", 9).await;
     let newest = Job::query().order_by(Job::id.desc()).first().await?.expect("a job");
     assert_eq!(newest.machine, "bob-kitchen-7-i3");
-    assert_eq!(box_sh(&processes, " issues/7-i3 && ").len(), 2);
+    assert_eq!(box_sh(&processes, " box/bob-kitchen-7-i3 && ").len(), 2);
 
     // A name that is not one of the person's Boxes for the target launches nothing.
     launch_on_page(&app, "/moyn-dev/kitchen/issues/7", &[("machine", "bob-kitchen-pr8-i2")])
@@ -185,7 +196,10 @@ async fn the_launch_page_lists_every_box_and_its_launch_another_is_safe_to_submi
         .assert_redirect_to(format!("/jobs/{}", job.id))
         .assert_session_has(
             "status",
-            "bob-kitchen-7-i2 has an unfinished launch already. This request made it already; nothing new was started. This is it.",
+            format!(
+                "This request made Box bob-kitchen-7-i2 already. It is launching: job {}. Nothing new was started. This is it.",
+                job.id
+            ),
         );
     queue.assert_pushed_times::<LaunchBox>(1);
     app.assert_database_count("boxes", 2).await;
@@ -195,7 +209,7 @@ async fn the_launch_page_lists_every_box_and_its_launch_another_is_safe_to_submi
     let props = page.assert_inertia();
     let boxes = props.prop("boxes").expect("the Boxes");
     assert_eq!(boxes[1]["machine"], "bob-kitchen-7-i2");
-    assert_eq!(boxes[1]["branch"], "issues/7-i2");
+    assert_eq!(boxes[1]["branch"], "box/bob-kitchen-7-i2");
     assert_eq!(boxes[1]["job"]["state"], "queued");
     assert_ne!(props.prop("request_id").and_then(Value::as_str), Some(key.as_str()));
 
@@ -397,6 +411,69 @@ async fn stop_and_delete_act_on_the_chosen_box_alone(app: Application) -> larave
             (JobKind::Delete, "bob-kitchen-7-i3".to_owned()),
         ]
     );
+
+    Ok(())
+}
+
+/// Bob's first Box for issue 7 works on `issues/7` and his second on `box/bob-kitchen-7-i2`; alice's
+/// second is hers. Pull request 19 is from bob's second Box's branch, 20 from alice's.
+fn with_pulls(login: &'static str) -> Person {
+    Person::new(login)
+        .writes("moyn-dev/kitchen")
+        .issues("moyn-dev/kitchen#7")
+        .with(
+            "heads",
+            "moyn-dev/kitchen#19=box/bob-kitchen-7-i2,moyn-dev/kitchen#20=box/alice-kitchen-7-i2",
+        )
+}
+
+async fn pulls_of(app: &Application, person: &Person, machine: &str) -> Value {
+    let browser = sign_in(app, person).await;
+    app.get(format!("/boxes/{machine}/status"))
+        .with_cookies_from(&browser)
+        .await
+        .assert_ok()
+        .json()
+}
+
+/// The review of #549: another Box's branch, `issues/7-i2`, read as a follow-up of `issues/7`, so the
+/// first Box showed the second's pull request as its own; and two people's second Boxes shared it.
+#[laravel::test(app = simulated_app)]
+async fn each_box_of_an_issue_shows_the_pull_requests_of_its_own_branch(app: Application) -> laravel::Result<()> {
+    let machines: Machines = Default::default();
+    let _processes = launch_project(&machines).prevent_stray_processes();
+    for login in ["bob", "alice"] {
+        let token = cli_token(&app, &with_pulls(login)).await;
+        launch(&app, &token, "kitchen#7").await.assert_status(202);
+        post(
+            &app,
+            &token,
+            "/api/cli/launches",
+            json!({"target":"kitchen#7","new":true}),
+        )
+        .await
+        .assert_status(202);
+    }
+    let branches: Vec<String> = machines_of("issues").await?.into_iter().map(|(_, b, _)| b).collect();
+    assert_eq!(
+        branches,
+        ["issues/7", "box/bob-kitchen-7-i2", "issues/7", "box/alice-kitchen-7-i2"]
+    );
+
+    let first = pulls_of(&app, &with_pulls("bob"), "bob-kitchen-7").await;
+    assert_eq!(first["pull"], Value::Null, "{first}");
+    assert_eq!(first["pulls"], json!([]), "{first}");
+    let second = pulls_of(&app, &with_pulls("bob"), "bob-kitchen-7-i2").await;
+    assert_eq!(second["pull"]["number"], 19, "{second}");
+    let numbers: Vec<&Value> = second["pulls"]
+        .as_array()
+        .expect("pulls")
+        .iter()
+        .map(|pull| &pull["number"])
+        .collect();
+    assert_eq!(numbers, [&json!(19)]);
+    let hers = pulls_of(&app, &with_pulls("alice"), "alice-kitchen-7-i2").await;
+    assert_eq!(hers["pull"]["number"], 20, "{hers}");
 
     Ok(())
 }

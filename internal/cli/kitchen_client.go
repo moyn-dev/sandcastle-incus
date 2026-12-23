@@ -415,6 +415,16 @@ func newKitchenRequestID() (string, error) {
 	return "sc-" + hex.EncodeToString(key), nil
 }
 
+// kitchenAnsweredNew refuses the answer to a request for another Box from a
+// Kitchen that does not know the request: a Kitchen from before #547 ignores
+// new and request_id and answers with the first Box, and sends no existing.
+func kitchenAnsweredNew(body map[string]any, box kitchenBox) error {
+	if body["new"] != true || box.Existing != nil {
+		return nil
+	}
+	return fmt.Errorf("this Kitchen is too old for --new: it ignored the request for another Box and answered with your first Box for the target, %s, which it launches or has ready; ask its operator to update the Kitchen", box.Machine)
+}
+
 // launchWith is launch with the whole body, a first thread included.
 func (c kitchenClient) launchWith(ctx context.Context, body map[string]any) (kitchenBox, kitchenFollowed, error) {
 	var box kitchenBox
@@ -427,6 +437,9 @@ func (c kitchenClient) launchWith(ctx context.Context, body map[string]any) (kit
 		return c.patiently(ctx, kitchenLaunchPatience, http.MethodPost, "/api/cli/launches", token, body, &box)
 	})
 	if err != nil {
+		return kitchenBox{}, kitchenFollowed{}, err
+	}
+	if err := kitchenAnsweredNew(body, box); err != nil {
 		return kitchenBox{}, kitchenFollowed{}, err
 	}
 	if box.State == "launching" {

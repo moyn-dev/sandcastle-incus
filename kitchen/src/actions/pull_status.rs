@@ -2,7 +2,8 @@
 //! merges, for the Box list, which loads it after the page rendered and again while it is open.
 //! A pull request Box's is its own; an issue's or a repository's Box's are those opened from the
 //! Box's branch, and an issue's also those from a follow-up branch, `issues/7-second-part` beside
-//! `issues/7`. GitHub failing never fails the answer: the last one known comes back,
+//! `issues/7`. Another Box (#547) works on `box/<machine>`, which follows up no other Box's
+//! branch, so each Box shows the pull requests of its own branch. GitHub failing never fails the answer: the last one known comes back,
 //! marked stale.
 
 use std::collections::BTreeMap;
@@ -184,6 +185,15 @@ async fn asked(token: &Token, person: u64, record: &BoxRecord) -> laravel::Resul
                 github::issue(token, repository, number).await?,
             )
         }
+        // Another Box of a pull request (#547) works on a branch of its own, and its pull requests
+        // from there are its own too, after the one it is for.
+        TargetKind::PullRequest(_) if record.instance.is_some() => {
+            let from_branch = pulls::pulls_from_branch(token, repository, &record.branch).await?;
+            (
+                own.into_iter().chain(newest_first(from_branch.into_iter())).collect(),
+                None,
+            )
+        }
         _ => (own, None),
     };
     let main = main.or_else(|| answers.first().map(|answer| answer.number));
@@ -198,7 +208,7 @@ async fn asked(token: &Token, person: u64, record: &BoxRecord) -> laravel::Resul
         statuses.push(if is_main || answer.state == "open" {
             // A list leaves out `mergeable`, so the pull request is asked for itself...
             let answer = match target.kind {
-                TargetKind::PullRequest(_) => answer,
+                TargetKind::PullRequest(number) if answer.number == number => answer,
                 _ => pulls::pull(token, repository, answer.number).await?.unwrap_or(answer),
             };
             let (checks, review) = checks_and_review(token, repository, &answer).await?;

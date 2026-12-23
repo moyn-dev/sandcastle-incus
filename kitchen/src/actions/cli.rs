@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, RateLimited};
-use crate::actions::launch::{self, BoxName, Checked, FirstThread, LaunchTarget, Refusal, Started, TargetKind, Which};
+use crate::actions::launch::{self, BoxName, Checked, FirstThread, Found, LaunchTarget, Refusal, TargetKind, Which};
 use crate::actions::{github_grant, jobs, membership, sc};
 use crate::config::box_token::BoxTokenMode;
 use crate::models::{BoxRecord, CliSignIn, CliToken, Job, JobKind, LaunchResult, SignInState, User};
@@ -365,31 +365,15 @@ async fn forget_grants(token: &CliToken) -> laravel::Result<()> {
     forget(&read_key(token)).await
 }
 
-/// How the Box a launch answers with came to be.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Found {
-    /// This launch made it.
-    New,
-    /// The person had it.
-    Existing,
-    /// The person's earlier request with the same key made it.
-    ByRequest,
-}
-
 /// What a launch from the CLI came to.
 pub enum CliLaunch {
-    /// The person's Box for the target is there; nothing was asked of GitHub.
-    Ready {
+    /// The Box, ready (`job` `None`; nothing was asked of GitHub) or launching.
+    Box {
         name: BoxName,
         target: LaunchTarget,
+        job: Option<u64>,
         found: Found,
-    },
-    /// `started`: this launch started the job. Otherwise the job was under way already.
-    Launching {
-        job: u64,
-        name: BoxName,
-        target: LaunchTarget,
-        found: Found,
+        /// Whether this request started the job.
         started: bool,
     },
     /// The Box has an unfinished delete job.
@@ -447,19 +431,23 @@ pub async fn launch(
     };
 
     let with_thread = thread.is_some();
-    let by_request = checked.by_request();
-    let had = if by_request { Found::ByRequest } else { Found::Existing };
     Ok(
-        // The job names the Box: another Box may have taken the next free name meanwhile.
         match launch::start(user, &github, &checked, thread, None, false).await? {
-            Started::Launched { job, new_box } => {
-                let found = if new_box { Found::New } else { had };
-                under_way(&job, job.machine.parse()?, checked.target, found, true)
+            Err(refusal) => CliLaunch::Refused(refusal),
+            Ok(started) => {
+                let launched = under_way(
+                    &started.job,
+                    started.job.machine.parse()?,
+                    checked.target,
+                    started.found,
+                    started.started,
+                );
+                if started.started {
+                    launched
+                } else {
+                    keeping_threads(launched, with_thread)
+                }
             }
-            Started::Busy(job) => keeping_threads(
-                under_way(&job, job.machine.parse()?, checked.target, had, false),
-                with_thread,
-            ),
         },
     )
 }
@@ -468,9 +456,7 @@ pub async fn launch(
 /// retried request made got it from the first try.
 fn keeping_threads(launched: CliLaunch, with_thread: bool) -> CliLaunch {
     match launched {
-        CliLaunch::Ready { name, found, .. } | CliLaunch::Launching { name, found, .. }
-            if with_thread && found != Found::ByRequest =>
-        {
+        CliLaunch::Box { name, found, .. } if with_thread && found != Found::ByRequest => {
             CliLaunch::KeepsItsThreads { name }
         }
         launched => launched,
@@ -492,10 +478,10 @@ async fn forget_refused(token: &CliToken, refused: &Token) -> laravel::Result<()
 
 fn under_way(job: &Job, name: BoxName, target: LaunchTarget, found: Found, started: bool) -> CliLaunch {
     match job.kind {
-        JobKind::Launch => CliLaunch::Launching {
-            job: job.id,
+        JobKind::Launch => CliLaunch::Box {
             name,
             target,
+            job: Some(job.id),
             found,
             started,
         },
@@ -535,41 +521,27 @@ async fn launched(user: &User, target: &LaunchTarget, which: &Which) -> laravel:
         Which::First => {
             let mut records = Vec::new();
             for candidate in &candidates {
-                let Ok(name) = launch::box_name(&user.login, candidate) else {
-                    continue;
-                };
-                records.extend(
-                    BoxRecord::first_where(BoxRecord::machine.eq(name.as_str()) & BoxRecord::user_id.eq(user.id))
-                        .await?,
-                );
+                if let Ok(name) = launch::box_name(&user.login, candidate) {
+                    records.extend(BoxRecord::of(user, &name).await?);
+                }
             }
             (records, Found::Existing)
         }
-        Which::Named(name) => {
-            let record =
-                BoxRecord::first_where(BoxRecord::machine.eq(name.as_str()) & BoxRecord::user_id.eq(user.id)).await?;
-            (record.into_iter().collect(), Found::Existing)
-        }
-        Which::Another(Some(key)) => {
-            let record =
-                BoxRecord::first_where(BoxRecord::launch_request.eq(key.as_str()) & BoxRecord::user_id.eq(user.id))
-                    .await?;
-            (record.into_iter().collect(), Found::ByRequest)
-        }
+        Which::Named(name) => (BoxRecord::of(user, name).await?.into_iter().collect(), Found::Existing),
+        Which::Another(Some(key)) => (
+            BoxRecord::by_request(user, key).await?.into_iter().collect(),
+            Found::ByRequest,
+        ),
         Which::Another(None) => return Ok(None),
     };
 
     let mut done = Vec::new();
     for record in records {
-        let target = record.target()?;
-        let label = target.to_string();
-        if !candidates
-            .iter()
-            .any(|candidate| label.eq_ignore_ascii_case(&candidate.to_string()))
-        {
+        let mut fits = candidates.iter().map(|candidate| record.is_for(candidate));
+        if !fits.try_fold(false, |any, fits| fits.map(|fits| any || fits))? {
             continue;
         }
-        let name = record.name()?;
+        let (name, target) = (record.name()?, record.target()?);
         if let Some(job) = jobs::unfinished(name.as_str()).await? {
             return Ok(Some(under_way(&job, name, target, found, false)));
         }
@@ -586,7 +558,13 @@ async fn launched(user: &User, target: &LaunchTarget, which: &Which) -> laravel:
         .into_iter()
         .find(|(name, _)| machines.iter().any(|machine| machine.name == name.as_str()));
 
-    Ok(ready.map(|(name, target)| CliLaunch::Ready { name, target, found }))
+    Ok(ready.map(|(name, target)| CliLaunch::Box {
+        name,
+        target,
+        job: None,
+        found,
+        started: false,
+    }))
 }
 
 #[derive(Serialize, Deserialize)]

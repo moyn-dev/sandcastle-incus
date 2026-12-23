@@ -3,9 +3,9 @@ use laravel::config::Section;
 use laravel::prelude::*;
 use serde_json::{Value, json};
 
-use crate::actions::cli::{self, CliLaunch, Found};
+use crate::actions::cli::{self, CliLaunch};
 use crate::actions::github::GitHubSource;
-use crate::actions::launch::{self, BoxName, FirstThread, LaunchTarget, Refusal, RequestKey, Which};
+use crate::actions::launch::{self, BoxName, FirstThread, Found, LaunchTarget, Outcome, Refusal, Which};
 use crate::actions::{owners, sc};
 use crate::config::github::GitHub;
 use crate::models::User;
@@ -38,29 +38,16 @@ pub async fn store(
         .as_ref()
         .and_then(|input| FirstThread::given(input.message.as_deref(), input.title.as_deref(), input.model.as_deref()));
 
-    let which = which(
+    let which = Which::parse(
+        None,
         input.as_ref().and_then(|input| input.new) == Some(true),
         input.as_ref().and_then(|input| input.request_id.as_deref()),
     );
     let (status, body) = match which {
         Ok(which) => launch(&user, GitHubSource::Cli(&token), typed, thread, &which, &github).await?,
-        Err(refused) => refused,
+        Err(invalid) => error(StatusCode::UNPROCESSABLE_ENTITY, &invalid.to_string()),
     };
     Ok((status, Json(body)).into_response())
-}
-
-/// The Box a launch asks for: another one with `new`, else the first. A request ID goes with `new`.
-pub(super) fn which(new: bool, request_id: Option<&str>) -> Result<Which, (StatusCode, Value)> {
-    let unprocessable = |message: &str| error(StatusCode::UNPROCESSABLE_ENTITY, message);
-    match (new, request_id) {
-        (false, None) => Ok(Which::First),
-        (false, Some(_)) => Err(unprocessable("A request ID goes with a request for another Box (new).")),
-        (true, None) => Ok(Which::Another(None)),
-        (true, Some(key)) => key
-            .parse::<RequestKey>()
-            .map(|key| Which::Another(Some(key)))
-            .map_err(|invalid| unprocessable(&invalid.to_string())),
-    }
 }
 
 pub(super) async fn launch(
@@ -85,19 +72,19 @@ pub(super) async fn launch(
     };
 
     Ok(match cli::launch(user, source, target, thread, which).await? {
-        CliLaunch::Ready { name, target, found } => {
-            let answer = answer(None, &name, &target, found, false)?;
-            (StatusCode::OK, answer)
-        }
-        CliLaunch::Launching {
-            job,
+        CliLaunch::Box {
             name,
             target,
+            job,
             found,
             started,
         } => {
-            let answer = answer(Some(job), &name, &target, found, started)?;
-            (StatusCode::ACCEPTED, answer)
+            let status = if job.is_some() {
+                StatusCode::ACCEPTED
+            } else {
+                StatusCode::OK
+            };
+            (status, answer(&name, &target, job, found, started)?)
         }
         CliLaunch::BeingDeleted { name } => error(
             StatusCode::CONFLICT,
@@ -132,15 +119,21 @@ pub(super) async fn launch(
 }
 
 /// The Box, ready (no `job`) or launching, and whether it is new and its job this request's
-/// (`existing`, `started`), with `note`, a sentence saying so (#547).
+/// (`existing`, `started`), with `note`, the [`Outcome`] in words (#547).
 fn answer(
-    job: Option<u64>,
     name: &BoxName,
     target: &LaunchTarget,
+    job: Option<u64>,
     found: Found,
     started: bool,
 ) -> laravel::Result<serde_json::Value> {
     let app_url = laravel::config().app.url.trim_end_matches('/').to_owned();
+    let outcome = Outcome {
+        name: name.as_str(),
+        job,
+        found,
+        started,
+    };
     let mut answer = json!({
         "state": if job.is_some() { "launching" } else { "ready" },
         "machine": name.as_str(),
@@ -148,7 +141,7 @@ fn answer(
         "url": format!("{app_url}{}", target.path()),
         "existing": found != Found::New,
         "started": started,
-        "note": note(job, name, found, started),
+        "note": outcome.to_string(),
     });
     if let Some(job) = job {
         answer["job"] = job.into();
@@ -156,30 +149,6 @@ fn answer(
     }
 
     Ok(answer)
-}
-
-fn note(job: Option<u64>, name: &BoxName, found: Found, started: bool) -> String {
-    let made = match found {
-        Found::ByRequest => format!("This request made Box {name} already. "),
-        Found::New | Found::Existing => String::new(),
-    };
-    let state = match (job, found, started) {
-        (None, Found::ByRequest, _) => "It is ready, so nothing was launched.".to_owned(),
-        (None, _, _) => {
-            format!("Box {name} is ready already, so nothing was launched. Ask for a new Box to get another one.")
-        }
-        (Some(job), Found::New, _) => format!("Launching the new Box {name}: job {job}."),
-        (Some(job), Found::ByRequest, true) => format!("Launching it again: job {job}."),
-        (Some(job), Found::ByRequest, false) => format!("It is launching: job {job}. Nothing new was started."),
-        (Some(job), Found::Existing, true) => {
-            format!("Launching the existing Box {name} again, which brings it up to date: job {job}.")
-        }
-        (Some(job), Found::Existing, false) => {
-            format!("Box {name} is launching already: job {job}. Nothing new was started.")
-        }
-    };
-
-    format!("{made}{state}")
 }
 
 fn error(status: StatusCode, message: &str) -> (StatusCode, Value) {

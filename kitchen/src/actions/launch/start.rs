@@ -1,7 +1,8 @@
 use laravel::auth::social::Token;
+use laravel::crypt;
 use laravel::model::{create, update};
-use laravel::{crypt, db};
 
+use super::another::{self, Claimed, InvalidRequestKey, RequestKey};
 use super::run::UNREADABLE_VALUE;
 use super::{BoxName, FirstThread, InvalidBoxName, LaunchTarget, TargetKind};
 use crate::actions::github::Repository;
@@ -22,14 +23,7 @@ pub struct Checked {
     pub picked: Picked,
 }
 
-impl Checked {
-    /// Whether the Box is the one the person's earlier request with the same key made.
-    pub fn by_request(&self) -> bool {
-        self.picked == Picked::Existing { by_request: true }
-    }
-}
-
-/// Which of the person's Boxes for a target a Launch is for.
+/// Which of the person's Boxes for a target a Launch is asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Which {
     /// The first Box, named after the target alone: what a launch that asks for nothing more is.
@@ -40,13 +34,41 @@ pub enum Which {
     Another(Option<RequestKey>),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidWhich {
+    #[error("{0}")]
+    Name(#[from] InvalidBoxName),
+    #[error("{0}")]
+    Key(#[from] InvalidRequestKey),
+    #[error("A request ID goes with a request for another Box (new).")]
+    KeyWithoutAnother,
+    #[error("A Box name and a request for another Box do not go together.")]
+    NameWithAnother,
+}
+
+impl Which {
+    /// What a request asks for: a Box by its name (`machine`), another Box (`another`, with an
+    /// optional request key), or the first Box. The web form, `/api/cli/launches` and MCP read it so.
+    pub fn parse(machine: Option<&str>, another: bool, request_id: Option<&str>) -> Result<Self, InvalidWhich> {
+        match (machine, another, request_id) {
+            (Some(_), true, _) => Err(InvalidWhich::NameWithAnother),
+            (_, false, Some(_)) => Err(InvalidWhich::KeyWithoutAnother),
+            (Some(machine), false, None) => Ok(Self::Named(machine.parse()?)),
+            (None, false, None) => Ok(Self::First),
+            (None, true, key) => Ok(Self::Another(key.map(str::parse).transpose()?)),
+        }
+    }
+}
+
 /// The Box `check` found a Launch to be for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Picked {
     /// The first Box, `name`, whether it exists or not.
     First,
-    /// A Box the person has: by its name, or as the one their request key made.
-    Existing { by_request: bool },
+    /// A Box the person has, by its name.
+    Named,
+    /// The Box the person's earlier request with the same key made.
+    ByRequest,
     /// Another Box, number `instance` and free when it was checked. `start` claims it, and takes
     /// the next free number when another launch claimed this one meanwhile.
     Another {
@@ -56,31 +78,50 @@ pub enum Picked {
     },
 }
 
-/// A key a client chose for one request for another Box. The same person, target and key find
-/// the Box that request made, so a retry starts no second one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RequestKey(String);
-
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("A request ID is 1 to 128 letters, digits, dots, dashes, underscores or colons.")]
-pub struct InvalidRequestKey;
-
-impl std::str::FromStr for RequestKey {
-    type Err = InvalidRequestKey;
-
-    fn from_str(key: &str) -> Result<Self, Self::Err> {
-        let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':');
-        if key.is_empty() || key.len() > 128 || !key.chars().all(allowed) {
-            return Err(InvalidRequestKey);
-        }
-
-        Ok(Self(key.to_owned()))
-    }
+/// How the Box a Launch answers with came to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Found {
+    /// This request made it.
+    New,
+    /// The person had it.
+    Existing,
+    /// The person's earlier request with the same key made it.
+    ByRequest,
 }
 
-impl RequestKey {
-    pub fn as_str(&self) -> &str {
-        &self.0
+/// What a request for a Launch came to, in the words the CLI, MCP and the web all use (#547).
+/// `job` is `None` for a Box that is ready; `started` says whether this request started the job.
+pub struct Outcome<'a> {
+    pub name: &'a str,
+    pub job: Option<u64>,
+    pub found: Found,
+    pub started: bool,
+}
+
+impl std::fmt::Display for Outcome<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = self.name;
+        if self.found == Found::ByRequest {
+            write!(f, "This request made Box {name} already. ")?;
+        }
+        match (self.job, self.found, self.started) {
+            (None, Found::ByRequest, _) => write!(f, "It is ready, so nothing was launched."),
+            (None, _, _) => write!(
+                f,
+                "Box {name} is ready already, so nothing was launched. Ask for a new Box to get another one."
+            ),
+            (Some(job), Found::New, _) => write!(f, "Launching the new Box {name}: job {job}."),
+            (Some(job), Found::ByRequest, true) => write!(f, "Launching it again: job {job}."),
+            (Some(job), Found::ByRequest, false) => write!(f, "It is launching: job {job}. Nothing new was started."),
+            (Some(job), Found::Existing, true) => write!(
+                f,
+                "Launching the existing Box {name} again, which brings it up to date: job {job}."
+            ),
+            (Some(job), Found::Existing, false) => write!(
+                f,
+                "Box {name} is launching already: job {job}. Nothing new was started."
+            ),
+        }
     }
 }
 
@@ -231,112 +272,77 @@ pub async fn check(
             (Some(pull.title), pull.head_branch)
         }
     };
-    if let Which::Named(name) = which {
-        let record =
-            BoxRecord::first_where(BoxRecord::machine.eq(name.as_str()) & BoxRecord::user_id.eq(user.id)).await?;
-        return Ok(match record {
-            Some(record) if same_target(&record, &target)? => Ok(Checked {
-                branch: kept_branch(&record, &target, branch),
-                name: name.clone(),
-                picked: Picked::Existing { by_request: false },
-                target,
-                title,
-            }),
-            _ => Err(Refusal::NotYourBox(name.clone(), target)),
-        });
-    }
-    if let Which::Another(Some(key)) = which
-        && let Some(record) = by_request(user, key).await?
-    {
-        if !same_target(&record, &target)? {
-            return Ok(Err(Refusal::RequestElsewhere(target)));
-        }
-        return Ok(Ok(Checked {
-            branch: kept_branch(&record, &target, branch),
-            name: record.name()?,
-            picked: Picked::Existing { by_request: true },
-            target,
-            title,
-        }));
-    }
-
-    let name = match box_name(&user.login, &target) {
-        Ok(name) => name,
-        Err(error) => return Ok(Err(error.into())),
-    };
-
-    // Two logins and repositories can come to one name (`a` with `b-c`, `a-b` with `c`). The
-    // name is the Machine, so the second would get into the first one's Box. The refusal does
-    // not say whose Box or for what: that may be a repository this person cannot read.
-    if let Some(record) = BoxRecord::first_where(BoxRecord::machine.eq(name.as_str())).await?
-        && (record.user_id != user.id || !same_target(&record, &target)?)
-    {
-        return Ok(Err(Refusal::Taken(name)));
-    }
-
-    let Which::Another(request) = which else {
-        return Ok(Ok(Checked {
-            target,
-            title,
-            branch,
-            name,
-            picked: Picked::First,
-        }));
-    };
-    let (another, instance) = match free(&name, &target, 2).await? {
-        Ok(found) => found,
+    let (name, branch, picked) = match pick(user, &target, which, branch).await? {
+        Ok(picked) => picked,
         Err(refusal) => return Ok(Err(refusal)),
     };
 
     Ok(Ok(Checked {
-        branch: target.instance_branch(instance).unwrap_or(branch),
-        name: another,
-        picked: Picked::Another {
-            first: name,
-            instance,
-            request: request.clone(),
-        },
         target,
         title,
+        branch,
+        name,
+        picked,
     }))
 }
 
-fn same_target(record: &BoxRecord, target: &LaunchTarget) -> laravel::Result<bool> {
-    Ok(record.target()?.to_string().eq_ignore_ascii_case(&target.to_string()))
-}
-
-/// The branch a Launch of a Box the person has works on: another Box of an issue or a pull request
-/// keeps the branch of its own it was made with, and any other Box takes what `check` found.
-fn kept_branch(record: &BoxRecord, target: &LaunchTarget, checked: String) -> String {
-    match (record.instance, target.kind) {
-        (Some(_), TargetKind::Issue(_) | TargetKind::PullRequest(_)) => record.branch.clone(),
-        _ => checked,
-    }
-}
-
-/// The person's Box that a request with this key made.
-async fn by_request(user: &User, key: &RequestKey) -> laravel::Result<Option<BoxRecord>> {
-    BoxRecord::first_where(BoxRecord::user_id.eq(user.id) & BoxRecord::launch_request.eq(key.as_str())).await
-}
-
-/// The lowest Box number from `from` on whose name has no Box and no unfinished job, with the name.
-async fn free(first: &BoxName, target: &LaunchTarget, from: u32) -> laravel::Result<Result<(BoxName, u32), Refusal>> {
-    for instance in from.. {
-        let Ok(name) = first.instance(instance) else {
-            return Ok(Err(Refusal::NoRoomForAnother {
-                target: target.clone(),
-                name: format!("{first}-i{instance}"),
-            }));
-        };
-        let recorded = BoxRecord::query()
-            .filter(BoxRecord::machine.eq(name.as_str()))
-            .exists()
-            .await?;
-        if !recorded && jobs::unfinished(name.as_str()).await?.is_none() {
-            return Ok(Ok((name, instance)));
+/// Which of the person's Boxes for `target` a Launch is for, its name, and the branch it works
+/// on: `branch` is what GitHub says the target's is, which another Box replaces with its own.
+async fn pick(
+    user: &User,
+    target: &LaunchTarget,
+    which: &Which,
+    branch: String,
+) -> laravel::Result<Result<(BoxName, String, Picked), Refusal>> {
+    let kept = |record: &BoxRecord| -> laravel::Result<String> { Ok(record.own_branch()?.unwrap_or(branch.clone())) };
+    match which {
+        Which::Named(name) => {
+            return Ok(match BoxRecord::of(user, name).await? {
+                Some(record) if record.is_for(target)? => Ok((name.clone(), kept(&record)?, Picked::Named)),
+                _ => Err(Refusal::NotYourBox(name.clone(), target.clone())),
+            });
         }
+        Which::Another(Some(key)) => {
+            if let Some(record) = BoxRecord::by_request(user, key).await? {
+                if !record.is_for(target)? {
+                    return Ok(Err(Refusal::RequestElsewhere(target.clone())));
+                }
+                return Ok(Ok((record.name()?, kept(&record)?, Picked::ByRequest)));
+            }
+        }
+        Which::First | Which::Another(None) => {}
     }
-    unreachable!("a Box name runs out of its 63 characters before the numbers run out")
+
+    let first = match box_name(&user.login, target) {
+        Ok(name) => name,
+        Err(error) => return Ok(Err(error.into())),
+    };
+    // Two logins and repositories can come to one name (`a` with `b-c`, `a-b` with `c`). The
+    // name is the Machine, so the second would get into the first one's Box. The refusal does
+    // not say whose Box or for what: that may be a repository this person cannot read.
+    if let Some(record) = BoxRecord::first_where(BoxRecord::machine.eq(first.as_str())).await?
+        && (record.user_id != user.id || !record.is_for(target)?)
+    {
+        return Ok(Err(Refusal::Taken(first)));
+    }
+
+    let Which::Another(request) = which else {
+        return Ok(Ok((first, branch, Picked::First)));
+    };
+    let (name, instance) = match another::free(&first, target, 2).await? {
+        Ok(found) => found,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+
+    Ok(Ok((
+        name.clone(),
+        target.another_branch(&name).unwrap_or(branch),
+        Picked::Another {
+            first,
+            instance,
+            request: request.clone(),
+        },
+    )))
 }
 
 /// `Some` when no installation of the App that is not suspended is on the repository's owner,
@@ -373,11 +379,25 @@ pub fn box_name(login: &str, target: &LaunchTarget) -> Result<BoxName, InvalidBo
     BoxName::of(login, target, Some(&owners::default_owner()))
 }
 
-pub enum Started {
-    /// `new_box`: this Launch made the Box's record. Otherwise it brings a Box up to date.
-    Launched { job: Job, new_box: bool },
-    /// The Box has an unfinished job; nothing was started.
-    Busy(Job),
+/// A Launch's job, and how its Box came to be.
+pub struct Started {
+    pub job: Job,
+    pub found: Found,
+    /// `false`: the Box had an unfinished job, which is `job`, and nothing was started.
+    pub started: bool,
+}
+
+impl Started {
+    /// What the request came to, in the words every surface uses. The job names the Box: another
+    /// Box may have taken the next free name meanwhile.
+    pub fn outcome(&self) -> Outcome<'_> {
+        Outcome {
+            name: &self.job.machine,
+            job: Some(self.job.id),
+            found: self.found,
+            started: self.started,
+        }
+    }
 }
 
 /// Starts the Launch of a checked target: claims the Box, records it, and queues the work with
@@ -390,31 +410,44 @@ pub async fn start(
     thread: Option<FirstThread>,
     link_to_hub: Option<bool>,
     update_t3: bool,
-) -> laravel::Result<Started> {
-    // Another Box is claimed by its record, whose name is unique, before its job: two requests
-    // for another Box at once then never come to one Box.
-    let claimed = match &checked.picked {
+) -> laravel::Result<Result<Started, Refusal>> {
+    // Another Box is claimed by its record before its job.
+    let (claimed, found) = match &checked.picked {
         Picked::Another {
             first,
             instance,
             request,
-        } => Some(claim(user, checked, first, *instance, request.as_ref()).await?),
-        Picked::First | Picked::Existing { .. } => None,
+        } => match another::claim(user, checked, first, *instance, request.as_ref()).await? {
+            Ok(Claimed::Made(record)) => (Some(record), Found::New),
+            Ok(Claimed::ByRequest(record)) => (Some(record), Found::ByRequest),
+            Err(refusal) => return Ok(Err(refusal)),
+        },
+        Picked::ByRequest => (None, Found::ByRequest),
+        Picked::First | Picked::Named => (None, Found::Existing),
     };
     let name = match &claimed {
-        Some((record, _)) => record.name()?,
+        Some(record) => record.name()?,
         None => checked.name.clone(),
     };
     let repository = &checked.target.repository;
     let mut job = match jobs::start(JobKind::Launch, &name, repository.owner(), repository.name(), user).await? {
         Start::Started(job) => job,
-        Start::Busy(job) => return Ok(Started::Busy(job)),
+        Start::Busy(job) => {
+            return Ok(Ok(Started {
+                job,
+                found,
+                started: false,
+            }));
+        }
     };
 
     let queued = async {
-        let (record, new_box) = match claimed {
-            Some((record, true)) => (record, true),
-            _ => record(user, checked, &name).await?,
+        let (record, found) = match claimed {
+            Some(record) if found == Found::New => (record, found),
+            _ => match record(user, checked, &name).await? {
+                (record, true) => (record, Found::New),
+                (record, false) => (record, found),
+            },
         };
         // A first launch claims the Box before its record exists.
         if job.box_id.is_none() {
@@ -431,11 +464,15 @@ pub async fn start(
         .dispatch()
         .await?;
 
-        laravel::Result::Ok(new_box)
+        laravel::Result::Ok(found)
     }
     .await;
     match queued {
-        Ok(new_box) => Ok(Started::Launched { job, new_box }),
+        Ok(found) => Ok(Ok(Started {
+            job,
+            found,
+            started: true,
+        })),
         Err(error) => {
             jobs::end(&job, End::failed(None, "The Kitchen could not queue the launch.")).await?;
             Err(error)
@@ -443,70 +480,14 @@ pub async fn start(
     }
 }
 
-/// Records another Box under the free name `check` found, or the next free one when another
-/// launch took it meanwhile. `true` when this call made the record; `false` when a request with
-/// the same key made it meanwhile.
-async fn claim(
-    user: &User,
-    checked: &Checked,
-    first: &BoxName,
-    mut instance: u32,
-    request: Option<&RequestKey>,
-) -> laravel::Result<(BoxRecord, bool)> {
-    let target = &checked.target;
-    let mut name = checked.name.clone();
-    let mut branch = checked.branch.clone();
-    for _ in 0..5 {
-        let created = create!(BoxRecord {
-            machine: name.as_str(),
-            user_id: user.id,
-            owner: target.repository.owner(),
-            repo: target.repository.name(),
-            kind: target.kind_word(),
-            number: target.number(),
-            branch: &branch,
-            title: &checked.title,
-            launched_at: laravel::now(),
-            instance: instance,
-            launch_request: request.map(RequestKey::as_str),
-        })
-        .await;
-        match created {
-            Ok(record) => return Ok((record, true)),
-            Err(error) if db::is_unique_violation(&error) => {
-                if let Some(key) = request
-                    && let Some(record) = by_request(user, key).await?
-                {
-                    if !same_target(&record, target)? {
-                        return Err(laravel::abort_with(
-                            422,
-                            Refusal::RequestElsewhere(target.clone()).to_string(),
-                        ));
-                    }
-                    return Ok((record, false));
-                }
-                (name, instance) = free(first, target, instance + 1)
-                    .await?
-                    .map_err(|refusal| laravel::abort_with(422, refusal.to_string()))?;
-                branch = target.instance_branch(instance).unwrap_or(branch);
-            }
-            Err(error) => return Err(error),
-        }
-    }
-
-    Err(laravel::abort_with(
-        409,
-        "Other launches took each free Box name meanwhile. Try again.",
-    ))
-}
-
 /// The Box's record, and whether this call made it. `check` has made sure that an existing one is
 /// this person's, for this target.
 async fn record(user: &User, checked: &Checked, name: &BoxName) -> laravel::Result<(BoxRecord, bool)> {
-    let target = &checked.target;
     if let Some(mut record) = BoxRecord::first_where(BoxRecord::machine.eq(name.as_str())).await? {
+        // A retry's claim can find the Box its key made under another number than it checked.
+        let branch = record.own_branch()?.unwrap_or_else(|| checked.branch.clone());
         update!(record {
-            branch: &checked.branch,
+            branch: &branch,
             title: &checked.title,
             launched_at: laravel::now(),
         })
@@ -514,17 +495,34 @@ async fn record(user: &User, checked: &Checked, name: &BoxName) -> laravel::Resu
         return Ok((record, false));
     }
 
-    let record = create!(BoxRecord {
+    Ok((create_record(user, checked, name, None, None).await?, true))
+}
+
+/// Creates the record of Box `name` for the checked target: the first Box (`instance` `None`) or
+/// another one, which works on a branch of its own.
+pub(super) async fn create_record(
+    user: &User,
+    checked: &Checked,
+    name: &BoxName,
+    instance: Option<u32>,
+    request: Option<&RequestKey>,
+) -> laravel::Result<BoxRecord> {
+    let target = &checked.target;
+    let branch = instance
+        .and_then(|_| target.another_branch(name))
+        .unwrap_or_else(|| checked.branch.clone());
+    create!(BoxRecord {
         machine: name.as_str(),
         user_id: user.id,
         owner: target.repository.owner(),
         repo: target.repository.name(),
         kind: target.kind_word(),
         number: target.number(),
-        branch: &checked.branch,
+        branch: &branch,
         title: &checked.title,
         launched_at: laravel::now(),
+        instance: instance,
+        launch_request: request.map(RequestKey::as_str),
     })
-    .await?;
-    Ok((record, true))
+    .await
 }

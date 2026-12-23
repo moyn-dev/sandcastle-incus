@@ -77,9 +77,10 @@ sc box delete <box> [--yes] [--detach]  # your own Box; archives its sessions, t
   Pass `path` to `sc connect` for a shell. Without `--new` it is your first
   Box: one that is ready is not launched again and one that is launching is
   followed, and `existing: true`, `started: false` and `note` say so. `--new`
-  makes another Box (`-i<k>`, the lowest free k from 2); an issue's works on
-  `issues/<n>-i<k>`, a pull request's on `pr<n>-i<k>` from its head. Each
-  run sends one request ID, so its retries make no second Box. MCP:
+  makes another Box (`-i<k>`, the lowest free k from 2); an issue's or a pull
+  request's works on its own branch `box/<its name>`, a pull request's started
+  from its head. Each run sends one request ID, so its retries make no second
+  Box, and a Kitchen too old for `--new` is an error. MCP:
   `launch_box` with `new: true` and your own `request_id` (pass the same one
   to retry). Stop and delete take the exact machine name, so they act on that
   Box alone. A new

@@ -1,5 +1,6 @@
 //! A Launch: making a Box for a Launch Target, or bringing its Box up to date.
 
+mod another;
 mod bake;
 mod box_files;
 mod build_output;
@@ -17,6 +18,7 @@ mod target;
 mod toml_1_0;
 mod tool_bundle;
 
+pub use self::another::{InvalidRequestKey, RequestKey};
 pub use self::bake::bake;
 pub use self::box_files::{PINS_DIGEST, archive as box_files_archive, box_file};
 pub use self::dockerfile_image::{BuildKey, KeyInputs, build_key};
@@ -36,7 +38,7 @@ pub use self::pasted::{NotATarget, pasted};
 pub use self::run::{conclude, run};
 pub use self::secrets::BoxSecrets;
 pub use self::start::{
-    AppMissing, Checked, InvalidRequestKey, Picked, Refusal, RequestKey, Started, Which, box_name, check, start,
+    AppMissing, Checked, Found, InvalidWhich, Outcome, Picked, Refusal, Started, Which, box_name, check, start,
 };
 pub use self::target::{BoxName, InvalidBoxName, InvalidTarget, LaunchTarget, TargetKind};
 pub use self::tool_bundle::{Bundle, Holds, LinuxArch, Manifest, Refused, Store, Tool, ToolBundles, receive_command};

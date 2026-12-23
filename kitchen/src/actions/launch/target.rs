@@ -76,18 +76,18 @@ impl LaunchTarget {
         }
     }
 
-    /// The target's launch page in the Kitchen, which is also its path on GitHub.
-    /// The branch Box number `instance` (#547) of an issue or a pull request works on, so that
-    /// Boxes of one target never push to one branch: `issues/<n>-i<k>`, or for a pull request a
-    /// branch `pr<n>-i<k>` started from its head. A repository's Boxes stay on its default branch.
-    pub fn instance_branch(&self, instance: u32) -> Option<String> {
+    /// The branch of its own that another Box (#547), `name`, of an issue or a pull request works
+    /// on: `box/<name>`. The name holds the login, so no two Boxes share it, and it does not start
+    /// with `issues/<n>-` or a pull request's head, so the first Box never takes its pull requests
+    /// for follow-ups. A repository's Boxes stay on its default branch.
+    pub fn another_branch(&self, name: &BoxName) -> Option<String> {
         match self.kind {
             TargetKind::Repository => None,
-            TargetKind::Issue(number) => Some(format!("issues/{number}-i{instance}")),
-            TargetKind::PullRequest(number) => Some(format!("pr{number}-i{instance}")),
+            TargetKind::Issue(_) | TargetKind::PullRequest(_) => Some(format!("box/{name}")),
         }
     }
 
+    /// The target's launch page in the Kitchen, which is also its path on GitHub.
     pub fn path(&self) -> String {
         match self.number() {
             Some(number) => format!("/{}/{}/{number}", self.repository, self.kind_word()),

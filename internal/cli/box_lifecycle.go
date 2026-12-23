@@ -20,8 +20,8 @@ func newBoxLaunchCommand(config commandConfig, opts *rootOptions) *cobra.Command
 			"of the clone you are in. Without --new it is your first Box for the target: one that is ready already " +
 			"is not launched again, and one that is launching is followed; the answer says so. " +
 			"--new launches another Box beside the ones you have, named <first Box>-i2, -i3 and so on; " +
-			"an issue's works on the branch issues/<n>-i<k>, a pull request's on pr<n>-i<k> started from its head. " +
-			"A retry of --new within one run never makes a second Box. " +
+			"an issue's or a pull request's works on a branch of its own, box/<its name>, a pull request's started from its head. " +
+			"A retry of --new within one run never makes a second Box, and a Kitchen too old for --new is an error. " +
 			"Unlike `sc connect <target>`, it needs no Tenant Access and opens no shell. " +
 			"With --message the Box's first thread is yours, in place of the one that asks the agent to read " +
 			"the issue or pull request; a repository's Box starts it too. The Kitchen refuses a message for a " +
@@ -63,7 +63,9 @@ func newBoxLaunchCommand(config commandConfig, opts *rootOptions) *cobra.Command
 				}
 				box.State = "ready"
 			} else {
-				_, err = kitchen.call(ctx, http.MethodPost, "/api/cli/launches", body, &box)
+				if _, err = kitchen.call(ctx, http.MethodPost, "/api/cli/launches", body, &box); err == nil {
+					err = kitchenAnsweredNew(body, box)
+				}
 			}
 			if err != nil {
 				return err

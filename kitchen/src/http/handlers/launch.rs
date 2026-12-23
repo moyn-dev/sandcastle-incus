@@ -4,11 +4,11 @@ use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::actions::github::{self, GitHubTokenNeeded, Repository};
-use crate::actions::launch::{self, BoxName, Checked, FirstThread, LaunchTarget, Refusal, Started, Which};
+use crate::actions::launch::{self, Checked, FirstThread, Found, LaunchTarget, Refusal, Which};
 use crate::actions::{jobs, t3_hub};
 use crate::http::handlers::github_sign_in;
 use crate::http::list_page::{self, ListPage};
-use crate::models::{BoxRecord, Job, User};
+use crate::models::{BoxRecord, Job, JobKind, User};
 
 /// The body of a launch page's button, or of a list's: where it came from, and the first
 /// thread the launcher gave in place of the default one (#438).
@@ -41,22 +41,15 @@ pub struct Asked {
 }
 
 impl LaunchForm {
-    /// What the form asks for. A Box name or request ID that cannot be one is a `422`.
+    /// What the form asks for. A Box name or request ID that cannot be one is a `422`, and so is
+    /// a request ID without "Launch another", as on `/api/cli/launches`.
     pub fn asked(self) -> laravel::Result<Asked> {
-        let unprocessable = |message: String| laravel::abort_with(422, message);
-        let which = match (self.machine, self.another == Some(true), self.request_id) {
-            (Some(machine), _, _) => Which::Named(
-                machine
-                    .parse::<BoxName>()
-                    .map_err(|invalid| unprocessable(invalid.to_string()))?,
-            ),
-            (None, true, key) => Which::Another(
-                key.map(|key| key.parse())
-                    .transpose()
-                    .map_err(|invalid: launch::InvalidRequestKey| unprocessable(invalid.to_string()))?,
-            ),
-            (None, false, _) => Which::First,
-        };
+        let which = Which::parse(
+            self.machine.as_deref(),
+            self.another == Some(true),
+            self.request_id.as_deref(),
+        )
+        .map_err(|invalid| laravel::abort_with(422, invalid.to_string()))?;
 
         Ok(Asked {
             thread: FirstThread::given(self.message.as_deref(), self.title.as_deref(), self.model.as_deref()),
@@ -168,19 +161,16 @@ pub async fn page(user: &User, session: &Session, target: LaunchTarget) -> larav
 
 /// Every Box the person has for the target, the first one first and then by number.
 async fn boxes_for(user: &User, target: &LaunchTarget) -> laravel::Result<Vec<BoxRecord>> {
-    let label = target.to_string();
-    let mut records: Vec<BoxRecord> = BoxRecord::query()
-        .filter(BoxRecord::user_id.eq(user.id) & BoxRecord::kind.eq(target.kind_word()))
-        .get()
-        .await?
-        .into_iter()
-        .filter(|record| record.number == target.number())
-        .filter(|record| {
-            record
-                .target()
-                .is_ok_and(|its| its.to_string().eq_ignore_ascii_case(&label))
-        })
-        .collect();
+    let mut mine = BoxRecord::user_id.eq(user.id) & BoxRecord::kind.eq(target.kind_word());
+    if let Some(number) = target.number() {
+        mine &= BoxRecord::number.eq(number);
+    }
+    let mut records = Vec::new();
+    for record in BoxRecord::query().filter(mine).get().await? {
+        if record.is_for(target)? {
+            records.push(record);
+        }
+    }
     records.sort_by_key(|record| record.instance.unwrap_or(1));
 
     Ok(records)
@@ -231,26 +221,28 @@ async fn launch_from(user: &User, session: &Session, target: LaunchTarget, asked
         }
     };
 
-    let by_request = checked.by_request();
-    let redirect = match launch::start(user, &token, &checked, thread, link_to_hub, update_t3).await? {
-        Started::Launched { job, .. } => {
-            // The token is the Box's now. A refresh token works once, so a grant shared with the
-            // session, or with a second Box, would break at the first renewal.
-            github::forget_token(session);
-
-            let made = by_request.then(|| format!("This request made {} already.", job.machine));
-            list_page::after_start(back, &job, made)
-        }
-        Started::Busy(job) => {
-            let busy = format!("{} has an unfinished {} already.", job.machine, job_kind(&job));
-            let made = if by_request {
-                " This request made it already; nothing new was started."
-            } else {
-                ""
-            };
-            list_page::after_start(back, &job, Some(format!("{busy}{made}")))
+    let started = match launch::start(user, &token, &checked, thread, link_to_hub, update_t3).await? {
+        Ok(started) => started,
+        Err(refusal) => {
+            let to = back.map_or_else(|| Redirect::to(target.path()), ListPage::back);
+            return Ok(to.with("status", refusal.to_string()).into_response());
         }
     };
+    if started.started {
+        // The token is the Box's now. A refresh token works once, so a grant shared with the
+        // session, or with a second Box, would break at the first renewal.
+        github::forget_token(session);
+    }
+    let job = &started.job;
+    // The page says what the request came to when it found the Box an earlier submit made.
+    let status = if started.found == Found::ByRequest && job.kind == JobKind::Launch {
+        Some(started.outcome().to_string())
+    } else if !started.started {
+        Some(format!("{} has an unfinished {} already.", job.machine, job_kind(job)))
+    } else {
+        None
+    };
+    let redirect = list_page::after_start(back, job, status);
     Ok(redirect.into_response())
 }
 
@@ -280,11 +272,11 @@ pub fn job_summary(job: &Job) -> Value {
 
 fn job_kind(job: &Job) -> &'static str {
     match job.kind {
-        crate::models::JobKind::Launch => "launch",
-        crate::models::JobKind::Delete => "delete",
-        crate::models::JobKind::Stop => "stop",
-        crate::models::JobKind::Bake => "bake",
-        crate::models::JobKind::Rebuild => "rebuild",
-        crate::models::JobKind::Build => "build",
+        JobKind::Launch => "launch",
+        JobKind::Delete => "delete",
+        JobKind::Stop => "stop",
+        JobKind::Bake => "bake",
+        JobKind::Rebuild => "rebuild",
+        JobKind::Build => "build",
     }
 }

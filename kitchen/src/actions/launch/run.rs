@@ -393,7 +393,9 @@ async fn launch(
          {update}bash ~/.kitchen-setup/box/box.sh {repository} {kind} {number} {proxy_url} {T3_PORT}{branch} && \
          echo '== 5. {PAIRING}' && bash ~/.kitchen-setup/box/box.sh pair; }} 2>&1",
         update = if update_t3 { "KITCHEN_UPDATE_T3=1 " } else { "" },
-        branch = own_branch(&record, &target).map_or_else(String::new, |branch| format!(" {branch}")),
+        branch = record
+            .own_branch()?
+            .map_or_else(String::new, |branch| format!(" {branch}")),
         repository = target.repository,
         kind = target.kind_word(),
         number = target
@@ -853,14 +855,6 @@ async fn has_a_machine(name: &BoxName) -> laravel::Result<bool> {
         .await?
         .iter()
         .any(|machine| machine.name == name.as_str()))
-}
-
-/// The branch of its own that another Box of an issue or a pull request works on (#547), which
-/// `box.sh` takes as its last argument. `check` made it of a number and these characters alone.
-fn own_branch<'a>(record: &'a BoxRecord, target: &LaunchTarget) -> Option<&'a str> {
-    let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '/' | '-');
-    (record.instance.is_some() && target.kind != TargetKind::Repository && record.branch.chars().all(word))
-        .then_some(record.branch.as_str())
 }
 
 /// The repository's `kitchen-setup.toml` on the Launch's branch, else on the default branch: its

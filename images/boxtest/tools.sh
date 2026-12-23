@@ -597,6 +597,18 @@ echo true > "$box/fork"
 check "a pull request from a fork is refused" "pull request #27 is from a fork" branch "$box/one" pull 27
 check "a refused pull request leaves the clone's branch alone" "issues/12" in_box "$box/one" git rev-parse --abbrev-ref HEAD
 check "branch takes only issues or pull" "usage: box.sh branch" branch "$box/one" tree 1
+# Another Box (#547) is given its own branch, box/<its name>, never issues/<n> or the head.
+echo false > "$box/fork"
+in_box "$box" git clone -q origin.git three
+check "another box of an issue gets its own branch" "on branch box/t-kitchen-12-i2" branch "$box/three" issues 12 box/t-kitchen-12-i2
+check "another box's own branch starts from the default branch" "$main" in_box "$box/three" git rev-parse HEAD
+check "a second launch keeps another box on its own branch" "on branch box/t-kitchen-12-i2" branch "$box/three" issues 12 box/t-kitchen-12-i2
+in_box "$box" git clone -q origin.git four
+check "another box of a pull request gets its own branch" "on branch box/t-kitchen-pr27-i2" branch "$box/four" pull 27 box/t-kitchen-pr27-i2
+feature=$(in_box "$box/seed" git rev-parse feature)
+check "another pull request box's branch starts from the head" "$feature" in_box "$box/four" git rev-parse HEAD
+check "an own branch that is no box/<name> is refused" "is no Box's own branch" branch "$box/four" issues 12 issues/12
+check "a refused own branch leaves the clone's branch alone" "box/t-kitchen-pr27-i2" in_box "$box/four" git rev-parse --abbrev-ref HEAD
 
 # kitchen on a box: dpkg says the packages are there, sudo is never needed.
 cat > "$box/pr/dpkg-query" <<'SH'

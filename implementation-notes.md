@@ -14391,10 +14391,38 @@ that a following `git log` prints, because after a refused commit it is the one 
   another target is refused. `sc` makes one key per run (`sc-` and 32 hex), which its own retries resend; the launch page renders
   one. A key without `new` is refused, so it cannot silently mean the first Box.
 - **The record keeps `instance`.** The branch of another Box of an issue or pull request is decided once, when it is made, and
-  kept on every later launch (`kept_branch`); `run.rs` passes it to `box.sh` as a sixth argument only for such a Box, so a first
+  kept on every later launch (`BoxRecord::own_branch`); `run.rs` passes it to `box.sh` as a sixth argument only for such a Box, so a first
   Box's command line is the one it was. A column was simpler than reading the number back out of the name.
-- **Branches.** `issues/<n>-i<k>` and `pr<n>-i<k>`; the pull request one starts from the head branch with no upstream, and
-  `push.autoSetupRemote` pushes it to `origin/pr<n>-i<k>`. A repository's Boxes all stay on the default branch, as two people's do.
+- **Branches.** `box/<machine>`, for example `box/alice-kitchen-12-i2` and `box/alice-kitchen-pr7-i2`; the pull request one
+  starts from the head branch with no upstream, and `push.autoSetupRemote` pushes it to `origin/box/<machine>`. A repository's
+  Boxes all stay on the default branch, as two people's do. The first try, `issues/<n>-i<k>` and `pr<n>-i<k>`, failed review
+  (#549): `issues/12-i2` matched `pull_status`'s follow-up rule for `issues/12`, so the first Box showed the other Boxes' pull
+  requests as its own, and it held no login, so alice's and bob's second Boxes shared `issues/12-i2`. The machine name is unique
+  and holds the login, and `box/` is no prefix of `issues/<n>-` or of a head. Rejected: `issues/<n>/i<k>` (git cannot keep
+  `issues/12` beside `issues/12/…`), and `issues/<n>-<login>-i<k>` (still a follow-up of `issues/<n>`). Cost: a repository with
+  a branch named `box` cannot hold `box/…`, and the Launch stops at the switch. The branch is derived in one place,
+  `LaunchTarget::another_branch(&name)`, which `BoxRecord::own_branch` calls for every later Launch.
+- **Task outcomes follow the first Box.** `task_outcomes::enroll` took the branch of the Box launched last, so launching
+  `-i2` moved issue 12's task onto `-i2`'s branch and the first Box's pull request dropped out. An issue's task now keeps
+  `issues/<n>`, the branch `check` gives every first Box, whichever Box was launched last. Decided: the pull requests of every
+  Box of an issue count toward its task, because Statistics (`task_stats::tasks`) already counted the pull requests of every
+  archived Box's branch; `branches_of` gives the refresh the same set. The fallback for a pull request older than the
+  repository's 100 newest asks for the first Box's branch only.
+- **One outcome type.** `Picked::{First, Named, ByRequest, Another}`, `Found::{New, Existing, ByRequest}` and
+  `Started { job, found, started }` replace `Picked::Existing { by_request }`, `Checked::by_request()`, `Started::Launched
+  { new_box }`, `claim`'s `(BoxRecord, bool)` and `cli::Found`. `Outcome`'s `Display` is the CLI and MCP `note` and the launch
+  page's flash for a retried request, so the web flash of a retry now reads `This request made Box … already. It is launching:
+  job N. Nothing new was started.` The flash of a plain busy Box keeps its old sentence, which also covers delete and stop jobs.
+  A concurrent retry with the same request ID no longer tells the request that made the Box `existing: true`: `claim` says
+  `Claimed::Made`, and a `Busy` answer keeps `Found::New`.
+- **`Which::parse`** is the one reading of `machine`, `new`/`another` and `request_id`. The launch page's form used to drop a
+  `request_id` without `another`; it is a `422` now, as on `/api/cli/launches` and MCP. A `machine` with `another` is a `422` too.
+- **`start` refuses with `Refusal`**: `claim`'s `RequestElsewhere` and `NoRoomForAnother` were `422` errors from `abort_with`,
+  so a list's launch got no flash; `start` returns `Result<Started, Refusal>` and the handlers answer them as `check`'s. The
+  `409` when five races in a row took every name stays an error.
+- **An old Kitchen and `--new`.** A Kitchen from before #547 ignores `new` and `request_id` and answers with the first Box.
+  `sc` refuses an answer to `--new` without `existing` with a sentence that the Kitchen is too old, before it follows any job.
+  The old Kitchen has started the first Box's launch by then; the sentence says so.
   `kitchen-setup.toml` of a branch not yet pushed is read from the default branch, the existing fallback.
 - **Telling a person.** The CLI and MCP answer gains `existing`, `started` and `note`; every older field stays. The web says so in
   the flash of a busy Box and lists every Box of the target on the launch page. A list row's Launch again and the T3 update now

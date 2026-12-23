@@ -311,6 +311,33 @@ func TestBoxLaunchNewAsksForAnotherBoxAndRetriesWithItsRequestID(t *testing.T) {
 	}
 }
 
+func TestBoxLaunchNewRefusesAKitchenTooOldForIt(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	kitchen.beforeNew = true
+	run := newKitchenRun(t, kitchen)
+
+	for _, args := range [][]string{
+		{"box", "launch", "moyn-dev/kitchen#12", "--new"},
+		{"box", "launch", "moyn-dev/kitchen#12", "--new", "--detach"},
+	} {
+		run.signedIn()
+		_, stderr, err := run.sc(args...)
+		if err == nil || !strings.Contains(err.Error()+stderr, "this Kitchen is too old for --new") ||
+			!strings.Contains(err.Error()+stderr, lifecycleBox) {
+			t.Fatalf("%v: want the too-old refusal naming %s, got %v\n%s", args, lifecycleBox, err, stderr)
+		}
+	}
+	if kitchen.jobPolls != 0 {
+		t.Fatalf("sc followed the first Box's launch %d times", kitchen.jobPolls)
+	}
+
+	// A launch without --new is what the old Kitchen knows.
+	run.signedIn()
+	if _, stderr, err := run.sc("box", "launch", "moyn-dev/kitchen#12"); err != nil {
+		t.Fatalf("sc box launch: %v\n%s", err, stderr)
+	}
+}
+
 func TestBoxLaunchSaysWhatTheKitchenFound(t *testing.T) {
 	kitchen := newFakeKitchen(t)
 	kitchen.handle("POST", "/cli/launches", func(fakeKitchenCall) (int, any) {
