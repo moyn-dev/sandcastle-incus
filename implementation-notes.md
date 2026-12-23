@@ -14519,3 +14519,28 @@ that a following `git log` prints, because after a refused commit it is the one 
 - **The card's T3 age ticks in `Age.tsx`'s format** (`50s ago`, `2m 05s ago`, `T3Age` over `useNow`), because stale
   starts at 45 seconds and `When` says "just now" below a minute, and an age read once per render froze between
   polls. It is the format the thread lines beside it already use. `When` is unchanged for its other users.
+
+## 2026-12-23: T3's built-in browser on every Box (#561)
+
+- **What `t3 browser setup` does, read from T3 0.1.17's bundled code** (`browserSetup`, `PreviewBrowserHost`): an
+  AppArmor profile only where `apparmor_restrict_unprivileged_userns` is `1`; the apt libraries of a fixed list, only
+  once `ldd` finds one missing in the Chrome T3 downloaded on first use; `fontconfig fonts-liberation` when
+  `fc-match sans-serif` finds nothing. It writes nothing under `~/.t3`. A Box's kernel has no such sysctl file and
+  `unshare -Ur` works, so Chrome runs with its sandbox: the sandbox stays on.
+- **The libraries go into `box.sh`'s apt list as well as the step.** Before Chrome is downloaded the setup cannot
+  see what is missing, so running it alone in the image build installs only the fonts. The list is T3 0.1.17's, in
+  Ubuntu 26.04's names, installed without recommends as the setup does (with recommends it is about 20 MB more).
+  Rejected: downloading Chrome into the image so the setup could see it, which adds 167 MB for a download T3 makes
+  in seconds on first use, and the issue asks only for what the setup installs.
+- **The step runs the setup as the user first and under `sudo` only when it says `This needs root`.** The setup has
+  no dry run, and a Launch should not run apt as root to learn that nothing is missing. As the user it reports
+  without changing anything, which is what the step needs to end `already`. The words are T3's and may change: a T3 that says it otherwise leaves the step `already`.
+  Rejected: re-implementing the `ldd` check in shell, which would drift from T3's list more surely than its words.
+- **Both runtimes, the one that serves and the one installed**, so a T3 update between Launches is ready before its
+  restart. The binary is `~/.t3/runtime/versions/<v>/t3`, not the npm launcher: under `sudo` the launcher would
+  download a runtime into root's home.
+- **A failed apt of the browser's list is a warning** (`apt_install` now returns its failure; the step `packages`
+  goes on with `failed`), since the issue says a failed setup does not fail a Launch. The rest of the list still
+  stops a Launch, as before.
+- **After a run as root, anything under `~/.t3` not owned by the user goes back to the user.** The setup writes
+  nothing there today; the chown is the issue's guarantee for a later T3.

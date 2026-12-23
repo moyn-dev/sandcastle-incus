@@ -98,20 +98,23 @@ mise_tools() {
   fi
 }
 
-# apt_install <packages>   one word each. Asks dpkg for every package, so one added to a list reaches a box made
-# from an older image. Sets installed when it installed.
+# apt_install <packages> [<apt-get option>]   one word each. Asks dpkg for every package, so one added to a list
+# reaches a box made from an older image. Sets installed when it installed.
 apt_install() {
   installed=''
   # shellcheck disable=SC2086 # the list is meant to split
   if ! dpkg-query -W -f '${db:Status-Status}\n' $1 2>/dev/null | grep -c '^installed$' | grep -cx "$(wc -w <<<"$1")" >/dev/null; then
-    sudo env DEBIAN_FRONTEND=noninteractive sh -c "apt-get update -q && apt-get install -y -q $1"
+    sudo env DEBIAN_FRONTEND=noninteractive sh -c "apt-get update -q && apt-get install -y -q ${2:-} $1" || return
     installed=1
   fi
 }
 
 # The image's packages: the slow ones, from the distribution. python3 runs box/kitchen.py. Docker Engine and Compose
 # v2 run a repository's own services, such as its database. incus-client gives an infra Box incus (README.md, "An infra
-# Box").
+# Box"). browser_packages are what T3's built-in browser, a headless Chrome, needs of the host: the libraries and fonts
+# `t3 browser setup` of T3 0.1.17 installs, in Ubuntu 26.04's names, without recommends as the setup installs them.
+# libgbm1 brings Mesa and LLVM, most of their 125 MB. In the image, the step browser finds them there.
+browser_packages='libnss3 libglib2.0-0t64 libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libdbus-1-3 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxrandr2 libxkbcommon0 libgbm1 libasound2t64 libexpat1 fontconfig fonts-liberation'
 packages='git curl ca-certificates gnupg python3 build-essential jq file tmux unzip xz-utils zstd ripgrep sqlite3 acl less docker.io docker-compose-v2 incus-client'
 # What a box must answer to, image or not.
 commands='git curl jq make python3 mise gh claude codex agy node t3 msb jot docker incus sc sc-adm op'
@@ -127,9 +130,13 @@ sshd_penalises_noauth() {
 }
 
 tools() {
-  step "packages: $packages"
+  step "packages: $packages $browser_packages"
   apt_install "$packages"
-  [ -n "$installed" ] || already
+  local base_installed=$installed
+  # T3's browser is no reason to stop a Launch: without these the step browser tries again.
+  apt_install "$browser_packages" --no-install-recommends ||
+    { echo "!! the packages of T3's browser did not install: the next Launch tries again"; outcome=failed; }
+  [ -n "$base_installed$installed" ] || [ "$outcome" = failed ] || already
 
   # systemd sets /dev/kvm to 0660 and the group kvm at boot, whatever mode Incus gave the device. msb needs it.
   step "kvm: $USER in the group kvm, for msb's microVMs on /dev/kvm"
@@ -1614,6 +1621,57 @@ if systemctl --user -q is-active "$unit" 2>/dev/null && ! systemctl --user -q is
 fi
 [ -n "$wrote" ] || already
 echo "T3 answers on http://$(hostname -f):$port (${title:-$slug})"
+
+# T3's built-in browser is a headless Chrome that T3 downloads into ~/.t3/tools on first use (#561). `t3 browser
+# setup` readies the host for it: an AppArmor profile where the kernel restricts user namespaces, which a Box's
+# kernel does not show it, and Chrome's libraries and fonts by apt, which the step packages put in the image. Each T3
+# pins its Chrome, so the step runs the setup of the T3 that serves and of the one installed. As the user the setup
+# only reports, and says "This needs root" when it would change something; only then does it run under sudo. It
+# writes nothing under ~/.t3 and a running T3 finds the libraries without a restart. A failed setup is a warning.
+browser_step() {
+  local v bin out rc runs changed='' ran=''
+  runs=$(curl -fs -m 3 "http://127.0.0.1:$port/.well-known/t3/environment" | jq -r '.serverVersion // empty' 2>/dev/null || true)
+  for v in $(printf '%s\n' "$runs" "$t3_installed" | awk 'NF && !seen[$0]++'); do
+    bin=$HOME/.t3/runtime/versions/$v/t3
+    if [ ! -x "$bin" ]; then
+      echo "T3 $v has no runtime in ~/.t3/runtime/versions yet: its first start downloads it, the next Launch sets it up"
+      continue
+    fi
+    ran=1
+    rc=0
+    out=$(cd / && "$bin" browser setup --base-dir "$HOME/.t3" 2>&1) || rc=$?
+    if [ "$rc" != 0 ]; then
+      echo "!! t3 browser setup of T3 $v failed (exit $rc): $(tail -1 <<<"$out")"
+      outcome=failed
+      continue
+    fi
+    grep -q 'This needs root' <<<"$out" || continue
+    echo "T3 $v: $(grep -v -e '^[[:space:]]*$' -e 'This needs root' -e 'browser setup' <<<"$out" | tr '\n' ' ')"
+    rc=0
+    out=$(cd / && sudo env DEBIAN_FRONTEND=noninteractive "$bin" browser setup --base-dir "$HOME/.t3" 2>&1) || rc=$?
+    changed=1
+    if [ "$rc" != 0 ]; then
+      echo "!! t3 browser setup of T3 $v as root failed (exit $rc): $(tail -1 <<<"$out")"
+      outcome=failed
+    else
+      tail -1 <<<"$out"
+    fi
+  done
+  # The setup runs as root, so whatever it left under ~/.t3 goes back to the user.
+  if [ -n "$changed" ] && [ -n "$(find "$HOME/.t3" -xdev ! -uid "$(id -u)" -print -quit 2>/dev/null)" ]; then
+    sudo find "$HOME/.t3" -xdev ! -uid "$(id -u)" -exec chown -h "$(id -u):$(id -g)" {} +
+    echo "what the setup left under ~/.t3 belongs to $(id -un) again"
+  fi
+  if [ "$outcome" = failed ] || [ -n "$changed" ]; then
+    :
+  elif [ -n "$ran" ]; then
+    already
+  else
+    skipped
+  fi
+}
+step "browser: what T3's built-in browser needs on this host, by t3 browser setup"
+browser_step
 
 # The tenant sidecar ends HTTPS for the Box's names (ADR-0037): <box>.<domain> goes to the Box's default port, T3's,
 # which the Kitchen's sc create sets, and <port>-<box>.<domain> to a port on the Box's open list. The Box opens T3's
