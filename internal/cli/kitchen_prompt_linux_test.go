@@ -50,6 +50,31 @@ func echoes(t *testing.T, terminal *os.File) bool {
 	return state.Lflag&syscall.ECHO != 0
 }
 
+// endInterruptedRead ends the read that an interrupted prompt leaves behind
+// and waits until it is over. sc ends with it, but a test's process goes on:
+// the read puts its terminal's echo back by the number of the file, which by
+// then may be the next test's terminal.
+func endInterruptedRead(t *testing.T, keyboard, terminal *os.File) {
+	t.Helper()
+	var state syscall.Termios
+	if err := ioctl(terminal, syscall.TCGETS, unsafe.Pointer(&state)); err != nil {
+		t.Fatal(err)
+	}
+	// With the echo off, its return shows that the read is over.
+	state.Lflag &^= syscall.ECHO
+	if err := ioctl(terminal, syscall.TCSETS, unsafe.Pointer(&state)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keyboard.WriteString("\n"); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); !echoes(t, terminal); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the interrupted read never ended")
+		}
+	}
+}
+
 func TestCtrlCAtTheHiddenPromptPutsTheTerminalBack(t *testing.T) {
 	// Until the prompt handles the signal itself, this keeps it from ending
 	// the test.
@@ -66,8 +91,6 @@ func TestCtrlCAtTheHiddenPromptPutsTheTerminalBack(t *testing.T) {
 		_, err := readHidden(terminal)
 		read <- err
 	}()
-	// Ends the read of a prompt that did not end on the signal.
-	defer keyboard.WriteString("\n")
 	for waited := time.Duration(0); echoes(t, terminal); waited += time.Millisecond {
 		if waited > 2*time.Second {
 			t.Fatal("the prompt never turned the echo off")
@@ -90,6 +113,7 @@ func TestCtrlCAtTheHiddenPromptPutsTheTerminalBack(t *testing.T) {
 	if !echoes(t, terminal) {
 		t.Fatal("after SIGINT the terminal's echo is still off")
 	}
+	endInterruptedRead(t, keyboard, terminal)
 }
 
 func TestTheHiddenPromptReadsALineWithoutEcho(t *testing.T) {
