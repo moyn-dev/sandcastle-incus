@@ -270,15 +270,23 @@ pub async fn write(now: Timestamp) -> laravel::Result<()> {
 
     for record in &records {
         let mut seen = observe(record, now).await?;
-        if !seen.present.is_empty() {
-            let closed = closed_markers(Warning::box_id.eq(record.id)).await?;
+        let contexts: Vec<String> = seen
+            .present
+            .iter()
+            .filter(|present| present.kind == WarningKind::LargeContext && present.marker.is_some())
+            .map(|present| present.subject.clone())
+            .collect();
+        if !contexts.is_empty() {
+            let closed = closed_context_turns(record.id, contexts).await?;
             for present in &mut seen.present {
-                // The caches may still name an occurrence that closed, as the index does until it
-                // reads the next capture: no closed occurrence's marker is this one's.
-                if present
-                    .marker
-                    .as_ref()
-                    .is_some_and(|marker| closed.contains(&(present.kind, present.subject.clone(), marker.clone())))
+                // The index may still name a large context's turn after the context closed, until
+                // it reads the next capture: no closed occurrence's turn is this one's. A loop's
+                // or a stall's `since` comes from the live sample and is never stale like that.
+                if present.kind == WarningKind::LargeContext
+                    && present
+                        .marker
+                        .as_ref()
+                        .is_some_and(|marker| closed.contains(&(present.subject.clone(), marker.clone())))
                 {
                     present.marker = None;
                 }
@@ -323,14 +331,20 @@ pub async fn write(now: Timestamp) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Every marker a closed row among the rows `which` filters had, by `(kind, subject)`.
-async fn closed_markers(which: db::Condition) -> laravel::Result<HashSet<(WarningKind, String, String)>> {
+/// The turns of a Box's closed large-context rows of `subjects`, by subject.
+async fn closed_context_turns(box_id: u64, subjects: Vec<String>) -> laravel::Result<HashSet<(String, String)>> {
     Ok(Warning::query()
-        .filter(which & Warning::closed_at.is_not_null() & Warning::marker.is_not_null())
+        .filter(
+            Warning::box_id.eq(box_id)
+                & Warning::kind.eq(WarningKind::LargeContext)
+                & Warning::subject.is_in(subjects)
+                & Warning::closed_at.is_not_null()
+                & Warning::marker.is_not_null(),
+        )
         .get()
         .await?
         .into_iter()
-        .filter_map(|row| Some((row.kind, row.subject, row.marker?)))
+        .filter_map(|row| Some((row.subject, row.marker?)))
         .collect())
 }
 

@@ -434,6 +434,41 @@ async fn a_loop_that_starts_again_unseen_is_new_and_a_deleted_box_takes_its_warn
     Ok(())
 }
 
+/// Review 6: a loop's `since` comes from the live sample, so one that names a closed occurrence's
+/// `since` again (a parent thread's loop resumed after a subagent's) is a new occurrence, counted
+/// again, and a dismissal of the loop between carries to neither.
+#[laravel::test(app = simulated_app)]
+async fn a_resumed_loop_with_an_earlier_since_is_new_again(app: Application) -> laravel::Result<()> {
+    let ada = sign_in(&app, &Person::new("ada").writes("moyn-dev/demo")).await;
+    let (record, _) = launched_box("ada", "demo", 1).await?;
+    sampled(record.id, &record.machine, true).await?;
+    let answer: Answer = Arc::new(Mutex::new(threads("Thread loop")));
+    let _processes = sandcastle(&answer);
+    app.tick("t3-attention").await?;
+    app.tick("warnings").await?;
+    let parent = ids(&app, &ada).await[0];
+    dismiss(&app, &ada, parent).await.assert_redirect_to("/warnings");
+    assert_eq!(count(&app, &ada).await, 1, "the stall alone");
+
+    sampled_since(record.id, &record.machine, true, "2026-12-23T10:30:00Z").await?;
+    app.tick("warnings").await?;
+    let subagent = *ids(&app, &ada)
+        .await
+        .iter()
+        .find(|id| **id != parent)
+        .expect("a new loop");
+    dismiss(&app, &ada, subagent).await.assert_redirect_to("/warnings");
+    assert_eq!(count(&app, &ada).await, 1);
+
+    sampled(record.id, &record.machine, true).await?;
+    app.tick("warnings").await?;
+    assert_eq!(count(&app, &ada).await, 2, "the resumed loop counts again");
+    let resumed = ids(&app, &ada).await;
+    assert!(!resumed.contains(&parent) && !resumed.contains(&subagent));
+
+    Ok(())
+}
+
 /// Review (c): the writer judges every freshness of one run by its one `now`, so a run cannot see
 /// a snapshot as fresh in one place and old in another.
 #[laravel::test(app = simulated_app)]
