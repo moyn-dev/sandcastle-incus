@@ -271,6 +271,27 @@ its newest activity sample; its cost per turn is the capture's.
 
 _Avoid_: request, message (a turn has many), cache miss.
 
+## Insight
+
+What happened in a session, read from its record: how its time was spent, what
+it ran with, whether it was tested, and what stands out.
+`docs/session-insights.md` defines each number. A fact the agent does not
+record is **not available**, never zero.
+
+A session's time is **model time**, **tool time**, **waiting** (for a person)
+and **idle**; model and tool time together are its **working time**. A session
+is **tested** when its record proves that a test runner ran after its last
+edit: **passed** or **failed** when it also proves how that ended, else **ran**.
+**Not run** needs proof too; everything else is unknown. A **loop** is one call that failed three times or more with the same error, with
+no commit between. A **finding** is a rule that matched, such as a loop, with
+the numbers it rests on and the moment in the transcript it points at.
+
+A T3 thread and the Claude Code or Codex session it runs on are one session in
+every total.
+
+_Avoid_: score, productivity, analysis (the evaluation is the model's opinion;
+an insight is counted).
+
 ## Handoff
 
 Replacing a T3 thread whose context grew large with a new thread that starts

@@ -6,7 +6,7 @@
 //! longer in the file keeps its row (a capture only grows, `actions::capture_merge`), and only
 //! an archive that expires takes its sessions with it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read};
 
 use laravel::cache;
@@ -15,19 +15,25 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 
+use super::insights::{self, Facts, Insight};
 use super::native::{Native, Store};
-use super::{Parsed, TITLE_CHARS, What, agy, claude, codex, metrics, t3};
+use super::{Parsed, TITLE_CHARS, What, agy, claude, codex, metrics, stored_text, t3};
 use crate::actions::archives;
 use crate::actions::pull_status::{BoxStatus, PullState};
 use crate::actions::redact::Redactor;
 use crate::actions::session_store;
-use crate::models::{AgentSession, AgentSessionPrompt, AgentSessionRebuild, Archive, BoxRecord, TargetState};
+use crate::models::{
+    Agent, AgentSession, AgentSessionInsight, AgentSessionPrompt, AgentSessionRebuild, Archive, BoxRecord, TargetState,
+    Via,
+};
 
 /// Raise it when what the index derives changes: every archive is read again.
 /// 2: agy's conversations (#468).
 /// 3: every archive's session store (`session_store`, #519).
 /// 4: turns, context, cache rebuilds (#524).
-pub const CURRENT_INDEX_VERSION: i64 = 4;
+/// 5: what happened in a session (`insights`), pull requests by T3's and GitHub's tools, and no
+/// price for a model the table does not name.
+pub const CURRENT_INDEX_VERSION: i64 = 5;
 
 /// How many archives a scheduled run reads.
 pub const BATCH: u64 = 10;
@@ -188,10 +194,14 @@ async fn redact_stored(archive: &Archive) -> laravel::Result<()> {
     .await
 }
 
-/// A session's stored title and prompts, redacted again where they are.
+/// A session's stored title, prompts and insight, redacted again where they are. A title an older
+/// index stored was cut, as a very long prompt is, and can end in the start of a value.
 async fn redact_session(mut session: AgentSession, known: &Redactor) -> laravel::Result<()> {
     if let Some(title) = session.title.clone() {
-        let redacted = known.text(&title);
+        let mut redacted = known.text(&title);
+        if title.chars().count() == TITLE_CHARS {
+            redacted = known.without_cut_value(&redacted);
+        }
         if redacted != title {
             update!(session { title: Some(redacted) }).await?;
         }
@@ -201,9 +211,41 @@ async fn redact_session(mut session: AgentSession, known: &Redactor) -> laravel:
         .get()
         .await?
     {
-        let redacted = known.text(&prompt.text);
+        let mut redacted = known.text(&prompt.text);
+        if prompt.text.chars().count() == PROMPT_CHARS {
+            redacted = known.without_cut_value(&redacted);
+        }
         if redacted != prompt.text {
             update!(prompt { text: redacted }).await?;
+        }
+    }
+    let words = Facts {
+        effort: session.effort.clone(),
+        permission_mode: session.permission_mode.clone(),
+        cli_version: session.cli_version.clone(),
+        ..Facts::default()
+    }
+    .redacted(known);
+    update!(session {
+        effort: words.effort,
+        permission_mode: words.permission_mode,
+        cli_version: words.cli_version,
+    })
+    .await?;
+    for mut stored in AgentSessionInsight::query()
+        .filter(AgentSessionInsight::agent_session_id.eq(session.id))
+        .get()
+        .await?
+    {
+        match Insight::from_stored(&stored.document) {
+            Some(insight) => {
+                update!(stored {
+                    document: insight.redacted(known).to_stored()?
+                })
+                .await?;
+            }
+            // Nobody reads it, and what it holds cannot be redacted text by text.
+            None => stored.delete().await?,
         }
     }
 
@@ -282,7 +324,7 @@ pub async fn archive_sessions(archive: &Archive) -> laravel::Result<Indexed> {
             Err(error) => unread = Some(format!("agy's conversation {path} could not be read: {error}")),
         }
     }
-    let mut threads_seen = std::collections::HashSet::new();
+    let mut threads_seen = HashSet::new();
     for (database, copy) in &databases {
         match t3::read(copy).await {
             Ok(threads) => {
@@ -414,13 +456,17 @@ async fn write(archive: &Archive, found: &mut [Parsed], known: &Redactor, merged
             .map(|(key, session)| (key.clone(), session.member.clone()))
             .collect();
         unique_keys(found, &members);
+        let in_t3 = in_t3(found, existing.values());
 
         for parsed in found.iter() {
             let metrics = metrics::of(&parsed.events);
-            let title = parsed
-                .title
-                .as_deref()
-                .map(|title| known.text(title).chars().take(TITLE_CHARS).collect::<String>());
+            let (facts, insight) = insights::of(parsed, &metrics);
+            let facts = facts.redacted(known);
+            let via = match in_t3.contains(&parsed.key) || parsed.agent == Agent::T3 {
+                true => Via::T3,
+                false => Via::Direct,
+            };
+            let title = parsed.title.as_deref().map(|title| stored_text(known, title));
             let models = serde_json::to_string(&metrics.models)?;
             let pull_merged = metrics.pull_merged || (merged && (metrics.pull_opened || metrics.pushed_branch));
             let key = (parsed.agent.word().to_owned(), parsed.key.clone());
@@ -466,6 +512,17 @@ async fn write(archive: &Archive, found: &mut [Parsed], known: &Redactor, merged
                         turn_cost_usd: metrics.turn_cost_usd,
                         over_200k_share: metrics.over_200k_share,
                         native_key: parsed.native_key.clone(),
+                        via: Some(via),
+                        effort: facts.effort.clone(),
+                        permission_mode: facts.permission_mode.clone(),
+                        plan_mode: facts.plan_mode,
+                        cli_version: facts.cli_version.clone(),
+                        model_seconds: facts.model_seconds,
+                        tool_seconds: facts.tool_seconds,
+                        waiting_seconds: facts.waiting_seconds,
+                        interruptions: facts.interruptions,
+                        tested: facts.tested,
+                        loops: Some(facts.loops),
                     })
                     .await?;
                     session
@@ -514,6 +571,17 @@ async fn write(archive: &Archive, found: &mut [Parsed], known: &Redactor, merged
                         turn_cost_usd: metrics.turn_cost_usd,
                         over_200k_share: metrics.over_200k_share,
                         native_key: parsed.native_key.clone(),
+                        via: Some(via),
+                        effort: facts.effort.clone(),
+                        permission_mode: facts.permission_mode.clone(),
+                        plan_mode: facts.plan_mode,
+                        cli_version: facts.cli_version.clone(),
+                        model_seconds: facts.model_seconds,
+                        tool_seconds: facts.tool_seconds,
+                        waiting_seconds: facts.waiting_seconds,
+                        interruptions: facts.interruptions,
+                        tested: facts.tested,
+                        loops: Some(facts.loops),
                     })
                     .await?
                 }
@@ -551,6 +619,16 @@ async fn write(archive: &Archive, found: &mut [Parsed], known: &Redactor, merged
                 })
                 .await?;
             }
+
+            AgentSessionInsight::query()
+                .filter(AgentSessionInsight::agent_session_id.eq(session.id))
+                .delete()
+                .await?;
+            create!(AgentSessionInsight {
+                agent_session_id: session.id,
+                document: insight.redacted(known).to_stored()?,
+            })
+            .await?;
         }
         for (_, session) in existing {
             redact_session(session, known).await?;
@@ -559,6 +637,25 @@ async fn write(archive: &Archive, found: &mut [Parsed], known: &Redactor, merged
         Ok(())
     })
     .await
+}
+
+/// The keys of the sessions that ran in T3: those a T3 thread of the archive ran on, and their
+/// subagents. A thread that is no longer in the file still counts, by its row.
+fn in_t3<'a>(found: &[Parsed], existing: impl Iterator<Item = &'a AgentSession>) -> HashSet<String> {
+    let mut keys: HashSet<String> = found
+        .iter()
+        .flat_map(|parsed| parsed.ran_on.iter().chain(&parsed.native_key))
+        .cloned()
+        .chain(existing.filter_map(|session| session.native_key.clone()))
+        .collect();
+    let subagents: Vec<String> = found
+        .iter()
+        .filter(|parsed| parsed.parent_key.as_ref().is_some_and(|parent| keys.contains(parent)))
+        .map(|parsed| parsed.key.clone())
+        .collect();
+    keys.extend(subagents);
+
+    keys
 }
 
 /// Makes each session's key unique in its archive, for its agent. Two sessions of one key, such
@@ -627,6 +724,10 @@ pub async fn forget(archive_id: u64) -> laravel::Result<()> {
         .await?;
     AgentSessionRebuild::query()
         .filter(AgentSessionRebuild::agent_session_id.is_in(&ids))
+        .delete()
+        .await?;
+    AgentSessionInsight::query()
+        .filter(AgentSessionInsight::agent_session_id.is_in(&ids))
         .delete()
         .await?;
     AgentSession::query()

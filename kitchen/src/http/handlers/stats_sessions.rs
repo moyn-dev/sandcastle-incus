@@ -5,7 +5,7 @@ use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::actions::agent_sessions::explorer::{self, Source};
-use crate::actions::agent_sessions::{detail, evaluation};
+use crate::actions::agent_sessions::{detail, evaluation, insights, shown_title};
 use crate::actions::github::GitHubSource;
 use crate::actions::redact::Redactor;
 use crate::http::handlers::box_sessions::{is_inertia, needs_token};
@@ -43,6 +43,7 @@ pub async fn show(
         "Stats/Session",
         props! {
             session => shown(&agent_session, &source, &archive, &known).await?,
+            insight => insights::shown(&agent_session, &known).await?,
             prompts => prompts,
             chunk => chunk,
             parent => related(&agent_session, Related::Parent, &known).await?,
@@ -72,7 +73,7 @@ async fn shown(session: &AgentSession, source: &Source, archive: &Archive, known
         "id": session.id,
         "agent": session.agent,
         "session_key": known.text(&session.session_key),
-        "title": session.title.as_deref().map(|title| known.text(title)),
+        "title": shown_title(session, known),
         "box_id": session.box_id.map(BoxId),
         "machine": session.machine,
         "repository": format!("{}/{}", session.owner, session.repo),
@@ -162,7 +163,7 @@ async fn related(session: &AgentSession, which: Related, known: &Redactor) -> la
             json!({
                 "id": related.id,
                 "href": format!("/stats/sessions/{}", related.id),
-                "title": related.title.as_deref().map(|title| known.text(title)),
+                "title": shown_title(&related, known),
                 "prompts": related.prompts,
                 "tool_calls": related.tool_calls,
             })

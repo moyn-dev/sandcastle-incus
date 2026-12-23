@@ -97,6 +97,19 @@ pub struct AgentSession {
     pub over_200k_share: Option<f64>,
     /// For a T3 thread: the session key of its active Claude Code or Codex session.
     pub native_key: Option<String>,
+    /// What happened in the session (`agent_sessions::insights`), `None` for what its agent does
+    /// not record. `via` and `loops` are `None` only until the index reads the archive again.
+    pub via: Option<Via>,
+    pub effort: Option<String>,
+    pub permission_mode: Option<String>,
+    pub plan_mode: Option<bool>,
+    pub cli_version: Option<String>,
+    pub model_seconds: Option<i64>,
+    pub tool_seconds: Option<i64>,
+    pub waiting_seconds: Option<i64>,
+    pub interruptions: Option<i64>,
+    pub tested: Option<Tested>,
+    pub loops: Option<i64>,
 }
 
 impl AgentSession {
@@ -140,6 +153,25 @@ impl Agent {
     pub fn named(word: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|agent| agent.word() == word)
     }
+}
+
+/// Whether a session ran in T3 or in the agent's own CLI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Via {
+    T3,
+    Direct,
+}
+
+/// The last test run after a session's last edit. `Ran`: a runner certainly ran, and the record does
+/// not prove how it ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Tested {
+    Passed,
+    Failed,
+    Ran,
+    NotRun,
 }
 
 /// Whether an evaluated session reached its goal.
@@ -187,4 +219,13 @@ pub struct AgentSessionRebuild {
     pub context_tokens: i64,
     pub cache_write_tokens: i64,
     pub seconds_since_previous: Option<i64>,
+}
+
+/// What only a session's page shows of what happened in it: one JSON document, whose shape is
+/// `agent_sessions::insights::Insight`. Replaced whenever the session is read again.
+#[model(table = "agent_session_insights")]
+pub struct AgentSessionInsight {
+    pub id: u64,
+    pub agent_session_id: u64,
+    pub document: String,
 }

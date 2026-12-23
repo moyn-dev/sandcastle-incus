@@ -14117,3 +14117,111 @@ the operator authorized that change. Decisions not in the request:
   `~/.kitchen-setup/.env`, which older Boxes can hold. Entries there are not moved: those tokens last a day.
 - `agy` does not read `session.md`, which the Launch writes for Claude Code and Codex only. It does get the
   `github-access` skill. That gap is older than this change and stays open.
+
+## 2026-12-22: session insights, the data layer
+
+`kitchen/docs/session-insights.md` is the contract. Decisions it did not settle:
+
+- **What a record can tell is a value of its own** (`Parsed.signals`), set by each parser. Counting events alone cannot
+  tell "no interruption" from "this agent does not record interruptions". Codex and T3 set theirs from the record itself
+  (a turn event, a table of runs), so an older version of either gives null.
+- **agy has no model or tool time.** Its steps carry one time, when they were made. The gaps in the fixture suggest that
+  a step lasts until the next one, but nothing confirms it, so the split would be a guess.
+- **A test's output counts, not only its exit code.** Agents pipe tests into `tail`, which always succeeds. A background
+  run is decided by the notification (Claude Code) or the `CommandExecution` item (Codex) that ends it; without one,
+  `tested` is null and not `not_run`: the session did test.
+- **The same error** leaves out durations, times and long numbers. Compared exactly, no two runs of `cargo test` fail
+  alike. Short numbers stay, because 404 and 500 are two errors.
+- **A finished background task is no prompt.** Claude Code can write its `<task-notification>` as a user record, and the
+  index counted that as a prompt. It is counted as nothing now, else its wait would be a wait for a person.
+- **T3's `compaction`, `approval_request` and `run_interrupt_result` items are no tool calls.** The index counted them as
+  such. The transcript page still shows them. `activity.py`, the live sampler, still counts them.
+- **`via` follows every provider thread**, not only the active one (`native_key`), so the session a thread ran on before
+  a handoff is `t3` too. Merging for totals uses `native_key` alone.
+- **Prices**: with exact names, `claude-opus-4-1`, `claude-sonnet-4-5` and `claude-sonnet-4-6` needed rows of their own.
+  They have the list prices they got from their family's row before.
+- **Codex's shapes were recorded, not guessed**: `codex exec` 0.174.0 ran in a scratch `CODEX_HOME` against a stand-in
+  model server on loopback. The test's records are written by hand after them.
+- **The stored document is a tagged enum** (`version`), so a new shape is a new variant. A document that does not parse
+  is no insight until the archive is read again.
+
+## 2026-12-22: session insights after review
+
+- **A small shell parser instead of patterns** (`shell.rs`). Every false answer came from a pattern over a whole line. A
+  crate was considered: none in the tree, and only the structure is needed, so nothing is expanded or run. Nesting is
+  bounded, because the text comes from a Box.
+- **Three answers for a command**: tests, no tests, maybe. `maybe` exists because a wrong `not_run` is worse than none.
+- **Cargo's `ok` line counts after `tail` but not after `head` or a `grep` that would hide a failure.** Playwright, .NET
+  and Swift can print a passing line after a failed part, so a passing line of theirs never counts, only an exit code.
+- **Findings and titles are stored whole.** Cutting at a word, or keeping a margin, fails for a value with spaces or a long
+  one. A text over 100,000 characters is replaced by its length, never cut. What was cut before (titles of 200 characters,
+  prompts of 100,000) loses at its end whatever starts a known value, from 4 bytes on, when it is redacted again.
+- **Codex says a failed MCP call only in its `item_completed` record**, and a refused patch or unknown tool only in the
+  text of its output. Both were recorded from 0.174.0 against a stand-in model on loopback. A web search has no status.
+- **Retries use the same identity as loops**, so two different failed edits of one file are no retry.
+- **Prose and scratch files need no test.** An edit of code in another directory is not an edit of the session, but it
+  makes a standing "passed" or "failed" unknown: agents work in a second checkout, and the run may have been there.
+
+## 2026-12-22: a command line is not interpreted, it is proved or unknown
+
+- **Why the premise changed.** Two reviews in a row broke the classification with ordinary commands, and each fix added
+  cases. All of them rested on one premise: that any shell line can be interpreted. It cannot: `set +e`, `$(false) &&`,
+  `| tail` after a killed runner and `ssh host '..'` each need another rule, and the next review finds the next one. Now one
+  shape of a line can prove `passed` or `failed`, a list of harmless programs can prove `not_run`, and the rest is
+  unknown. An unusual construct is noticed, not understood.
+- **The syntax tree is gone.** `shell.rs` is one loop with its own stack over the bytes, so no line can overflow the
+  worker's stack or take quadratic time. A line with more than 1,000 commands, 256 KB or 64 open brackets has no commands and is
+  doubtful.
+- **`"$(cat <<'EOF' .. EOF)"` is a text, not a substitution.** Claude Code writes nearly every commit message so. Without
+  this exception each commit after a test run would look like a possible test run.
+- **What may be a test run needs a test word and an unknown program.** For `not_run` either one is enough to say unknown.
+  After a test run both are needed, else `npm run build` or a commit message about tests would take every answer away.
+- **Options are listed by what is plain, not by what runs nothing.** `--list`, `--fixtures`, `--clearCache` and `-l` came one
+  by one. An option outside the list now needs the runner's own summary as proof.
+- **`a && cargo test && git commit` is unknown**, although exit code 0 proves the tests there. The rule takes the runner's
+  exit code only at the end of a chain, and was not widened here.
+- **A compile error is unknown, not failed:** no test ran.
+- **What the real sessions of one Box showed.** None of about 120 command lines that ran tests has the proving shape. All of
+  them join commands with `;` or a new line (`export PATH=..; cargo test > log 2>&1; grep .. log`), and most look at the
+  result through `grep`. So `tested` is mostly unknown for agents that work so. Taking `;` before a runner would be sound
+  for its exit code; that is a change of the rule, for the owner of the contract.
+- **An edit through the shell is still not seen** (`sed -i`, `python3 - <<EOF`), so a "passed" can be older than such an
+  edit. Agents on this Box edit mostly that way.
+
+## 2026-12-22: `ran`, and edits through the shell
+
+- **"Was it tested?" and "did it pass?" are two questions.** The strict rule answered neither for real sessions. `ran` answers
+  the first without guessing the second, and makes no finding.
+- **What stops a line decides what `ran` needs.** A line that timed out or still runs may be stuck before its runner, so then
+  only commands that end at once may stand before it. The same holds for exit codes from 124 on (`pkill` can end its own
+  shell). A `cd` that failed is seen by what it prints; where that is not in the record, the answer is unknown.
+- **A call must be shown to have been carried out.** A denied call and one that nobody approved have no exit code. Claude Code
+  writes both as a failed result. `Output::began` holds it; T3's `toolNonExecutionKind` clears it.
+- **A runner in another directory is no run of this session's code.** The brief did not ask for it. With lines after `;`
+  counting now, a session that works from one checkout and tests a second one would otherwise answer for the first.
+- **`npm run check; cargo test` stays `ran`,** although the exit code 0 is cargo's: the check before it may have failed.
+- **Scripts that lie in `/tmp` end a run's validity, but are no edit.** Agents write `/tmp/fix.py` and run it. Counting it as an
+  edit would make reviewers' read-only sessions edited ones.
+- **`.log` is prose now:** a build's output written into the project is nothing to test.
+- **Real sessions of this Box:** one session answers `ran`, rightly. Most sessions that ran tests did so in another checkout
+  than the one they started in, and those stay unknown.
+
+## 2026-12-22: an answer needs its own proof (third review)
+
+- **Exit code 0 proves no test.** Every runner can end well without one, and each says so in other words. So `passed` asks for
+  a count of passed tests, and no list of "nothing to do" texts has to be complete.
+- **Playwright, ctest, bats, Deno, .NET, Maven and Gradle never answer `passed`.** Their passing line can stand beside a failure
+  that `tail` cut off, so the table has none. They are `ran`.
+- **A command before the runner that prints something makes a pass `ran`,** also at exit code 0: `cat old.log; cargo test x` can
+  show an old summary and run nothing.
+- **Outcomes need proof, and quiet commits have none.** On this Box agents write `git commit -q ..; git log -1`. None of
+  their commits is proved by the exit code or by git's words, so the commit count of the real sessions fell to 0. That is
+  the price of never counting a commit that a hook refused. Pull requests are all found.
+- **`git push` that says `Everything up-to-date` is no push,** though it exits with 0. The brief did not name it.
+
+## 2026-12-23: a quiet git that worked says nothing
+
+An outcome needed its own exit code or git's words. Agents write `git commit -q -m x; git log -1`, where neither exists, so
+none of the real sessions' commits counted. Real git was tried for each way a quiet commit or push fails: it always says why,
+but for a hook that refuses in silence. So silence proves it, when nothing can hide the reason. Rejected: the short hash
+that a following `git log` prints, because after a refused commit it is the one before.

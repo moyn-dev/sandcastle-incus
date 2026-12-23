@@ -17,7 +17,8 @@ use laravel::db::sqlx::{self, Connection, Row, TypeInfo, ValueRef};
 use laravel::time::Timestamp;
 use serde_json::Value;
 
-use super::{Event, Parsed, TITLE_CHARS, What, first_line, tool_input};
+use super::tools::chars;
+use super::{Event, Parsed, Signals, What, first_line, tool_input};
 use crate::actions::transcript::{Entry, EntryKind};
 use crate::models::Agent;
 
@@ -298,6 +299,10 @@ impl Call {
         })
     }
 
+    fn whole(&self) -> Value {
+        serde_json::from_str(&self.arguments).unwrap_or_else(|_| Value::String(self.arguments.clone()))
+    }
+
     /// Its input as one line, as the other agents' are shown. agy names its arguments in
     /// CamelCase (`CommandLine`, `Path`); the first of these it has is the line.
     fn input(&self) -> String {
@@ -475,6 +480,11 @@ pub fn parse(path: &str, steps: &[Step]) -> Option<Parsed> {
         title: None,
         events: Vec::new(),
         native_key: None,
+        ran_on: Vec::new(),
+        directory: None,
+        // A step carries the time it was made and no end, and no step says that a turn ended or
+        // was cut off.
+        signals: Signals::default(),
     };
     let mut model = None;
     for step in steps {
@@ -491,30 +501,27 @@ pub fn parse(path: &str, steps: &[Step]) -> Option<Parsed> {
         match read.said {
             Said::Prompt(text) => {
                 if parsed.title.is_none() {
-                    parsed.title = first_line(&text, TITLE_CHARS);
+                    parsed.title = first_line(&text);
                 }
                 parsed.events.push(Event::new(read.at, What::Prompt(text)));
             }
             Said::Reply { text, calls } => {
                 if !text.trim().is_empty() {
-                    parsed.events.push(Event::new(read.at, What::Said));
+                    parsed
+                        .events
+                        .push(Event::new(read.at, What::Said { chars: chars(&text) }));
                 }
                 for call in calls {
-                    let input = call.input();
                     parsed.events.push(Event::new(
                         read.at,
-                        What::Tool {
-                            id: call.id,
-                            name: call.tool,
-                            input,
-                        },
+                        What::tool(&call.id, &call.tool, call.input(), &call.whole()),
                     ));
                 }
             }
-            Said::Result { call, error, .. } => {
+            Said::Result { call, text, error } => {
                 parsed
                     .events
-                    .push(Event::new(read.at, What::Result { id: call.id, error }));
+                    .push(Event::new(read.at, What::result(&call.id, error, None, &text)));
             }
             Said::Failed(_) => parsed.events.push(Event::new(read.at, What::Error)),
             Said::Nothing => {}

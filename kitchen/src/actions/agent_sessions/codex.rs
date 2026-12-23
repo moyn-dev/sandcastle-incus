@@ -3,12 +3,14 @@
 //! the token counts and errors, and `response_item` the replies, the reasoning and the tool calls
 //! with their outputs. `src/actions/activity.py` reads the same records on a Box.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::Value;
 
-use super::{Event, Parsed, TITLE_CHARS, Turn, What, first_line, time, tool_input};
+use super::tools::{Output, chars, failure, json_text};
+use super::{Event, Parsed, Signals, Turn, What, changed, edits, first_line, time, tool_input};
 use crate::actions::transcript::{Entry, EntryKind};
 use crate::models::Agent;
 
@@ -42,6 +44,13 @@ pub struct Reader {
     /// unless the file has none.
     replayed_prompts: Vec<Event>,
     told_prompt: bool,
+    effort: Option<String>,
+    permission: Option<String>,
+    /// The calls whose item says they failed, with the error in it: the output of an MCP call does
+    /// not say that it is one.
+    failed: HashMap<String, String>,
+    /// Where the turn works, when it says so.
+    turn_directory: Option<String>,
 }
 
 impl Reader {
@@ -60,11 +69,21 @@ impl Reader {
                 title: None,
                 events: Vec::new(),
                 native_key: None,
+                ran_on: Vec::new(),
+                directory: None,
+                signals: Signals {
+                    spans: true,
+                    ..Signals::default()
+                },
             },
             total: (0, 0),
             model: None,
             replayed_prompts: Vec::new(),
             told_prompt: false,
+            effort: None,
+            permission: None,
+            failed: HashMap::new(),
+            turn_directory: None,
         })
     }
 
@@ -76,20 +95,45 @@ impl Reader {
         let payload = record.get("payload").cloned().unwrap_or(Value::Null);
         let field = |name: &str| payload.get(name).and_then(Value::as_str).unwrap_or_default();
         let model = &mut self.model;
-        let mut push = |what| self.parsed.events.push(Event::new(at, what));
+        let signals = &mut self.parsed.signals;
+        let directory = &mut self.parsed.directory;
+        let events = &mut self.parsed.events;
+        let mut push = |what| events.push(Event::new(at, what));
 
         match record.get("type").and_then(Value::as_str) {
             Some("session_meta") => {
                 if let Some(id) = payload.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()) {
                     self.parsed.key = id.to_owned();
                 }
+                if !field("cwd").is_empty() {
+                    *directory = Some(field("cwd").to_owned());
+                }
+                if !field("cli_version").is_empty() {
+                    push(What::Version(field("cli_version").to_owned()));
+                }
             }
             Some("turn_context") => {
+                if !field("cwd").is_empty() {
+                    self.turn_directory = Some(field("cwd").to_owned());
+                }
                 if !field("model").is_empty() {
                     *model = Some(field("model").to_owned());
                     push(What::Model(field("model").to_owned()));
                 }
+                if changed(&mut self.effort, field("effort")) {
+                    push(What::Effort(field("effort").to_owned()));
+                }
+                let word = |path: &str| payload.pointer(path).and_then(Value::as_str);
+                if let Some(sandbox) = word("/sandbox_policy/type")
+                    && changed(&mut self.permission, sandbox)
+                {
+                    push(What::Permission(sandbox.to_owned()));
+                }
+                if let Some(mode) = word("/collaboration_mode/mode") {
+                    push(What::Plan(mode == "plan"));
+                }
             }
+            Some("compacted") => push(What::Compaction),
             Some("event_msg") => match field("type") {
                 "user_message" => {
                     if !field("message").trim().is_empty() {
@@ -97,7 +141,44 @@ impl Reader {
                         self.told_prompt = true;
                     }
                 }
-                "agent_message" | "agent_reasoning" => push(What::Said),
+                "agent_message" | "agent_reasoning" => push(What::Said { chars: 0 }),
+                "task_started" | "turn_started" => {
+                    (signals.turn_ends, signals.interruptions) = (true, true);
+                    if let Some(mode) = payload.get("collaboration_mode_kind").and_then(Value::as_str) {
+                        push(What::Plan(mode == "plan"));
+                    }
+                }
+                "task_complete" | "turn_complete" => {
+                    (signals.turn_ends, signals.interruptions) = (true, true);
+                    push(What::TurnEnd);
+                }
+                "turn_aborted" => {
+                    (signals.turn_ends, signals.interruptions) = (true, true);
+                    push(match field("reason") {
+                        "interrupted" => What::Interrupted,
+                        _ => What::TurnEnd,
+                    });
+                }
+                "context_compacted" => push(What::Compaction),
+                "item_completed" => {
+                    let item = |name: &str| payload.pointer(&format!("/item/{name}"));
+                    let text = |name: &str| item(name).and_then(Value::as_str).unwrap_or_default();
+                    if matches!(text("status"), "failed" | "declined") {
+                        let error = ["error", "result"].iter().find_map(|name| item(name));
+                        self.failed
+                            .insert(text("id").to_owned(), error.map(json_text).unwrap_or_default());
+                    }
+                    // A command that outlives its call ends here; the call's own output only says
+                    // that it still runs. A negative code is a command Codex stopped.
+                    if text("type") == "CommandExecution"
+                        && let Some(code) = item("exit_code").and_then(Value::as_i64).filter(|code| *code >= 0)
+                    {
+                        push(What::Finished {
+                            id: text("id").to_owned(),
+                            output: Output::of(code != 0, Some(code), text("aggregated_output")),
+                        });
+                    }
+                }
                 "error" | "stream_error" => push(What::Error),
                 "token_count" => {
                     let total = payload.pointer("/info/total_token_usage");
@@ -136,25 +217,42 @@ impl Reader {
                         self.replayed_prompts.push(Event::new(at, What::Prompt(said)));
                     }
                 }
-                "message" | "reasoning" => push(What::Said),
+                "message" if field("role") == "assistant" => push(What::Said {
+                    chars: chars(&said_text(&payload)),
+                }),
+                "reasoning" => push(What::Said { chars: 0 }),
+                // What Codex tells the model, as a developer, is nobody's work.
+                "message" => {}
                 "function_call" | "custom_tool_call" | "local_shell_call" => {
                     let (name, input) = call(&payload);
-                    push(What::Tool {
-                        id: field("call_id").to_owned(),
-                        name,
-                        input,
-                    });
+                    // An MCP tool's server is beside its name.
+                    let name = match field("namespace").trim_end_matches('_') {
+                        "" => name,
+                        namespace => format!("{namespace}__{name}"),
+                    };
+                    let whole = whole(&payload);
+                    let named = ["workdir", "working_directory", "cwd"]
+                        .iter()
+                        .find_map(|name| whole.get(*name)?.as_str());
+                    let from = self.turn_directory.as_deref().or(directory.as_deref());
+                    let made_in = named.map(|named| edits::resolved(named, from));
+                    push(What::tool(field("call_id"), &name, input, &whole).made_in(made_in.as_deref().or(from)));
                     if field("type") == "local_shell_call" && !field("status").is_empty() {
-                        push(What::Result {
-                            id: field("call_id").to_owned(),
-                            error: field("status") == "failed",
+                        push(match field("status") {
+                            "incomplete" => What::stopped(field("call_id"), ""),
+                            status => What::result(field("call_id"), status == "failed", None, ""),
                         });
                     }
                 }
-                "function_call_output" | "custom_tool_call_output" => push(What::Result {
-                    id: field("call_id").to_owned(),
-                    error: failed(payload.get("output")),
-                }),
+                "function_call_output" | "custom_tool_call_output" => push(What::result(
+                    field("call_id"),
+                    failed(payload.get("output")) || self.failed.contains_key(field("call_id")),
+                    exit_code(payload.get("output")),
+                    &match payload.get("output") {
+                        Some(parts @ Value::Array(_)) => json_text(parts),
+                        output => output_text(output),
+                    },
+                )),
                 _ => {}
             },
             _ => {}
@@ -169,8 +267,16 @@ impl Reader {
         if self.parsed.events.is_empty() {
             return None;
         }
+        for event in &mut self.parsed.events {
+            if let What::Result { id, error, output } = &mut event.what
+                && !output.running
+                && let Some(told) = self.failed.get(id)
+            {
+                error.get_or_insert_with(|| failure(told));
+            }
+        }
         self.parsed.title = self.parsed.events.iter().find_map(|event| match &event.what {
-            What::Prompt(text) => first_line(text, TITLE_CHARS),
+            What::Prompt(text) => first_line(text),
             _ => None,
         });
 
@@ -275,8 +381,32 @@ fn call(payload: &Value) -> (String, String) {
     (field("name").to_owned(), input)
 }
 
-/// Whether a tool's output says it failed: a nonzero exit code in its metadata or its text, or a
-/// `success: false`.
+/// All that the agent sent a tool.
+fn whole(payload: &Value) -> Value {
+    match ["arguments", "input", "action"]
+        .iter()
+        .find_map(|name| payload.get(*name))
+    {
+        Some(Value::String(text)) => serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.clone())),
+        Some(other) => other.clone(),
+        None => Value::Null,
+    }
+}
+
+/// The exit code beside a tool's output, as older versions of Codex wrote it.
+fn exit_code(output: Option<&Value>) -> Option<i64> {
+    let parsed: Value = serde_json::from_str(output?.as_str()?).ok()?;
+    parsed.pointer("/metadata/exit_code").and_then(Value::as_i64)
+}
+
+/// How Codex answers a call it did not carry out: there is no exit code and no failed item.
+static NOT_DONE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\A(?:unsupported call: |unable to locate image |\w+ (?:verification )?failed\b[^\n]*:|\w+ is unavailable in )")
+        .unwrap()
+});
+
+/// Whether a tool's output says it failed: a nonzero exit code in its metadata or its text, a
+/// `success: false`, or Codex's own refusal.
 fn failed(output: Option<&Value>) -> bool {
     let parsed = match output {
         Some(Value::String(text)) => {
@@ -296,9 +426,11 @@ fn failed(output: Option<&Value>) -> bool {
         other => other.get("output").and_then(Value::as_str).unwrap_or_default(),
     };
 
-    EXIT.captures(text)
-        .and_then(|found| found[1].parse::<i64>().ok())
-        .is_some_and(|code| code != 0)
+    NOT_DONE.is_match(text)
+        || EXIT
+            .captures(text)
+            .and_then(|found| found[1].parse::<i64>().ok())
+            .is_some_and(|code| code != 0)
 }
 
 fn output_text(output: Option<&Value>) -> String {
@@ -342,7 +474,8 @@ fn clip(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::actions::agent_sessions::metrics;
+    use crate::actions::agent_sessions::{insights, metrics};
+    use crate::models::Tested;
 
     const ROLLOUT: &str = include_str!("../../../tests/fixtures/sessions/codex.jsonl");
     const PATH: &str = ".codex/sessions/2026/12/16/rollout-2026-12-16T19-35-36-01a2805a.jsonl";
@@ -450,6 +583,45 @@ mod tests {
             .map(|entry| entry.error)
             .collect();
         assert_eq!(failed, [true, false, false, true]);
+    }
+
+    /// The records of Codex 0.174, as `codex exec` writes them.
+    #[test]
+    fn a_rollout_tells_its_modes_its_turns_and_how_a_long_command_ended() {
+        let rollout = r#"{"timestamp":"2026-12-22T19:00:00Z","type":"session_meta","payload":{"id":"c-1","cli_version":"0.174.0"}}
+{"timestamp":"2026-12-22T19:00:00Z","type":"event_msg","payload":{"type":"task_started","collaboration_mode_kind":"plan"}}
+{"timestamp":"2026-12-22T19:00:00Z","type":"turn_context","payload":{"model":"gpt-5.5","effort":"high","approval_policy":"on-request","sandbox_policy":{"type":"workspace-write","network_access":false}}}
+{"timestamp":"2026-12-22T19:00:00Z","type":"event_msg","payload":{"type":"user_message","message":"Fix it"}}
+{"timestamp":"2026-12-22T19:00:05Z","type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","input":"*** Begin Patch","call_id":"c1"}}
+{"timestamp":"2026-12-22T19:00:06Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c1","output":"Exit code: 0\nOutput:\nSuccess."}}
+{"timestamp":"2026-12-22T19:00:08Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"cargo test\"}","call_id":"c2"}}
+{"timestamp":"2026-12-22T19:00:18Z","type":"response_item","payload":{"type":"function_call_output","call_id":"c2","output":"Chunk ID: 6463eb\nWall time: 10 seconds\nProcess running with session ID 54416\nOutput:\n"}}
+{"timestamp":"2026-12-22T19:00:30Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"c2","status":"failed","exit_code":101,"aggregated_output":"running 1 test\n"}}}
+{"timestamp":"2026-12-22T19:00:31Z","type":"response_item","payload":{"type":"function_call","namespace":"mcp__github","name":"create_pull_request","arguments":"{}","call_id":"c3"}}
+{"timestamp":"2026-12-22T19:00:32Z","type":"response_item","payload":{"type":"function_call_output","call_id":"c3","output":"{}"}}
+{"timestamp":"2026-12-22T19:00:33Z","type":"event_msg","payload":{"type":"task_complete"}}
+{"timestamp":"2026-12-22T19:01:33Z","type":"event_msg","payload":{"type":"user_message","message":"Go on"}}
+{"timestamp":"2026-12-22T19:01:40Z","type":"event_msg","payload":{"type":"turn_aborted","reason":"interrupted"}}"#;
+        let parsed = parse(PATH, rollout.lines().map(str::to_owned)).expect("a session");
+        let metrics = metrics::of(&parsed.events);
+        let (facts, _) = insights::of(&parsed, &metrics);
+
+        assert_eq!(
+            facts,
+            insights::Facts {
+                effort: Some("high".into()),
+                permission_mode: Some("workspace-write".into()),
+                plan_mode: Some(true),
+                cli_version: Some("0.174.0".into()),
+                model_seconds: Some(5 + 2 + 13 + 1 + 7),
+                tool_seconds: Some(1 + 10 + 1),
+                waiting_seconds: Some(60),
+                interruptions: Some(1),
+                tested: Some(Tested::Failed),
+                loops: 0,
+            }
+        );
+        assert!(metrics.pull_opened);
     }
 
     #[test]

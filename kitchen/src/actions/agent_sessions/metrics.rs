@@ -1,18 +1,12 @@
 //! The numbers of one session, a pure function of its events.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::LazyLock;
 
 use laravel::time::Timestamp;
-use regex::Regex;
 
+use super::commands::Outcome;
+use super::tools::{self, ToolKind};
 use super::{Event, Turn, What, pricing};
-
-/// A commit, a push, a pull request opened or merged, by the command line that does it.
-static COMMIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bgit\b(?:\s+-[cC]\s+\S+)*\s+commit\b").unwrap());
-static PUSH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bgit\b(?:\s+-[cC]\s+\S+)*\s+push\b").unwrap());
-static PULL_CREATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bgh\s+pr\s+create\b").unwrap());
-static PULL_MERGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bgh\s+pr\s+merge\b").unwrap());
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Metrics {
@@ -79,51 +73,78 @@ impl Metrics {
     }
 }
 
-/// What a tool call does to the outcome, once it succeeded.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Outcome {
-    Commit,
-    Push,
-    PullCreate,
-    PullMerge,
-}
+/// A call's identity, what it is, its outcomes and its time.
+type Call<'a> = (u64, &'a ToolKind, &'a [Outcome], Option<Timestamp>);
 
-/// The session's numbers. A commit, push or pull request counts when its tool call did not fail;
-/// a call whose end is not in the transcript counts as done.
+/// The session's numbers. A commit, push or pull request counts when the end of its call proves
+/// it ([`tools::done`]).
 pub fn of(events: &[Event]) -> Metrics {
     let mut metrics = Metrics::default();
-    let mut calls: HashMap<&str, (String, Vec<Outcome>, Option<Timestamp>)> = HashMap::new();
-    let mut failed: HashSet<String> = HashSet::new();
-    let mut ended: HashSet<&str> = HashSet::new();
+    let mut calls: HashMap<&str, Call> = HashMap::new();
+    let mut failed: HashSet<u64> = HashSet::new();
+    // Calls whose outcomes are counted.
+    let mut settled: HashSet<&str> = HashSet::new();
     let mut done: Vec<(Outcome, Option<Timestamp>)> = Vec::new();
     let mut turns = Turns::default();
 
     for event in events {
+        // The end of a command that outlived its call, or a second record of the same end.
+        if let What::Finished { id, output } = &event.what
+            && let Some(&(_, kind, outcomes, _)) = calls.get(id.as_str())
+            && !settled.contains(id.as_str())
+        {
+            let proved = tools::done(kind, outcomes, output);
+            if !proved.is_empty() {
+                settled.insert(id.as_str());
+            }
+            done.extend(proved.into_iter().map(|outcome| (outcome, event.at)));
+        }
+        // What only the insight reads, and no work of the session: its time is not the session's.
+        if matches!(
+            event.what,
+            What::Finished { .. }
+                | What::Compaction
+                | What::Effort(_)
+                | What::Permission(_)
+                | What::Plan(_)
+                | What::Version(_)
+        ) {
+            continue;
+        }
         if let Some(at) = event.at {
             metrics.started_at = Some(metrics.started_at.map_or(at, |first| first.min(at)));
             metrics.ended_at = Some(metrics.ended_at.map_or(at, |last| last.max(at)));
         }
         match &event.what {
             What::Prompt(_) => metrics.prompts += 1,
-            What::Said => {}
-            What::Tool { id, name, input } => {
+            What::Tool {
+                id,
+                identity,
+                kind,
+                outcomes,
+                ..
+            } => {
                 metrics.tool_calls += 1;
-                let key = format!("{name}\u{0}{input}");
-                if failed.remove(&key) {
+                if failed.remove(identity) {
                     metrics.retries += 1;
                 }
-                calls.insert(id.as_str(), (key, outcomes(name, input), event.at));
+                calls.insert(id.as_str(), (*identity, kind, outcomes, event.at));
             }
-            What::Result { id, error } => {
-                ended.insert(id.as_str());
-                let Some((key, outcomes, at)) = calls.get(id.as_str()) else {
+            What::Result { id, error, output } => {
+                let Some(&(identity, kind, outcomes, at)) = calls.get(id.as_str()) else {
                     continue;
                 };
-                if *error {
+                if error.is_some() {
                     metrics.tool_errors += 1;
-                    failed.insert(key.clone());
-                } else {
-                    done.extend(outcomes.iter().map(|outcome| (*outcome, event.at.or(*at))));
+                    failed.insert(identity);
+                }
+                // Another tool's failure is in `error`; what a command did before it failed, git says.
+                if (error.is_none() || matches!(kind, ToolKind::Shell(_))) && !settled.contains(id.as_str()) {
+                    let proved = tools::done(kind, outcomes, output);
+                    if !proved.is_empty() {
+                        settled.insert(id.as_str());
+                    }
+                    done.extend(proved.into_iter().map(|outcome| (outcome, event.at.or(at))));
                 }
             }
             What::Usage { input, output } => {
@@ -139,11 +160,7 @@ pub fn of(events: &[Event]) -> Metrics {
             What::Cost(cost) => metrics.cost_usd = Some(*cost),
             What::Error => metrics.errors += 1,
             What::PullRequest => done.push((Outcome::PullCreate, event.at)),
-        }
-    }
-    for (id, (_, outcomes, at)) in &calls {
-        if !ended.contains(id) {
-            done.extend(outcomes.iter().map(|outcome| (*outcome, *at)));
+            _ => {}
         }
     }
     done.sort_by_key(|(_, at)| *at);
@@ -229,28 +246,6 @@ impl Turns {
     }
 }
 
-/// What a tool call does, when it is a command line.
-fn outcomes(name: &str, input: &str) -> Vec<Outcome> {
-    let name = name.to_ascii_lowercase();
-    let shell = ["bash", "shell", "exec", "command"]
-        .iter()
-        .any(|word| name.contains(word));
-    if !shell {
-        return Vec::new();
-    }
-
-    [
-        (&*COMMIT, Outcome::Commit),
-        (&*PUSH, Outcome::Push),
-        (&*PULL_CREATE, Outcome::PullCreate),
-        (&*PULL_MERGE, Outcome::PullMerge),
-    ]
-    .into_iter()
-    .filter(|(pattern, _)| pattern.is_match(input))
-    .map(|(_, outcome)| outcome)
-    .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,22 +257,12 @@ mod tests {
     fn tool(second: i64, id: &str, name: &str, input: &str) -> Event {
         Event::new(
             at(second),
-            What::Tool {
-                id: id.to_owned(),
-                name: name.to_owned(),
-                input: input.to_owned(),
-            },
+            What::tool(id, name, input.to_owned(), &serde_json::Value::Null),
         )
     }
 
     fn result(second: i64, id: &str, error: bool) -> Event {
-        Event::new(
-            at(second),
-            What::Result {
-                id: id.to_owned(),
-                error,
-            },
-        )
+        Event::new(at(second), What::result(id, error, (!error).then_some(0), ""))
     }
 
     #[test]
@@ -325,7 +310,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_commit_is_no_commit_and_a_call_without_an_end_counts_as_done() {
+    fn a_failed_commit_is_no_commit_and_a_call_without_an_end_did_nothing() {
         let events = vec![
             tool(0, "a", "Bash", "git commit -m one"),
             result(1, "a", true),
@@ -335,8 +320,43 @@ mod tests {
         let metrics = of(&events);
 
         assert_eq!(metrics.commits, 0);
-        assert!(metrics.pull_merged);
+        assert!(!metrics.pull_merged);
         assert_eq!(metrics.retries, 0);
+    }
+
+    #[test]
+    fn a_pull_request_tool_counts_in_each_agents_way_of_naming_it() {
+        for (create, merge) in [
+            ("mcp__t3-code__pull_request_create", "mcp__t3-code__pull_request_merge"),
+            ("mcp__t3_code__pull_request_create", "mcp__t3_code__pull_request_merge"),
+            ("t3-code.pull_request_create", "t3-code.pull_request_merge"),
+            ("mcp__github__create_pull_request", "mcp__github__merge_pull_request"),
+            (
+                "mcp__plugin_github_github__create_pull_request",
+                "mcp__plugin_github_github__merge_pull_request",
+            ),
+            ("github.create_pull_request", "github.merge_pull_request"),
+        ] {
+            let done = of(&[
+                tool(0, "a", create, "{}"),
+                result(1, "a", false),
+                tool(2, "b", merge, "{}"),
+                result(3, "b", true),
+            ]);
+
+            assert!(done.pull_opened, "{create}");
+            assert!(!done.pull_merged, "a failed {merge} counts for nothing");
+            assert!(
+                of(&[tool(0, "a", merge, "{}"), result(1, "a", false)]).pull_merged,
+                "{merge}"
+            );
+        }
+        for other in ["mcp__t3-code__pull_request_read", "mcp__jira__create_pull_request"] {
+            assert!(
+                !of(&[tool(0, "a", other, "{}"), result(1, "a", false)]).pull_opened,
+                "{other}"
+            );
+        }
     }
 
     #[test]
