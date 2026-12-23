@@ -155,7 +155,8 @@ def t3_running():
     """The T3 that answers on the Box now: a Launch leaves a T3 that answers running, so it can be older than mise's."""
     import urllib.request
 
-    with urllib.request.urlopen("http://127.0.0.1:3773/.well-known/t3/environment", timeout=3) as answer:
+    origin = os.environ.get("kitchen_t3_origin", "http://127.0.0.1:3773")
+    with urllib.request.urlopen(f"{origin}/.well-known/t3/environment", timeout=3) as answer:
         return json.loads(answer.read()).get("serverVersion")
 
 

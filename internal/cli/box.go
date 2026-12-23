@@ -9,11 +9,11 @@ import (
 
 // newBoxCommand is `sc box`: what the Kitchen's pages offer for a Box (#302).
 // Each subcommand is built in its own file: box_list.go, box_lifecycle.go,
-// box_pair.go, box_session.go and box_archive.go.
+// box_pair.go, box_session.go, box_archive.go and box_changes.go.
 func newBoxCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "box",
-		Short: "The Boxes the Kitchen launched: list, launch, stop, delete, pair, sessions and archives",
+		Short: "The Boxes the Kitchen launched: list, launch, stop, delete, pair, sessions, archives and what a relaunch changes",
 	}
 	command.AddCommand(
 		newBoxListCommand(config, opts),
@@ -25,6 +25,8 @@ func newBoxCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 		newBoxPairCommand(config, opts),
 		newBoxSessionCommand(config, opts),
 		newBoxArchiveCommand(config, opts),
+		newBoxChangesCommand(config, opts),
+		newBoxHistoryCommand(config, opts),
 	)
 	return command
 }

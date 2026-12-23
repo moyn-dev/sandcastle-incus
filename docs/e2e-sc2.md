@@ -6844,6 +6844,26 @@ cases and in no other), `tests/kitchen_setup.rs` (the reserved name
 `images/boxtest/tools.sh` (the install sentence before the patch, in both
 instruction files, and none without the line).
 
+## Phase 53 — Kitchen: what a relaunch changes on a Box, and what each launch changed (#548) ⚠️ written, not yet run: no runner step and no install has these steps
+
+The Kitchen shows on each Box card what Launch again or Update T3 would change, and keeps what each
+Launch changed. `$B` is a Box launched by this Kitchen with an older `box.sh` (an older Kitchen, or a
+Box whose `~/.claude/plugins` holds an older pstack), `$S` a stopped Box, `$N` a Box launched before
+#548 that the T3 tick has not read yet. Nothing in this phase relaunches a Box other than `$B`.
+**PASS:** every row.
+
+| Step | Do, and what must be observed |
+|---|---|
+| **53a** the state is read with T3's | within 5 minutes of the Kitchen's start, `sqlite3 storage/app/database.sqlite "select observed_at from box_states join boxes on boxes.id = box_states.box_id where machine = '$B'"` prints a time, and `sc kitchen`'s log shows no extra `sc connect` for it beside the tick's `t3.sh` |
+| **53b** an outdated Box | the card of `$B` shows `Relaunch brings: …` naming at least one version as `old -> new`. `sc box changes $B` prints the same line, the groups Tools, Skill packs, Kitchen skills, Instructions and Box files, Repository setup, and `runs kitchen-setup.toml and setup`; `--changelog` adds release lines whose links start `https://github.com/`; `--json` is the web answer of `/boxes/$B/changes` |
+| **53c** Update T3 names its threads | with a T3 thread of `$B` working, Update T3 on its card opens the sheet before anything runs, names that thread, and says T3 restarts; Cancel posts nothing (`/jobs` unchanged) |
+| **53d** the relaunch asks first | Launch again on `$B` opens the sheet; Confirm starts one Launch of `$B` and of no other Box (its job page names `$B`) |
+| **53e** the history | after 53d is done, `sc box history $B` lists the job first with the parts it changed, and, within 5 minutes, the card says `Up to date.` or names only what the Launch could not change |
+| **53f** a stopped Box | `sc box changes $S` says `State: as of <time>. The Box is stopped.`, and neither it nor the card starts `$S` (`sc ls` still says stopped) |
+| **53g** no recorded state | `sc box changes $N` before the tick read it says `Not known yet: …` and lists no change |
+| **53h** GitHub unavailable | with `KITCHEN_UPSTREAM_API_URL` set to an address that refuses, after the next 30-minute round the preview still names T3's pinned version and says why the newest releases are not known; with it empty, nothing asks GitHub |
+| **53i** every agent | `sc box changes $B` on a Box with Claude Code, Codex and agy names each harness that is behind for a skill pack (`1.0.0 (Claude Code and agy), 1.0.1 (Codex)`), and the MCP tools `box_changes` and `box_history` answer what `sc` prints, from Claude Code, Codex and agy alike |
+
 ## Phase 39 — Personal jot access on Boxes (#388)
 
 The automated checks use dummy values. Run `cargo test --locked --test jot

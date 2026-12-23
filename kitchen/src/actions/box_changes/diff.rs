@@ -107,8 +107,17 @@ mod tests {
 
     #[test]
     fn far_apart_changes_are_two_hunks_and_equal_texts_none() {
-        let old: String = (0..30).map(|n| format!("{n}\n")).collect();
-        let new = old.replace("2\n", "two\n").replace("25\n", "twenty-five\n");
+        let lines = |change: fn(usize) -> Option<&'static str>| -> String {
+            (0..30)
+                .map(|n| format!("{}\n", change(n).map_or(n.to_string(), str::to_owned)))
+                .collect()
+        };
+        let old = lines(|_| None);
+        let new = lines(|n| match n {
+            2 => Some("two"),
+            25 => Some("twenty-five"),
+            _ => None,
+        });
         let diff = unified(&old, &new).unwrap();
         assert_eq!(diff.matches("@@ -").count(), 2, "{diff}");
         assert!(diff.contains("-25\n+twenty-five\n"));

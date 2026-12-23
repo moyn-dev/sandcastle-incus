@@ -512,10 +512,14 @@ fn set_entry(set: &SkillSet, state: Option<&BoxState>, wanted: &Wanted, known: &
         .collect();
     let kept = (!mine.is_empty()).then(|| {
         format!(
-            "{} you changed {} as {}.",
+            "{} you changed, {}, {}.",
             if mine.len() == 1 { "The skill" } else { "The skills" },
             join(&mine.iter().map(String::as_str).collect::<Vec<_>>()),
-            if mine.len() == 1 { "stays" } else { "stay" }
+            if mine.len() == 1 {
+                "stays as it is"
+            } else {
+                "stay as they are"
+            }
         )
     });
     if !wanted.wants(&set.name) {
@@ -938,6 +942,12 @@ pub fn expected(built: &Built) -> Vec<PartChange> {
 
 /// Where the result differs from the preview: a part it expected to change that did not, or did
 /// to another version, and a part that changed unexpected. `T3 (running)` is the restart's.
+/// Whether a part ended at the version the preview expected. A tool's pin may be a prefix, as
+/// node's "24" is of "24.1.0"; a pack on several harnesses must have it on each.
+fn reached(group: Group, expected: &str, got: &str) -> bool {
+    got == expected || (group == Group::Tools && got.starts_with(&format!("{expected}.")))
+}
+
 pub fn differences(expected: &[PartChange], changes: &[PartChange]) -> Vec<Difference> {
     let mut found = Vec::new();
     for want in expected {
@@ -957,7 +967,7 @@ pub fn differences(expected: &[PartChange], changes: &[PartChange]) -> Vec<Diffe
                     && change
                         .to
                         .as_deref()
-                        .is_some_and(|to| !to.contains(want.to.as_deref().unwrap_or_default())) =>
+                        .is_some_and(|to| !reached(want.group, want.to.as_deref().unwrap_or_default(), to)) =>
             {
                 found.push(Difference {
                     group: want.group,

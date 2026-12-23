@@ -213,7 +213,7 @@ fn read_plugins(text: &str) -> (Vec<Plugin>, Vec<SkillSet>) {
 pub fn tool_link(tool: &Tool, version: &str) -> Option<String> {
     match (&tool.repo, tool.mise.as_str()) {
         (Some(repo), _) => Some(format!("https://github.com/{repo}/releases")),
-        (None, "node") => Some(format!("https://nodejs.org/en/blog/release/v{version}")),
+        (None, "node") => Some(format!("https://github.com/nodejs/node/releases/tag/v{version}")),
         (None, "aqua:1password/cli") => Some("https://app-updates.agilebits.com/product_history/CLI2".to_owned()),
         _ => None,
     }

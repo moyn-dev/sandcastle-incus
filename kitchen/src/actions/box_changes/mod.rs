@@ -29,7 +29,7 @@ use self::state::{BoxState, Observed};
 use self::upstream::{Health, Known};
 use crate::actions::attention::{self, State as T3State};
 use crate::actions::launch;
-use crate::actions::sc::{self, MachineState};
+
 use crate::actions::t3::ThreadState;
 use crate::actions::t3_version;
 use crate::models::{BoxId, BoxRecord, Job, KitchenFile, LaunchChange, RecordedState};
@@ -298,8 +298,9 @@ pub struct Begun {
     started_at: Timestamp,
 }
 
-/// The state before a Launch: asked of the Box when it runs and no other job holds it, else the
-/// last one kept. Never fails the Launch: any error is a line in the Kitchen's own log.
+/// The state before a Launch: the last one kept, which the T3 tick reads at most `READ_EVERY` ago
+/// of a running Box. It runs no `sc`, so a Launch's commands stay as they were. Never fails the
+/// Launch: any error is a line in the Kitchen's own log.
 pub async fn launch_begins(job: &Job) -> Option<Begun> {
     match begins(job).await {
         Ok(begun) => begun,
@@ -319,11 +320,6 @@ async fn begins(job: &Job) -> laravel::Result<Option<Begun>> {
         return Ok(None);
     };
     remember_files().await?;
-    if running(&record.machine).await
-        && let Some(state) = state::read(&record.machine).await?
-    {
-        state::keep(&record, &state).await?;
-    }
     let before = state::last(&record).await?;
     let known = Known::read(&before.iter().collect::<Vec<_>>()).await?;
     let built = preview::build(
@@ -340,16 +336,8 @@ async fn begins(job: &Job) -> laravel::Result<Option<Begun>> {
     }))
 }
 
-async fn running(machine: &str) -> bool {
-    sc::machines().await.is_ok_and(|machines| {
-        machines
-            .iter()
-            .any(|m| m.name == machine && m.state == MachineState::Running)
-    })
-}
-
-/// After a Launch ended: the Box's state now, kept, and one history row with what changed. A Box
-/// that does not run is not asked (`sc connect` would start it), and its row has no changes.
+/// After a Launch ended: the Box's state now, kept, and one history row with what changed. Only a
+/// Launch that is done asks the Box, which then runs; a failed one's row has no changes.
 pub async fn launch_ended(job: &Job, begun: Option<Begun>, done: bool, update_t3: bool) {
     let Some(begun) = begun else {
         return;
@@ -366,7 +354,7 @@ async fn ended(job: &Job, begun: Begun, done: bool, update_t3: bool) -> laravel:
         expected,
         started_at,
     } = begun;
-    let after = if running(&record.machine).await {
+    let after = if done {
         state::read(&record.machine).await?
     } else {
         None

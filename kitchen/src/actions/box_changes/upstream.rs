@@ -216,8 +216,9 @@ pub async fn refresh() -> laravel::Result<()> {
     let ttl = 30.days();
     let states = super::all_states().await?;
     let states: Vec<&Observed> = states.iter().collect();
-    for upstream in sources::upstreams() {
-        let outcome = match upstream {
+    let upstreams = sources::upstreams();
+    for (at, upstream) in upstreams.iter().enumerate() {
+        let outcome = match *upstream {
             Upstream::Releases(repo) => {
                 let key = releases_key(repo);
                 let old = store.get::<Releases>(&key).await.unwrap_or(None).unwrap_or_default();
@@ -238,7 +239,7 @@ pub async fn refresh() -> laravel::Result<()> {
                         }
                         match compare(&api, repo, &from, head).await {
                             Ok(commits) => store.put(&key, &commits, ttl).await?,
-                            Err(Asked::RateLimited) => return Ok(()),
+                            Err(Asked::RateLimited) => return skipped(&upstreams[at + 1..]).await,
                             Err(Asked::Failed(why)) => tracing::warn!(repo, from, why, "commits not read"),
                         }
                     }
@@ -248,7 +249,30 @@ pub async fn refresh() -> laravel::Result<()> {
         };
         if outcome == Outcome::RateLimited {
             tracing::warn!("GitHub's rate limit for the upstream repositories is used up; the rest waits");
-            break;
+            return skipped(&upstreams[at + 1..]).await;
+        }
+    }
+    Ok(())
+}
+
+/// The upstreams a rate limit left unasked keep their last answer and say why it is not newer.
+async fn skipped(upstreams: &[Upstream]) -> laravel::Result<()> {
+    let store = cache::store("database")?;
+    let ttl = 30.days();
+    for upstream in upstreams {
+        match *upstream {
+            Upstream::Releases(repo) => {
+                let key = releases_key(repo);
+                let mut old = store.get::<Releases>(&key).await.unwrap_or(None).unwrap_or_default();
+                old.error = Some(RATE_LIMITED.into());
+                store.put(&key, &old, ttl).await?;
+            }
+            Upstream::Branch(repo, branch) => {
+                let key = branch_key(repo, branch);
+                let mut old = store.get::<Branch>(&key).await.unwrap_or(None).unwrap_or_default();
+                old.error = Some(RATE_LIMITED.into());
+                store.put(&key, &old, ttl).await?;
+            }
         }
     }
     Ok(())
@@ -324,7 +348,7 @@ async fn releases(api: &str, repo: &str, mut old: Releases) -> (Releases, Outcom
             break;
         }
     }
-    items.sort_by(|a, b| b.version.cmp(&a.version));
+    items.sort_by_key(|item| std::cmp::Reverse(item.version));
     items.dedup_by(|a, b| a.version == b.version);
     items.truncate(RELEASES_KEPT);
     (

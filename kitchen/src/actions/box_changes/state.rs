@@ -122,14 +122,15 @@ pub fn prelude() -> String {
 }
 
 /// The state of a running Box, asked now. `None` when the Box did not answer. Connecting starts
-/// a stopped Box, so the caller knows it runs.
+/// a stopped Box, so the caller knows it runs. `bash -c`, not `bash -s`: the script is Python on
+/// stdin, and the Launch's own `bash -s` commands stay the only ones.
 pub async fn read(machine: &str) -> laravel::Result<Option<BoxState>> {
-    let script = format!(
-        "[ -r \"$HOME/.kitchen-setup/shell.sh\" ] && . \"$HOME/.kitchen-setup/shell.sh\"\n{}",
-        prelude()
+    let names = super::kitchen_skill_names().join(" ");
+    let command = format!(
+        "bash -c '[ -r \"$HOME/.kitchen-setup/shell.sh\" ] && . \"$HOME/.kitchen-setup/shell.sh\"; kitchen_skills=\"{names}\" exec python3 -'"
     );
-    let result = sc::connect(&machine.parse()?, "bash -s")?
-        .input(script)
+    let result = sc::connect(&machine.parse()?, &command)?
+        .input(SCRIPT)
         .timeout(30.seconds())
         .run()
         .await;

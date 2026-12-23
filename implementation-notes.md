@@ -14429,3 +14429,26 @@ that a following `git log` prints, because after a refused commit it is the one 
   post `machine`, so they launch that row's Box: before, both posted the target alone and would have launched the first Box.
 - **No limit**, as decided. A name past 63 characters is `Refusal::NoRoomForAnother`.
 - **Rust on this Box.** The Box had no cargo; rustup was installed in `~/.cargo` to run the Kitchen's gates.
+## 2026-12-23: what a relaunch changes on a Box (#548)
+
+- **The state rides the T3 tick.** `box_state.py` runs inside the `t3.sh` connection the tick already opens, at most every
+  5 minutes per Box and after each Launch. Rejected: its own scheduled job (a second `sc connect` per Box per round) and a
+  read when a page opens (a page would wait on a Box, and `sc connect` starts a stopped one). Python's stdlib only: every
+  Box has `python3`, and it takes about 65 ms.
+- **A Launch runs no `sc` before it.** Its "before" is the kept state, at most 5 minutes old for a running Box. A read
+  before the Launch added a `sc ls` and a `sc connect` to every Launch, which changed what the Launch's own commands are
+  and their order. The price: a change made by hand in the minutes before a Launch is counted as the Launch's.
+- **The read after a Launch is `bash -c '… exec python3 -'`**, not `bash -s`, because the Launch's tests fake `bash -s`
+  in sequences that the read would consume. Only a done Launch reads: after a failed one the Box may be stopped.
+- **Storage.** `box_states` (one row per Box), `box_launch_changes` (at most 100 per Box, 365 days, cascade with the
+  record), `kitchen_files` (content by digest, pruned when unseen for 365 days), and GitHub's answers in the `database`
+  cache store for 30 days with ETags. Rejected: storing the whole preview, which goes stale when GitHub or the Kitchen
+  changes.
+- **A skill change is a file list and a diff**, with an LCS diff of our own (capped at 2,000 lines). No model call: the
+  preview must be the same for `sc`, MCP and the page and cost nothing. No new crate for a diff.
+- **GitHub without a token.** The refresh asks public repositories every 30 minutes with ETags (a `304` costs no rate
+  limit). A rate limit ends the round and marks the rest `GitHub's rate limit was used up`, so no entry says "not asked
+  yet" when GitHub refused.
+- **`kitchen_t3_origin`** lets the script's test point it at a closed port: on a Box, the test's own T3 answered.
+- **The node release link** goes to `github.com/nodejs/node/releases`: the preview keeps only `https://github.com/`
+  links, and `tests/owners_scan.rs` reads `.org` as a read of the organization.
