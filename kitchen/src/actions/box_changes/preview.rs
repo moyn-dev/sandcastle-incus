@@ -743,6 +743,16 @@ fn skill_entries(state: Option<&BoxState>, files: &Embedded, blobs: &Blobs, deta
 
 pub const BOX_SCRIPTS: &str = "Box scripts";
 
+/// A file of `box/` that counts under [`BOX_SCRIPTS`]: not a skill, an instruction or a pin.
+/// `.mise/` holds mise's locks of the pins, which Tools shows, and the Box's script does not read
+/// mise's own directory, where mise also writes.
+fn is_script(path: &str) -> bool {
+    !path.starts_with("skills/")
+        && !path.starts_with(".mise/")
+        && !INSTRUCTIONS.contains(&path)
+        && !PINS.contains(&path)
+}
+
 fn file_entries(state: Option<&BoxState>, files: &Embedded, blobs: &Blobs, detail: bool) -> Vec<Entry> {
     let Some(state) = state else {
         return Vec::new();
@@ -778,7 +788,7 @@ fn file_entries(state: Option<&BoxState>, files: &Embedded, blobs: &Blobs, detai
             }),
         });
     }
-    let script = |path: &str| !path.starts_with("skills/") && !INSTRUCTIONS.contains(&path) && !PINS.contains(&path);
+    let script = |path: &str| is_script(path);
     let mut changed = Vec::new();
     for (path, file) in files.iter().filter(|(path, _)| script(path)) {
         let old = state.sent.get(path).map(String::as_str);
@@ -886,9 +896,7 @@ pub fn parts(state: &BoxState) -> BTreeMap<(Group, String), String> {
     let scripts: Vec<&str> = state
         .sent
         .iter()
-        .filter(|(path, _)| {
-            !path.starts_with("skills/") && !INSTRUCTIONS.contains(&path.as_str()) && !PINS.contains(&path.as_str())
-        })
+        .filter(|(path, _)| is_script(path))
         .flat_map(|(path, digest)| [path.as_str(), digest.as_str()])
         .collect();
     if !scripts.is_empty() {
@@ -1004,4 +1012,22 @@ pub struct Difference {
     pub expected: Option<String>,
     /// What the Box has after the Launch; `None` when the part did not change.
     pub got: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mise_s_locks_skills_instructions_and_pins_are_no_box_scripts() {
+        assert!(is_script("box.sh") && is_script("bin/agy"));
+        for path in [
+            ".mise/locks/npm-t3/0.1.17/package.json",
+            "skills/quiet-wait/SKILL.md",
+            "session.md",
+            "mise.toml",
+        ] {
+            assert!(!is_script(path), "{path}");
+        }
+    }
 }

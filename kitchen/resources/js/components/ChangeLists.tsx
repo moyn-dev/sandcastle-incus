@@ -236,13 +236,14 @@ function Upstream({ upstream }: { upstream: ChangePreview['upstream'] }) {
     if (upstream.error)
         return (
             <p className="m-0 text-xs text-bad">
-                GitHub did not answer
+                {upstream.error}
                 {upstream.checked_at && (
                     <>
-                        , last checked <When at={upstream.checked_at} />
+                        {' '}
+                        (asked <When at={upstream.checked_at} />)
                     </>
                 )}
-                : {upstream.error}
+                . Newer releases may be missing.
             </p>
         );
     if (upstream.never_asked || !upstream.checked_at)

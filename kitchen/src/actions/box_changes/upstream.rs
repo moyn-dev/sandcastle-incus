@@ -299,9 +299,10 @@ async fn get(url: &str, etag: Option<&str>) -> Result<Response, Asked> {
     if let Some(etag) = etag {
         request = request.header("if-none-match", etag);
     }
-    let response = request
-        .await
-        .map_err(|error| Asked::Failed(format!("GitHub did not answer: {error}")))?;
+    let response = request.await.map_err(|error| {
+        tracing::warn!(url, %error, "GitHub did not answer");
+        Asked::Failed("GitHub did not answer".into())
+    })?;
     let status = response.status().as_u16();
     if status == 429 || (status == 403 && response.header("x-ratelimit-remaining") == Some("0")) {
         return Err(Asked::RateLimited);

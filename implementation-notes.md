@@ -14452,3 +14452,10 @@ that a following `git log` prints, because after a refused commit it is the one 
 - **`kitchen_t3_origin`** lets the script's test point it at a closed port: on a Box, the test's own T3 answered.
 - **The node release link** goes to `github.com/nodejs/node/releases`: the preview keeps only `https://github.com/`
   links, and `tests/owners_scan.rs` reads `.org` as a read of the organization.
+- **`kitchen upstream:refresh`** runs the 30-minute round at once, for an operator and the e2e step that turns GitHub off.
+  The browser check needed it too.
+- **mise's `.mise/` under `box/` is no Box script.** The Kitchen sends `.mise/locks/…` (the pins' locks), and mise writes
+  there on the Box as well, so the script does not read it and the preview leaves it to Tools. Found in the browser check:
+  an up-to-date Box said "Box scripts".
+- **GitHub's transport error stays in the Kitchen's log.** The preview said "GitHub did not answer: the HTTP request to
+  http://… failed: Connection refused"; it now says "GitHub did not answer" and the log keeps the rest.

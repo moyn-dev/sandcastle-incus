@@ -2,6 +2,7 @@ mod dockerfile_images;
 mod github_app;
 mod secrets;
 mod sessions;
+mod upstream;
 
 use laravel::schedule::{self, Schedule};
 

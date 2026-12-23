@@ -6861,7 +6861,7 @@ Box whose `~/.claude/plugins` holds an older pstack), `$S` a stopped Box, `$N` a
 | **53e** the history | after 53d is done, `sc box history $B` lists the job first with the parts it changed, and, within 5 minutes, the card says `Up to date.` or names only what the Launch could not change |
 | **53f** a stopped Box | `sc box changes $S` says `State: as of <time>. The Box is stopped.`, and neither it nor the card starts `$S` (`sc ls` still says stopped) |
 | **53g** no recorded state | `sc box changes $N` before the tick read it says `Not known yet: …` and lists no change |
-| **53h** GitHub unavailable | with `KITCHEN_UPSTREAM_API_URL` set to an address that refuses, after the next 30-minute round the preview still names T3's pinned version and says why the newest releases are not known; with it empty, nothing asks GitHub |
+| **53h** GitHub unavailable | with `KITCHEN_UPSTREAM_API_URL` set to an address that refuses, after the next 30-minute round (or `kitchen upstream:refresh` on the Kitchen's Machine) the preview still names T3's pinned version and says why the newest releases are not known; with it empty, nothing asks GitHub |
 | **53i** every agent | `sc box changes $B` on a Box with Claude Code, Codex and agy names each harness that is behind for a skill pack (`1.0.0 (Claude Code and agy), 1.0.1 (Codex)`), and the MCP tools `box_changes` and `box_history` answer what `sc` prints, from Claude Code, Codex and agy alike |
 
 ## Phase 39 — Personal jot access on Boxes (#388)
