@@ -92,7 +92,9 @@ export default function BoxButtons({ box, busy, unused, waiting, open, from }: P
                         aria-label={running ? 'Launch again' : 'Start Box'}
                         className={iconButton}
                         disabled={busy}
-                        onClick={() => router.post(box.target.path, back, { preserveScroll: true })}
+                        onClick={() =>
+                            router.post(box.target.path, { ...back, machine: box.machine }, { preserveScroll: true })
+                        }
                     >
                         <BoxIcon name="start" />
                     </button>

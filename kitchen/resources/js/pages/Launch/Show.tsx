@@ -11,8 +11,12 @@ interface Props {
     branch: string;
     /** Why this target cannot be launched, when it cannot. */
     refusal: string | null;
-    /** The Box this person already has for the target. */
+    /** The first Box this person has for the target. */
     box: { machine: string; job: JobSummary | null } | null;
+    /** Every Box this person has for the target, the first one first (#547). */
+    boxes: { machine: string; branch: string; job: JobSummary | null }[];
+    /** The key of this page's "Launch another": a second submit finds the Box the first made. */
+    request_id: string | null;
     /** The person's T3 hub (#445), unless this Box is it. */
     hub: { machine: string; auto_link: boolean } | null;
 }
@@ -31,7 +35,7 @@ function HubChoice({ hub }: { hub: { machine: string; auto_link: boolean } }) {
     );
 }
 
-export default function Show({ target, title, branch, refusal, box, hub }: Props) {
+export default function Show({ target, title, branch, refusal, box, boxes, request_id, hub }: Props) {
     const busy = box?.job && (box.job.state === 'queued' || box.job.state === 'running');
 
     return (
@@ -53,6 +57,22 @@ export default function Show({ target, title, branch, refusal, box, hub }: Props
                         <p className="text-muted">
                             Your Box <code>{box.machine}</code> exists. Launching again brings it up to date.
                         </p>
+                    )}
+                    {boxes.length > 1 && (
+                        <ul aria-label="Your Boxes for this target">
+                            {boxes.map((each) => (
+                                <li key={each.machine}>
+                                    <code>{each.machine}</code> on <code>{each.branch}</code>
+                                    {each.job && (
+                                        <>
+                                            {' '}
+                                            &middot; <JobStateTag state={each.job.state} />{' '}
+                                            <Link href={`/jobs/${each.job.id}`}>{each.job.kind}</Link>
+                                        </>
+                                    )}
+                                </li>
+                            ))}
+                        </ul>
                     )}
                     {busy && box?.job ? (
                         <p>
@@ -95,6 +115,23 @@ export default function Show({ target, title, branch, refusal, box, hub }: Props
                         </Form>
                     )}
                 </>
+            )}
+            {!refusal && boxes.length > 0 && (
+                <Form action={target.path} method="post">
+                    {({ processing }) => (
+                        <>
+                            <p className="text-muted">
+                                Another Box for this {target.noun} has its own Machine
+                                {target.noun === 'repository' ? '' : ' and its own branch'}.
+                            </p>
+                            <input type="hidden" name="another" value="true" />
+                            {request_id && <input type="hidden" name="request_id" value={request_id} />}
+                            <button type="submit" disabled={processing}>
+                                Launch another
+                            </button>
+                        </>
+                    )}
+                </Form>
             )}
             <p>
                 <Link href="/">Back to your Boxes</Link>

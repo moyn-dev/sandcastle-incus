@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs on the Box, as the login user. The Kitchen's Launch calls it (README.md); a person can rerun it by hand.
-#   box.sh <owner>/<repo> <issues|pull> <n> <proxy-url> <t3-port>
-#                                                         <proxy-url> - is no model proxy
+#   box.sh <owner>/<repo> <issues|pull> <n> <proxy-url> <t3-port> [<branch>]
+#                                                         <proxy-url> - is no model proxy; <branch> is another
+#                                                         Box's own branch, see branch()
 #                                                         set the box up for issue or pull request <n>; every step
 #                                                         skips what is already there
 #   box.sh <owner>/<repo> repo - <proxy-url> <t3-port>   the same for the repo itself: its default branch, and a
@@ -10,7 +11,7 @@
 #                                                         ~/.kitchen-setup/thread/: message, provider, model and
 #                                                         maybe title. That thread starts in place of the default
 #                                                         one, see the step thread
-#   box.sh branch <issues|pull> <n>                       in a clone: switch to the branch for <n>, see branch()
+#   box.sh branch <issues|pull> <n> [<branch>]            in a clone: switch to the branch for <n>, see branch()
 #   box.sh setup                                          in a clone: run the repo's mise task setup, if it has one
 #   box.sh tools                                          only the packages and what box/mise.toml pins, then a
 #                                                         check: what `mise run image:box:build-in-project`
@@ -1098,25 +1099,36 @@ fi
 # An issue's branch is issues/<n>: the local one, else the one on origin, else a new one from the default branch.
 # A pull request's is its head branch. git switch and gh pr checkout stop rather than lose changes in the clone.
 # A repo's is the default branch, which the clone starts on; a rerun leaves the branch a person switched to.
+# Another Box of an issue or pull request (#547) names a branch of its own: an issue's is found or made as issues/<n>
+# is, and a pull request's is the local one, else origin's, else a new one from the pull request's head.
 branch() {
-  local kind=$1 n=$2 fork
+  local kind=$1 n=$2 own=${3:-} name
   if [ "$kind" = repo ]; then
     :
-  elif [ "$kind" = pull ]; then
-    # gh pr checkout fetches a fork's branch too, but the box's token cannot push to a fork.
-    fork=$(gh pr view "$n" --json isCrossRepository --jq .isCrossRepository)
-    [ "$fork" = false ] || { echo "box.sh: pull request #$n is from a fork; the box cannot push to it" >&2; exit 1; }
-    gh pr checkout "$n"
+  elif [ "$kind" = pull ] && [ -z "$own" ]; then
+    pull_checkout "$n"
   else
+    name=${own:-issues/$n}
     git fetch -q origin
-    if git rev-parse -q --verify "refs/heads/issues/$n" >/dev/null ||
-      git rev-parse -q --verify "refs/remotes/origin/issues/$n" >/dev/null; then
-      git switch -q "issues/$n"
+    if git rev-parse -q --verify "refs/heads/$name" >/dev/null ||
+      git rev-parse -q --verify "refs/remotes/origin/$name" >/dev/null; then
+      git switch -q "$name"
+    elif [ "$kind" = pull ]; then
+      pull_checkout "$n"
+      git switch -q -c "$name"
     else
-      git switch -q -c "issues/$n" --no-track origin/HEAD
+      git switch -q -c "$name" --no-track origin/HEAD
     fi
   fi
   echo "on branch $(git rev-parse --abbrev-ref HEAD)"
+}
+
+# gh pr checkout fetches a fork's branch too, but the box's token cannot push to a fork.
+pull_checkout() {
+  local fork
+  fork=$(gh pr view "$1" --json isCrossRepository --jq .isCrossRepository)
+  [ "$fork" = false ] || { echo "box.sh: pull request #$1 is from a fork; the box cannot push to it" >&2; exit 1; }
+  gh pr checkout "$1"
 }
 
 # What the repo's kitchen-setup.toml asks for, as the launch read it: the features are checked, then its packages.
@@ -1171,8 +1183,8 @@ if [ "${1:-}" = kitchen ]; then
 fi
 
 if [ "${1:-}" = branch ]; then
-  [[ ${2:-}/${3:-} =~ ^(issues|pull)/[0-9]+$ ]] || { echo "usage: box.sh branch <issues|pull> <n>" >&2; exit 1; }
-  branch "$2" "$3"
+  [[ ${2:-}/${3:-} =~ ^(issues|pull)/[0-9]+$ ]] || { echo "usage: box.sh branch <issues|pull> <n> [<branch>]" >&2; exit 1; }
+  branch "$2" "$3" "${4:-}"
   exit 0
 fi
 
@@ -1197,7 +1209,7 @@ if [ "${1:-}" = setup ]; then
   exit 0
 fi
 
-slug=$1 kind=$2 n=$3 proxy=$4 port=$5
+slug=$1 kind=$2 n=$3 proxy=$4 port=$5 own_branch=${6:-}
 work=$HOME/${slug#*/}
 # github-token.sh reads a bare repository name in an ask as one in this owner, as the Kitchen does.
 printf '%s\n' "$slug" > "$home/repository"
@@ -1257,7 +1269,7 @@ fi
 cd "$work"
 # Before branch(): git's credential helper is gh through mise's shim, which stops in a directory it does not trust.
 mise trust -q
-branch "$kind" "$n"
+branch "$kind" "$n" "$own_branch"
 mise_tools
 [ "$before" != "$(at)" ] || [ -n "$installed" ] || already
 cd - >/dev/null

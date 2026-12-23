@@ -255,6 +255,9 @@ async fn sc_signs_in_launches_follows_the_job_and_reconnects_without_github(app:
             "machine": "bob-kitchen-7",
             "path": format!("{PROJECT}/bob-kitchen-7"),
             "url": format!("{KITCHEN}/moyn-dev/kitchen/issues/7"),
+            "existing": true,
+            "started": false,
+            "note": "Box bob-kitchen-7 is ready already, so nothing was launched. Ask for a new Box to get another one.",
         }));
     launch(&app, &token, "moyn-dev/kitchen").await.assert_status(202);
     assert_eq!(creates(&processes), 2);

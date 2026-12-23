@@ -1241,6 +1241,24 @@ fn a_box_is_named_after_its_launcher_and_target() {
     assert!(LaunchTarget::from_words("moyn-dev/kitchen".parse().unwrap(), "wiki", Some(1)).is_err());
 }
 
+/// Another Box's name ends in `-i<k>`, so a repository's second Box is never issue 2's (#547).
+#[test]
+fn another_box_is_named_apart_from_every_issue_and_pull_request() {
+    let org = Some("moyn-dev");
+    let first = BoxName::of("bob", &target("moyn-dev/kitchen", "repo", None), org).unwrap();
+    let issue_2 = named("bob", &target("moyn-dev/kitchen", "issues", Some(2)), org);
+    assert_eq!(first.instance(2).unwrap().as_str(), "bob-kitchen-i2");
+    assert_ne!(first.instance(2).unwrap().as_str(), issue_2);
+    let issue = BoxName::of("bob", &target("moyn-dev/kitchen", "issues", Some(7)), org).unwrap();
+    assert_eq!(issue.instance(3).unwrap().as_str(), "bob-kitchen-7-i3");
+
+    let long = format!("moyn-dev/{}", "k".repeat(56));
+    let fits = BoxName::of("bob", &target(&long, "repo", None), org).unwrap();
+    assert_eq!(fits.as_str().len(), 60);
+    assert!(fits.instance(9).is_ok());
+    assert!(fits.instance(10).is_err(), "no name past 63 characters");
+}
+
 /// The default owner's Boxes keep the names they had before other owners, byte for byte, so
 /// records, archives and Machines from before stay theirs.
 #[test]

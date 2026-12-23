@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, RateLimited};
-use crate::actions::launch::{self, BoxName, Checked, FirstThread, LaunchTarget, Refusal, Started, TargetKind};
+use crate::actions::launch::{self, BoxName, Checked, FirstThread, LaunchTarget, Refusal, Started, TargetKind, Which};
 use crate::actions::{github_grant, jobs, membership, sc};
 use crate::config::box_token::BoxTokenMode;
 use crate::models::{BoxRecord, CliSignIn, CliToken, Job, JobKind, LaunchResult, SignInState, User};
@@ -365,17 +365,32 @@ async fn forget_grants(token: &CliToken) -> laravel::Result<()> {
     forget(&read_key(token)).await
 }
 
+/// How the Box a launch answers with came to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Found {
+    /// This launch made it.
+    New,
+    /// The person had it.
+    Existing,
+    /// The person's earlier request with the same key made it.
+    ByRequest,
+}
+
 /// What a launch from the CLI came to.
 pub enum CliLaunch {
     /// The person's Box for the target is there; nothing was asked of GitHub.
     Ready {
         name: BoxName,
         target: LaunchTarget,
+        found: Found,
     },
+    /// `started`: this launch started the job. Otherwise the job was under way already.
     Launching {
         job: u64,
         name: BoxName,
         target: LaunchTarget,
+        found: Found,
+        started: bool,
     },
     /// The Box has an unfinished delete job.
     BeingDeleted {
@@ -399,7 +414,7 @@ pub enum CliLaunch {
     Refused(Refusal),
 }
 
-/// Launches a Box for `target` with the token's grant, unless the person's Box for it is ready
+/// Launches the Box `which` names for `target` with the token's grant, unless that Box is ready
 /// or under way already. The grant stays for the next launch, and the launch writes nothing to
 /// the store, so a sign-out or a renewal beside it needs no care. Two launches of one Box at once
 /// are told apart by the job's claim (`jobs::start`), not by the grant.
@@ -408,8 +423,9 @@ pub async fn launch(
     source: GitHubSource<'_>,
     target: LaunchTarget,
     thread: Option<FirstThread>,
+    which: &Which,
 ) -> laravel::Result<CliLaunch> {
-    if let Some(launched) = launched(user, &target).await? {
+    if let Some(launched) = launched(user, &target, which).await? {
         return Ok(keeping_threads(launched, thread.is_some()));
     }
     let github = match source.token(user).await {
@@ -418,7 +434,7 @@ pub async fn launch(
         Err(error) => return Err(error),
     };
 
-    let checked = match check(&github, user, target).await {
+    let checked = match check(&github, user, target, which).await {
         Ok(Ok(checked)) => checked,
         Ok(Err(refusal)) => return Ok(CliLaunch::Refused(refusal)),
         Err(error) if error.is::<GitHubTokenNeeded>() => {
@@ -431,18 +447,30 @@ pub async fn launch(
     };
 
     let with_thread = thread.is_some();
+    let by_request = checked.by_request();
+    let had = if by_request { Found::ByRequest } else { Found::Existing };
     Ok(
+        // The job names the Box: another Box may have taken the next free name meanwhile.
         match launch::start(user, &github, &checked, thread, None, false).await? {
-            Started::Launched(job) => under_way(&job, checked.name, checked.target),
-            Started::Busy(job) => keeping_threads(under_way(&job, checked.name, checked.target), with_thread),
+            Started::Launched { job, new_box } => {
+                let found = if new_box { Found::New } else { had };
+                under_way(&job, job.machine.parse()?, checked.target, found, true)
+            }
+            Started::Busy(job) => keeping_threads(
+                under_way(&job, job.machine.parse()?, checked.target, had, false),
+                with_thread,
+            ),
         },
     )
 }
 
-/// A Box that is ready or launching already would not get the launcher's first thread.
+/// A Box that is ready or launching already would not get the launcher's first thread. The Box a
+/// retried request made got it from the first try.
 fn keeping_threads(launched: CliLaunch, with_thread: bool) -> CliLaunch {
     match launched {
-        CliLaunch::Ready { name, .. } | CliLaunch::Launching { name, .. } if with_thread => {
+        CliLaunch::Ready { name, found, .. } | CliLaunch::Launching { name, found, .. }
+            if with_thread && found != Found::ByRequest =>
+        {
             CliLaunch::KeepsItsThreads { name }
         }
         launched => launched,
@@ -462,12 +490,14 @@ async fn forget_refused(token: &CliToken, refused: &Token) -> laravel::Result<()
     Ok(())
 }
 
-fn under_way(job: &Job, name: BoxName, target: LaunchTarget) -> CliLaunch {
+fn under_way(job: &Job, name: BoxName, target: LaunchTarget, found: Found, started: bool) -> CliLaunch {
     match job.kind {
         JobKind::Launch => CliLaunch::Launching {
             job: job.id,
             name,
             target,
+            found,
+            started,
         },
         JobKind::Delete => CliLaunch::BeingDeleted { name },
         JobKind::Stop => CliLaunch::BeingStopped { name },
@@ -477,16 +507,22 @@ fn under_way(job: &Job, name: BoxName, target: LaunchTarget) -> CliLaunch {
 
 /// `#n` may be an issue or a pull request: the CLI cannot tell, so the pull request is checked
 /// as the issue's page would lead to it.
-async fn check(token: &Token, user: &User, target: LaunchTarget) -> laravel::Result<Result<Checked, Refusal>> {
-    match launch::check(token, user, target).await? {
-        Err(Refusal::IsPullRequest(pull)) => launch::check(token, user, pull).await,
+async fn check(
+    token: &Token,
+    user: &User,
+    target: LaunchTarget,
+    which: &Which,
+) -> laravel::Result<Result<Checked, Refusal>> {
+    match launch::check(token, user, target, which).await? {
+        Err(Refusal::IsPullRequest(pull)) => launch::check(token, user, pull, which).await,
         checked => Ok(checked),
     }
 }
 
-/// The person's own Box for the target, when it has an unfinished job or its last launch went
-/// well and its Machine is there.
-async fn launched(user: &User, target: &LaunchTarget) -> laravel::Result<Option<CliLaunch>> {
+/// The person's own Box that `which` names for the target, when it has an unfinished job or its
+/// last launch went well and its Machine is there. A request for another Box without a key has
+/// none: it is a new Box.
+async fn launched(user: &User, target: &LaunchTarget, which: &Which) -> laravel::Result<Option<CliLaunch>> {
     let mut candidates = vec![target.clone()];
     if let TargetKind::Issue(number) = target.kind {
         candidates.push(LaunchTarget {
@@ -495,22 +531,47 @@ async fn launched(user: &User, target: &LaunchTarget) -> laravel::Result<Option<
         });
     }
 
+    let (records, found) = match which {
+        Which::First => {
+            let mut records = Vec::new();
+            for candidate in &candidates {
+                let Ok(name) = launch::box_name(&user.login, candidate) else {
+                    continue;
+                };
+                records.extend(
+                    BoxRecord::first_where(BoxRecord::machine.eq(name.as_str()) & BoxRecord::user_id.eq(user.id))
+                        .await?,
+                );
+            }
+            (records, Found::Existing)
+        }
+        Which::Named(name) => {
+            let record =
+                BoxRecord::first_where(BoxRecord::machine.eq(name.as_str()) & BoxRecord::user_id.eq(user.id)).await?;
+            (record.into_iter().collect(), Found::Existing)
+        }
+        Which::Another(Some(key)) => {
+            let record =
+                BoxRecord::first_where(BoxRecord::launch_request.eq(key.as_str()) & BoxRecord::user_id.eq(user.id))
+                    .await?;
+            (record.into_iter().collect(), Found::ByRequest)
+        }
+        Which::Another(None) => return Ok(None),
+    };
+
     let mut done = Vec::new();
-    for candidate in candidates {
-        let Ok(name) = launch::box_name(&user.login, &candidate) else {
-            continue;
-        };
-        let record =
-            BoxRecord::first_where(BoxRecord::machine.eq(name.as_str()) & BoxRecord::user_id.eq(user.id)).await?;
-        let Some(record) = record else {
-            continue;
-        };
+    for record in records {
         let target = record.target()?;
-        if !target.to_string().eq_ignore_ascii_case(&candidate.to_string()) {
+        let label = target.to_string();
+        if !candidates
+            .iter()
+            .any(|candidate| label.eq_ignore_ascii_case(&candidate.to_string()))
+        {
             continue;
         }
+        let name = record.name()?;
         if let Some(job) = jobs::unfinished(name.as_str()).await? {
-            return Ok(Some(under_way(&job, name, target)));
+            return Ok(Some(under_way(&job, name, target, found, false)));
         }
         if record.last_launch == Some(LaunchResult::Done) {
             done.push((name, target));
@@ -525,7 +586,7 @@ async fn launched(user: &User, target: &LaunchTarget) -> laravel::Result<Option<
         .into_iter()
         .find(|(name, _)| machines.iter().any(|machine| machine.name == name.as_str()));
 
-    Ok(ready.map(|(name, target)| CliLaunch::Ready { name, target }))
+    Ok(ready.map(|(name, target)| CliLaunch::Ready { name, target, found }))
 }
 
 #[derive(Serialize, Deserialize)]

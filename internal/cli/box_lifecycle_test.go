@@ -285,6 +285,61 @@ func TestBoxLaunchSendsTheFirstThread(t *testing.T) {
 	}
 }
 
+func TestBoxLaunchNewAsksForAnotherBoxAndRetriesWithItsRequestID(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	// The first request gets no answer, so sc sends it again.
+	kitchen.faults["launch"] = []int{0}
+	run := newKitchenRun(t, kitchen)
+	run.signedIn()
+
+	if _, stderr, err := run.sc("box", "launch", "moyn-dev/kitchen#12", "--new"); err != nil {
+		t.Fatalf("sc box launch --new: %v\n%s", err, stderr)
+	}
+	if len(kitchen.launchNews) != 2 || kitchen.launchNews[0] == "" || kitchen.launchNews[0] != kitchen.launchNews[1] {
+		t.Fatalf("a retry must carry the request ID of its run: %q", kitchen.launchNews)
+	}
+
+	run.signedIn()
+	if _, _, err := run.sc("box", "launch", "moyn-dev/kitchen#12", "--new", "--detach"); err != nil {
+		t.Fatal(err)
+	}
+	if len(kitchen.launchNews) != 3 || kitchen.launchNews[2] == kitchen.launchNews[0] {
+		t.Fatalf("each run asks for its own Box: %q", kitchen.launchNews)
+	}
+	if _, _, err := run.sc("box", "launch", "moyn-dev/kitchen#12"); err != nil || len(kitchen.launchNews) != 3 {
+		t.Fatalf("a launch without --new asked for another Box: %q, %v", kitchen.launchNews, err)
+	}
+}
+
+func TestBoxLaunchSaysWhatTheKitchenFound(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	kitchen.handle("POST", "/cli/launches", func(fakeKitchenCall) (int, any) {
+		return 200, map[string]any{
+			"state": "ready", "machine": lifecycleBox, "path": kitchen.boxPath, "existing": true, "started": false,
+			"note": "Box alice-kitchen-12 is ready already, so nothing was launched. Ask for a new Box to get another one.",
+		}
+	})
+	run := newKitchenRun(t, kitchen)
+	run.signedIn()
+
+	stdout, _, err := run.sc("box", "launch", "moyn-dev/kitchen#12", "--detach")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Box alice-kitchen-12 is ready already, so nothing was launched. Ask for a new Box to get another one.\n" +
+		"Box alice-kitchen-12 is ready. Connect with `sc connect " + kitchen.boxPath + "`."
+	if strings.TrimSpace(stdout) != want {
+		t.Fatalf("printed %q", stdout)
+	}
+	stdout, _, err = run.sc("box", "launch", "moyn-dev/kitchen#12", "--detach", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if box := decodedObject(t, stdout); box["existing"] != true || box["started"] != false || box["note"] == nil {
+		t.Fatalf("printed %v", box)
+	}
+}
+
 func TestBoxLaunchDetachPrintsTheLaunchJob(t *testing.T) {
 	kitchen := newFakeKitchen(t)
 	run := newKitchenRun(t, kitchen)

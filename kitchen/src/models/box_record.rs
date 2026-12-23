@@ -86,6 +86,12 @@ pub struct BoxRecord {
     pub dockerfile_alias: Option<String>,
     #[serde(skip)]
     pub dockerfile_fingerprint: Option<String>,
+    /// Which of the person's Boxes for the target this is (#547): 2 and up for another Box, whose
+    /// name ends in `-i<instance>`, and `None` for the first, whose name has no suffix.
+    pub instance: Option<u32>,
+    /// The key the request for another Box carried, unique per person, so a retry finds this Box.
+    #[serde(skip)]
+    pub launch_request: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

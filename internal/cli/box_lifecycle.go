@@ -10,19 +10,23 @@ import (
 )
 
 func newBoxLaunchCommand(config commandConfig, opts *rootOptions) *cobra.Command {
-	var detach bool
+	var detach, another bool
 	var thread kitchenFirstThread
 	command := &cobra.Command{
 		Use:   "launch <target>",
 		Short: "Launch the Box for a Launch Target and follow the launch",
 		Long: "Launch the Box for a Launch Target, as the Kitchen's Launch button does, and follow the launch " +
 			"until the Box is ready. The target is a GitHub URL, owner/repo, owner/repo#n, or an issue number " +
-			"of the clone you are in. A Box that is ready already is not launched again. " +
+			"of the clone you are in. Without --new it is your first Box for the target: one that is ready already " +
+			"is not launched again, and one that is launching is followed; the answer says so. " +
+			"--new launches another Box beside the ones you have, named <first Box>-i2, -i3 and so on; " +
+			"an issue's works on the branch issues/<n>-i<k>, a pull request's on pr<n>-i<k> started from its head. " +
+			"A retry of --new within one run never makes a second Box. " +
 			"Unlike `sc connect <target>`, it needs no Tenant Access and opens no shell. " +
 			"With --message the Box's first thread is yours, in place of the one that asks the agent to read " +
 			"the issue or pull request; a repository's Box starts it too. The Kitchen refuses a message for a " +
 			"Box that is ready or launching already.",
-		Example: "  sc box launch moyn-dev/widgets#3\n  sc box launch 3 --detach --json\n" +
+		Example: "  sc box launch moyn-dev/widgets#3\n  sc box launch 3 --detach --json\n  sc box launch moyn-dev/widgets#3 --new\n" +
 			"  sc box launch moyn-dev/widgets#3 --message 'Fix the flaky test' --title 'Flaky test'",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -43,6 +47,14 @@ func newBoxLaunchCommand(config commandConfig, opts *rootOptions) *cobra.Command
 				return errors.New("--title and --model go with --message")
 			}
 			body := kitchenLaunchBody(target, thread)
+			if another {
+				// One key for this run: the retries of launchWith send it again, and the
+				// Kitchen answers them with the Box the first one made.
+				if body["request_id"], err = newKitchenRequestID(); err != nil {
+					return err
+				}
+				body["new"] = true
+			}
 			if !detach {
 				// launch follows the launch job to its end, so the Box is ready.
 				var failed kitchenFollowed
@@ -57,12 +69,21 @@ func newBoxLaunchCommand(config commandConfig, opts *rootOptions) *cobra.Command
 				return err
 			}
 			if box.State == "launching" {
-				return writeKitchenAnswer(config, opts, fmt.Sprintf("Launching Box %s: job %d. Follow it with `sc kitchen job show %d --follow`.", box.Machine, box.Job, box.Job), box)
+				said := box.Note
+				if said == "" {
+					said = fmt.Sprintf("Launching Box %s: job %d.", box.Machine, box.Job)
+				}
+				return writeKitchenAnswer(config, opts, fmt.Sprintf("%s Follow it with `sc kitchen job show %d --follow`.", said, box.Job), box)
 			}
-			return writeKitchenAnswer(config, opts, fmt.Sprintf("Box %s is ready. Connect with `sc connect %s`.", box.Machine, box.Path), box)
+			ready := fmt.Sprintf("Box %s is ready. Connect with `sc connect %s`.", box.Machine, box.Path)
+			if box.Note != "" {
+				ready = box.Note + "\n" + ready
+			}
+			return writeKitchenAnswer(config, opts, ready, box)
 		},
 	}
 	command.Flags().BoolVar(&detach, "detach", false, "print the launch job and return without following it")
+	command.Flags().BoolVar(&another, "new", false, "launch another Box for the target, beside the ones you have")
 	command.Flags().StringVar(&thread.Message, "message", "", "start the Box's first thread with this message, in place of the default one")
 	command.Flags().StringVar(&thread.Title, "title", "", "the title of that thread (default #<n>, PR #<n>, or the repository's name)")
 	command.Flags().StringVar(&thread.Model, "model", "", "the model of that thread: claude-opus-5-5 (default), gpt-…, or provider/model")

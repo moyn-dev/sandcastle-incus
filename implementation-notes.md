@@ -14374,3 +14374,30 @@ An outcome needed its own exit code or git's words. Agents write `git commit -q 
 none of the real sessions' commits counted. Real git was tried for each way a quiet commit or push fails: it always says why,
 but for a hook that refuses in silence. So silence proves it, when nothing can hide the reason. Rejected: the short hash
 that a following `git log` prints, because after a refused commit it is the one before.
+
+## 2026-12-23: another Box for a Launch Target (#547)
+
+- **How to ask.** `sc box launch --new`, `new: true` on MCP `launch_box`, and Launch another on the launch page. All three reach
+  `launch::check` and `launch::start` through `launch::Which`, so there is one rule. A launch without it keeps meaning the first
+  Box, as PRD story 12 asks.
+- **Names.** `-i<k>` after the first Box's name, the lowest free `k >= 2`. Free means no record of that machine, any person, and
+  no unfinished job of it. `new` never takes the unsuffixed name, also when the person has no first Box: a `new` that took the
+  first name could meet a plain launch of the same target in `jobs::start` and share its job. Rejected: `-2` (issue 2's name).
+- **Race.** Another Box is claimed by inserting its record before its job; `boxes.machine` is unique, so of two requests one gets
+  the name and the other takes the next number (`claim`, up to five tries). The answer names the job's machine, because the
+  checked name may have moved. `tests/another_box.rs` runs two requests at once.
+- **Retries.** A request key (`request_id`, 1 to 128 of `A-Za-z0-9._:-`) is stored in `boxes.launch_request`, unique with
+  `user_id`. The same key and target return that Box: ready, launching, or launched again when it is neither. The same key for
+  another target is refused. `sc` makes one key per run (`sc-` and 32 hex), which its own retries resend; the launch page renders
+  one. A key without `new` is refused, so it cannot silently mean the first Box.
+- **The record keeps `instance`.** The branch of another Box of an issue or pull request is decided once, when it is made, and
+  kept on every later launch (`kept_branch`); `run.rs` passes it to `box.sh` as a sixth argument only for such a Box, so a first
+  Box's command line is the one it was. A column was simpler than reading the number back out of the name.
+- **Branches.** `issues/<n>-i<k>` and `pr<n>-i<k>`; the pull request one starts from the head branch with no upstream, and
+  `push.autoSetupRemote` pushes it to `origin/pr<n>-i<k>`. A repository's Boxes all stay on the default branch, as two people's do.
+  `kitchen-setup.toml` of a branch not yet pushed is read from the default branch, the existing fallback.
+- **Telling a person.** The CLI and MCP answer gains `existing`, `started` and `note`; every older field stays. The web says so in
+  the flash of a busy Box and lists every Box of the target on the launch page. A list row's Launch again and the T3 update now
+  post `machine`, so they launch that row's Box: before, both posted the target alone and would have launched the first Box.
+- **No limit**, as decided. A name past 63 characters is `Refusal::NoRoomForAnother`.
+- **Rust on this Box.** The Box had no cargo; rustup was installed in `~/.cargo` to run the Kitchen's gates.

@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -173,6 +175,12 @@ type kitchenBox struct {
 	Machine string `json:"machine"`
 	Path    string `json:"path"`
 	URL     string `json:"url"`
+	// Existing, Started and Note say whether the Box was there before the
+	// launch and whether the launch started the job it names. A Kitchen
+	// from before #547 sends none of them.
+	Existing *bool  `json:"existing,omitempty"`
+	Started  *bool  `json:"started,omitempty"`
+	Note     string `json:"note,omitempty"`
 }
 
 // kitchenError is a refusal: the status and the sentence the Kitchen sent,
@@ -388,8 +396,8 @@ type kitchenFirstThread struct {
 }
 
 // kitchenLaunchBody is the body of POST /api/cli/launches.
-func kitchenLaunchBody(target string, thread kitchenFirstThread) map[string]string {
-	body := map[string]string{"target": target}
+func kitchenLaunchBody(target string, thread kitchenFirstThread) map[string]any {
+	body := map[string]any{"target": target}
 	for key, value := range map[string]string{"message": thread.Message, "title": thread.Title, "model": thread.Model} {
 		if value != "" {
 			body[key] = value
@@ -398,12 +406,22 @@ func kitchenLaunchBody(target string, thread kitchenFirstThread) map[string]stri
 	return body
 }
 
+// newKitchenRequestID is the key of one request for another Box.
+func newKitchenRequestID() (string, error) {
+	key := make([]byte, 16)
+	if _, err := rand.Read(key); err != nil {
+		return "", err
+	}
+	return "sc-" + hex.EncodeToString(key), nil
+}
+
 // launchWith is launch with the whole body, a first thread included.
-func (c kitchenClient) launchWith(ctx context.Context, body map[string]string) (kitchenBox, kitchenFollowed, error) {
+func (c kitchenClient) launchWith(ctx context.Context, body map[string]any) (kitchenBox, kitchenFollowed, error) {
 	var box kitchenBox
 	// Safe to repeat: the Kitchen answers a second request for a target with
-	// the launch that is under way or the Box that is ready, and a grant
-	// launches one Box.
+	// the launch that is under way or the Box that is ready, a request for
+	// another Box with the Box its request_id made, and a grant launches one
+	// Box.
 	token, err := c.authorized(ctx, kitchenLaunchRenewal, func(token string) (int, error) {
 		box = kitchenBox{}
 		return c.patiently(ctx, kitchenLaunchPatience, http.MethodPost, "/api/cli/launches", token, body, &box)

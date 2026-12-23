@@ -227,6 +227,11 @@ renewal under way finishes first. Exit 0.
 
 The branch is `issues/<n>` for an issue (the local one, else origin's, else a new one from the default branch), the
 head branch for a pull request, and the default branch for `repo`. A pull request from a fork stops the Launch.
+Another Box of a target (#547) gets a last argument, `<branch>`, the branch of its own the Kitchen chose:
+`issues/<n>-i<k>` for an issue, found or made as `issues/<n>` is, and `pr<n>-i<k>` for a pull request: the local one,
+else origin's, else a new one from the pull request's head, so the Box never pushes to the head unless a person does.
+A repository's other Boxes get none and stay on the default branch. `box.sh branch <issues|pull> <n> [<branch>]` takes
+it too.
 An issue or pull request gets a T3 thread titled `#<n>` or `PR #<n>` that asks an agent to read it; `repo` gets
 none. A Launch with a first thread changes that, see "The thread".
 

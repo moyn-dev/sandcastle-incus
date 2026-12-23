@@ -4,7 +4,7 @@
 use laravel::auth::Authenticated;
 use laravel::prelude::*;
 
-use crate::actions::launch as targets;
+use crate::actions::launch::{self as targets, Which};
 use crate::actions::owners;
 use crate::http::handlers::launch;
 use crate::http::list_page::ListPage;
@@ -31,7 +31,14 @@ pub async fn store(
         &owners::default_owner(),
     ) {
         Ok(target) if owners::admits(target.repository.owner()) => {
-            launch::launch(&user, &session, target, Some(form.page), None, None, false).await
+            let asked = launch::Asked {
+                back: Some(form.page),
+                thread: None,
+                link_to_hub: None,
+                update_t3: false,
+                which: Which::First,
+            };
+            launch::launch(&user, &session, target, asked).await
         }
         Ok(target) => Ok(form
             .page
