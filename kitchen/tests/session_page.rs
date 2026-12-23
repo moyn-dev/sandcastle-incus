@@ -385,7 +385,7 @@ async fn the_judge_gets_what_the_session_shows_redacted_and_with_its_times(app: 
             .unwrap()
             .contains("expected 200, got 404")
     );
-    assert_eq!(of("finding").len(), 3);
+    assert_eq!(of("finding").len(), 2, "a run without a known end makes none");
     assert!(sent[1..].iter().all(|item| item["at"].is_string()));
 
     assert_eq!(judged.verdict, Some(Verdict::Yes));
