@@ -1,0 +1,577 @@
+//! The Dashboard's cards and its stream (#567), through a real listener: the first response
+//! holds every card, and the stream sends what changes, asks again who may see what, and ends
+//! when the session or the server does.
+
+mod support;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::time::{Duration, Instant};
+
+use app::actions::box_list::View;
+use app::actions::cards::{self, Statuses, T3Allowed};
+use app::actions::others_counts::Others;
+use app::actions::visibility::Viewer;
+use app::http::handlers::dashboard_streams::{self, Pace};
+use app::models::{BoxActivitySample, BoxUsageSample, Job, JobKind, JobState, User};
+use laravel::http::client;
+use laravel::model::row;
+use laravel::model::{create, update};
+use laravel::process;
+use laravel::queue;
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+use laravel::time::{SignedDuration, Timestamp};
+use rustix::process::{Signal, getpid, kill_process};
+use serde_json::{Value, json};
+use support::cli::*;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+use tokio::task::JoinHandle;
+
+/// A frame every 100 ms and an access ask every 300 ms, so a test sees a recheck at once.
+const QUICK: Pace = Pace {
+    frame_every: Duration::from_millis(100),
+    recheck_after: Duration::from_millis(300),
+    ask_limit: Duration::from_secs(5),
+    github_tolerance: Duration::from_secs(300),
+    ping_every: Duration::from_secs(15),
+};
+
+fn quick_app() -> Application {
+    dashboard_streams::set_pace(QUICK);
+    kitchen().create()
+}
+
+/// Sessions in the database, as a deployed Kitchen keeps them, so the stream reads them again.
+fn database_sessions_app() -> Application {
+    dashboard_streams::set_pace(QUICK);
+    kitchen().with_env("SESSION_DRIVER", "database").create()
+}
+
+/// A Kitchen that asks GitHub itself, with `client::fake()` as GitHub.
+fn live_app() -> Application {
+    dashboard_streams::set_pace(QUICK);
+    app::testing::configure()
+        .with_envs([
+            ("APP_URL", KITCHEN),
+            ("GITHUB_CLIENT_ID", "Iv23-kitchen"),
+            ("GITHUB_CLIENT_SECRET", "kitchen-secret"),
+            ("KITCHEN_GITHUB_ORG", ORG),
+            ("KITCHEN_SC_BIN", "sc"),
+            ("KITCHEN_LAUNCH_PROJECT", PROJECT),
+        ])
+        .create()
+}
+
+/// What GitHub lets Alice do with `moyn-dev/kitchen`: `2` write, `1` read, `0` nothing.
+fn github_for_alice(kitchen: &Arc<AtomicU16>) -> client::HttpFake {
+    let kitchen = kitchen.clone();
+    client::fake()
+        .with(
+            "github.com/login/oauth/access_token",
+            json!({ "access_token": "ghu_alice", "refresh_token": "ghr_alice", "expires_in": 28800 }),
+        )
+        .with(
+            "api.github.com/user/memberships/orgs/moyn-dev",
+            json!({ "state": "active" }),
+        )
+        .with("api.github.com/user/emails", 404)
+        .with("api.github.com/user", json!({ "id": 4242, "login": "alice" }))
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen",
+            move |_: &client::Request| match kitchen.load(Ordering::SeqCst) {
+                2 => client::response().json(json!({ "permissions": { "pull": true, "push": true } })),
+                1 => client::response().json(json!({ "permissions": { "pull": true, "push": false } })),
+                _ => client::response().status(404),
+            },
+        )
+        .prevent_stray_requests()
+}
+
+async fn alice_through_github(app: &Application) -> TestResponse {
+    let start = app.get("/auth/github/redirect").await;
+    let location = start.header("location").expect("a redirect to GitHub").to_owned();
+    let state = location
+        .split(['?', '&'])
+        .find_map(|pair| pair.strip_prefix("state="))
+        .expect("a state");
+
+    app.get(format!("/auth/github/callback?code=c&state={state}"))
+        .with_cookies_from(&start)
+        .await
+}
+
+fn listing(running: &[&str]) -> String {
+    let entries: Vec<Value> = running
+        .iter()
+        .map(|name| json!({ "name": name, "kind": "machine", "state": "running", "privateIP": "10.0.0.5" }))
+        .collect();
+
+    json!({ "listings": [{ "path": PROJECT, "level": "project", "entries": entries }] }).to_string()
+}
+
+/// Keeps what `sc ls` answers, as the `t3-attention` tick does, then lets no process run.
+async fn keep_listing(running: &[&str]) -> process::ProcessFake {
+    let listed = process::fake()
+        .with("sc ls --json *", listing(running))
+        .prevent_stray_processes();
+    let _ = app::actions::sc::machines().await;
+    drop(listed);
+
+    process::fake().prevent_stray_processes()
+}
+
+fn cookies_of(response: &TestResponse) -> String {
+    response
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|cookie| cookie.to_str().ok()?.split(';').next())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// The Kitchen on a real port.
+struct Served {
+    port: u16,
+    server: JoinHandle<std::io::Result<()>>,
+}
+
+async fn serve(app: &Application) -> Served {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let server = tokio::spawn(app.clone().serve(("127.0.0.1", port)));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while TcpStream::connect(("127.0.0.1", port)).await.is_err() {
+        assert!(Instant::now() < deadline, "the Kitchen did not start listening");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    Served { port, server }
+}
+
+/// One event of the stream: its name and its data.
+type Received = (String, Value);
+
+/// The stream as a browser reads it, over HTTP/1.1 with a chunked body.
+struct EventReader {
+    reader: BufReader<TcpStream>,
+    headers: String,
+    text: String,
+}
+
+impl Served {
+    async fn stream(&self, query: &str, cookies: &str) -> EventReader {
+        let mut socket = TcpStream::connect(("127.0.0.1", self.port)).await.unwrap();
+        let request = format!(
+            "GET /dashboard/stream{query} HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\n\
+             Accept-Encoding: gzip, br\r\nCookie: {cookies}\r\n\r\n"
+        );
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let mut reader = BufReader::new(socket);
+        let mut headers = String::new();
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            if line == "\r\n" || line.is_empty() {
+                break;
+            }
+            headers.push_str(&line.to_ascii_lowercase());
+        }
+
+        EventReader {
+            reader,
+            headers,
+            text: String::new(),
+        }
+    }
+}
+
+impl EventReader {
+    /// The next event within `limit`, `None` when the stream ended. Panics when none came.
+    async fn next(&mut self, limit: Duration) -> Option<Received> {
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            if let Some(end) = self.text.find("\n\n") {
+                let block: String = self.text.drain(..end + 2).collect();
+                let mut name = None;
+                let mut data = String::new();
+                for line in block.lines() {
+                    if let Some(value) = line.strip_prefix("event:") {
+                        name = Some(value.trim().to_owned());
+                    } else if let Some(value) = line.strip_prefix("data:") {
+                        data.push_str(value.trim_start());
+                    }
+                }
+                // A comment keeps the connection open; it is no event.
+                let Some(name) = name else { continue };
+                return Some((name, serde_json::from_str(&data).unwrap_or(Value::Null)));
+            }
+            let chunk = tokio::time::timeout_at(deadline, self.chunk())
+                .await
+                .expect("an event within the limit")?;
+            self.text.push_str(&chunk);
+        }
+    }
+
+    /// The events of the next `window`, which must end with no other.
+    async fn quiet_for(&mut self, window: Duration) -> Vec<Received> {
+        let deadline = tokio::time::Instant::now() + window;
+        let mut seen = Vec::new();
+        while let Ok(Some(event)) = tokio::time::timeout_at(deadline, self.next(window + Duration::from_secs(1))).await
+        {
+            seen.push(event);
+        }
+        seen
+    }
+
+    /// The next event named `name`, skipping pings.
+    async fn next_named(&mut self, name: &str, limit: Duration) -> Value {
+        let deadline = Instant::now() + limit;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.next(left).await {
+                Some((seen, data)) if seen == name => return data,
+                Some((seen, _)) if seen == "ping" => {}
+                other => panic!("waiting for {name}, got {other:?}"),
+            }
+        }
+    }
+
+    async fn chunk(&mut self) -> Option<String> {
+        let mut size = String::new();
+        if self.reader.read_line(&mut size).await.ok()? == 0 {
+            return None;
+        }
+        let size = usize::from_str_radix(size.trim(), 16).ok()?;
+        if size == 0 {
+            return None;
+        }
+        let mut bytes = vec![0; size + 2];
+        self.reader.read_exact(&mut bytes).await.ok()?;
+        bytes.truncate(size);
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
+}
+
+fn machines(cards: &Value) -> Vec<String> {
+    cards
+        .as_array()
+        .expect("cards")
+        .iter()
+        .map(|card| card["machine"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The first response holds every card complete: its row, its status and its T3 part, so the
+/// page asks nothing per card.
+#[laravel::test(app = quick_app)]
+async fn the_first_response_holds_every_card_complete(app: Application) -> laravel::Result<()> {
+    let lena = sign_in(&app, &Person::new("lena").writes("moyn-dev/kitchen")).await;
+    launched_box("lena", "kitchen", 7).await?;
+    launched_box("lena", "kitchen", 8).await?;
+    let processes = keep_listing(&["lena-kitchen-7", "lena-kitchen-8"]).await;
+
+    let page = app.get("/").with_cookies_from(&lena).await;
+    let page = page.assert_inertia();
+    page.equals("protocol", 1)
+        .equals("boxes.0.machine", "lena-kitchen-8")
+        .etc();
+    for card in page.prop("boxes").and_then(Value::as_array).expect("cards") {
+        assert!(card["v"].is_string(), "{card}");
+        assert!(card["status"]["pulls"].is_array(), "the status is in the card: {card}");
+        assert_eq!(card["t3"]["state"], "unavailable", "the T3 part is in the card: {card}");
+    }
+    processes.assert_nothing_ran();
+
+    Ok(())
+}
+
+/// The stream's first event is the complete frame, uncompressed and at once; a changed store
+/// reaches it within two seconds, and only the card that changed is sent again.
+#[laravel::test(app = quick_app)]
+async fn a_change_reaches_the_stream_at_once_with_that_card_alone(app: Application) -> laravel::Result<()> {
+    let lena = cookies_of(&sign_in(&app, &Person::new("lena").writes("moyn-dev/kitchen")).await);
+    let (seven, _) = launched_box("lena", "kitchen", 7).await?;
+    launched_box("lena", "kitchen", 8).await?;
+    let processes = keep_listing(&["lena-kitchen-7", "lena-kitchen-8"]).await;
+    let kitchen = serve(&app).await;
+
+    let mut stream = kitchen.stream("", &lena).await;
+    assert!(
+        stream.headers.contains("content-type: text/event-stream"),
+        "{}",
+        stream.headers
+    );
+    assert!(
+        !stream.headers.contains("content-encoding"),
+        "an event stream is not compressed: {}",
+        stream.headers
+    );
+    let frame = stream.next_named("frame", Duration::from_secs(2)).await;
+    assert_eq!(machines(&frame["cards"]), ["lena-kitchen-8", "lena-kitchen-7"]);
+    assert_eq!(frame["order"], json!(["lena-kitchen-8", "lena-kitchen-7"]));
+
+    // Nothing changed, so nothing is sent.
+    let quiet = stream.quiet_for(Duration::from_millis(700)).await;
+    assert!(quiet.iter().all(|(name, _)| name == "ping"), "{quiet:?}");
+
+    let changed = Instant::now();
+    let stop = create!(Job {
+        kind: JobKind::Stop,
+        machine: &seven.machine,
+        user_id: seven.user_id,
+        owner: ORG,
+        repo: "kitchen",
+        state: JobState::Running,
+    })
+    .await?;
+    let update = stream.next_named("update", Duration::from_secs(2)).await;
+    assert!(changed.elapsed() < Duration::from_secs(2));
+    assert_eq!(
+        machines(&update["cards"]),
+        ["lena-kitchen-7"],
+        "only the card that changed: {update}"
+    );
+    assert_eq!(update["cards"][0]["job"]["id"], stop.id);
+    assert_eq!(update["order"], Value::Null);
+    processes.assert_nothing_ran();
+
+    Ok(())
+}
+
+/// A person who loses write access keeps the row and loses the T3 part, and one who loses read
+/// access loses the Box, each within one recheck. An idle stream asks GitHub about access alone
+/// and runs no `sc`.
+#[laravel::test(app = live_app)]
+async fn a_lost_access_reaches_the_open_stream_and_asks_github_no_data(app: Application) -> laravel::Result<()> {
+    let access = Arc::new(AtomicU16::new(2));
+    let http = github_for_alice(&access);
+    let alice = cookies_of(&alice_through_github(&app).await);
+    let bob = User::factory().create().await?;
+    launched_box(&bob.login, "kitchen", 9).await?;
+    let processes = keep_listing(&[&format!("{}-kitchen-9", bob.login)]).await;
+    let kitchen = serve(&app).await;
+    let before = http.sent().len();
+
+    let mut stream = kitchen.stream("?view=others", &alice).await;
+    let frame = stream.next_named("frame", Duration::from_secs(5)).await;
+    assert_eq!(frame["cards"][0]["reach"], true);
+    assert_eq!(frame["cards"][0]["t3"]["state"], "unavailable");
+
+    access.store(1, Ordering::SeqCst);
+    let update = stream.next_named("update", Duration::from_secs(3)).await;
+    assert_eq!(update["cards"][0]["reach"], false, "{update}");
+    assert_eq!(update["cards"][0]["t3"], Value::Null, "{update}");
+
+    access.store(0, Ordering::SeqCst);
+    let update = stream.next_named("update", Duration::from_secs(3)).await;
+    assert_eq!(update["order"], json!([]), "{update}");
+
+    let asked: Vec<String> = http.sent()[before..]
+        .iter()
+        .map(|request| request.url().to_owned())
+        .collect();
+    assert!(
+        asked
+            .iter()
+            .all(|url| url.ends_with("/repos/moyn-dev/kitchen") || url.ends_with("/user/memberships/orgs/moyn-dev")),
+        "an open stream asks GitHub about access only: {asked:?}"
+    );
+    processes.assert_nothing_ran();
+
+    Ok(())
+}
+
+/// Signing out ends the stream of that session at its next recheck, with `end`.
+#[laravel::test(app = database_sessions_app)]
+async fn signing_out_ends_the_stream(app: Application) -> laravel::Result<()> {
+    let browser = sign_in(&app, &Person::new("lena").writes("moyn-dev/kitchen")).await;
+    launched_box("lena", "kitchen", 7).await?;
+    let _processes = keep_listing(&["lena-kitchen-7"]).await;
+    let kitchen = serve(&app).await;
+    let mut stream = kitchen.stream("", &cookies_of(&browser)).await;
+    stream.next_named("frame", Duration::from_secs(2)).await;
+
+    app.post("/sign-out")
+        .with_cookies_from(&browser)
+        .await
+        .assert_redirect();
+
+    let end = stream.next_named("end", Duration::from_secs(3)).await;
+    assert_eq!(end, json!({ "reason": "signed_out" }));
+    assert!(stream.next(Duration::from_secs(2)).await.is_none(), "the stream ended");
+
+    Ok(())
+}
+
+/// A Kitchen that stops ends the open streams without `end`, so the pages reconnect.
+#[laravel::test(app = quick_app)]
+async fn a_stopping_kitchen_ends_its_streams(app: Application) -> laravel::Result<()> {
+    let lena = cookies_of(&sign_in(&app, &Person::new("lena").writes("moyn-dev/kitchen")).await);
+    launched_box("lena", "kitchen", 7).await?;
+    let _processes = keep_listing(&["lena-kitchen-7"]).await;
+    let kitchen = serve(&app).await;
+    let mut stream = kitchen.stream("", &lena).await;
+    stream.next_named("frame", Duration::from_secs(2)).await;
+
+    // What systemd sends the web unit on a deploy.
+    kill_process(getpid(), Signal::TERM).unwrap();
+
+    assert!(
+        stream.next(Duration::from_secs(10)).await.is_none(),
+        "the stream ended without `end`"
+    );
+    let stopped = tokio::time::timeout(Duration::from_secs(10), kitchen.server).await;
+    assert!(matches!(stopped, Ok(Ok(Ok(())))), "the server stopped: {stopped:?}");
+
+    Ok(())
+}
+
+/// A stop from the Dashboard names its job in the flash, which the card follows; a refusal names
+/// none and says why, and a failed job says why it failed.
+#[laravel::test(app = quick_app)]
+async fn a_cards_action_names_its_job_or_says_why_not(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let lena = sign_in(&app, &Person::new("lena").writes("moyn-dev/kitchen")).await;
+    launched_box("lena", "kitchen", 7).await?;
+    let _processes = keep_listing(&["lena-kitchen-7"]).await;
+
+    app.post("/boxes/lena-kitchen-7/stop")
+        .form([("return", "/")])
+        .with_cookies_from(&lena)
+        .await
+        .assert_redirect_to("/");
+    let mut stop = Job::query().order_by(Job::id.desc()).first().await?.expect("a stop");
+    assert_eq!(stop.kind, JobKind::Stop);
+    app.get("/")
+        .with_cookies_from(&lena)
+        .await
+        .assert_inertia()
+        .equals("started_job", stop.id)
+        .etc();
+
+    app.post("/boxes/lena-kitchen-7/stop")
+        .form([("return", "/")])
+        .with_cookies_from(&lena)
+        .await
+        .assert_redirect_to("/");
+    let refused = app.get("/").with_cookies_from(&lena).await;
+    refused
+        .assert_inertia()
+        .equals("started_job", Value::Null)
+        .equals("status", "lena-kitchen-7 has an unfinished job already.")
+        .etc();
+
+    update!(stop {
+        state: JobState::Failed,
+        failure: Some("Sandcastle did not stop the Box.".to_owned()),
+    })
+    .await?;
+    app.get(format!("/jobs/{}/state", stop.id))
+        .with_cookies_from(&lena)
+        .await
+        .assert_json(json!({ "state": "failed", "failure": "Sandcastle did not stop the Box." }));
+
+    Ok(())
+}
+
+/// One projection pass of a stream with 20 Boxes, each with an hour of usage and activity
+/// samples, and five passes at once as five open tabs would. `cargo test --test dashboard_stream
+/// projection_cost -- --ignored --nocapture` prints the numbers in `implementation-notes.md`.
+#[laravel::test(app = quick_app)]
+#[ignore = "a measurement, not a check"]
+async fn projection_cost(_app: Application) -> laravel::Result<()> {
+    sign_in(&_app, &Person::new("lena").writes("moyn-dev/kitchen")).await;
+    let now = Timestamp::from(laravel::now());
+    let mut running = Vec::new();
+    for number in 1..=20 {
+        let (record, _) = launched_box("lena", "kitchen", number).await?;
+        let minutes = 0..60_i64;
+        let at = |minute: i64| now - SignedDuration::from_mins(60 - minute);
+        BoxUsageSample::insert(
+            minutes
+                .clone()
+                .map(|minute| {
+                    row!(BoxUsageSample {
+                        machine: &record.machine,
+                        box_id: Some(record.id),
+                        sampled_at: at(minute),
+                        cpu_ns: minute * 1_000_000_000,
+                        cpu_allowance_ns: 1_000_000_000_i64,
+                        memory_bytes: 1_i64 << 30,
+                        memory_limit_bytes: 4_i64 << 30,
+                        memory_min_bytes: None::<i64>,
+                        memory_max_bytes: None::<i64>,
+                        memory_peak_bytes: None::<i64>,
+                        processes: Some(10),
+                        disk_read_bytes: None::<i64>,
+                        disk_write_bytes: None::<i64>,
+                        net_rx_bytes: None::<i64>,
+                        net_tx_bytes: None::<i64>,
+                    })
+                })
+                .collect::<Vec<_>>(),
+        )
+        .await?;
+        BoxActivitySample::insert(
+            minutes
+                .map(|minute| {
+                    row!(BoxActivitySample {
+                        machine: &record.machine,
+                        box_id: Some(record.id),
+                        sampled_at: at(minute),
+                        input_tokens: minute * 1000,
+                        output_tokens: minute * 100,
+                        tool_calls: minute,
+                        tool_errors: 0_i64,
+                        prompts: minute / 10,
+                        agents: "{}",
+                        last_prompt_at: None::<Timestamp>,
+                        last_prompt: None::<String>,
+                        last_tool_at: None::<Timestamp>,
+                        last_tool_kind: None::<String>,
+                        last_tool: None::<String>,
+                        last_tool_failed: false,
+                    })
+                })
+                .collect::<Vec<_>>(),
+        )
+        .await?;
+        running.push(record.machine);
+    }
+    let running: Vec<&str> = running.iter().map(String::as_str).collect();
+    let _processes = keep_listing(&running).await;
+    let lena = user("lena").await?;
+    let decision = cards::decide(&mut Viewer::held(None, &lena), View::Active, T3Allowed::Yes, Others::NoToken).await?;
+
+    let pass = || cards::frame(&lena, &decision, false, Statuses::Kept);
+    assert_eq!(pass().await?.cards.len(), 20);
+    let mut one = Vec::new();
+    for _ in 0..20 {
+        let started = Instant::now();
+        pass().await?;
+        one.push(started.elapsed());
+    }
+    let mut five = Vec::new();
+    for _ in 0..10 {
+        let started = Instant::now();
+        futures_util::future::try_join_all((0..5).map(|_| pass())).await?;
+        five.push(started.elapsed());
+    }
+    one.sort();
+    five.sort();
+    println!(
+        "projection_cost: one pass median {:?}, max {:?}; five at once median {:?}, max {:?}",
+        one[one.len() / 2],
+        one[one.len() - 1],
+        five[five.len() / 2],
+        five[five.len() - 1]
+    );
+
+    Ok(())
+}

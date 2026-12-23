@@ -66,10 +66,17 @@ pub enum Others {
 /// when the stored one is missing or older than [`FRESH_SECONDS`]. With nothing of others to
 /// count, the numbers are zeros and GitHub is never asked.
 pub async fn of(source: GitHubSource<'_>, user: &User) -> laravel::Result<Others> {
-    let token = match source.token(user).await {
-        Ok(token) => token,
-        Err(error) if error.is::<GitHubTokenNeeded>() => return Ok(Others::NoToken),
-        Err(error) => return Err(error),
+    match source.token(user).await {
+        Ok(token) => with(Some(token), user).await,
+        Err(error) if error.is::<GitHubTokenNeeded>() => Ok(Others::NoToken),
+        Err(error) => Err(error),
+    }
+}
+
+/// [`of`] with the token at hand, if any: the Dashboard's stream holds its session's (#567).
+pub async fn with(token: Option<Token>, user: &User) -> laravel::Result<Others> {
+    let Some(token) = token else {
+        return Ok(Others::NoToken);
     };
     if !anything_of_others(user).await? {
         return Ok(Others::Known(OthersCounts {
