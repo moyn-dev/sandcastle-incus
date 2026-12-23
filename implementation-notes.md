@@ -51,8 +51,8 @@ The contract is `kitchen/docs/session-insights.md`. Decisions it did not settle,
 - **The Boxes running tile is gone**, as in the prototype; the number stays in the prop.
 ## 2026-12-22 — The release build and CI also run locally, in Docker
 
-**Decision.** `scripts/release-local.sh` does what `release.yml` and `ci.yml` do, on one Linux amd64 computer. It is an
-experiment to compare the timings. The workflows, `.goreleaser.yaml` and the Kitchen's scripts are unchanged.
+**Decision.** `scripts/release-local.sh` does what `release.yml` and `ci.yml` do, on one Linux amd64 computer. It began
+as an experiment to compare the timings. The workflows, `.goreleaser.yaml` and the Kitchen's scripts are unchanged.
 
 **buildx was the operator's choice.** One multi-stage Dockerfile, no fallback to the legacy builder. GoReleaser and the
 CI jobs are `docker run` on its `toolchain` stage, so no secret enters a build. `act` was ruled out: this host cannot
@@ -80,6 +80,18 @@ reused. The script passes the version and the commit instead, and the smoke chec
 
 **A cached phase says so.** BuildKit reuses the result for the same commit in no time. The phase line then says
 `cached`, and `crates=` tells a cold compile from a warm one, since BuildKit may drop a cache mount on its own.
+
+**Measured against GitHub.** Medians in seconds, with the range. Local: v0.77.0 to v0.79.0 on a 32-thread Ryzen 5950X
+shared with other agents, load 10 to 78. GitHub: the last 20 releases.
+
+| Files | Local, no caches | Local, warm, new commit | GitHub |
+|---|---|---|---|
+| Default set | 244 (216-309), 5 runs | 107 (98-244), 10 runs | 332 (271-421), the amd64 Kitchen job alone |
+| `--all-platforms` | 346 (334-478), 5 runs | 133 (128-144), 5 runs | 498 (412-603), the whole release |
+
+Compiling the Kitchen is more than 80% of every local run. Not in the local times: the first build of the toolchain
+image (157 s, once), and signing, notarizing and publishing (about 20 s on GitHub). GitHub starts without cargo's
+output each time; the warm runs keep it, and that is most of their lead.
 
 **Go compiles beside the Kitchen.** In one pair of `--fresh` runs on a busy host, GoReleaser took 7 s after it instead
 of 40 s, and the Kitchen was no slower.
