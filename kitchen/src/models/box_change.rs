@@ -35,6 +35,10 @@ pub struct LaunchChange {
     pub changes: String,
     pub expected: String,
     pub differences: String,
+    /// JSON of [`crate::actions::box_changes::failed::FailedUpdate`]s: what the Launch's `!!` lines
+    /// say stayed at its old version.
+    #[default]
+    pub failed_updates: String,
 }
 
 /// One of the Kitchen's own text files by content (#548), so a preview can show what changed in

@@ -13,6 +13,7 @@
 #   tools-others-{desktop,phone}-{light,dark}.png           /tools?boxes=others (20 Boxes)
 #   tools-others-behind-codex-{desktop,phone}-{light,dark}.png  after a click on Codex's count
 #   tools-relaunch-{button,sheet}-{desktop,phone}-{light,dark}.png  a running Box's relaunch button, and its sheet
+#   tools-{waiting,failed-updates,image-history,not-installed}-{desktop,phone}-{light,dark}.png  one section or card each
 #   tools.json, tools-others.json                           the page props (an Inertia visit)
 #   server.log, upstream.log, sc-calls.log, refresh-*.log, images.log
 #
@@ -142,7 +143,12 @@ kitchen upstream:refresh >"$out/refresh-codex-failing.log" 2>&1
 grep -q $'\t504\t/github/repos/openai/codex/' "$dir/upstream.log" ||
   { echo "shots: the second refresh never asked about openai/codex" >&2; exit 1; }
 
+# Two reads: the first sees bench-org/kitchen's older bake alone, the second the newer one too,
+# which moved the stable alias; the older bake keeps the versions read while it was the newest.
+echo 1 >"$dir/repo-phase"
 kitchen images:read >"$out/images.log" 2>&1
+echo 2 >"$dir/repo-phase"
+kitchen images:read >>"$out/images.log" 2>&1
 cat "$out/images.log" >&2
 
 # The Tools page reads only the kept `sc ls` listing and never starts one, so without it every Box is

@@ -273,9 +273,14 @@ impl Known {
     pub fn health(&self) -> Health {
         let mut checked = Vec::new();
         let mut errors = BTreeSet::new();
-        for releases in self.releases.values() {
+        for (repo, releases) in &self.releases {
             checked.extend(releases.checked_at);
-            errors.extend(releases.error.clone());
+            // The source once, then its reason (`releases_reason`).
+            // One failed ask names its own source; two name the lookup once, then their reasons.
+            errors.extend(releases.error.as_deref().map(|error| match error.contains("; ") {
+                false => error.to_owned(),
+                true => format!("GitHub releases of {repo}: {}", releases_reason(repo, error)),
+            }));
         }
         for branch in self.branches.values() {
             checked.extend(branch.checked_at);
@@ -291,6 +296,38 @@ impl Known {
             error: errors.into_iter().next(),
         }
     }
+}
+
+/// The reason a repository's releases lookup failed, without its source: the refresh stores each
+/// failed ask with its own source (`GitHub's latest release of <repo>: …`, `GitHub releases of
+/// <repo>: …`) joined by `; `. Each reason once: `answered HTTP 504`, or `latest release: …;
+/// release list: …` when they differ. A text without those prefixes is answered as it is.
+pub fn releases_reason(repo: &str, error: &str) -> String {
+    let asks = [
+        (format!("GitHub's latest release of {repo}: "), "latest release"),
+        (format!("GitHub releases of {repo}: "), "release list"),
+    ];
+    let parts: Vec<(Option<&str>, &str)> = error
+        .split("; ")
+        .map(|part| {
+            asks.iter()
+                .find_map(|(prefix, ask)| part.strip_prefix(prefix.as_str()).map(|why| (Some(*ask), why)))
+                .unwrap_or((None, part))
+        })
+        .collect();
+    let mut reasons: Vec<&str> = parts.iter().map(|(_, why)| *why).collect();
+    reasons.dedup();
+    if reasons.len() == 1 {
+        return reasons[0].to_owned();
+    }
+    parts
+        .iter()
+        .map(|(ask, why)| match ask {
+            Some(ask) => format!("{ask}: {why}"),
+            None => (*why).to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]

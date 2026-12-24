@@ -403,6 +403,11 @@ impl Wanted {
     }
 }
 
+/// Whether a Launch of the Box would put the pack `name` there, as the preview decides it.
+pub(super) fn wants(state: &BoxState, name: &str) -> bool {
+    wanted_plugins(Some(state)).wants(name)
+}
+
 /// `None`: the Box never said, so it has every pack and no choice.
 fn wanted_plugins(state: Option<&BoxState>) -> Wanted {
     let Some(state) = state else {

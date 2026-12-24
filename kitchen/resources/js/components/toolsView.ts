@@ -1,6 +1,6 @@
 /** What the Tools page (#576) derives from `ToolsOverview`, kept pure so `tests/js` can run it. */
 
-import type { BoxTools, Cell, Counts, ToolRow } from '@/types/tools';
+import type { BoxTools, Cell, Counts, ToolRow, WaitingModel } from '@/types/tools';
 
 /** A Box's cell beside the tool it is for. */
 export interface ToolCell {
@@ -17,16 +17,17 @@ export function cellsOf(box: BoxTools, tools: ToolRow[]): ToolCell[] {
     });
 }
 
-/** The cells worth a look without opening the Box: behind, waiting for a T3 restart, or not known. */
+/** What a relaunch or a T3 restart would move. */
+const OUTDATED: Cell['status'][] = ['behind', 'restart_t3', 'not_installed'];
+
+/** The cells worth a look without opening the Box: what would move, and what is not known. */
 export function prominent(cells: ToolCell[]): ToolCell[] {
-    return cells.filter(({ cell }) => cell.status !== 'up_to_date' && cell.status !== 'absent');
+    return cells.filter(({ cell }) => OUTDATED.includes(cell.status) || cell.status === 'unknown');
 }
 
 /** The Boxes a click on the tool's count shows: behind on it, or waiting for a T3 restart to use it. */
 export function outdatedOn(boxes: BoxTools[], key: string): BoxTools[] {
-    return boxes.filter((box) =>
-        box.cells.some((cell) => cell.key === key && (cell.status === 'behind' || cell.status === 'restart_t3')),
-    );
+    return boxes.filter((box) => box.cells.some((cell) => cell.key === key && OUTDATED.includes(cell.status)));
 }
 
 /** `2 behind`, `2 behind + 1 last known` or `1 behind, last known`; `null` for none. */
@@ -45,6 +46,7 @@ export function countsLabel(counts: Counts): { text: string; outdated: boolean }
     const parts = [
         phrase('behind', counts.behind, counts.last_known_behind),
         phrase('restart T3', counts.restart_t3, counts.last_known_restart_t3),
+        phrase('not installed', counts.not_installed, counts.last_known_not_installed),
     ].filter((part) => part !== null);
     const outdated = parts.length > 0;
     if (!outdated && counts.up_to_date > 0) parts.push('up to date');
@@ -53,9 +55,10 @@ export function countsLabel(counts: Counts): { text: string; outdated: boolean }
 }
 
 /** A Box's own summary: `2 behind · 1 restart T3`; `null` when nothing would move. */
-export function boxSummary(box: Pick<BoxTools, 'behind' | 'restart_t3'>): string | null {
+export function boxSummary(box: Pick<BoxTools, 'behind' | 'restart_t3' | 'not_installed'>): string | null {
     const parts = [
         box.behind > 0 ? `${box.behind} behind` : null,
+        box.not_installed > 0 ? `${box.not_installed} not installed` : null,
         box.restart_t3 > 0 ? `${box.restart_t3} restart T3` : null,
     ].filter((part) => part !== null);
     return parts.length > 0 ? parts.join(' · ') : null;
@@ -69,11 +72,42 @@ export function cellWords(cell: Cell): { word: string; note: string | null } {
             return { word: 'installed', note: `${uses ?? 'T3 still uses an older one'} · restart T3` };
         case 'behind':
             return { word: 'behind', note: uses };
+        case 'not_installed':
+            return { word: 'not installed', note: 'a relaunch installs it' };
+        case 'off':
+            return { word: 'turned off', note: null };
         case 'up_to_date':
             return { word: 'up to date', note: null };
         case 'unknown':
             return { word: 'unknown', note: uses };
         case 'absent':
-            return { word: 'not on this Box', note: null };
+            return { word: 'no agent CLI for it', note: null };
     }
+}
+
+/** One model T3 says waits for a newer agent CLI, with the Boxes it waits on. */
+export interface WaitingGroup {
+    key: string;
+    model: string;
+    provider: string;
+    needs: string;
+    boxes: WaitingModel[];
+}
+
+/** `waiting` grouped by model and the version it needs, in the order each model first appears. */
+export function waitingGroups(waiting: WaitingModel[]): WaitingGroup[] {
+    const groups = new Map<string, WaitingGroup>();
+    for (const entry of waiting) {
+        const key = `${entry.provider}:${entry.slug}:${entry.needs}`;
+        const group = groups.get(key) ?? {
+            key,
+            model: entry.model,
+            provider: entry.provider,
+            needs: entry.needs,
+            boxes: [],
+        };
+        group.boxes.push(entry);
+        groups.set(key, group);
+    }
+    return [...groups.values()];
 }

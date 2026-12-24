@@ -15,7 +15,7 @@ func toolsOverview(scope string) map[string]any {
 				"newest": map[string]any{"version": "0.180.0", "date": "2026-12-20T08:00:00Z", "date_kind": "released", "url": "https://github.com/openai/codex/releases/tag/rust-v0.180.0", "unknown_why": nil},
 				"lookup": map[string]any{"source": "GitHub releases of openai/codex", "checked_at": "2026-12-23T11:00:00Z", "answered_at": "2026-12-23T11:00:00Z", "error": nil},
 				"image":  map[string]any{"version": "0.178.0", "note": nil},
-				"counts": map[string]any{"behind": 1, "up_to_date": 1, "last_known_behind": 1, "restart_t3": 0, "last_known_restart_t3": 0, "unknown": 1, "absent": 0}},
+				"counts": map[string]any{"behind": 1, "up_to_date": 1, "last_known_behind": 1, "restart_t3": 0, "last_known_restart_t3": 0, "not_installed": 1, "last_known_not_installed": 0, "unknown": 1, "absent": 0}},
 			map[string]any{"key": "npm:t3", "kind": "tool", "label": "T3\x1b]0;owned\x07", "spec": "latest",
 				"newest": map[string]any{"version": "0.1.17", "date": "2026-12-19T00:00:00Z", "date_kind": "found", "url": nil, "unknown_why": nil},
 				"lookup": map[string]any{"source": "npm registry (npm:t3)", "checked_at": "2026-12-23T14:30:00Z", "answered_at": "2026-12-23T11:00:00Z", "error": "did not answer"},
@@ -30,13 +30,28 @@ func toolsOverview(scope string) map[string]any {
 					map[string]any{"key": "npm:t3", "version": "0.1.17", "status": "restart_t3", "runs": "0.1.13"},
 				}},
 			map[string]any{"id": "B-8", "machine": "lena-kitchen-8", "repository": "moyn-dev/sandcastle-incus",
+				"known": map[string]any{"state": "current", "observed_at": "2026-12-23T14:00:00Z"}, "behind": 0, "not_installed": 1,
+				"cells": []any{map[string]any{"key": "codex", "version": nil, "status": "not_installed", "runs": nil}}},
+			map[string]any{"id": "B-9", "machine": "lena-kitchen-9", "repository": "moyn-dev/sandcastle-incus",
 				"known": map[string]any{"state": "current", "observed_at": "2026-12-23T14:00:00Z"}, "behind": 0,
 				"cells": []any{map[string]any{"key": "codex", "version": "0.180.0", "status": "up_to_date", "runs": nil}}},
 		},
 		"waiting": []any{map[string]any{"box_id": "B-7", "machine": "lena-kitchen-7", "provider": "codex", "slug": "gpt-6",
 			"model": "GPT-6", "needs": "0.180.0", "has": "0.174.0", "installed": "0.174.0", "checked_at": "2026-12-23T09:00:00Z", "installed_suffices": false}},
+		"failed_updates": []any{map[string]any{"box_id": "B-7", "machine": "lena-kitchen-7", "label": "Codex", "tool": "codex",
+			"wanted": "0.180.0", "why": "did not install: error: download failed", "keeps": "0.174.0", "job": 41, "ended_at": "2026-12-23T13:00:00Z"}},
 		"image": map[string]any{"alias": "kitchen-box-latest", "build": "kitchen-box-20261222-100000", "fingerprint": "f3",
 			"built_at": "2026-12-22T10:00:00Z", "tools": map[string]any{"codex": "0.178.0"}, "read_at": "2026-12-23T14:00:00Z", "failed_at": nil, "error": nil},
+		"image_history": map[string]any{
+			"box_image": []any{
+				map[string]any{"alias": "kitchen-box-20261224-100000", "fingerprint": "f4", "built_at": "2026-12-24T10:00:00Z", "in_use": true, "gone_at": nil,
+					"recorded": true, "since": "kitchen-box-20261222-100000", "moves": []any{map[string]any{"key": "codex", "label": "Codex", "from": "0.178.0", "to": "0.180.0", "releases": []any{}, "releases_total": 2}}},
+				map[string]any{"alias": "kitchen-box-20261222-100000", "fingerprint": "f3", "built_at": "2026-12-22T10:00:00Z", "in_use": false, "gone_at": nil,
+					"recorded": false, "since": nil, "moves": []any{}},
+			},
+			"repositories": []any{map[string]any{"repository": "moyn-dev/sandcastle-incus", "builds": []any{}}},
+			"read_at":      "2026-12-24T11:00:00Z",
+		},
 		"upstream":         map[string]any{"checked_at": "2026-12-23T11:00:00Z", "never_asked": false, "error": "npm registry (npm:t3): did not answer"},
 		"failures":         []any{map[string]any{"source": "npm registry (npm:t3)", "checked_at": "2026-12-23T14:30:00Z", "answered_at": "2026-12-23T11:00:00Z", "error": "did not answer"}},
 		"states_as_of":     "2026-12-23T14:00:00Z",
@@ -73,12 +88,15 @@ func TestKitchenToolsPrintsToolsFailuresWaitingModelsAndBoxesBehind(t *testing.T
 		"0.180.0 2026-12-20T08:00:00Z",
 		"0.1.17 found 2026-12-19T00:00:00Z",
 		"- (not recorded for this build)",
-		"1 behind / 1 last known / 0 restart T3 / 1 unknown",
-		"0 behind / 0 last known / 1 restart T3 / 1 unknown",
+		"1 behind / 1 last known / 1 not installed / 0 restart T3 / 1 unknown",
+		"0 behind / 0 last known / 0 not installed / 1 restart T3 / 1 unknown",
+		"lena-kitchen-8 (B-8) moyn-dev/sandcastle-incus\n    Codex not installed → 0.180.0",
 		"Box image: kitchen-box-latest names kitchen-box-20261222-100000",
 		"Lookups that failed:\n  npm registry (npm:t3): did not answer (asked 2026-12-23T14:30:00Z; last answer 2026-12-23T11:00:00Z",
-		"Waiting for an update:\n  lena-kitchen-7 (B-7): GPT-6 gpt-6 needs codex 0.180.0, T3 found 0.174.0",
-		"Boxes behind or waiting for a T3 restart: 1 of 2",
+		"Waiting for an update:\n  GPT-6 gpt-6 needs codex 0.180.0, on 1 Box(es):\n    lena-kitchen-7 (B-7): T3 found 0.174.0",
+		"Boxes to relaunch or whose T3 to restart: 2 of 3",
+		"Image history:\n  Box image:\n    kitchen-box-20261224-100000, built 2026-12-24T10:00:00Z, new Boxes start from it\n      Codex 0.178.0 → 0.180.0 (2 releases)\n    kitchen-box-20261222-100000, built 2026-12-22T10:00:00Z: versions not recorded for this build\n  Repository image of moyn-dev/sandcastle-incus:\n",
+		"Failed updates:\n  lena-kitchen-7 (B-7): Codex stayed at 0.174.0, 0.180.0 did not arrive: did not install: error: download failed (job 41, 2026-12-23T13:00:00Z)",
 		"lena-kitchen-7 (B-7) moyn-dev/sandcastle-incus",
 		"    Codex 0.174.0 → 0.180.0",
 		"    T3?]0;owned? 0.1.17 installed, T3 still uses 0.1.13: restart T3",
@@ -87,7 +105,7 @@ func TestKitchenToolsPrintsToolsFailuresWaitingModelsAndBoxesBehind(t *testing.T
 			t.Errorf("stdout lacks %q:\n%s", want, stdout)
 		}
 	}
-	if strings.Contains(stdout, "lena-kitchen-8") {
+	if strings.Contains(stdout, "lena-kitchen-9") {
 		t.Errorf("a Box that is up to date is listed as behind:\n%s", stdout)
 	}
 	if strings.ContainsRune(stdout, '\x1b') || !strings.Contains(stdout, "T3?]0;owned?") {

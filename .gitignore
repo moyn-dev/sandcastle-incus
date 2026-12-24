@@ -29,3 +29,6 @@ env.e2e
 /kitchen/node_modules/
 /kitchen/public/build/
 /kitchen/dist/
+
+# Python bytecode
+__pycache__/
