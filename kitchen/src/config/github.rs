@@ -23,4 +23,10 @@ pub struct GitHub {
     /// only.
     #[env("KITCHEN_SIMULATE_GITHUB_TOKEN")]
     pub simulate_token: Option<String>,
+
+    /// Milliseconds each simulated GitHub answer waits before it is given, and the log line
+    /// `simulated GitHub answers` for each, so a measurement can stand in a slow or a silent
+    /// GitHub and count the questions (#567). Read only in simulated mode.
+    #[env("KITCHEN_SIMULATE_GITHUB_DELAY_MS")]
+    pub simulate_delay_ms: Option<u64>,
 }

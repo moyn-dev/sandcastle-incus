@@ -4,28 +4,38 @@
 //! Box's branch, and an issue's also those from a follow-up branch, `issues/7-second-part` beside
 //! `issues/7`. Another Box (#547) works on `box/<machine>`, which follows up no other Box's
 //! branch, so each Box shows the pull requests of its own branch. GitHub failing never fails the answer: the last one known comes back,
-//! marked stale.
+//! marked stale. No answer waits for GitHub: one older than 20 seconds comes back at once, marked
+//! `refreshing`, while GitHub is asked behind it (#567).
 
 use std::collections::BTreeMap;
 
 use laravel::auth::social::Token;
 use laravel::cache;
 use laravel::prelude::*;
+use laravel::task;
 use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
 use crate::actions::github::pulls::{self, CheckAnswer, PullAnswer, ReviewAnswer};
-use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, IssueState, Repository};
+use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, IssueState, Repository, RepositoryAccess};
 use crate::actions::launch::TargetKind;
 use crate::actions::task_outcomes::{self, Learned};
-use crate::actions::visibility::Viewer;
-use crate::models::{BoxRecord, TargetState};
+use crate::actions::visibility::{self, Viewer};
+use crate::models::{BoxRecord, TargetState, User};
 
 /// The server and the queue worker share it, as they share the database.
 const STORE: &str = "database";
 /// An answer younger than this is given again without asking GitHub, so that tabs open on one
 /// list do not each ask.
 const FRESH_SECONDS: i64 = 20;
+/// How long one ask behind a status may take, a grant's renewal included.
+const REFRESH_DEADLINE_SECONDS: i64 = 60;
+/// How long the lock of one ask is held at most: longer than its deadline, so it never ends
+/// while its ask still runs.
+const REFRESH_LEASE_SECONDS: i64 = 120;
+/// How long after a failed ask the next one waits, so a GitHub that fails is not asked on every
+/// status.
+const RETRY_SECONDS: i64 = 30;
 /// How long a person's Boxes of one repository share one list of its newest pull requests.
 const RECENT_SECONDS: i64 = 40;
 /// A status names this many pull requests at most: each open one costs four requests to GitHub.
@@ -92,52 +102,162 @@ pub struct BoxStatus {
     /// is not shown, `None` for a repository's Box.
     pub issue_state: Option<IssueState>,
     pub title: Option<String>,
-    /// GitHub did not answer now, so this is the last answer known, or what the Kitchen stored.
+    /// GitHub did not answer the last ask, so this is the last answer known, or what the
+    /// Kitchen stored.
     pub stale: bool,
     /// When GitHub gave this answer. `None` when it never did.
     pub checked_at: Option<Timestamp>,
+    /// GitHub is being asked behind this answer, which is older than 20 seconds or, without
+    /// `checked_at`, what the Kitchen stored. Asked again soon, the status has GitHub's answer.
+    /// Within 30 seconds of a failed ask GitHub is not asked again, and this is `false`.
+    #[serde(default)]
+    pub refreshing: bool,
+    /// GitHub's fields are withheld from this viewer: their stored answer is a refusal, or the
+    /// launcher's status is older than 20 seconds. The card then shows what this status holds and nothing of
+    /// its row's. Always `false` in a stored status.
+    #[serde(default)]
+    pub github_hidden: bool,
+    /// GitHub's fields are withheld because GitHub refused this viewer the repository, not
+    /// because an ask has not answered yet. Always `false` in a stored status.
+    #[serde(default)]
+    pub github_refused: bool,
 }
 
-/// The Box's status for a person who sees the Box: GitHub's answer, asked with the person's
-/// token, or given again from the last 20 seconds. Without any token of theirs, or when GitHub fails, the
-/// last answer known, marked stale.
+/// The Box's status for a person who sees the Box, at once: the last answer GitHub gave, and
+/// while it is older than 20 seconds GitHub is asked behind it with the person's token
+/// (`refreshing`). When the last ask behind it failed, without any token of theirs too, the last
+/// answer known, marked stale.
+///
+/// `find_box` admits a launcher without GitHub, so a launcher whose access to the repository is
+/// gone would see the cached answer. Theirs is shown only while it is younger than 20 seconds;
+/// otherwise the status leaves GitHub's fields out until the ask behind it, which asks the
+/// repository first, answers, also when GitHub fails. A launcher never sees more than before #567,
+/// when an older status waited for their own ask. After a refusal the repository is asked again
+/// 30 seconds later. While the launcher's newest answer ([`visibility::stored`]) is a refusal, of
+/// any age, no status is shown however fresh, since another viewer may have just asked for it, and
+/// neither the title nor the issue state the Kitchen recorded, which a webhook keeps current. Only
+/// a newer allow, from an ask behind with the launcher's token, lifts it. A status that leaves
+/// GitHub's fields out says so (`github_hidden`), and one that leaves them out for a refusal says
+/// that too (`github_refused`).
 pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<BoxStatus> {
     let store = cache::store(STORE)?;
     let key = key(record)?;
+    let answer = match record.user_id == viewer.user.id {
+        true => visibility::stored(viewer.user.id, &record.target()?.repository).await?,
+        false => None,
+    };
+    let denied = answer.is_some_and(|answer| answer.refuses());
     // An answer of another shape, from before a deploy, is no answer...
     let last: Option<BoxStatus> = store.get(&key).await.unwrap_or(None);
-    if let Some(last) = &last
+    if !denied
+        && let Some(last) = &last
         && last
             .checked_at
             .is_some_and(|at| now().duration_since(at).as_secs() < FRESH_SECONDS)
     {
         return Ok(last.clone());
     }
+    let failed_at: Option<Timestamp> = store.get(&failed_key(&key)).await.unwrap_or(None);
+    // An older answer is never shown to the launcher, failed or not: only their own ask, which is
+    // behind it, may say they still read the repository.
+    let shown = record.user_id != viewer.user.id;
+    let denied_lately =
+        denied && answer.is_some_and(|answer| now().duration_since(answer.at).as_secs() < RETRY_SECONDS);
+    let shown_last = if shown { last.clone() } else { None };
 
-    let asked = match token(viewer).await {
-        Ok(token) => asked(&token, viewer.user.id, record).await,
-        Err(error) => Err(error),
-    };
-    match asked {
-        Ok(status) => {
-            store.put(&key, &status, 7.days()).await?;
-            Ok(status)
-        }
+    // The session's token is at hand. Without it the MCP tools' token is used, which may renew a
+    // grant at GitHub, so it is found behind the answer, never before it.
+    let token = match viewer.token().await {
+        Ok(token) => Some(token.clone()),
+        Err(error) if error.is::<GitHubTokenNeeded>() => None,
         Err(error) => {
             tracing::info!(machine = %record.machine, %error, "a Box's pull request status is stale");
-            Ok(stale(last, record))
+            // Their own token failed now, which shows the last answer, as it did before.
+            let shown = !denied;
+            let last = if shown { last } else { None };
+            return Ok(hidden_if(denied, !shown, stale(last, record)));
         }
+    };
+    let refreshing = !denied_lately && failed_at.is_none_or(|at| now().duration_since(at).as_secs() >= RETRY_SECONDS);
+    if refreshing {
+        refresh_behind(token, viewer.user.clone(), record.clone(), key)?;
+    }
+    Ok(hidden_if(
+        denied,
+        !shown,
+        BoxStatus {
+            stale: failed_at.is_some(),
+            refreshing,
+            ..shown_last.unwrap_or_else(|| stale(None, record))
+        },
+    ))
+}
+
+/// The status as `withheld` leaves it, marked `github_hidden`, and without the title and issue
+/// state the Kitchen recorded for a launcher GitHub refused the repository.
+fn hidden_if(denied: bool, withheld: bool, status: BoxStatus) -> BoxStatus {
+    let status = BoxStatus {
+        github_hidden: withheld,
+        github_refused: denied,
+        ..status
+    };
+    match denied {
+        true => BoxStatus {
+            issue_state: None,
+            title: None,
+            ..status
+        },
+        false => status,
     }
 }
 
-/// The person's token. A session keeps one for an hour at most and hands it to a launch, while the Dashboard stays
-/// open, so without it the one the MCP tools ask with is used: the newest sign-in's, or the person's grant.
-async fn token(viewer: &mut Viewer<'_>) -> laravel::Result<Token> {
-    match viewer.token().await {
-        Ok(token) => Ok(token.clone()),
-        Err(error) if error.is::<GitHubTokenNeeded>() => GitHubSource::Mcp.token(viewer.user).await,
-        Err(error) => Err(error),
-    }
+/// Asks GitHub for the Box's status in the background and keeps the answer, with the session's
+/// token or else the one the MCP tools ask with: the newest sign-in's, or the person's grant. A
+/// session keeps its token for an hour at most and hands it to a launch, while the Dashboard
+/// stays open. The repository is asked first and its answer stored, and a person GitHub no longer
+/// lets read it gets no status kept. A failure, no token at all or no answer within
+/// [`REFRESH_DEADLINE_SECONDS`] among them, is kept beside the answer with its time, and the
+/// answer stays GitHub's own, as the Warnings read it. One ask per Box runs at a time, across the
+/// Kitchen's processes, and what it learned is kept only within its deadline and while it still
+/// holds the lock.
+fn refresh_behind(token: Option<Token>, person: User, record: BoxRecord, key: String) -> laravel::Result<()> {
+    task::background(async move {
+        let store = cache::store(STORE)?;
+        let lock = store.lock(&format!("{key}:refreshing"), REFRESH_LEASE_SECONDS.seconds());
+        lock.get(|| async {
+            let asked = task::timeout(REFRESH_DEADLINE_SECONDS.seconds(), async {
+                let token = match token {
+                    Some(token) => token,
+                    None => GitHubSource::Mcp.token(&person).await?,
+                };
+                let repository = &record.target()?.repository;
+                let access = github::repository_access(&token, repository).await?;
+                visibility::store(person.id, repository, access).await?;
+                if access < RepositoryAccess::Read {
+                    return Ok(());
+                }
+                let status = asked(&token, person.id, &record).await?;
+                if lock.refresh().await? {
+                    store.put(&key, &status, 7.days()).await?;
+                    store.forget(&failed_key(&key)).await?;
+                }
+                Ok(())
+            });
+            if let Err(error) = asked.await.and_then(|asked| asked) {
+                tracing::info!(machine = %record.machine, %error, "a Box's pull request status is stale");
+                if lock.is_owned().await? {
+                    store.put(&failed_key(&key), now(), 7.days()).await?;
+                }
+            }
+            Ok(())
+        })
+        .await?;
+        Ok(())
+    })
+}
+
+fn failed_key(key: &str) -> String {
+    format!("{key}:failed")
 }
 
 /// The last status GitHub gave for the Box, from the cache alone: GitHub is not asked.
@@ -161,9 +281,16 @@ fn stale(last: Option<BoxStatus>, record: &BoxRecord) -> BoxStatus {
         title: record.title.clone(),
         stale: true,
         checked_at: None,
+        refreshing: false,
+        github_hidden: false,
+        github_refused: false,
     });
 
-    BoxStatus { stale: true, ..status }
+    BoxStatus {
+        stale: true,
+        refreshing: false,
+        ..status
+    }
 }
 
 async fn asked(token: &Token, person: u64, record: &BoxRecord) -> laravel::Result<BoxStatus> {
@@ -240,6 +367,9 @@ async fn asked(token: &Token, person: u64, record: &BoxRecord) -> laravel::Resul
         title,
         stale: false,
         checked_at: Some(now()),
+        refreshing: false,
+        github_hidden: false,
+        github_refused: false,
     })
 }
 

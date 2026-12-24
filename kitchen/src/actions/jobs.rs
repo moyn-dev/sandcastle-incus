@@ -10,6 +10,7 @@ use laravel::time::Timestamp;
 use crate::actions::github::GitHubSource;
 use crate::actions::launch::BoxName;
 use crate::actions::pairing::{self, PairingLinks};
+use crate::actions::sc;
 use crate::actions::visibility::Viewer;
 use crate::models::{BoxRecord, Job, JobKind, JobState, User};
 
@@ -164,7 +165,16 @@ pub async fn begin(job: &Job) -> laravel::Result<Option<Begun>> {
 
 /// Ends the job and frees its Box. A job that has ended stays as it ended, so the `failed` hook
 /// of a queued job may call this after the work itself did. Returns whether this call ended it.
+///
+/// A launch, stop or delete that is done changed its Machine, so the Machines are listed first:
+/// the Dashboard, which shows the kept listing ([`sc::kept`]), then does not show the Box as it
+/// was before the job. One that failed may have stopped before Sandcastle, which it then does not
+/// ask; the `t3-attention` tick lists the Machines within 15 seconds. Sandcastle failing to
+/// answer does not keep the job from ending.
 pub async fn end(job: &Job, end: End) -> laravel::Result<bool> {
+    if end.state == JobState::Done && matches!(job.kind, JobKind::Launch | JobKind::Stop | JobKind::Delete) {
+        let _ = sc::machines().await;
+    }
     let ended = update!(Job::query().filter(Job::id.eq(job.id) & Job::state.is_in(JobState::UNFINISHED)) {
         state: end.state,
         exit: end.exit,

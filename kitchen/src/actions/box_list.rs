@@ -9,7 +9,7 @@ use crate::actions::boxes::Access;
 use crate::actions::github::{self, IssueState};
 use crate::actions::pairing;
 use crate::actions::sc;
-use crate::actions::visibility::Viewer;
+use crate::actions::visibility::{self, Viewer};
 use crate::http::handlers::home;
 use crate::http::handlers::launch::{job_summary, target_props};
 use crate::models::{Archive, BoxId, BoxRecord, Job, JobKind, LaunchResult, T3Hub, TargetState, User, Work};
@@ -108,6 +108,23 @@ pub struct ShownBox {
 }
 
 const SANDCASTLE_SILENT: &str = "Sandcastle did not answer, so the states of the Boxes are unknown.";
+const SANDCASTLE_SILENT_LATELY: &str =
+    "Sandcastle did not answer lately, so the states of the Boxes are the last it gave.";
+/// A kept listing older than this is old: a failure beside it has its own line, and the
+/// Dashboard shows its age (`STATES_OLD_MS` in `pages/Dashboard.tsx`).
+const STATES_OLD_SECONDS: i64 = 45;
+
+/// Where the states of a list's Boxes come from.
+#[derive(Debug, Clone, Copy)]
+pub enum States<'a> {
+    /// `sc ls`, asked now.
+    Asked,
+    /// The listing `sc ls` last gave, so that the Dashboard waits for no Sandcastle. One that is
+    /// missing or old is asked for behind the page ([`sc::refresh_behind`]).
+    Kept(&'a sc::Kept),
+    /// The listing `sc ls` last gave, with nothing asked behind it: for a poll of an idle tab.
+    KeptOnly(&'a sc::Kept),
+}
 
 /// The Boxes of a view that the person sees, newest launch first, and the line to show when
 /// Sandcastle did not answer. The deleted view lists no Box: its rows are [`deleted`]. With
@@ -117,9 +134,10 @@ pub async fn listed(
     view: View,
     herdr: bool,
     ask_github: bool,
+    states: States<'_>,
 ) -> laravel::Result<(Vec<BoxRow>, Option<String>)> {
     let seen = seen(viewer, view).await?;
-    let (mut rows, error) = rows(viewer, seen, herdr, ask_github).await?;
+    let (mut rows, error) = rows(viewer, seen, herdr, ask_github, states).await?;
     if view == View::Active {
         rows.retain(BoxRow::active);
     }
@@ -158,14 +176,14 @@ pub async fn seen(viewer: &mut Viewer<'_>, view: View) -> laravel::Result<Vec<(B
 /// The deleted Boxes whose archives the person may read. The person's token is needed only when
 /// an archive of someone else exists.
 pub async fn deleted(viewer: &mut Viewer<'_>) -> laravel::Result<Vec<(Archive, Access)>> {
-    let user: &User = viewer.user;
-    let token = match viewer.token().await {
-        Ok(token) => Some(token),
-        Err(needed) if archives::any_of_others(user).await? => return Err(needed),
-        Err(_) => None,
-    };
+    let user = viewer.user;
+    if let Err(needed) = viewer.token().await
+        && archives::any_of_others(user).await?
+    {
+        return Err(needed);
+    }
 
-    archives::readable_by(user, token).await
+    archives::readable_by(viewer).await
 }
 
 /// A Box the person sees, with its launch job and, for a person who reaches it, the pairing links
@@ -185,7 +203,7 @@ pub async fn shown(viewer: &mut Viewer<'_>, machine: &str, herdr: bool) -> larav
             }),
         false => None,
     };
-    let (mut rows, _) = rows(viewer, vec![(record, access)], herdr, true).await?;
+    let (mut rows, _) = rows(viewer, vec![(record, access)], herdr, true, States::Asked).await?;
 
     Ok(ShownBox {
         row: rows.remove(0),
@@ -214,14 +232,30 @@ async fn rows(
     seen: Vec<(BoxRecord, Access)>,
     herdr: bool,
     ask_github: bool,
+    states: States<'_>,
 ) -> laravel::Result<(Vec<BoxRow>, Option<String>)> {
     if seen.is_empty() {
         return Ok((Vec::new(), None));
     }
 
-    let (machines, error) = match sc::machines().await {
-        Ok(machines) => (Some(machines), None),
-        Err(_) => (None, Some(SANDCASTLE_SILENT.to_owned())),
+    let asked;
+    let (machines, error): (Option<&[sc::Machine]>, _) = match states {
+        States::Asked => {
+            asked = sc::machines().await.ok();
+            (asked.as_deref(), asked.is_none().then_some(SANDCASTLE_SILENT))
+        }
+        States::Kept(kept) | States::KeptOnly(kept) => {
+            if matches!(states, States::Kept(_)) && kept.due() {
+                sc::refresh_behind()?;
+            }
+            let silent = match (kept.failed_at, kept.age()) {
+                (None, _) => None,
+                (Some(_), None) => Some(SANDCASTLE_SILENT),
+                (Some(_), Some(age)) if age >= STATES_OLD_SECONDS => Some(SANDCASTLE_SILENT_LATELY),
+                (Some(_), Some(_)) => None,
+            };
+            (kept.machines.as_deref(), silent)
+        }
     };
     let names: Vec<&str> = seen.iter().map(|(record, _)| record.machine.as_str()).collect();
     let jobs = Job::query()
@@ -253,18 +287,25 @@ async fn rows(
             },
             _ => None,
         };
-        let state = home::state(machines.as_deref(), &record.machine);
+        // GitHub refused the launcher the repository lately: the title and issue state a webhook
+        // recorded are not theirs to see either, and the row shows the target alone.
+        let denied = issue.is_none()
+            && record.user_id == viewer.user.id
+            && visibility::denied(record.user_id, &target.repository).await?;
+        let (issue_state, title) = match issue {
+            Some(issue) => (Some(issue.state), Some(issue.title)),
+            None if denied => (None, None),
+            None => (record.target_state.map(issue_state), record.title.clone()),
+        };
+        let state = home::state(machines, &record.machine);
         let newest = jobs.iter().find(|job| job.machine == record.machine);
         let work = record.work_since_launch();
         boxes.push(BoxRow {
             id: record.box_id(),
             path: format!("{project}/{}", record.machine),
             target: target_props(&target),
-            issue_state: match &issue {
-                Some(issue) => Some(issue.state),
-                None => record.target_state.map(issue_state),
-            },
-            title: issue.map(|issue| issue.title).or(record.title),
+            issue_state,
+            title,
             launcher: launchers
                 .iter()
                 .find(|user| user.id == record.user_id)
@@ -294,7 +335,7 @@ async fn rows(
         });
     }
 
-    Ok((boxes, error))
+    Ok((boxes, error.map(str::to_owned)))
 }
 
 fn issue_state(stored: TargetState) -> IssueState {

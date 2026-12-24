@@ -429,8 +429,7 @@ fn with_pulls(login: &'static str) -> Person {
 
 async fn pulls_of(app: &Application, person: &Person, machine: &str) -> Value {
     let browser = sign_in(app, person).await;
-    app.get(format!("/boxes/{machine}/status"))
-        .with_cookies_from(&browser)
+    support::answered(app, &browser, &format!("/boxes/{machine}/status"))
         .await
         .assert_ok()
         .json()

@@ -1,4 +1,10 @@
+mod support;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU16, Ordering};
+
 use app::actions::github::{self, IssueState};
+use app::actions::sc::{self, MachineState};
 use app::models::{Archive, BoxRecord, Job, JobKind, JobState, TargetState, User};
 use laravel::auth::social::Token;
 use laravel::http::client;
@@ -6,7 +12,9 @@ use laravel::model::{create, update};
 use laravel::process::{self, ProcessFake};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
 use serde_json::{Value, json};
+use support::answered;
 
 const SIMULATE_TOKEN: &str = "e2e-shared-secret";
 const PROJECT: &str = "/sc/acme/boxes";
@@ -107,6 +115,11 @@ fn sc_listing(running: &'static [&'static str]) -> ProcessFake {
         .prevent_stray_processes()
 }
 
+/// What `sc ls` answers now, kept for the Dashboard as the `t3-attention` tick keeps it.
+async fn keep_listing() {
+    let _ = app::actions::sc::machines().await;
+}
+
 fn machines_of(response: &TestResponse) -> Vec<String> {
     response
         .assert_inertia()
@@ -124,6 +137,7 @@ async fn a_person_sees_their_boxes_and_others_in_repositories_they_can_read_and_
 ) -> laravel::Result<()> {
     let _processes = sc_listing(&["bob-kitchen-7", "carol-kitchen-9", "dave-secret-1"]);
     let (bob, _carol, dave) = everyones_boxes(&app).await?;
+    keep_listing().await;
 
     let mine = app.get("/?view=mine").with_cookies_from(&bob).await;
     assert_eq!(machines_of(&mine), ["bob-kitchen-7"]);
@@ -145,13 +159,11 @@ async fn a_person_sees_their_boxes_and_others_in_repositories_they_can_read_and_
         .equals("boxes.0.launcher", "carol")
         .equals("boxes.0.mine", false)
         .etc();
-    app.get("/boxes/bob-kitchen-7/status")
-        .with_cookies_from(&bob)
+    answered(&app, &bob, "/boxes/bob-kitchen-7/status")
         .await
         .assert_ok()
         .assert_json(json!({ "issue_state": "open", "title": "Simulated issue 7", "stale": false }));
-    app.get("/boxes/carol-kitchen-9/status")
-        .with_cookies_from(&bob)
+    answered(&app, &bob, "/boxes/carol-kitchen-9/status")
         .await
         .assert_json(json!({ "issue_state": "closed", "stale": false }));
 
@@ -174,6 +186,7 @@ async fn the_list_says_so_when_sandcastle_does_not_answer(app: Application) -> l
         )
         .prevent_stray_processes();
     let (bob, _, _) = everyones_boxes(&app).await?;
+    keep_listing().await;
 
     app.get("/?view=mine")
         .with_cookies_from(&bob)
@@ -551,6 +564,7 @@ async fn a_box_that_prints_no_link_shows_none_of_its_output(app: Application) ->
 async fn with_herdr_links_on_a_running_box_has_one_and_the_handler_is_served(app: Application) -> laravel::Result<()> {
     let _processes = sc_listing(&["bob-kitchen-7"]);
     let (bob, _, _) = everyones_boxes(&app).await?;
+    keep_listing().await;
 
     app.get("/?view=mine")
         .with_cookies_from(&bob)
@@ -985,7 +999,10 @@ async fn each_dashboard_view_lists_its_boxes_with_a_count_per_view(app: Applicat
         deleted_at: laravel::now(),
     })
     .await?;
+    keep_listing().await;
     let counts = json!({ "active": 2, "mine": 3, "others": 1, "deleted": 1 });
+    // A count reads what GitHub last said of the repository, which listing others' Boxes asks.
+    app.get("/?view=others").with_cookies_from(&bob).await;
 
     let active = app.get("/").with_cookies_from(&bob).await;
     let mut shown = machines_of(&active);
@@ -1057,6 +1074,544 @@ async fn the_old_box_list_redirects_to_the_dashboard_with_its_view(app: Applicat
     ] {
         app.get(old).with_cookies_from(&bob).await.assert_redirect_to(new);
     }
+
+    Ok(())
+}
+
+/// The page once `holds` for it, as work behind the page finishes, for ten seconds at most.
+async fn until(mut page: impl AsyncFnMut() -> TestResponse, holds: impl Fn(&TestResponse) -> bool) -> TestResponse {
+    for _ in 0..1000 {
+        let shown = page().await;
+        if holds(&shown) {
+            return shown;
+        }
+        laravel::task::sleep(10.milliseconds()).await;
+    }
+    panic!("the page never showed what was waited for");
+}
+
+/// The Dashboard renders the Machine states `sc ls` last gave (#567): it runs no `sc`, and old
+/// states carry their age.
+#[laravel::test(app = simulated_app)]
+async fn the_dashboard_shows_the_kept_states_and_their_age_without_running_sc(app: Application) -> laravel::Result<()> {
+    let listed = sc_listing(&["bob-kitchen-7"]);
+    let (bob, _, _) = everyones_boxes(&app).await?;
+    keep_listing().await;
+    drop(listed);
+    let processes = process::fake().prevent_stray_processes();
+
+    let shown = app.get("/?view=mine").with_cookies_from(&bob).await;
+    shown
+        .assert_inertia()
+        .equals("boxes.0.state", "running")
+        .equals("states_refreshing", false)
+        .equals("sandcastle_error", Value::Null)
+        .etc();
+    let as_of = shown.assert_inertia().prop("states_as_of").cloned();
+    assert!(as_of.as_ref().is_some_and(Value::is_string));
+    processes.assert_nothing_ran();
+
+    // Old states keep their age, and `sc ls` is asked behind the page. Here it fails, which the
+    // page says next to the last states it has.
+    app.travel(50.seconds());
+    let old = app.get("/?view=mine").with_cookies_from(&bob).await;
+    old.assert_inertia()
+        .equals("boxes.0.state", "running")
+        .equals("states_refreshing", true)
+        .etc();
+    // The page shows the age by its own clock, from when Sandcastle gave the states.
+    assert_eq!(old.assert_inertia().prop("states_as_of").cloned(), as_of);
+    until(
+        async || app.get("/?view=mine").with_cookies_from(&bob).await,
+        |page| {
+            page.assert_inertia()
+                .prop("sandcastle_error")
+                .is_some_and(Value::is_string)
+        },
+    )
+    .await
+    .assert_inertia()
+    .equals("boxes.0.state", "running")
+    .equals(
+        "sandcastle_error",
+        "Sandcastle did not answer lately, so the states of the Boxes are the last it gave.",
+    )
+    .etc();
+
+    Ok(())
+}
+
+/// Without a kept listing the Dashboard answers at once with unknown states, and lists the
+/// Machines behind the page for its next load.
+#[laravel::test(app = simulated_app)]
+async fn without_a_kept_listing_the_dashboard_answers_at_once_and_lists_behind_it(
+    app: Application,
+) -> laravel::Result<()> {
+    let processes = sc_listing(&["bob-kitchen-7"]);
+    let (bob, _, _) = everyones_boxes(&app).await?;
+
+    let shown = app.get("/?view=mine").with_cookies_from(&bob).await;
+    shown
+        .assert_inertia()
+        .equals("boxes.0.state", "unknown")
+        .equals("states_refreshing", true)
+        .equals("sandcastle_error", Value::Null)
+        .etc();
+
+    until(
+        async || app.get("/?view=mine").with_cookies_from(&bob).await,
+        |page| page.assert_inertia().prop("boxes.0.state") == Some(&json!("running")),
+    )
+    .await
+    .assert_inertia()
+    .equals("states_refreshing", false)
+    .etc();
+    processes.assert_ran_times(&format!("sc ls --json {PROJECT}"), 1);
+
+    Ok(())
+}
+
+/// GitHub as `alice_through_github` meets it, with `moyn-dev/kitchen` answering `kitchen`: `200`
+/// lets Alice read it, `404` says her access is gone, and anything else is GitHub failing.
+fn github_reading_kitchen(kitchen: &Arc<AtomicU16>) -> client::HttpFake {
+    let kitchen = kitchen.clone();
+    client::fake()
+        .with(
+            "github.com/login/oauth/access_token",
+            json!({ "access_token": "ghu_alice", "refresh_token": "ghr_alice", "expires_in": 28800 }),
+        )
+        .with(
+            "api.github.com/user/memberships/orgs/moyn-dev",
+            json!({ "state": "active" }),
+        )
+        .with("api.github.com/user/emails", 404)
+        .with("api.github.com/user", json!({ "id": 4242, "login": "alice" }))
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen",
+            move |_: &client::Request| match kitchen.load(Ordering::SeqCst) {
+                200 => client::response().json(json!({ "permissions": { "pull": true, "push": false } })),
+                status => client::response().status(status),
+            },
+        )
+        .prevent_stray_requests()
+}
+
+/// Counting others' Boxes waits for no GitHub (#567): the page shows the number a count behind
+/// it stored, and without one the count is not known, never a guess. With the listing and the
+/// number kept, the Dashboard runs no `sc` and asks GitHub nothing.
+#[laravel::test(app = live_app)]
+async fn the_dashboard_counts_others_boxes_from_stored_numbers_and_asks_github_nothing(
+    app: Application,
+) -> laravel::Result<()> {
+    let listed = sc_listing(&["alice-kitchen-7", "bob-kitchen-9"]);
+    let http = github_reading_kitchen(&Arc::new(AtomicU16::new(200)));
+    let alice = alice_through_github(&app).await;
+    let bob = User::factory().create().await?;
+    launched("alice", "kitchen", 7).await?;
+    launched(&bob.login, "kitchen", 9).await?;
+    keep_listing().await;
+    drop(listed);
+    let processes = process::fake().prevent_stray_processes();
+    let asks_kitchen = |request: &client::Request| request.url().ends_with("/repos/moyn-dev/kitchen");
+
+    let first = app.get("/").with_cookies_from(&alice).await;
+    first.assert_inertia().equals("counts.others", Value::Null).etc();
+    let counted = until(
+        async || app.get("/").with_cookies_from(&alice).await,
+        |page| page.assert_inertia().prop("counts.others") == Some(&json!(1)),
+    )
+    .await;
+    counted.assert_inertia().equals("boxes.0.state", "running").etc();
+
+    let asked = http.sent().iter().filter(|request| asks_kitchen(request)).count();
+    app.get("/")
+        .with_cookies_from(&alice)
+        .await
+        .assert_inertia()
+        .equals("counts.others", 1)
+        .equals("boxes.0.machine", "alice-kitchen-7")
+        .etc();
+    assert_eq!(
+        http.sent().iter().filter(|request| asks_kitchen(request)).count(),
+        asked
+    );
+    processes.assert_nothing_ran();
+
+    Ok(())
+}
+
+/// A stored number is for counts alone: once GitHub says Alice may no longer read the
+/// repository, the list of others' Boxes and their status hide Bob's Box, although the number
+/// stored before still counts it.
+#[laravel::test(app = live_app)]
+async fn a_person_whose_access_is_gone_sees_no_others_rows_whatever_a_count_stored(
+    app: Application,
+) -> laravel::Result<()> {
+    let _processes = sc_listing(&["alice-kitchen-7", "bob-kitchen-9"]);
+    let kitchen = Arc::new(AtomicU16::new(200));
+    let _http = github_reading_kitchen(&kitchen);
+    let alice = alice_through_github(&app).await;
+    let bob = User::factory().create().await?;
+    launched(&bob.login, "kitchen", 9).await?;
+    keep_listing().await;
+    let bobs = format!("{}-kitchen-9", bob.login);
+    let others = app.get("/?view=others").with_cookies_from(&alice).await;
+    assert_eq!(machines_of(&others), [bobs.as_str()]);
+
+    kitchen.store(404, Ordering::SeqCst);
+    app.get("/")
+        .with_cookies_from(&alice)
+        .await
+        .assert_inertia()
+        .equals("counts.others", 1)
+        .etc();
+    let others = app.get("/?view=others").with_cookies_from(&alice).await;
+    assert!(machines_of(&others).is_empty());
+    others.assert_dont_see(&bobs);
+    app.get(format!("/boxes/{bobs}/status"))
+        .with_cookies_from(&alice)
+        .await
+        .assert_status(404);
+
+    Ok(())
+}
+
+/// Alice's count of others' Boxes, once the work behind the page made it `others`.
+async fn counted_others(app: &Application, alice: &TestResponse, others: Value) -> TestResponse {
+    until(
+        async || app.get("/").with_cookies_from(alice).await,
+        |page| page.assert_inertia().prop("counts.others") == Some(&others),
+    )
+    .await
+}
+
+/// A tab left open on the Dashboard reloads `attention` and the counts every 15 seconds (#567).
+/// The poll runs no `sc` and waits for no GitHub: it gives the stored counts with the time they
+/// were counted and counts again behind them, so the counts of an idle tab follow GitHub.
+#[laravel::test(app = live_app)]
+async fn the_attention_poll_gives_the_stored_counts_and_counts_again_behind_them(
+    app: Application,
+) -> laravel::Result<()> {
+    let processes = sc_listing(&["alice-kitchen-7"]);
+    let kitchen = Arc::new(AtomicU16::new(200));
+    let _http = github_reading_kitchen(&kitchen);
+    let alice = alice_through_github(&app).await;
+    let bob = User::factory().create().await?;
+    launched("alice", "kitchen", 7).await?;
+    launched(&bob.login, "kitchen", 9).await?;
+    keep_listing().await;
+    let page = counted_others(&app, &alice, json!(1)).await;
+    let poll = ["attention", "counts", "counts_as_of"];
+    let polled = page.assert_inertia().reload_only(&poll).await;
+    polled
+        .equals("counts.active", 1)
+        .equals("counts.others", 1)
+        .missing("boxes")
+        .etc();
+    assert!(polled.prop("counts_as_of").is_some_and(Value::is_string));
+
+    kitchen.store(404, Ordering::SeqCst);
+    app.travel(31.seconds());
+    let mut others = None;
+    for _ in 0..1000 {
+        others = page
+            .assert_inertia()
+            .reload_only(&poll)
+            .await
+            .prop("counts.others")
+            .cloned();
+        if others == Some(json!(0)) {
+            break;
+        }
+        laravel::task::sleep(10.milliseconds()).await;
+    }
+    assert_eq!(others, Some(json!(0)));
+    // Time for a listing behind a poll to run, were there one.
+    laravel::task::sleep(200.milliseconds()).await;
+    processes.assert_ran_times(&format!("sc ls --json {PROJECT}"), 1);
+
+    Ok(())
+}
+
+/// Counts of others' Boxes are numbers counted with live answers (#567): once Alice's access
+/// went, a Box someone else launches in that repository is in no number she sees, neither the
+/// one stored before nor the one counted after.
+#[laravel::test(app = live_app)]
+async fn a_box_launched_after_a_revocation_never_changes_the_count(app: Application) -> laravel::Result<()> {
+    let _processes = sc_listing(&[]);
+    let kitchen = Arc::new(AtomicU16::new(200));
+    let _http = github_reading_kitchen(&kitchen);
+    let alice = alice_through_github(&app).await;
+    let bob = User::factory().create().await?;
+    launched(&bob.login, "kitchen", 9).await?;
+    keep_listing().await;
+    counted_others(&app, &alice, json!(1)).await;
+
+    kitchen.store(404, Ordering::SeqCst);
+    let carol = User::factory().create().await?;
+    launched(&carol.login, "kitchen", 11).await?;
+    app.get("/")
+        .with_cookies_from(&alice)
+        .await
+        .assert_inertia()
+        .equals("counts.others", 1)
+        .etc();
+
+    app.travel(31.seconds());
+    counted_others(&app, &alice, json!(0)).await;
+    app.get("/")
+        .with_cookies_from(&alice)
+        .await
+        .assert_inertia()
+        .equals("counts.others", 0)
+        .etc();
+
+    Ok(())
+}
+
+/// Stored counts are shown for five minutes at most, the web terminal's GitHub tolerance: while
+/// GitHub fails to answer, older numbers are not shown and the count is not known.
+#[laravel::test(app = live_app)]
+async fn counts_older_than_five_minutes_are_not_shown(app: Application) -> laravel::Result<()> {
+    let _processes = sc_listing(&[]);
+    let kitchen = Arc::new(AtomicU16::new(200));
+    let _http = github_reading_kitchen(&kitchen);
+    let alice = alice_through_github(&app).await;
+    let bob = User::factory().create().await?;
+    launched(&bob.login, "kitchen", 9).await?;
+    keep_listing().await;
+    counted_others(&app, &alice, json!(1)).await;
+
+    kitchen.store(502, Ordering::SeqCst);
+    app.travel(4.minutes());
+    app.get("/")
+        .with_cookies_from(&alice)
+        .await
+        .assert_inertia()
+        .equals("counts.others", 1)
+        .etc();
+    app.travel(61.seconds());
+    app.get("/")
+        .with_cookies_from(&alice)
+        .await
+        .assert_inertia()
+        .equals("counts.others", Value::Null)
+        .etc();
+
+    Ok(())
+}
+
+/// The names and states of the kept listing.
+async fn kept_states() -> laravel::Result<Vec<(String, MachineState)>> {
+    Ok(sc::kept()
+        .await?
+        .machines
+        .unwrap_or_default()
+        .into_iter()
+        .map(|machine| (machine.name, machine.state))
+        .collect())
+}
+
+/// A listing asked for before the kept one never replaces it, and a failed one leaves it as it
+/// is: both may end after a newer listing was kept (#567).
+#[laravel::test(app = simulated_app)]
+async fn an_older_or_failed_listing_never_replaces_a_newer_one(app: Application) -> laravel::Result<()> {
+    let start = Timestamp::from(laravel::now());
+    let newer = start + 1.minute();
+    let running = vec![("bob-kitchen-7".to_owned(), MachineState::Running)];
+    let listed = sc_listing(&["bob-kitchen-7"]);
+    app.travel_to(newer);
+    keep_listing().await;
+    drop(listed);
+
+    let listed = sc_listing(&[]);
+    app.travel_to(start);
+    keep_listing().await;
+    drop(listed);
+    assert_eq!(kept_states().await?, running);
+    assert_eq!(sc::kept().await?.observed_at, Some(newer));
+
+    let _failing = process::fake().prevent_stray_processes();
+    app.travel_to(newer + 1.minute());
+    keep_listing().await;
+    let kept = sc::kept().await?;
+    assert_eq!(kept.observed_at, Some(newer));
+    assert_eq!(kept.failed_at, Some(newer + 1.minute()));
+    assert_eq!(kept_states().await?, running);
+
+    Ok(())
+}
+
+/// A listing's read, compare and write hold a short lock (#567): while another writer holds it, a
+/// listing is not kept, so two writers never interleave and the older one never writes last.
+#[laravel::test(app = simulated_app)]
+async fn a_listing_is_kept_only_under_the_listing_lock(app: Application) -> laravel::Result<()> {
+    let listed = sc_listing(&["bob-kitchen-7"]);
+    keep_listing().await;
+    drop(listed);
+    let first = sc::kept().await?.observed_at;
+    let running = vec![("bob-kitchen-7".to_owned(), MachineState::Running)];
+
+    let writer = laravel::cache::store("database")?.lock(&format!("sc-listing:{PROJECT}:keeping"), 10.minutes());
+    assert!(writer.acquire().await?);
+    let _listed = sc_listing(&[]);
+    app.travel(1.minute());
+    keep_listing().await;
+    assert_eq!(kept_states().await?, running);
+    assert_eq!(sc::kept().await?.observed_at, first);
+
+    writer.release().await?;
+    keep_listing().await;
+    assert!(kept_states().await?.is_empty());
+
+    Ok(())
+}
+
+/// Whether a new `sc ls` is due is measured from when the last one ended, success or failure
+/// (#567): a listing that took 25 seconds and ended just now is not asked for again, so a page
+/// that follows its refresh does not start a second one at once.
+#[laravel::test(app = simulated_app)]
+async fn a_listing_that_just_ended_is_not_due_however_long_it_took(app: Application) -> laravel::Result<()> {
+    let (bob, _, _) = everyones_boxes(&app).await?;
+    app.freeze_time();
+    let slow = |listed: Option<&'static [&'static str]>| {
+        let app = app.clone();
+        process::fake()
+            .with("sc ls --json *", move |_: &process::Invocation| {
+                app.travel(25.seconds());
+                match listed {
+                    Some(running) => process::result().output(listing(running)),
+                    None => process::result().exit_code(1),
+                }
+            })
+            .prevent_stray_processes()
+    };
+
+    let listed = slow(Some(&["bob-kitchen-7"]));
+    keep_listing().await;
+    drop(listed);
+    let kept = sc::kept().await?;
+    assert_eq!(kept.age(), Some(25));
+    assert!(!kept.due());
+    let processes = process::fake().prevent_stray_processes();
+    app.get("/?view=mine")
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .equals("boxes.0.state", "running")
+        .equals("states_refreshing", false)
+        .etc();
+    drop(processes);
+
+    app.travel(16.seconds());
+    assert!(sc::kept().await?.due());
+    let failing = slow(None);
+    keep_listing().await;
+    drop(failing);
+    let kept = sc::kept().await?;
+    assert!(kept.failed_at.is_some());
+    assert!(!kept.due());
+    let processes = process::fake().prevent_stray_processes();
+    app.get("/?view=mine")
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .equals("states_refreshing", false)
+        .etc();
+    processes.assert_nothing_ran();
+
+    Ok(())
+}
+
+/// A view that lists others' Boxes or archives with live answers stores the number it found
+/// (#567): once Alice's access went, the Others and Deleted views find none of Bob's, and the
+/// attention poll after them says 0, not the higher number counted before.
+#[laravel::test(app = live_app)]
+async fn a_live_others_or_deleted_view_stores_the_number_it_found(app: Application) -> laravel::Result<()> {
+    let _processes = sc_listing(&[]);
+    let kitchen = Arc::new(AtomicU16::new(200));
+    let _http = github_reading_kitchen(&kitchen);
+    let alice = alice_through_github(&app).await;
+    let bob = User::factory().create().await?;
+    launched(&bob.login, "kitchen", 9).await?;
+    create!(Archive {
+        file: "bob.tar.zst",
+        machine: format!("{}-kitchen-1", bob.login),
+        user_id: bob.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "issues",
+        number: 1_u64,
+        branch: "issues/1",
+        launched_at: laravel::now(),
+        bytes: 1_u64,
+        tar_sha256: "0".repeat(64),
+        tar_bytes: 1_u64,
+        deleted_at: laravel::now(),
+    })
+    .await?;
+    keep_listing().await;
+    counted_others(&app, &alice, json!(1))
+        .await
+        .assert_inertia()
+        .equals("counts.deleted", 1)
+        .etc();
+    let poll = ["attention", "counts", "counts_as_of"];
+
+    kitchen.store(404, Ordering::SeqCst);
+    let others = app.get("/?view=others").with_cookies_from(&alice).await;
+    assert!(machines_of(&others).is_empty());
+    others.assert_inertia().equals("counts.others", 0).etc();
+    others
+        .assert_inertia()
+        .reload_only(&poll)
+        .await
+        .equals("counts.others", 0)
+        .equals("counts.deleted", 1)
+        .etc();
+
+    let deleted = app.get("/?view=deleted").with_cookies_from(&alice).await;
+    deleted
+        .assert_inertia()
+        .has_count("archives", 0)
+        .equals("counts.deleted", 0)
+        .etc();
+    deleted
+        .assert_inertia()
+        .reload_only(&poll)
+        .await
+        .equals("counts.others", 0)
+        .equals("counts.deleted", 0)
+        .etc();
+
+    Ok(())
+}
+
+/// Active lists the person's Boxes that the kept states say run. When none does, its refresh
+/// still runs behind the page (#567), so the page reloads its rows and a Box started elsewhere
+/// appears without a reload.
+#[laravel::test(app = simulated_app)]
+async fn an_empty_active_view_still_waits_for_the_refresh_it_started(app: Application) -> laravel::Result<()> {
+    let (bob, _, _) = everyones_boxes(&app).await?;
+    let listed = sc_listing(&[]);
+    keep_listing().await;
+    drop(listed);
+    app.travel(50.seconds());
+
+    let processes = sc_listing(&["bob-kitchen-7"]);
+    app.get("/")
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .equals("boxes", json!([]))
+        .equals("states_refreshing", true)
+        .etc();
+    until(
+        async || app.get("/").with_cookies_from(&bob).await,
+        |page| page.assert_inertia().prop("boxes.0.state") == Some(&json!("running")),
+    )
+    .await;
+    drop(processes);
 
     Ok(())
 }

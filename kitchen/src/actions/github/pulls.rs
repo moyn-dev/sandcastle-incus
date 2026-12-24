@@ -67,7 +67,7 @@ pub struct ReviewAnswer {
 
 /// The repository's pull request with this number, when it exists and the person may read it.
 pub async fn pull(token: &Token, repository: &Repository, number: u64) -> laravel::Result<Option<PullAnswer>> {
-    let api = match Source::of(token)? {
+    let api = match Source::of(token).await? {
         Source::Simulated(person) => {
             simulated::troubled(repository).await?;
             return Ok(person.pull(repository, number));
@@ -101,7 +101,7 @@ pub async fn recent_pulls(token: &Token, repository: &Repository) -> laravel::Re
 }
 
 async fn listed(token: &Token, repository: &Repository, query: &[(&str, &str)]) -> laravel::Result<Vec<PullAnswer>> {
-    let api = match Source::of(token)? {
+    let api = match Source::of(token).await? {
         Source::Simulated(person) => {
             simulated::troubled(repository).await?;
             let head = query.iter().find(|(name, _)| *name == "head").map(|(_, head)| *head);
@@ -149,7 +149,7 @@ fn statuses(response: &Response) -> laravel::Result<Vec<String>> {
 /// The commit statuses and check runs on a commit. A token that may not read them (a GitHub
 /// App's user token without `checks` or `statuses`) gets none, not an error.
 pub async fn checks(token: &Token, repository: &Repository, sha: &str) -> laravel::Result<CheckAnswer> {
-    let api = match Source::of(token)? {
+    let api = match Source::of(token).await? {
         Source::Simulated(person) => {
             simulated::troubled(repository).await?;
             return Ok(person.checks(repository, sha));
@@ -177,7 +177,7 @@ pub async fn checks(token: &Token, repository: &Repository, sha: &str) -> larave
 
 /// The reviews submitted on a pull request, oldest first.
 pub async fn reviews(token: &Token, repository: &Repository, number: u64) -> laravel::Result<Vec<ReviewAnswer>> {
-    let api = match Source::of(token)? {
+    let api = match Source::of(token).await? {
         Source::Simulated(person) => {
             simulated::troubled(repository).await?;
             return Ok(person.reviews(repository, number));

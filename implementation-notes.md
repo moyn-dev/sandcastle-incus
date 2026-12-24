@@ -5,6 +5,242 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-23: the Dashboard benchmark (#567)
+
+- **Where the GitHub delay lives.** `KITCHEN_SIMULATE_GITHUB_DELAY_MS` waits in `Source::of`, which every GitHub
+  question asked with a person's token passes, simulated or not, and only on its simulated branch. The alternative was
+  `simulated::troubled`, but only access and the pull request reads call it, not issues, files or target states.
+  `simulated_app_installed` stays without a wait (`Source::now`): it is the Kitchen's own App, not an answer to wait for.
+  Each wait logs `simulated GitHub answers`, which is how the bench counts GitHub questions without a counter in the app.
+- **Silent means "longer than anyone waits", and the server waits 30 s.** The framework's request timeout (30 s by
+  default, `laravel::http::middleware::Timeout`) answers `503` to a request that takes longer, so in the `silent` mode
+  `GET /` is a `503` after 30 s, whatever the stand-ins do after that. The simulated wait itself has no timeout and
+  ends in an answer, while the HTTP client for real GitHub gives up after 30 s with an error. A background reader (the
+  `t3-attention` tick) has no request timeout and waits for `sc`'s own timeouts (30 s for `sc ls`, 15 s for a T3 read).
+- **The browser uses the bench's session.** The bench signs in through `/auth/simulate` once, in fast mode, and the
+  browser takes that session's cookies. A sign-in asks simulated GitHub for the membership, so in the slow mode it would
+  take 5 s and in the silent mode it ends in the `503`.
+- **Usage and activity come from the Kitchen's own sampler.** The bench runs `schedule:run` twice during setup instead
+  of writing samples with SQL, so the stored rows have the shape the Kitchen writes. No scheduler runs during the
+  measurement. Its other tasks would add `sc` calls and jobs to the counts. Cleanup is off by default, repository images
+  are turned off, and `KITCHEN_UPSTREAM_API_URL` is empty, so the two runs reach nothing outside the computer.
+- **No network at all.** The Kitchen runs with an empty environment, a scratch `HOME`, and `HTTP(S)_PROXY` set to a
+  closed loopback port. Any outbound request the code might send fails, and no request reaches GitHub.
+- **Records by SQL, people by sign-in.** The people are created by `/auth/simulate`, the Kitchen's own path. The 20 Box
+  records and their launch jobs are inserted by `seed.py` with `sqlite3`, which is simpler than launching 20 Boxes
+  through the stand-in. `fleet.py` is the one list that the seed, the sign-in fields and the stand-in `sc` all read.
+- **The mode of the stand-in `sc` is a file**, because the Kitchen passes `sc` only `PATH`, `HOME` and `SANDCASTLE_*`.
+  The GitHub delay is an environment variable read at startup, so the server restarts for each mode. The T3 snapshots
+  stay in the database cache, but they expire after 60 s if the tick cannot refresh them (silent `sc`).
+- **"Last card complete"** is the end of the last `/boxes/*` request before the page has had none in flight for 3 s,
+  counted from the load event. Polls that start later are not part of it.
+- **Background calls are counted, not removed.** The `t3-attention` tick calls `sc` every 15 s whether a page is open or
+  not. The bench reports an idle count over the same window, so a reader can subtract it, rather than guess which call
+  came from which request.
+- **Build the measured binary alone.** Every worktree shares cargo's build directory
+  (`kitchen/.cargo/config.toml`), and a build in another worktree at the same time can put its own sources into this
+  one's artifacts: one test run here compiled another worktree's `tests/box_list.rs`. The baseline binary was built
+  with `CARGO_BUILD_BUILD_DIR` set to a directory of its own. The bench does not set it, because a private build
+  directory means a full build each time.
+- **Request counts come from Playwright's events, bytes from resource timing.** A request still waiting at the end of the
+  window (slow or silent) counts as started and unanswered. Resource timing has no entry for it.
+## 2026-12-23: a Dashboard that waits for no `sc` and no GitHub (#567, step 1)
+
+- **The claim for one refresh is a cache lock, not a process flag.** The brief asked for an atomic flag per
+  process. The database store's lock is atomic too, holds across the server, the worker and the scheduler, and
+  belongs to one test's database, so parallel tests in one binary do not skip each other's refresh. The listing's
+  lasts 40 seconds at most (`sc ls` times out after 30), so a crash leaves no lock behind for long. It began as a
+  cache `add` and `forget`; the review found that a refresh that outlived its lease forgot the next one's claim, so
+  each refresh now holds a framework `cache::Lock`, whose `release` checks the owner token it was taken with.
+- **A failed refresh is not asked again for 15 seconds** (`Kept::due` reads `failed_at`). Without it a Dashboard
+  whose Sandcastle is down would start an `sc ls` on every load.
+- **Only a job that ends done lists the Machines in `jobs::end`.** A failed launch, stop or delete may have stopped
+  before Sandcastle (a mode turned down, a value that cannot be decrypted), and the tests that promise such a job asks
+  Sandcastle nothing still hold. The tick lists the Machines within 15 seconds after a failed one. A launch lists them
+  itself after `sc create`, so the job-end listing matters for a stop and a delete.
+- **The age of the states is decided in the browser.** `states_as_of` is always the listing's `observed_at`, and the
+  page shows "Box states as of ... ago" once it is 45 seconds old by its own clock, checked every second. The first
+  version set the prop only past 45 seconds on the server, so an idle tab, which reloads `attention` and not the list,
+  kept showing old states as current (review of step 1). The threshold is now in two places,
+  `box_list::STATES_OLD_SECONDS` for the failure line and `STATES_OLD_MS` in `Dashboard.tsx`, each naming the other. A
+  browser clock that is off moves the age by as much, as every other `Age` on the page does. The page reloads the list
+  once, three seconds after `states_refreshing`, and not again, so a slow or failing `sc` never makes it poll.
+- **A count reads stored answers through a counting `Viewer`, not a cache in `repository_access`.** The rule that
+  only counts may read them is then the type's: `Viewer::counting` is the one way in, and every other viewer asks
+  GitHub live. A counting viewer still needs the person's token, so `running_jobs` without one counts the person's
+  own jobs as before, and the Deleted count needs the token it needed.
+- **`running_jobs` is `null` while an answer is missing.** Before, a GitHub error left the job out silently, a number
+  that was too small. The header shows no badge for `null`.
+- **`archives::readable_by` takes the `Viewer`** and asks through `lists`, so the Deleted count can read stored
+  answers. A GitHub that fails still hides others' archives, and the Deleted view now also says so (`github_error`),
+  where it was silent. `Viewer::with_token` lets the two unit tests of `readable_by` hand it a token.
+- **A failed ask behind a pull request status is kept beside the answer** (`<key>:failed`), not as a stale copy in
+  its place: the Warnings read the cached statuses as GitHub's answers alone and must not change.
+- **`stale` keeps its meaning.** A `refreshing` answer is the last one GitHub gave, with `checked_at`; it is `stale`
+  only when the last ask failed. The card says `as of <time>` beside it until the next answer, and `stale · as of
+  <time>` beside a stale one, so an old status never looks current.
+- **Compression runs first in the `web` group (`prepend`), not last.** Appended after `HandleInertiaRequests` it
+  never saw the page: Inertia renders the HTML outside the layers after it, and `GET /` went out uncompressed
+  (measured in `tests/compression.rs` before the move). Only the `web` group is compressed, as asked; the `/api`
+  routes for `sc` are left as they were.
+- **A refused terminal handshake goes out compressed** when the client sent `Accept-Encoding`. A browser never reads
+  that body, and the upgrade itself is untouched; `tests/terminal.rs` opens its sockets with the header, as a
+  browser does, and reads refusals without it.
+- **Thread details stay in `/status`.** Measured with the four threads of `tests/dashboard_attention.rs`
+  (`troubled`): `detail` is 520 of 3,881 bytes of the status (13 %), 17 % of the threads alone, and a card with
+  usage and activity samples is larger still. The line itself shows `detail.agent` and `detail.last_tool`, so the
+  field cannot leave the status without a second request per card. The folded `<details>` bodies (Why and details,
+  and the Threads table) are rendered only once opened (`Folded` in `ThreadLines.tsx`), which removes their elements
+  from the page and costs no bytes.
+- **A failure with an old listing has its own line**, `Sandcastle did not answer lately, so the states of the Boxes are
+  the last it gave.`: the old line says the states are unknown, which is not true while the last states are shown.
+- **A failed `sc ls` is kept under its own key, and a listing is kept only when asked for later than the kept one**
+  (review of step 1). A failure used to read the snapshot and write it back with `failed_at`, so a failure that ended
+  after a newer listing wrote the older snapshot over it. `observed_at` is the time `sc ls` was asked for, not when it
+  answered: of two listings that overlap, the one asked later saw the Machines no earlier. The compare is not atomic;
+  two listings ending at the same moment may both write. Alternative: a lock around every `sc ls`, which would make
+  the tick and the jobs wait on each other.
+- **One ask behind a pull request status has a 60-second deadline under a 120-second lease, and a failed one waits 30
+  seconds** (review of step 1). A grant's renewal alone may wait 15 seconds for its lock, and GitHub's calls have their
+  own timeouts, so 60 seconds is the whole ask's budget, not one call's. The lease is twice that so it never ends while
+  the ask runs. The failure key now holds the failure's time, so the wait needs no second key. No test drives the
+  deadline: it would take 60 seconds of real time, and the test clock (`app.travel`) does not move tokio's timers.
+- **The MCP tools' token for a pull request status is found behind the answer** (review of step 1). In launcher
+  mode `GitHubSource::Mcp` may renew the person's grant at GitHub, under a lock it waits 15 seconds for, and it ran
+  before the ask behind was spawned. Now only the session's token is read before the answer. The price: without a
+  session token the first answer is `refreshing`, not `stale`, until the ask behind finds no token and keeps the
+  failure. Alternative: tell a missing grant from one that needs renewing before the answer, which reads the grant
+  table on every status and splits one rule in two.
+- **A stored access answer counts for five minutes, not a day** (review of step 1). Kept a day, a GitHub that kept
+  failing let an allow from before a revocation count for a day. Five minutes is the web terminal's
+  `GITHUB_TOLERANCE`, the furthest behind GitHub the Kitchen already lets anything be. The entry is kept for those five
+  minutes alone: an older one counts nothing, so keeping it longer bought nothing. Alternative: keep the day and gate
+  on age alone, which leaves dead rows in the cache.
+
+## 2026-12-23: what the second review of step 1 found (#567)
+
+- **A launcher's own Box shows its cached GitHub fields only within 20 seconds or after a recent allow.** `find_box`
+  admits a launcher without GitHub, so the cached pull status of any age reached a launcher whose access was gone.
+  Per the design amendment, the status keeps the fields while it is younger than 20 seconds or the launcher's stored
+  answer (`repository-access:<user>:<repo>`) is an allow younger than five minutes, and otherwise is the record's
+  title and state with `checked_at: null` and `refreshing: true` (the card says `checking`). The ask behind asks the
+  repository first, for every viewer: one request more per ask, and the same code for everyone. The record's title
+  and target state stay: they are what the Kitchen stored at the launch and what main showed after a `404`. A stored
+  refusal stops the ask for 30 seconds, so a launcher without access does not ask GitHub on every poll. The price,
+  which the amendment accepts: a launcher whose GitHub fails for five minutes, or who has no token for longer than
+  that, sees `checking` instead of the last status.
+- **Counts of others are stored numbers, not stored answers** (`actions::others_counts`). The per-repository answers
+  let a Box made after a revocation count for up to five minutes. A count now runs only in the background with live
+  answers, and the page shows its numbers while younger than five minutes, counted again when older than 30 seconds
+  (60 before; `running_jobs` is in the same number and a job ends in minutes). `Viewer::counting` and `NotKnownYet`
+  are gone; the stored answers stay for the launcher's Box. With no Box, archive or unfinished job of anyone else the
+  numbers are zeros without GitHub, so a Kitchen of one person never shows a count as unknown.
+- **`running_jobs` is own (live) plus the stored others' number, `null` while none is usable, own alone without a
+  token.** Own alone with a token would be a number that is too small without saying so, which step 1 already ruled
+  out. The price: others' jobs that ended are counted until the next count, 30 seconds after the last at most while
+  pages load.
+- **The counts' age is a prop of its own, `counts_as_of`,** not a field of `counts`, whose shape the page and tests
+  read per view.
+- **A large future is boxed before it is awaited.** The count lists every Box, archive and job, and its future,
+  built on the request's stack before `task::background` moves it, overflowed the 2 MB test thread's stack in debug
+  builds (`a_box_that_prints_no_link_shows_none_of_its_output`). `Box::pin(counted(..))` keeps it on the heap.
+- **Every refresh behind a page takes its lock inside the task, with `Lock::get`**, which releases it on every path,
+  a cancelled future included. A status or count is published inside its deadline and only after `Lock::refresh` says
+  the lease is still this owner's; a failure is kept only while `is_owned`. The cost is one spawned task per request
+  that finds the lock taken and ends.
+- **The read, compare and write of the kept listing hold a 5-second lock**, waited for 2 seconds at most; a writer
+  that does not get it keeps nothing, which loses at most one listing among the tick's every 15 seconds. The test
+  holds the lock and shows a listing is not kept under it; two publishers in reverse order cannot be staged, since
+  the process fake answers at once and offers no hook between the read and the write.
+- **The Dashboard follows a refresh with up to five partial reloads, three seconds apart,** of `boxes`,
+  `states_as_of`, `states_refreshing` and `sandcastle_error`, chained through `onSuccess` while `states_refreshing`
+  holds. The server still builds its other props, from the cache. The listing's age shows beside an empty view too.
+- **The card's `as of` comes from `checked_at` and the page's clock** (`StatusAge` with `useNow`), shown past 20
+  seconds, in a component of its own so the clock re-renders the label and not the card.
+
+## 2026-12-24: what the final review of step 1 found (#567)
+
+A sixth, independent review of `a6133309` requested changes on four points. Three are fixed, and one is kept on purpose.
+
+**A live count is taken over the stored one on every read.** Writing the view's number into the stored count still raced: a count could read `:listed`, the view could write, and the count then stored its older number. With an empty cache the view wrote only `:listed`, which the badge did not read. `others_counts::of` now applies `Found::over` to what it reads, and `listed` writes only `:listed`, so the order of the writes no longer matters. Alternative: a lock shared by the view and the count. Rejected, because the read-time merge has no ordering to get wrong and makes the view wait for nothing.
+
+**Every end and every failure of `sc ls` is written under the keeping lock.** Two failures that read the same `:ended` could write it, and `:failed`, in reverse order and shorten the cooldown. `sc::keep` now takes the short lock for failures as well, and keeps a failure only when it was asked for later than the stored one. A failure that waits longer than the lock's 2 s is not recorded. Another writer held the lock and wrote an end of its own.
+
+**An empty Active view still reloads after the refresh it started.** Active lists the Mine rows and drops those whose kept state is stopped. The guard from round 5 looked at the shown rows, so a Box started outside the Dashboard stayed missing. `states_refreshing` now asks whether any listed rows, Mine or Others, started the refresh. Test: `an_empty_active_view_still_waits_for_the_refresh_it_started`, which fails on the previous guard.
+
+**A launcher sees their own Box's older status only after their own ask.** The reviewer found that main asks GitHub once a status is older than 20 s, so after a revocation main hides the PR within about 20 s, and a five-minute stored allow showed it for up to five minutes. Three narrower rules failed review one after another: a 20 s allow (the allow and the status have different clocks), any failure kept for the Box (a coworker's failure opened it to a refused launcher), and the launcher's own failure (during the 30 s retry pause GitHub may have recovered and refused them). Each assumed that some stored answer can stand in for the launcher's own ask, and that premise was wrong. Now a launcher's own Box shows its cached GitHub fields only while the status is younger than 20 s. Otherwise it shows none of them until an ask answers, also while GitHub fails, when main would have shown the last answer marked stale. That shows less than main, never more. A refusal hides everything, and `Stored::allows` is gone. Cost: a launcher's own card loaded when the status is older than 20 s says `checking` for the second or two the ask behind takes, and with GitHub down it shows no PR. The page itself waits for nothing. The card asks again every three seconds while an answer is `refreshing`, for 63 seconds at most, past the ask's 60-second deadline. A failed fetch does not end the run, a hidden tab does, and no ask begins sooner than three seconds after the last. An open card's PR also blinks to `checking` for those seconds on each 45-second poll. A client-side hold (`held`), which kept the fields a card showed during the first follow-up, was tried and dropped: six reviews in a row found a new timing hole in it (a refresh behind that outlasted the run, a tab shown at the cap, a failed follow-up, a hidden tab, a reply that arrived while hidden), and each hole either showed fields after they should go or left the card on `checking`. Step 2's stream, which rechecks access with the launcher's own token, removes the blink. `github_refused` stays on the response, so a reader can tell a refusal from an ask not yet answered. There is no frontend test runner in `kitchen/`; the reviewers ran the hook in Node. Tests: `a_launcher_revoked_after_a_recent_allow_gets_no_cached_fields`, `a_coworkers_failed_ask_shows_a_refused_launcher_nothing`, `when_github_fails_the_last_status_known_comes_back_marked_stale`.
+
+**Left as is after the second review: two small timing edges.** (a) A live count kept under `:listed` is applied only over a stored count, so with no count stored, or one past five minutes, the badge outside its view stays empty until the next count lands, at most one 15-second poll later. The view itself shows its number. Building a whole count from one view's number would need the two others, which it does not have. (b) A failed `sc ls` that waits more than 2 s for the keeping lock records no end, so the next listing may start up to 15 s early. The cost is one extra `sc ls`, and the lock is held that long only while SQLite is busy.
+
+## 2026-12-24: what the fifth review of step 1 found (#567)
+
+- **A view's live number is kept apart and wins over an older count** (`others_counts::Found`). The fourth round
+  wrote it only into stored numbers, so with none stored it was lost, and a count that began before the view could
+  still store the older, higher number. Now each view's number and its time go to `others-counts:<id>:listed`, also
+  when nothing is stored, and a count behind stores the view's number in place of its own when the view listed after
+  the count began. Before this, an overtaken count was dropped whole, which also lost its other numbers. The
+  interleaving the review named (a view writing between a count's read and write) cannot be staged with the
+  framework's fakes; `Found::over` has unit tests.
+- **Every `sc ls` end is kept on its own key** (`sc-listing:<project>:ended`), whether its listing was kept or not,
+  so an older listing that ends last still starts the 15 second wait. `Kept::due` reads the latest of the three
+  ends. Not staged in a test for the same reason: the process fake answers at once and in order.
+- **A view without rows does not say it is refreshing.** `box_list::rows` starts no `sc ls` for no rows, so the page
+  no longer reloads twelve times for nothing.
+- **Not changed: a coworker's refresh younger than 20 s reaches a launcher with no stored refusal and no recent
+  allow.** Main returns a status younger than 20 s to anyone `find_box` admits, the launcher included, without
+  asking, so step 1 does not widen this. A refusal, once stored, wins over that status (fourth round). That a
+  refusal is forgotten after seven days matches main, which shows recorded titles always.
+
+## 2026-12-24: what the fourth review of step 1 found (#567)
+
+- **A refusal stays in force until GitHub allows again.** A stored refusal lapsed after five minutes, and then a
+  coworker's fresh shared status reached the refused launcher. Answers are now stored for seven days; an allow still
+  counts for five minutes (`Stored::allows`), a refusal whatever its age (`Stored::refuses`). Only an ask behind with
+  the launcher's token, which stores a newer answer, lifts it. Seven days, not forever: past it the answer is missing,
+  which still withholds the cached GitHub fields (no allow), and shows only the record's own title. Rejected: a
+  separate refusal key, which would be a second answer to reconcile with the first.
+- **`github_hidden` on the status.** The card fell back to its row's title when the status had `title: null`, and the
+  attention poll never replaces the row. The flag is set whenever the gate withheld GitHub's fields (refusal or no
+  recent allow), and the card then never falls back. A stored status always has `false`; the flag is the viewer's.
+  No frontend test: the Kitchen has no frontend test setup, so the card is covered by typecheck and lint only.
+- **A live Others or Deleted view writes the number it found** (`others_counts::listed`). It keeps the stored `at`
+  rather than now, as the brief suggested: the record's other numbers are as old as their count, and `counts_as_of`
+  must not make them look newer. It records `listed_at`, and a count behind that began before it is not stored, so
+  a count started before the revocation cannot write the older, higher number back. Without stored numbers nothing
+  is written: there is nothing older to replace. The compare and write of a count take no extra lock; the window is
+  one cache read, and the next count corrects it.
+- **Whether `sc ls` is due is measured from when the last one ended.** The listing keeps `observed_at` (asked for,
+  for newer-wins and the age shown) and `finished_at`; a failure is stored as `{ asked_at, finished_at }`. `due` is
+  the later end of the two older than 15 seconds. A failure of the old shape (a bare time) reads as none after a
+  deploy, as a listing of an old shape already did.
+
+## 2026-12-24: what the third review of step 1 found (#567)
+
+- **A confirmed refusal hides the recorded title and issue state too.** The webhook keeps a Box record's `title` and
+  `target_state` current, so a launcher GitHub refused the repository could still read them in the row and in the
+  status fallback. While the launcher's stored answer is a refusal younger than five minutes (`visibility::denied`),
+  both leave them out and the card shows the target alone. Only a refusal does: with a missing or old answer the
+  record's fields stay, so titles do not flicker on every load after five minutes without an ask. Rejected: hiding
+  them on any missing allow, which empties every title of a launcher whose GitHub is slow or who has no token.
+- **The refusal is checked before the fresh shared status.** The status cache is per Box, not per viewer, so a
+  coworker's refresh made a status younger than 20 seconds that the early return gave a refused launcher.
+- **A count reads every Box, archive and job before it asks GitHub about any.** It asked per row while it read, so a
+  job made after the archives were checked counted with an answer from before it existed. No test: the HTTP fake
+  answers at once and offers no hook to make a row between two asks, the same limit as the listing lock's test. The
+  code now has no window, since every query runs before the first ask. `job_list::others_running` is gone;
+  `others_unfinished` is the query alone.
+- **The listing follow-up runs for 36 seconds** (12 reloads, three seconds apart), past `sc ls`'s 30-second
+  timeout, and reloads `counts` and `counts_as_of` with the rows, so the Active count matches them.
+- **The 15-second `attention` poll reloads `counts` and `counts_as_of` too.** The partial reload lists the person's
+  own Boxes with the kept listing through a new `States::KeptOnly`, which asks no `sc ls` behind it, so an idle tab
+  runs no `sc`; others' counts are the stored ones whatever the view, and `others_counts::of` counts again behind
+  the poll as `GET /` does. The page hides the counts of others' and deleted Boxes once `counts_as_of` is five
+  minutes old. Rejected: `States::Kept` in the poll, which would run `sc ls` every 15 seconds per idle tab.
+- **The listing writer's lease is 30 seconds.** Its read and its write may each wait SQLite's 10-second busy timeout;
+  with a 5-second lease a writer could lose the lock while it waited and write after a newer one. The wait to get the
+  lock stays 2 seconds.
+- **Status ages use the seconds-aware `Age`** (`as of 25s ago`); `When` said `just now` up to a minute.
+
 ## 2026-12-23: forks, call shares and old pull requests (#537, #542)
 
 - **Where a Codex fork's own work begins.** A copied record has no mark (codex 0.120.0 copies, 0.174.0 refers to the

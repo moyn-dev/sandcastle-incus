@@ -2,12 +2,15 @@ use laravel::auth::Auth;
 use laravel::config::Section;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
+use laravel::time::Timestamp;
 use serde::Serialize;
 
-use crate::actions::box_list::{self, BoxRow, View};
+use crate::actions::archives;
+use crate::actions::box_list::{self, BoxRow, States, View};
 use crate::actions::dashboard::{self, Attention};
 use crate::actions::github::GitHubSource;
-use crate::actions::sc::{Machine, MachineState};
+use crate::actions::others_counts::{self, Listed, Others};
+use crate::actions::sc::{self, Machine, MachineState};
 use crate::actions::visibility::Viewer;
 use crate::config::github::GitHub;
 use crate::config::herdr::Herdr;
@@ -20,7 +23,8 @@ pub struct DashboardQuery {
 }
 
 /// How many Boxes each of the Dashboard's views holds. Others' Boxes and deleted ones are counted
-/// only with a GitHub token at hand: the Dashboard never sends a person through GitHub to count.
+/// only with a GitHub token at hand, since the Dashboard never sends a person through GitHub to
+/// count. They are `None` while no count younger than five minutes is stored.
 #[derive(Debug, Serialize)]
 pub struct Counts {
     pub active: usize,
@@ -57,64 +61,126 @@ pub async fn show(
             dashboard::attention(&mut Viewer::new(GitHubSource::Session(&session), &user)).await
         })
     };
-    // The page reloads `attention` alone every 15 seconds: that lists no Box and counts nothing.
+    // The states are those `sc ls` last gave: the page waits for no Sandcastle.
+    let kept = sc::kept().await?;
+    let mut viewer = Viewer::new(GitHubSource::Session(&session), &user);
+    // Others' Boxes and archives are the numbers a count behind the page stored
+    // (`others_counts`), so the page waits for no GitHub.
+    let others = others_counts::of(GitHubSource::Session(&session), &user).await?;
+
+    // The page reloads `attention` and the counts alone every 15 seconds. That runs no `sc`, and
+    // the counts of others' Boxes are the stored ones whatever the view.
     if request.header("x-inertia-partial-component") == Some("Dashboard")
-        && request.header("x-inertia-partial-data") == Some("attention")
+        && request.header("x-inertia-partial-data").is_some_and(|data| {
+            data.split(',')
+                .all(|prop| ["attention", "counts", "counts_as_of"].contains(&prop))
+        })
     {
-        return Ok(inertia::render("Dashboard", props! { attention => attention }));
+        let states = States::KeptOnly(&kept);
+        let (mine, _) = box_list::listed(&mut viewer, View::Mine, herdr.links, false, states).await?;
+        let (counts, counted_at) = counts(&user, &mine, others).await?;
+        return Ok(inertia::render(
+            "Dashboard",
+            props! { attention => attention, counts => counts, counts_as_of => counted_at },
+        ));
     }
 
     let view = query.view.as_deref().map_or(View::Active, |word| View::of(Some(word)));
-    let mut viewer = Viewer::new(GitHubSource::Session(&session), &user);
-    let (mine, mine_error) = box_list::listed(&mut viewer, View::Mine, herdr.links, false).await?;
-    let mut counts = Counts {
-        active: mine.iter().filter(|row| row.active()).count(),
-        mine: mine.len(),
-        others: None,
-        deleted: None,
-    };
+    let states = States::Kept(&kept);
+    let (mine, mine_error) = box_list::listed(&mut viewer, View::Mine, herdr.links, false, states).await?;
+    let (mut counts, counted_at) = counts(&user, &mine, others).await?;
+    // Listing rows starts `sc ls` behind the page (`box_list::rows`); a view without rows starts none.
+    let mut states_listed = !mine.is_empty();
+
     let (boxes, sandcastle_error): (Vec<BoxRow>, _) = match view {
         View::Active => (mine.into_iter().filter(BoxRow::active).collect(), mine_error),
         View::Mine => (mine, mine_error),
-        View::Others => box_list::listed(&mut viewer, View::Others, herdr.links, false).await?,
+        View::Others => {
+            let (rows, error) = box_list::listed(&mut viewer, View::Others, herdr.links, false, states).await?;
+            states_listed |= !rows.is_empty();
+            (rows, error)
+        }
         View::Deleted => (Vec::new(), None),
     };
     let mut archives = Vec::new();
+    let mut others_archives = 0;
     if view == View::Deleted {
         for (archive, access) in box_list::deleted(&mut viewer).await? {
+            others_archives += usize::from(archive.user_id != user.id);
             archives.push(summary(&archive, access).await?);
         }
     }
-    // A viewer of its own, so that GitHub failing while counting says nothing on a view of the
-    // person's own Boxes. A count GitHub left out is no count.
-    let mut counter = Viewer::new(GitHubSource::Session(&session), &user);
-    if counter.token().await.is_ok() {
-        counts.others = match view {
-            View::Others => viewer.github_error().is_none().then_some(boxes.len()),
-            _ => Some(box_list::seen(&mut counter, View::Others).await?.len()),
+    // A view that lists others' Boxes or archives counts its rows. With every row answered live,
+    // it stores the number it found, so the next poll does not bring back an older one.
+    let listed = viewer.github_error().is_none();
+    if others != Others::NoToken {
+        let found = match view {
+            View::Others => {
+                counts.others = listed.then_some(boxes.len());
+                Some(Listed::Boxes(boxes.len()))
+            }
+            View::Deleted => {
+                counts.deleted = listed.then_some(archives.len());
+                Some(Listed::Deleted(others_archives))
+            }
+            View::Active | View::Mine => None,
         };
-        counts.deleted = Some(match view {
-            View::Deleted => archives.len(),
-            _ => box_list::deleted(&mut counter).await?.len(),
-        });
-        if counter.github_error().is_some() {
-            counts.others = None;
+        if listed && let Some(found) = found {
+            others_counts::listed(&user, found).await?;
         }
     }
 
+    let states_refreshing = kept.due() && states_listed;
     Ok(inertia::render(
         "Dashboard",
         props! {
             view => view,
             counts => counts,
+            // When others' Boxes and archives were counted, for the age the page shows beside
+            // the counts.
+            counts_as_of => counted_at,
             boxes => boxes,
             archives => archives,
             sandcastle_error => sandcastle_error,
+            // When Sandcastle gave the states. The page shows their age once they are old, by its
+            // own clock, so a page whose list is not reloaded still ages them.
+            states_as_of => kept.observed_at,
+            // `sc ls` is asked behind the page: it reloads the rows once soon.
+            states_refreshing => states_refreshing,
             github_error => viewer.github_error(),
             herdr => herdr.links,
             attention => attention,
         },
     ))
+}
+
+/// The counts of the person's own Boxes, and of others' and deleted ones as `others` stored them,
+/// with the time they were counted.
+async fn counts(user: &User, mine: &[BoxRow], others: Others) -> laravel::Result<(Counts, Option<Timestamp>)> {
+    let (others_boxes, deleted, counted_at) = match others {
+        Others::Known(others) => (
+            Some(others.boxes),
+            Some(own_deleted(user).await? + others.deleted),
+            Some(others.at),
+        ),
+        Others::NoToken | Others::NotKnown => (None, None, None),
+    };
+    let counts = Counts {
+        active: mine.iter().filter(|row| row.active()).count(),
+        mine: mine.len(),
+        others: others_boxes,
+        deleted,
+    };
+
+    Ok((counts, counted_at))
+}
+
+async fn own_deleted(user: &User) -> laravel::Result<usize> {
+    Ok(archives::deleted()
+        .await?
+        .iter()
+        .filter(|archive| archive.user_id == user.id)
+        .count())
 }
 
 pub fn state(machines: Option<&[Machine]>, name: &str) -> &'static str {

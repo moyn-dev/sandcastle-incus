@@ -2,6 +2,7 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use app::actions::archives;
+use app::actions::visibility::Viewer;
 use app::jobs::DeleteBox;
 use app::models::{Archive, BoxRecord, Job, JobKind, JobLine, JobState, T3Hub, User, Work};
 use laravel::auth::social::Token;
@@ -686,12 +687,15 @@ async fn readers_read_the_archive_writers_download_it_and_others_find_none(app: 
         ])
         .await;
     for may in [&bob, &wanda] {
+        // Asked as a browser asks: the archive is compressed already and goes out as it is (#567).
         let download = app
             .get(format!("/archives/{}/download", archive.id))
+            .header("accept-encoding", "gzip, br")
             .with_cookies_from(may)
             .await;
         download
             .assert_ok()
+            .assert_header_missing("content-encoding")
             .assert_header("content-type", "application/zstd")
             .assert_header_contains("content-disposition", "attachment")
             .assert_header_contains("content-disposition", archive.file.as_str())
@@ -1100,7 +1104,7 @@ async fn a_github_that_does_not_answer_hides_other_peoples_archives_and_fails_no
         scopes: Vec::new(),
     };
 
-    let shown: Vec<String> = archives::readable_by(&alice, Some(&token))
+    let shown: Vec<String> = archives::readable_by(&mut Viewer::with_token(token, &alice))
         .await?
         .into_iter()
         .map(|(archive, _)| archive.file)
@@ -1125,7 +1129,7 @@ async fn an_archive_whose_repository_is_no_name_any_more_fails_no_list(_app: App
         scopes: Vec::new(),
     };
 
-    let shown: Vec<String> = archives::readable_by(&alice, Some(&token))
+    let shown: Vec<String> = archives::readable_by(&mut Viewer::with_token(token, &alice))
         .await?
         .into_iter()
         .map(|(archive, _)| archive.file)

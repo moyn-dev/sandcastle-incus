@@ -7,7 +7,7 @@ import type { ListPage } from '@/types/boxes';
 import type { ActivityPoint, BoxActivity, BoxUsage, ListedBox } from '@/types/lists';
 import BoxButtons, { RelaunchButton } from './BoxButtons';
 import BoxChanges, { ChangesLine, type Confirm } from './BoxChanges';
-import { duration } from './Age';
+import Age, { duration } from './Age';
 import BoxIcon from './BoxIcon';
 import JobStateTag from './JobStateTag';
 import Sparkline from './Sparkline';
@@ -254,6 +254,24 @@ function T3Age({ state }: { state: T3 }) {
 }
 
 /** One Box as a card (#462): who and what on top, then its T3 and threads, its numbers, and its launch and buttons. */
+/** A status older than this shows its age: `pull_status::FRESH_SECONDS` on the Kitchen. */
+const STATUS_OLD_MS = 20_000;
+
+/** The age of the card's GitHub status once it is old, by the page's clock, so a status that is not asked again still ages. */
+function StatusAge({ at }: { at: string }) {
+    const now = useNow();
+    if (now - new Date(at).getTime() < STATUS_OLD_MS) return null;
+
+    return (
+        <span
+            className="ml-2 text-xs text-muted italic"
+            title="The last status GitHub gave. The Kitchen asks GitHub again."
+        >
+            as of <Age at={at} /> ago
+        </span>
+    );
+}
+
 function Card({ box, from }: { box: ListedBox; from: ListPage }) {
     const [open, setOpen] = useState(false);
     // The relaunch dialog: `confirm` is set when a relaunch button opened it (#548).
@@ -274,7 +292,8 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
     const old = !!state && (state.stale || t3.failures > 0);
     const github = useBoxStatus(box.machine);
     const issueState = github.status ? github.status.issue_state : box.issue_state;
-    const title = github.status?.title ?? box.title;
+    // A status that withholds GitHub's fields drops the row's title too: the attention poll never replaces it.
+    const title = github.status?.github_hidden ? github.status.title : (github.status?.title ?? box.title);
     const running = box.state === 'running';
     const usage = running ? github.status?.usage : null;
     const activity = running ? github.status?.activity : null;
@@ -335,6 +354,21 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
                                 title="GitHub did not answer, so this is the last status known."
                             >
                                 stale
+                                {github.status?.checked_at && (
+                                    <>
+                                        {' '}
+                                        · as of <Age at={github.status.checked_at} /> ago
+                                    </>
+                                )}
+                            </span>
+                        )}
+                        {!github.stale && github.status?.checked_at && <StatusAge at={github.status.checked_at} />}
+                        {!github.stale && github.status?.refreshing && !github.status.checked_at && (
+                            <span
+                                className="ml-2 text-xs text-muted italic"
+                                title="The Kitchen is asking GitHub for this Box's status."
+                            >
+                                checking
                             </span>
                         )}
                     </span>

@@ -2,7 +2,7 @@ use laravel::prelude::*;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::actions::box_list::{self, BoxRow, View};
+use crate::actions::box_list::{self, BoxRow, States, View};
 use crate::actions::github::GitHubSource;
 use crate::actions::visibility::Viewer;
 use crate::http::handlers::archives::summary;
@@ -39,7 +39,7 @@ pub async fn listing(
     ask_github: bool,
 ) -> laravel::Result<Listing> {
     let mut viewer = Viewer::new(source, user);
-    let (boxes, sandcastle_error) = box_list::listed(&mut viewer, view, herdr, ask_github).await?;
+    let (boxes, sandcastle_error) = box_list::listed(&mut viewer, view, herdr, ask_github, States::Asked).await?;
     let mut archives = Vec::new();
     if view == View::Deleted {
         for (archive, access) in box_list::deleted(&mut viewer).await? {

@@ -14,6 +14,10 @@ import type {
 import type { ChangeSummary } from '@/types/changes';
 
 const EVERY_MS = 45_000;
+/** How soon a status the Kitchen is asking GitHub for behind it is asked again. */
+const REFRESHING_MS = 3_000;
+/** How many times in a row it is asked again: 63 seconds, past the 60-second deadline of the ask behind it. */
+const FOLLOW_UPS = 21;
 
 function record(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null;
@@ -260,7 +264,10 @@ function parse(value: unknown): BoxStatus | null {
         !(Array.isArray(value.pulls) && value.pulls.every(pull)) ||
         !(value.issue_state === null || oneOf(value.issue_state, ['open', 'closed', 'merged'])) ||
         !(value.title === null || typeof value.title === 'string') ||
-        typeof value.stale !== 'boolean'
+        typeof value.stale !== 'boolean' ||
+        !(value.refreshing === undefined || typeof value.refreshing === 'boolean') ||
+        !(value.github_hidden === undefined || typeof value.github_hidden === 'boolean') ||
+        !(value.github_refused === undefined || typeof value.github_refused === 'boolean')
     )
         return null;
     return {
@@ -268,6 +275,10 @@ function parse(value: unknown): BoxStatus | null {
         usage: (value.usage ?? null) as BoxUsage | null,
         activity: (value.activity ?? null) as BoxActivity | null,
         threads: (value.threads ?? null) as BoxThreads | null,
+        // Absent from a Kitchen before #567.
+        refreshing: value.refreshing === true,
+        github_hidden: value.github_hidden === true,
+        github_refused: value.github_refused === true,
         // Absent from a Kitchen before #548; a line the card cannot read is left out, not the whole status.
         changes: changes(value.changes) ? value.changes : null,
     };
@@ -276,7 +287,8 @@ function parse(value: unknown): BoxStatus | null {
 /**
  * Where the Box's issue and pull request stand on GitHub, asked once the row is shown and every
  * 45 seconds while the tab is visible, with the Box's CPU and memory and its agents' activity from the Kitchen's samples. A failed ask keeps
- * the last answer and sets `failed`.
+ * the last answer and sets `failed`. An answer the Kitchen is still asking GitHub for (`refreshing`) is asked again every
+ * three seconds while it is, for 63 seconds at most.
  */
 export default function useBoxStatus(machine: string) {
     const [status, setStatus] = useState<BoxStatus | null>(null);
@@ -287,10 +299,15 @@ export default function useBoxStatus(machine: string) {
         const controller = new AbortController();
         let timer: number | undefined;
         let asking = false;
+        // Asks in a row that followed a `refreshing` answer.
+        let follows = 0;
+        // When the last ask began: no ask begins sooner than three seconds after it.
+        let askedAt = -Infinity;
 
         async function ask() {
             if (asking) return;
             asking = true;
+            askedAt = Date.now();
             window.clearTimeout(timer);
             let next = null;
             try {
@@ -306,16 +323,31 @@ export default function useBoxStatus(machine: string) {
             }
             asking = false;
             if (controller.signal.aborted) return;
+            const running = follows > 0;
+            // A run goes on through a failed fetch: the ask behind may still answer.
+            const follow = (next ? next.refreshing : running) && follows < FOLLOW_UPS;
             if (next) setStatus(next);
             setFailed(!next);
-            if (document.visibilityState === 'visible') timer = window.setTimeout(ask, EVERY_MS);
+            // One timer at a time: a tab shown while this ask ran may have set one.
+            window.clearTimeout(timer);
+            // A tab hidden while this ask ran ends the run; shown again, it asks anew.
+            const visible = document.visibilityState === 'visible';
+            follows = follow && visible ? follows + 1 : 0;
+            if (visible) timer = window.setTimeout(ask, follow ? REFRESHING_MS : EVERY_MS);
         }
         function shown() {
-            if (document.visibilityState === 'visible') void ask();
-            else window.clearTimeout(timer);
+            window.clearTimeout(timer);
+            // A hidden tab ends its run: shown again, the next ask begins a run of its own.
+            if (document.visibilityState !== 'visible') {
+                follows = 0;
+                return;
+            }
+            // At once, or three seconds after the last ask began, whichever is later.
+            timer = window.setTimeout(ask, Math.max(0, askedAt + REFRESHING_MS - Date.now()));
         }
 
-        void ask();
+        // A tab opened in the background asks once it is shown.
+        if (document.visibilityState === 'visible') void ask();
         document.addEventListener('visibilitychange', shown);
         return () => {
             controller.abort();

@@ -3,6 +3,9 @@
 
 mod support;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use app::models::{BoxRecord, Job, JobKind, JobState};
 use laravel::queue;
 use laravel::testing::TestResponse;
@@ -405,6 +408,53 @@ async fn a_refused_launch_from_the_header_is_the_flash_of_its_page(app: Applicat
             .etc();
     }
     assert_eq!(Job::query().count().await?, 0, "no refusal started a job");
+
+    Ok(())
+}
+
+/// A stop that is done lists the Machines as it ends (#567), so the Dashboard, which waits for no
+/// Sandcastle, shows the Box stopped at once. The stop itself listed it running before it stopped.
+#[laravel::test(app = simulated_app)]
+async fn a_box_a_stop_stopped_is_stopped_on_the_dashboard_at_once(app: Application) -> laravel::Result<()> {
+    let machines: Machines = Default::default();
+    let launched = launch_project(&machines).prevent_stray_processes();
+    let browser = sign_in(&app, &lena()).await;
+    app.post("/moyn-dev/kitchen/issues/7").with_cookies_from(&browser).await;
+    drop(launched);
+    let running = Arc::new(AtomicBool::new(true));
+    let listed = running.clone();
+    let stopping = laravel::process::fake()
+        .with("sc ls --json *", move |_: &laravel::process::Invocation| {
+            let state = if listed.load(Ordering::SeqCst) {
+                "running"
+            } else {
+                "stopped"
+            };
+            let entries = json!([{ "name": BOX, "kind": "machine", "state": state }]);
+            laravel::process::result()
+                .output(json!({ "listings": [{ "path": PROJECT, "entries": entries }] }).to_string())
+        })
+        .with("sc stop *", move |_: &laravel::process::Invocation| {
+            running.store(false, Ordering::SeqCst);
+            laravel::process::result()
+        })
+        .with("sc connect -q *", "Work: clean\n");
+    app.post(format!("/boxes/{BOX}/stop")).with_cookies_from(&browser).await;
+    assert_eq!(
+        (newest_job().await?.kind, newest_job().await?.state),
+        (JobKind::Stop, JobState::Done)
+    );
+    drop(stopping);
+    let processes = laravel::process::fake().prevent_stray_processes();
+
+    app.get("/?view=mine")
+        .with_cookies_from(&browser)
+        .await
+        .assert_inertia()
+        .equals("boxes.0.machine", BOX)
+        .equals("boxes.0.state", "stopped")
+        .etc();
+    processes.assert_nothing_ran();
 
     Ok(())
 }

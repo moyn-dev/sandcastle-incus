@@ -81,6 +81,12 @@ export interface BoxStatus {
     /** GitHub did not answer now: this is the last status known. */
     stale: boolean;
     checked_at: string | null;
+    /** The Kitchen asks GitHub behind this answer, which is older than 20 seconds or not GitHub's yet. */
+    refreshing: boolean;
+    /** GitHub's fields are withheld from this viewer: the card shows this status's title and issue state, never its row's. */
+    github_hidden: boolean;
+    /** GitHub's fields are withheld because GitHub refused this viewer the repository, not because an ask has not answered yet. */
+    github_refused: boolean;
     /** The Box's CPU and memory over the last hour; `null` when the Kitchen has no sample of it. */
     usage: BoxUsage | null;
     /** What the agents on the Box did; `null` when the Kitchen has no sample of it. */

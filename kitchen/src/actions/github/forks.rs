@@ -23,7 +23,7 @@ pub enum SameName {
 /// says `fork` and names `upstream` as its `parent` or `source`, without case.
 pub async fn same_name(token: &Token, owner: &str, upstream: &Repository) -> laravel::Result<SameName> {
     let asked: Repository = format!("{owner}/{}", upstream.name()).parse()?;
-    let api = match Source::of(token)? {
+    let api = match Source::of(token).await? {
         Source::Simulated(person) => return Ok(person.same_name(&asked, upstream)),
         Source::Live(api) => api,
     };

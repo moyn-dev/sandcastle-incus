@@ -1,15 +1,43 @@
 //! Who sees a Box, a job and its log: its launcher, and anyone GitHub lets read its repository.
 //! Who reaches a Box: its launcher, and anyone GitHub lets write to its repository. What GitHub
 //! says is asked live with the person's token, once per repository and request.
+//!
+//! Each live answer is also stored, per person and repository ([`stored`]), for a
+//! launcher's own Box alone (#567): while the launcher's last answer is a refusal, of any age, nothing GitHub
+//! said of the Box is shown, nor the title and issue state the Kitchen recorded, until a newer
+//! live ask with the launcher's token allows them again. Every row of a list, `find_box`, `access`
+//! and the ways onto a Box ask GitHub live.
 
 use std::collections::HashMap;
 
 use laravel::auth::social::Token;
+use laravel::cache;
 use laravel::prelude::*;
+use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
 
 use crate::actions::boxes::{self, Access, Audience};
 use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, Repository, RepositoryAccess};
 use crate::models::{BoxRecord, User};
+
+const STORE: &str = "database";
+/// How long an answer is stored: a refusal holds until a newer answer, so it outlives any idle
+/// stretch of a launcher's Dashboard.
+const STORED_DAYS: i64 = 7;
+
+/// GitHub's last answer to what a person may do with a repository.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct Stored {
+    pub access: RepositoryAccess,
+    pub at: Timestamp,
+}
+
+impl Stored {
+    /// GitHub refused the person the repository. A refusal counts whatever its age.
+    pub fn refuses(&self) -> bool {
+        self.access < RepositoryAccess::Read
+    }
+}
 
 /// The signed-in person, asking what they may see. The token is read from its source only when a
 /// question needs GitHub, so a launcher sees their own Boxes and jobs without one.
@@ -29,6 +57,14 @@ impl<'a> Viewer<'a> {
             token: None,
             answers: HashMap::new(),
             unanswered: Vec::new(),
+        }
+    }
+
+    /// A viewer that asks with a token the caller holds already; its source is never read.
+    pub fn with_token(token: Token, user: &'a User) -> Self {
+        Self {
+            token: Some(token),
+            ..Self::new(GitHubSource::Mcp, user)
         }
     }
 
@@ -107,6 +143,9 @@ impl<'a> Viewer<'a> {
             return Ok(*known);
         }
         let answer = github::repository_access(self.token().await?, repository).await?;
+        if let Err(error) = store(self.user.id, repository, answer).await {
+            tracing::warn!(%repository, %error, "a repository access was not stored");
+        }
         self.answers.insert(key, answer);
 
         Ok(answer)
@@ -122,4 +161,39 @@ impl<'a> Viewer<'a> {
 
         Ok(&*self.token.insert(token))
     }
+}
+
+fn stored_key(user_id: u64, repository: &Repository) -> String {
+    format!(
+        "repository-access:{user_id}:{}",
+        repository.to_string().to_ascii_lowercase()
+    )
+}
+
+/// Keeps GitHub's answer to what the person may do with the repository, which a live ask just
+/// gave with their token. It replaces the answer stored before, a refusal among them.
+pub async fn store(user_id: u64, repository: &Repository, access: RepositoryAccess) -> laravel::Result<()> {
+    let stored = Stored {
+        access,
+        at: Timestamp::from(laravel::now()),
+    };
+    cache::store(STORE)?
+        .put(&stored_key(user_id, repository), &stored, STORED_DAYS.days())
+        .await
+}
+
+/// GitHub's last answer for the person and repository, of any age. GitHub is not asked.
+pub async fn stored(user_id: u64, repository: &Repository) -> laravel::Result<Option<Stored>> {
+    Ok(cache::store(STORE)?
+        .get(&stored_key(user_id, repository))
+        .await
+        .unwrap_or(None))
+}
+
+/// Whether GitHub's last answer for the person and repository refused them the repository,
+/// however long ago. A missing answer is no refusal.
+pub async fn denied(user_id: u64, repository: &Repository) -> laravel::Result<bool> {
+    Ok(stored(user_id, repository)
+        .await?
+        .is_some_and(|stored| stored.refuses()))
 }

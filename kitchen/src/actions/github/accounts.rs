@@ -18,7 +18,7 @@ pub async fn account_type(token: &Token, login: &str) -> laravel::Result<Option<
         kind: Option<String>,
     }
 
-    let api = match Source::of(token)? {
+    let api = match Source::of(token).await? {
         Source::Simulated(person) if person.login.eq_ignore_ascii_case(login) => {
             return Ok(Some(AccountType::User));
         }

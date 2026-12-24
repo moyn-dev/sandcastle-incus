@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 
 import type { BoxThreads, DashboardThread, Live, ThreadContext, ThreadDetail } from '@/types/lists';
 import Age from './Age';
@@ -117,8 +117,42 @@ function LastProgress({ progress }: { progress: Live['progress'] }) {
     );
 }
 
+/** A `<details>` whose body is rendered only once it is opened: a card holds many of them, and most stay folded. */
+function Folded({
+    className,
+    summary,
+    children,
+}: {
+    className: string;
+    summary: ReactNode;
+    children: () => ReactNode;
+}) {
+    const [open, setOpen] = useState(false);
+    return (
+        <details className={className} onToggle={(event) => setOpen(event.currentTarget.open)}>
+            {summary}
+            {open && children()}
+        </details>
+    );
+}
+
 /** The rule that matched, and everything the sampler knows of the thread. */
 function Details({ thread }: { thread: DashboardThread }) {
+    return (
+        <Folded
+            className="col-span-full mt-0.5 text-xs"
+            summary={
+                <summary className="w-fit cursor-pointer text-muted">
+                    Why and details<span className="sr-only"> of {thread.title}</span>
+                </summary>
+            }
+        >
+            {() => <DetailsBody thread={thread} />}
+        </Folded>
+    );
+}
+
+function DetailsBody({ thread }: { thread: DashboardThread }) {
     const { live, context } = thread;
     const { progress, phase } = live;
     const tool = thread.detail?.last_tool;
@@ -126,84 +160,79 @@ function Details({ thread }: { thread: DashboardThread }) {
     const growth = live.context?.growth;
     const modes = modeWords(live);
     return (
-        <details className="col-span-full mt-0.5 text-xs">
-            <summary className="w-fit cursor-pointer text-muted">
-                Why and details<span className="sr-only"> of {thread.title}</span>
-            </summary>
-            <div className="mt-1.5 flex flex-col gap-2 rounded-lg bg-code/60 p-2.5">
-                <div>
-                    <p className="m-0 wrap-anywhere">
-                        <Reason live={live} question={thread.question} />
-                    </p>
-                    <p className="m-0 text-muted">
-                        Rule: {rule(live.health, thread.direct)}
-                        {live.stale && ' The Box did not answer lately, so this is its last known state.'}
-                    </p>
-                </div>
-                <dl className="m-0 grid grid-cols-2 gap-x-4 gap-y-2">
-                    <Fact name="Doing now">
-                        <PhaseWords phase={phase} />
-                        {since && (
-                            <span className="block font-normal text-muted">
-                                for <Age at={since} />
-                            </span>
-                        )}
-                    </Fact>
-                    <Fact name="Newest tool">
-                        {tool ? (
-                            <>
-                                <code className="wrap-anywhere">{toolLine(tool)}</code>
-                                {tool.failed && <span className="text-bad"> failed</span>}
-                                <span className="block font-normal text-muted">
-                                    <Age at={tool.at} /> ago
-                                </span>
-                            </>
-                        ) : (
-                            <span className="font-normal text-muted">none yet</span>
-                        )}
-                    </Fact>
-                    <Fact name="Context">
-                        <ContextFact context={live.context} />
-                    </Fact>
-                    <Fact name="Cost, estimated">
-                        <CostFact live={live} />
-                    </Fact>
-                    <Fact name="Context growth">
-                        {growth === null || growth === undefined ? (
-                            <Unknown />
-                        ) : (
-                            `${growth < 0 ? '−' : '+'}${compact(Math.abs(growth))} a turn`
-                        )}
-                    </Fact>
-                    {progress && (
-                        <>
-                            <Fact name="Last edit">
-                                <Ago at={progress.edit_at} />
-                            </Fact>
-                            <Fact name="Last test run">
-                                <Ago at={progress.test_at} />
-                            </Fact>
-                            <Fact name="Last commit">
-                                <Ago at={progress.commit_at} />
-                            </Fact>
-                            <Fact name="Last push">
-                                <Ago at={progress.push_at} />
-                            </Fact>
-                        </>
-                    )}
-                </dl>
-                {modes.length > 0 && (
-                    <ul className="m-0 flex list-none flex-wrap gap-1 p-0" aria-label="Modes">
-                        {modes.map((mode) => (
-                            <li key={mode} className="rounded border border-border px-1.5">
-                                {mode}
-                            </li>
-                        ))}
-                    </ul>
-                )}
-                {context && <ContextLine context={context} />}
+        <div className="mt-1.5 flex flex-col gap-2 rounded-lg bg-code/60 p-2.5">
+            <div>
+                <p className="m-0 wrap-anywhere">
+                    <Reason live={live} question={thread.question} />
+                </p>
+                <p className="m-0 text-muted">
+                    Rule: {rule(live.health, thread.direct)}
+                    {live.stale && ' The Box did not answer lately, so this is its last known state.'}
+                </p>
             </div>
-        </details>
+            <dl className="m-0 grid grid-cols-2 gap-x-4 gap-y-2">
+                <Fact name="Doing now">
+                    <PhaseWords phase={phase} />
+                    {since && (
+                        <span className="block font-normal text-muted">
+                            for <Age at={since} />
+                        </span>
+                    )}
+                </Fact>
+                <Fact name="Newest tool">
+                    {tool ? (
+                        <>
+                            <code className="wrap-anywhere">{toolLine(tool)}</code>
+                            {tool.failed && <span className="text-bad"> failed</span>}
+                            <span className="block font-normal text-muted">
+                                <Age at={tool.at} /> ago
+                            </span>
+                        </>
+                    ) : (
+                        <span className="font-normal text-muted">none yet</span>
+                    )}
+                </Fact>
+                <Fact name="Context">
+                    <ContextFact context={live.context} />
+                </Fact>
+                <Fact name="Cost, estimated">
+                    <CostFact live={live} />
+                </Fact>
+                <Fact name="Context growth">
+                    {growth === null || growth === undefined ? (
+                        <Unknown />
+                    ) : (
+                        `${growth < 0 ? '−' : '+'}${compact(Math.abs(growth))} a turn`
+                    )}
+                </Fact>
+                {progress && (
+                    <>
+                        <Fact name="Last edit">
+                            <Ago at={progress.edit_at} />
+                        </Fact>
+                        <Fact name="Last test run">
+                            <Ago at={progress.test_at} />
+                        </Fact>
+                        <Fact name="Last commit">
+                            <Ago at={progress.commit_at} />
+                        </Fact>
+                        <Fact name="Last push">
+                            <Ago at={progress.push_at} />
+                        </Fact>
+                    </>
+                )}
+            </dl>
+            {modes.length > 0 && (
+                <ul className="m-0 flex list-none flex-wrap gap-1 p-0" aria-label="Modes">
+                    {modes.map((mode) => (
+                        <li key={mode} className="rounded border border-border px-1.5">
+                            {mode}
+                        </li>
+                    ))}
+                </ul>
+            )}
+            {context && <ContextLine context={context} />}
+        </div>
     );
 }
 
@@ -334,37 +363,43 @@ export default function ThreadLines({ threads }: { threads: BoxThreads }) {
                     <ThreadLine key={thread.key} thread={thread} />
                 ))}
             </ul>
-            <details className={`mt-1 text-xs text-muted ${all.every(({ live }) => live.stale) ? 'opacity-60' : ''}`}>
-                <summary className="cursor-pointer">
-                    Threads table
-                    {all.length > shown.length && ` (${all.length - shown.length} more)`}
-                </summary>
-                <div className="mt-1 overflow-x-auto">
-                    <table className="w-full text-left tabular-nums">
-                        <thead>
-                            <tr>
-                                <th className="pr-2 font-semibold">Thread</th>
-                                <th className="pr-2 font-semibold">Agent</th>
-                                <th className="pr-2 font-semibold">State</th>
-                                <th className="pr-2 font-semibold">Health</th>
-                                <th className="pr-2 text-right font-semibold">Prompts</th>
-                                <th className="pr-2 text-right font-semibold">Tool calls</th>
-                                <th className="pr-2 text-right font-semibold">Errors</th>
-                                <th className="pr-2 text-right font-semibold">Context</th>
-                                <th className="pr-2 text-right font-semibold">Peak</th>
-                                <th className="pr-2 text-right font-semibold">$/turn</th>
-                                <th className="pr-2 text-right font-semibold">Last turn</th>
-                                <th className="font-semibold">Last activity</th>
-                            </tr>
-                        </thead>
-                        <tbody className="text-fg">
-                            {all.map((thread) => (
-                                <TableRow key={thread.key} thread={thread} />
-                            ))}
-                        </tbody>
-                    </table>
-                </div>
-            </details>
+            <Folded
+                className={`mt-1 text-xs text-muted ${all.every(({ live }) => live.stale) ? 'opacity-60' : ''}`}
+                summary={
+                    <summary className="cursor-pointer">
+                        Threads table
+                        {all.length > shown.length && ` (${all.length - shown.length} more)`}
+                    </summary>
+                }
+            >
+                {() => (
+                    <div className="mt-1 overflow-x-auto">
+                        <table className="w-full text-left tabular-nums">
+                            <thead>
+                                <tr>
+                                    <th className="pr-2 font-semibold">Thread</th>
+                                    <th className="pr-2 font-semibold">Agent</th>
+                                    <th className="pr-2 font-semibold">State</th>
+                                    <th className="pr-2 font-semibold">Health</th>
+                                    <th className="pr-2 text-right font-semibold">Prompts</th>
+                                    <th className="pr-2 text-right font-semibold">Tool calls</th>
+                                    <th className="pr-2 text-right font-semibold">Errors</th>
+                                    <th className="pr-2 text-right font-semibold">Context</th>
+                                    <th className="pr-2 text-right font-semibold">Peak</th>
+                                    <th className="pr-2 text-right font-semibold">$/turn</th>
+                                    <th className="pr-2 text-right font-semibold">Last turn</th>
+                                    <th className="font-semibold">Last activity</th>
+                                </tr>
+                            </thead>
+                            <tbody className="text-fg">
+                                {all.map((thread) => (
+                                    <TableRow key={thread.key} thread={thread} />
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </Folded>
         </div>
     );
 }

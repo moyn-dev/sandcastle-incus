@@ -168,7 +168,7 @@ pub enum Membership {
 }
 
 pub async fn membership(token: &Token, org: &str) -> laravel::Result<Membership> {
-    let api = match Source::of(token)? {
+    let api = match Source::of(token).await? {
         Source::Simulated(person) if person.member && !simulated::left(&person.login).await? => {
             return Ok(Membership::Active);
         }
@@ -226,7 +226,7 @@ impl Permissions {
 }
 
 pub async fn repository_access(token: &Token, repository: &Repository) -> laravel::Result<RepositoryAccess> {
-    let api = match Source::of(token)? {
+    let api = match Source::of(token).await? {
         Source::Simulated(person) => {
             simulated::troubled(repository).await?;
             return Ok(person.access(repository));
@@ -254,7 +254,7 @@ pub async fn resolve(
     token: &Token,
     repository: &Repository,
 ) -> laravel::Result<Option<(ResolvedRepository, RepositoryAccess)>> {
-    let api = match Source::of(token)? {
+    let api = match Source::of(token).await? {
         Source::Simulated(person) => {
             simulated::troubled(repository).await?;
             let resolved = person.resolve(repository);
@@ -386,7 +386,7 @@ pub enum IssueState {
 /// The repository's issue or pull request with this number, when it exists and the person may
 /// read it.
 pub async fn issue(token: &Token, repository: &Repository, number: u64) -> laravel::Result<Option<Issue>> {
-    let api = match Source::of(token)? {
+    let api = match Source::of(token).await? {
         Source::Simulated(person) => return Ok(person.issue(repository, number)),
         Source::Live(api) => api,
     };
@@ -429,7 +429,7 @@ pub async fn issue_exists(token: &Token, repository: &Repository, number: u64) -
 }
 
 pub async fn branch_exists(token: &Token, repository: &Repository, branch: &str) -> laravel::Result<bool> {
-    let api = match Source::of(token)? {
+    let api = match Source::of(token).await? {
         Source::Simulated(_) => return Ok(false),
         Source::Live(api) => api,
     };
@@ -464,7 +464,7 @@ pub async fn file(
     name: &str,
     branch: Option<&str>,
 ) -> laravel::Result<Option<String>> {
-    let api = match Source::of(token)? {
+    let api = match Source::of(token).await? {
         Source::Simulated(person) => return Ok(person.file(repository, name)),
         Source::Live(api) => api,
     };
@@ -500,7 +500,7 @@ fn enterprise_host_of(github_url: &str) -> Option<String> {
 /// Whether simulated GitHub's App is installed where the repository is, from the simulated person
 /// in `token`. `None` when GitHub itself answers.
 pub fn simulated_app_installed(token: &Token, repository: &Repository) -> laravel::Result<Option<bool>> {
-    Ok(match Source::of(token)? {
+    Ok(match Source::now(token)? {
         Source::Simulated(person) => Some(person.app_installed(repository)),
         Source::Live(_) => None,
     })
@@ -533,7 +533,20 @@ enum Source {
 }
 
 impl Source {
-    fn of(token: &Token) -> laravel::Result<Self> {
+    /// Where a question's answer comes from, once it may be given: simulated GitHub first waits
+    /// `KITCHEN_SIMULATE_GITHUB_DELAY_MS`, if set.
+    async fn of(token: &Token) -> laravel::Result<Self> {
+        let source = Self::now(token)?;
+        let delay = laravel::config().section::<GitHub>().simulate_delay_ms;
+        if let (Self::Simulated(_), Some(ms)) = (&source, delay) {
+            tracing::info!(delay_ms = ms, "simulated GitHub answers");
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        }
+
+        Ok(source)
+    }
+
+    fn now(token: &Token) -> laravel::Result<Self> {
         if laravel::config().section::<GitHub>().simulate_token.is_none() {
             return Ok(Self::Live(api_url()));
         }
