@@ -4,7 +4,7 @@
 //!
 //! Each live answer is also stored, per person and repository ([`stored`]), for a
 //! launcher's own Box alone: its cached GitHub fields are shown while the launcher's last answer
-//! is an allow younger than five minutes (#567). While it is a refusal, of any age, nothing GitHub
+//! is an allow younger than 20 seconds (#567). While it is a refusal, of any age, nothing GitHub
 //! said of the Box is shown, nor the title and issue state the Kitchen recorded, until a newer
 //! live ask with the launcher's token allows them again. Every row of a list, `find_box`, `access`
 //! and the ways onto a Box ask GitHub live.
@@ -22,9 +22,10 @@ use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, Repository, 
 use crate::models::{BoxRecord, User};
 
 const STORE: &str = "database";
-/// A stored allow older than this shows nothing: it is the web terminal's `GITHUB_TOLERANCE`, as
-/// far behind GitHub as the Kitchen lets anything be.
-const ALLOW_USABLE_SECONDS: i64 = 5 * 60;
+/// A stored allow older than this shows nothing: it is as long as a status is fresh
+/// (`pull_status`), so a launcher whose access is gone sees no more than before #567, when an
+/// older status asked GitHub before it answered.
+const ALLOW_USABLE_SECONDS: i64 = 20;
 /// How long an answer is stored: a refusal holds until a newer answer, so it outlives any idle
 /// stretch of a launcher's Dashboard.
 const STORED_DAYS: i64 = 7;
@@ -42,7 +43,7 @@ impl Stored {
         self.access < RepositoryAccess::Read
     }
 
-    /// GitHub let the person read the repository less than five minutes ago.
+    /// GitHub let the person read the repository less than 20 seconds ago.
     pub fn allows(&self) -> bool {
         !self.refuses() && Timestamp::from(laravel::now()).duration_since(self.at).as_secs() < ALLOW_USABLE_SECONDS
     }

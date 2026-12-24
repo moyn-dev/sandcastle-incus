@@ -113,7 +113,7 @@ pub struct BoxStatus {
     #[serde(default)]
     pub refreshing: bool,
     /// GitHub's fields are withheld from this viewer: their stored answer is a refusal, or no
-    /// allow younger than five minutes. The card then shows what this status holds and nothing of
+    /// allow younger than 20 seconds. The card then shows what this status holds and nothing of
     /// its row's. Always `false` in a stored status.
     #[serde(default)]
     pub github_hidden: bool,
@@ -125,8 +125,9 @@ pub struct BoxStatus {
 /// answer known, marked stale.
 ///
 /// `find_box` admits a launcher without GitHub, so a launcher whose access to the repository is
-/// gone would see the cached answer. Theirs is shown only while it is younger than 20 seconds or
-/// GitHub's last answer for them and the repository is an allow younger than five minutes
+/// gone would see the cached answer. Theirs is shown only while it is younger than 20 seconds,
+/// GitHub's last answer for them and the repository is an allow younger than 20 seconds, or the
+/// last ask behind it failed
 /// ([`visibility::stored`]); otherwise the status leaves GitHub's fields out until the ask behind
 /// it, which asks the repository first, says they may read it. After a refusal the repository is
 /// asked again 30 seconds later. While the launcher's newest answer is a refusal, of any age, no
@@ -152,7 +153,10 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
     {
         return Ok(last.clone());
     }
-    let shown = record.user_id != viewer.user.id || answer.is_some_and(|answer| answer.allows());
+    // GitHub's last ask behind failed: the last answer is shown marked stale, as one was when an
+    // ask before the answer failed.
+    let failed_at: Option<Timestamp> = store.get(&failed_key(&key)).await.unwrap_or(None);
+    let shown = record.user_id != viewer.user.id || answer.is_some_and(|answer| answer.allows()) || failed_at.is_some();
     let denied_lately =
         denied && answer.is_some_and(|answer| now().duration_since(answer.at).as_secs() < RETRY_SECONDS);
     let last = if shown { last } else { None };
@@ -167,7 +171,6 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
             return Ok(hidden_if(denied, !shown, stale(last, record)));
         }
     };
-    let failed_at: Option<Timestamp> = store.get(&failed_key(&key)).await.unwrap_or(None);
     let refreshing = !denied_lately && failed_at.is_none_or(|at| now().duration_since(at).as_secs() >= RETRY_SECONDS);
     if refreshing {
         refresh_behind(token, viewer.user.clone(), record.clone(), key)?;

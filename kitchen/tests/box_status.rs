@@ -265,7 +265,7 @@ async fn revoked_bob(app: &Application, path: &str) -> laravel::Result<(TestResp
 
 /// The launcher of a Box whose access to its repository is gone sees none of its cached GitHub
 /// fields once they are older than 20 seconds (#567): without an allow GitHub gave them in the
-/// last five minutes, the status leaves them out while the repository is asked, and GitHub's
+/// last 20 seconds, the status leaves them out while the repository is asked, and GitHub's
 /// refusal hides the recorded title and issue state too.
 #[laravel::test(app = simulated_app)]
 async fn a_launcher_who_lost_access_gets_no_cached_github_fields(app: Application) -> laravel::Result<()> {
@@ -374,22 +374,37 @@ async fn a_refused_launcher_gets_no_status_a_coworker_just_refreshed(app: Applic
     Ok(())
 }
 
-/// With an allow GitHub gave the launcher in the last five minutes, the cached GitHub fields of
-/// their Box come back at once, older than 20 seconds, while GitHub is asked behind them.
+/// A launcher's cached GitHub fields count no longer than a status is fresh (#567): 25 seconds
+/// after GitHub last let Bob read the repository, and after it stopped, his status leaves them out
+/// while GitHub is asked behind it, as a status older than 20 seconds waited for GitHub before.
 #[laravel::test(app = simulated_app)]
-async fn a_launcher_with_a_recent_allow_gets_the_cached_fields_at_once(app: Application) -> laravel::Result<()> {
+async fn a_launcher_revoked_after_a_recent_allow_gets_no_cached_fields(app: Application) -> laravel::Result<()> {
     let bob = sign_in(&app, "bob").await;
     let machine = boxed("bob", "pull", 12, "simulated/12").await?;
     let path = format!("/boxes/{machine}/status");
     let first = answered(&app, &bob, &path).await;
     let checked_at = first.json()["checked_at"].clone();
 
-    app.travel(4.minutes());
+    app.travel(15.seconds());
     app.get(&path).with_cookies_from(&bob).await.assert_json(json!({
-        "pull": { "number": 12, "checks": "failing" },
+        "pull": { "number": 12 },
         "checked_at": checked_at,
-        "refreshing": true,
+        "refreshing": false,
+        "github_hidden": false,
     }));
+
+    app.travel(10.seconds());
+    let revoked = sign_in(&app, "dave").await;
+    let bob_without = app
+        .post("/auth/simulate")
+        .form([("token", SIMULATE_TOKEN), ("login", "bob"), ("read", "moyn-dev/secret")])
+        .await;
+    drop(revoked);
+    let checking = app.get(&path).with_cookies_from(&bob_without).await;
+    checking
+        .assert_json(json!({ "pull": null, "pulls": [], "checked_at": null }))
+        .assert_json(json!({ "refreshing": true, "github_hidden": true }));
+    checking.assert_dont_see("Simulated pull request 12");
 
     Ok(())
 }
@@ -569,7 +584,8 @@ async fn a_github_that_fails_gives_a_stale_status_not_an_error(app: Application)
 
 /// No status waits for GitHub (#567): without a known answer the status says it is asking
 /// GitHub, and an answer older than 20 seconds comes back at once with its time, while GitHub is
-/// asked behind it.
+/// asked behind it. The launcher, whom `find_box` admits without GitHub, gets its GitHub fields
+/// only once the ask behind it has answered: GitHub may have refused them since.
 #[laravel::test(app = simulated_app)]
 async fn a_status_answers_at_once_and_github_is_asked_behind_it(app: Application) -> laravel::Result<()> {
     let bob = sign_in(&app, "bob").await;
@@ -586,13 +602,22 @@ async fn a_status_answers_at_once_and_github_is_asked_behind_it(app: Application
     let checked_at = first.json()["checked_at"].clone();
     assert!(checked_at.is_string());
 
-    github::set_simulated_trouble(&"moyn-dev/kitchen".parse()?, true).await?;
+    let carol = sign_in(&app, "carol").await;
     app.travel(21.seconds());
-    app.get(&path).with_cookies_from(&bob).await.assert_json(json!({
+    app.get(&path).with_cookies_from(&carol).await.assert_json(json!({
         "pull": { "number": 12, "checks": "failing" },
         "checked_at": checked_at,
         "stale": false,
         "refreshing": true,
+    }));
+    // Bob's view does not ask GitHub before it answers, so it answers while GitHub fails too.
+    github::set_simulated_trouble(&"moyn-dev/kitchen".parse()?, true).await?;
+    app.travel(31.seconds());
+    app.get(&path).with_cookies_from(&bob).await.assert_json(json!({
+        "pull": null,
+        "checked_at": null,
+        "refreshing": true,
+        "github_hidden": true,
     }));
 
     Ok(())
