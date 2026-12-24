@@ -285,24 +285,6 @@ function parse(value: unknown): BoxStatus | null {
 }
 
 /**
- * The answer to show while the Kitchen asks GitHub for the launcher's own Box behind it: the
- * card keeps the GitHub fields it already shows until the one ask three seconds later, as long as
- * a poll waited for GitHub before #567. Never after a refusal (`github_refused`).
- */
-function held(last: BoxStatus | null, next: BoxStatus): BoxStatus {
-    if (!next.github_hidden || next.github_refused || !next.refreshing || !last || last.github_hidden) return next;
-    return {
-        ...next,
-        pull: last.pull,
-        pulls: last.pulls,
-        title: last.title,
-        issue_state: last.issue_state,
-        checked_at: last.checked_at,
-        github_hidden: false,
-    };
-}
-
-/**
  * Where the Box's issue and pull request stand on GitHub, asked once the row is shown and every
  * 45 seconds while the tab is visible, with the Box's CPU and memory and its agents' activity from the Kitchen's samples. A failed ask keeps
  * the last answer and sets `failed`. An answer the Kitchen is still asking GitHub for (`refreshing`) is asked again every
@@ -321,7 +303,6 @@ export default function useBoxStatus(machine: string) {
         let follows = 0;
         // When the last ask began: no ask begins sooner than three seconds after it.
         let askedAt = -Infinity;
-        let withheld: BoxStatus | null = null;
 
         async function ask() {
             if (asking) return;
@@ -345,25 +326,19 @@ export default function useBoxStatus(machine: string) {
             const running = follows > 0;
             // A run goes on through a failed fetch: the ask behind may still answer.
             const follow = (next ? next.refreshing : running) && follows < FOLLOW_UPS;
-            // Only the first answer that withholds the fields keeps them, for one follow-up.
-            const holding = follow && !running;
-            if (next) setStatus((last) => (holding ? held(last, next) : next));
-            // A follow-up that failed keeps no field it held: the answer that withheld them stands.
-            else if (withheld) setStatus(withheld);
-            withheld = holding && next?.github_hidden ? next : null;
+            if (next) setStatus(next);
             setFailed(!next);
             follows = follow ? follows + 1 : 0;
+            // One timer at a time: a tab shown while this ask ran may have set one.
+            window.clearTimeout(timer);
             if (document.visibilityState === 'visible')
                 timer = window.setTimeout(ask, follow ? REFRESHING_MS : EVERY_MS);
         }
         function shown() {
             window.clearTimeout(timer);
-            // A hidden tab ends its run, and drops the fields a card held: shown again, the next
-            // ask begins a run of its own.
+            // A hidden tab ends its run: shown again, the next ask begins a run of its own.
             if (document.visibilityState !== 'visible') {
                 follows = 0;
-                if (withheld) setStatus(withheld);
-                withheld = null;
                 return;
             }
             // At once, or three seconds after the last ask began, whichever is later.

@@ -85,7 +85,7 @@ export interface BoxStatus {
     refreshing: boolean;
     /** GitHub's fields are withheld from this viewer: the card shows this status's title and issue state, never its row's. */
     github_hidden: boolean;
-    /** GitHub refused this viewer the repository: a card keeps none of the GitHub fields it showed. */
+    /** GitHub's fields are withheld because GitHub refused this viewer the repository, not because an ask has not answered yet. */
     github_refused: boolean;
     /** The Box's CPU and memory over the last hour; `null` when the Kitchen has no sample of it. */
     usage: BoxUsage | null;

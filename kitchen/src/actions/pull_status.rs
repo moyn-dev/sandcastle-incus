@@ -117,8 +117,8 @@ pub struct BoxStatus {
     /// its row's. Always `false` in a stored status.
     #[serde(default)]
     pub github_hidden: bool,
-    /// GitHub's fields are withheld because GitHub refused this viewer the repository: a card
-    /// shows none of those it already has. Always `false` in a stored status.
+    /// GitHub's fields are withheld because GitHub refused this viewer the repository, not
+    /// because an ask has not answered yet. Always `false` in a stored status.
     #[serde(default)]
     pub github_refused: bool,
 }
