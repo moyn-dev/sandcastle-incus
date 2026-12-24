@@ -89,24 +89,32 @@ WHERE token_operation != '' AND expires_at < ? AND (last_poll_at = '' OR last_po
 	cleared := 0
 	var firstErr error
 	for _, login := range logins {
-		if err := remover.DeleteToken(ctx, login.operation); err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		// Clear only the token removed: a provision may have recorded a new
-		// one since the list was read.
-		result, err := db.ExecContext(ctx, "UPDATE device_logins SET token_operation = '' WHERE device_code = ? AND token_operation = ?", login.deviceCode, login.operation)
+		// Clear first, and only while the login is still ended and still
+		// names this token: a poll that lands meanwhile keeps its token, and
+		// a provision that recorded a new token keeps that one.
+		result, err := db.ExecContext(ctx, `
+UPDATE device_logins SET token_operation = ''
+WHERE device_code = ? AND token_operation = ? AND (last_poll_at = '' OR last_poll_at < ?)
+`, login.deviceCode, login.operation, idleSince)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
 			continue
 		}
-		if n, _ := result.RowsAffected(); n > 0 {
-			cleared++
+		if n, _ := result.RowsAffected(); n == 0 {
+			continue
 		}
+		if err := remover.DeleteToken(ctx, login.operation); err != nil {
+			// Put the record back so the next pass retries, unless a
+			// provision recorded another token meanwhile.
+			_, _ = db.ExecContext(ctx, "UPDATE device_logins SET token_operation = ? WHERE device_code = ? AND token_operation = ''", login.operation, login.deviceCode)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		cleared++
 	}
 	return cleared, firstErr
 }

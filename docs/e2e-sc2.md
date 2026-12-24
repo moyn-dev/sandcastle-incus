@@ -371,9 +371,10 @@ Unit-tested, but the connect resolution deserves a live pass on `home`:
     list-tokens` **PASS:** shows exactly one token named
     `sandcastle-<prefix>-<tenant>` for this login, not one per poll. Finish the
     join; the login enrolls with that token and the list no longer shows it.
-    Start a second login and abandon it after approval (Ctrl-C): within
-    `deviceTokenReapGrace` (15 min) after the login's expiry the Auth App
-    removes its token (log line `auth-app device token reap: removed 1 unused
+    Start a second login and abandon it after approval (Ctrl-C): once the
+    login has expired (10 min after it started) and gone unpolled for
+    `deviceTokenReapGrace` (15 min), the Auth App removes its token at its next
+    one-minute pass (log line `auth-app device token reap: removed 1 unused
     enrollment token(s)`). Two logins of one tenant at the same time each get
     their own token and both enroll. Only tokens the Auth App recorded in
     `device_logins.token_operation` are ever removed, never `sc-adm` tokens.
