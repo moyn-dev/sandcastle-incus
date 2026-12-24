@@ -210,6 +210,18 @@ fn unasked(user: &User, since: Option<Timestamp>, why: Outside) -> Standing {
     })
 }
 
+/// Whether the rule serves the person without asking anyone: `network` admission, or a positive
+/// answer within the bound. The Dashboard's first response shows the T3 part of a card only
+/// then, and leaves the rest to its stream (#567).
+pub fn served_from_store(user: &User) -> bool {
+    let now = Timestamp::from(laravel::now());
+
+    !Admission::now().is_organization()
+        || user
+            .membership_confirmed_at
+            .is_some_and(|confirmed| now < confirmed + RECHECK_MINUTES.minutes())
+}
+
 /// The person's membership: the answer GitHub gave within the bound, or a new one.
 pub async fn of(user: &User) -> laravel::Result<Membership> {
     let now = Timestamp::from(laravel::now());

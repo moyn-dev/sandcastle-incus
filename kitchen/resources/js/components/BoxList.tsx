@@ -1,20 +1,23 @@
 import { Link } from '@inertiajs/react';
-import { useEffect, useReducer, useState, type ReactNode } from 'react';
+import { memo, useEffect, useReducer, useState, type ReactNode } from 'react';
 
+import useBoxStatus, { activity as activityOf, threads as threadsOf, usage as usageOf } from '@/hooks/useBoxStatus';
 import useNow from '@/hooks/useNow';
-import useBoxStatus from '@/hooks/useBoxStatus';
 import type { ListPage } from '@/types/boxes';
-import type { ActivityPoint, BoxActivity, BoxUsage, ListedBox } from '@/types/lists';
+import type { HeldCard } from '@/types/dashboard';
+import type { ActivityPoint, BoxActivity, BoxUsage } from '@/types/lists';
 import BoxButtons, { RelaunchButton } from './BoxButtons';
 import BoxChanges, { ChangesLine, type Confirm } from './BoxChanges';
 import Age, { duration } from './Age';
 import BoxIcon from './BoxIcon';
+import { githubOf } from './cardGitHub';
 import JobStateTag from './JobStateTag';
 import Sparkline from './Sparkline';
 import T3Sheet from './T3Sheet';
 import ThreadLines from './ThreadLines';
 import T3Version from './T3Version';
-import { ageMs, remaining, unavailable, useT3, type T3 } from './useT3';
+import useCardAction from './useCardAction';
+import { ageMs, remaining, unavailable, UNAVAILABLE_AFTER_FAILURES, useT3, type T3 } from './useT3';
 import When from './When';
 import WorkProgress, { TargetBadge } from './WorkProgress';
 
@@ -196,19 +199,17 @@ function ActivityLatest({ activity, stale }: { activity: BoxActivity; stale: boo
 function Numbers({
     usage,
     activity,
-    failed,
     stats,
     machine,
 }: {
     usage: BoxUsage | null | undefined;
     activity: BoxActivity | null | undefined;
-    failed: boolean;
     stats: string;
     machine: string;
 }) {
     const newest = usage?.points[usage.points.length - 1];
     const errors = activity?.hour.tool_errors ?? 0;
-    const stale = failed || !!usage?.stale || !!activity?.stale;
+    const stale = !!usage?.stale || !!activity?.stale;
     const words = [
         newest && newest.cpu_percent !== null && `CPU ${Math.round(newest.cpu_percent)}%`,
         newest && `${gib(newest.memory_bytes)} GiB`,
@@ -232,10 +233,10 @@ function Numbers({
                 aria-label={`Statistics of ${machine}`}
             >
                 <div className="grid grid-cols-2 gap-x-4">
-                    {usage ? <UsageLines usage={usage} stale={failed || usage.stale} /> : <span />}
-                    {activity && <ActivityRates activity={activity} stale={failed || activity.stale} />}
+                    {usage ? <UsageLines usage={usage} stale={usage.stale} /> : <span />}
+                    {activity && <ActivityRates activity={activity} stale={activity.stale} />}
                 </div>
-                {activity && <ActivityLatest activity={activity} stale={failed || activity.stale} />}
+                {activity && <ActivityLatest activity={activity} stale={activity.stale} />}
             </Link>
         </details>
     );
@@ -253,7 +254,6 @@ function T3Age({ state }: { state: T3 }) {
     );
 }
 
-/** One Box as a card (#462): who and what on top, then its T3 and threads, its numbers, and its launch and buttons. */
 /** A status older than this shows its age: `pull_status::FRESH_SECONDS` on the Kitchen. */
 const STATUS_OLD_MS = 20_000;
 
@@ -272,38 +272,80 @@ function StatusAge({ at }: { at: string }) {
     );
 }
 
-function Card({ box, from }: { box: ListedBox; from: ListPage }) {
+/** What the card shows of T3, as the state the T3 line and sheet read: the Kitchen's read, aged from when the card arrived. */
+function t3State(box: HeldCard): T3 | null {
+    if (box.t3?.state !== 'read') return null;
+    const { devices, threads, unused_link, expires_at, observed_at, stale } = box.t3;
+    return {
+        devices,
+        threads,
+        unused_link,
+        expires_at,
+        links: null,
+        observed_at,
+        age_seconds: box.t3_age_seconds,
+        received_at: box.received_at,
+        stale,
+    };
+}
+
+/** The card's samples and T3 threads, validated: the stream keeps these current (#567). */
+function samplesOf(status: unknown) {
+    const value = typeof status === 'object' && status !== null ? (status as Record<string, unknown>) : {};
+    return {
+        usage: usageOf(value.usage) ? value.usage : null,
+        activity: activityOf(value.activity) ? value.activity : null,
+        threads: threadsOf(value.threads) ? value.threads : null,
+    };
+}
+
+/**
+ * One Box as a card (#462): who and what on top, then its T3 and threads, its numbers, and its launch and buttons.
+ * The card comes complete with the page, but for what GitHub says, and its stream keeps the Box's state, numbers, T3
+ * and job current (#567). What GitHub says comes from `/boxes/{machine}/status` alone, asked at once and then as
+ * step 1 asked it (`useBoxStatus`). An open T3 sheet reads T3 itself, and so does every card of a Kitchen without the
+ * `t3-attention` tick (`ask`), as before step 2.
+ */
+const Card = memo(function Card({ box, from, expired }: { box: HeldCard; from: ListPage; expired: boolean }) {
     const [open, setOpen] = useState(false);
     // The relaunch dialog: `confirm` is set when a relaunch button opened it (#548).
     const [changes, setChanges] = useState<{ confirm: Confirm | null } | null>(null);
     const ask = (confirm: Confirm) => setChanges({ confirm });
     const [, tick] = useReducer((n: number) => n + 1, 0);
-    const busy = box.job?.state === 'queued' || box.job?.state === 'running';
+    const action = useCardAction();
+    const busy = action.busy || box.job?.state === 'queued' || box.job?.state === 'running';
     const enabled = box.reach && box.state === 'running' && !busy;
-    const t3 = useT3(box.machine, enabled, open);
-    const state = enabled ? t3.state : undefined;
-    // The last known state stays through a failed read (#552); only repeated failures or an old state are "unavailable".
-    const down = !enabled || unavailable(t3.failures, state, Date.now());
+    // The sheet reads T3 itself while it is open, and so does the card when nothing read the Box for it (`ask`); neither
+    // shows anything past the page's authorization deadline.
+    const part = expired ? null : box.t3;
+    const asks = part?.state === 'ask';
+    const sheet = useT3(box.machine, enabled && (open || asks) && !expired, open);
+    const state = enabled && !expired ? (asks ? (sheet.state ?? null) : t3State(box)) : null;
+    const down =
+        !enabled ||
+        part?.state === 'unavailable' ||
+        unavailable(state, Date.now()) ||
+        (asks && (sheet.failures >= UNAVAILABLE_AFTER_FAILURES || (!state && sheet.failures > 0)));
     // An unavailable card counts no threads and no link: what it knows may be over.
-    const live = down ? undefined : state;
+    const live = down ? undefined : (state ?? undefined);
     const waiting = live?.threads.filter((t) => t.state === 'waiting').length ?? 0;
     const working = live?.threads.filter((t) => t.state === 'working').length ?? 0;
     const countdown = remaining(live, Date.now());
-    const old = !!state && (state.stale || t3.failures > 0);
+    const old = !!state && state.stale;
     const github = useBoxStatus(box.machine);
-    const issueState = github.status ? github.status.issue_state : box.issue_state;
-    // A status that withholds GitHub's fields drops the row's title too: the attention poll never replaces it.
-    const title = github.status?.github_hidden ? github.status.title : (github.status?.title ?? box.title);
+    const { status, stale } = github;
+    const sampled = samplesOf(box.status);
+    const { issueState, title, pulls, checkedAt, changes: relaunch } = githubOf(status, box);
     const running = box.state === 'running';
-    const usage = running ? github.status?.usage : null;
-    const activity = running ? github.status?.activity : null;
-    const threads = running ? github.status?.threads : null;
+    const usage = running ? sampled.usage : null;
+    const activity = running ? sampled.activity : null;
+    // The threads are T3's: past the deadline the page hides them with the T3 part.
+    const threads = running && !expired ? sampled.threads : null;
     const { noun } = box.target;
-    const pulls = github.status?.pulls ?? [];
     const targetState =
         noun === 'pull request' ? (pulls[0]?.state ?? issueState) : noun === 'issue' ? issueState : null;
     // Before GitHub has answered once, "no pull request yet" would be a guess. A repository's Box may never make one.
-    const progress = pulls.length > 0 || (noun === 'issue' && !!github.status?.checked_at);
+    const progress = pulls.length > 0 || (noun === 'issue' && !!checkedAt);
 
     useEffect(() => {
         const timer = window.setInterval(tick, countdown ? 1000 : 60000);
@@ -348,22 +390,22 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
                         ) : (
                             <Link href={box.target.path}>{box.target.label}</Link>
                         )}
-                        {github.stale && (
+                        {stale && (
                             <span
                                 className="ml-2 text-xs text-muted italic"
                                 title="GitHub did not answer, so this is the last status known."
                             >
                                 stale
-                                {github.status?.checked_at && (
+                                {status?.checked_at && (
                                     <>
                                         {' '}
-                                        · as of <Age at={github.status.checked_at} /> ago
+                                        · as of <Age at={status.checked_at} /> ago
                                     </>
                                 )}
                             </span>
                         )}
-                        {!github.stale && github.status?.checked_at && <StatusAge at={github.status.checked_at} />}
-                        {!github.stale && github.status?.refreshing && !github.status.checked_at && (
+                        {!stale && status?.checked_at && <StatusAge at={status.checked_at} />}
+                        {!stale && status?.refreshing && !status.checked_at && (
                             <span
                                 className="ml-2 text-xs text-muted italic"
                                 title="The Kitchen is asking GitHub for this Box's status."
@@ -423,6 +465,8 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
                             'Restricted'
                         ) : box.state === 'stopped' || box.state === 'absent' ? (
                             'T3 off'
+                        ) : part?.state === 'checking' ? (
+                            'T3: checking…'
                         ) : down ? (
                             <>
                                 T3 unavailable
@@ -439,19 +483,12 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
                     </div>
                 )}
                 {threads?.t3 && !(box.reach && down) && <T3Version versions={threads.t3} />}
-                {github.status?.changes && (
-                    <ChangesLine changes={github.status.changes} open={() => setChanges({ confirm: null })} />
-                )}
-                <RelaunchButton box={box} t3={threads?.t3 ?? null} busy={busy} from={from} ask={ask} />
-                {threads && (
-                    // A failed ask keeps the last answer, whose threads may no longer be live.
-                    <ThreadLines threads={github.failed ? { ...threads, stale: true } : threads} />
-                )}
+                {relaunch && <ChangesLine changes={relaunch} open={() => setChanges({ confirm: null })} />}
+                <RelaunchButton box={box} t3={threads?.t3 ?? null} busy={busy} from={from} ask={ask} act={action.act} />
+                {threads && <ThreadLines threads={threads} />}
             </section>
 
-            {(usage || activity) && (
-                <Numbers usage={usage} activity={activity} failed={github.failed} stats={stats} machine={box.machine} />
-            )}
+            {(usage || activity) && <Numbers usage={usage} activity={activity} stats={stats} machine={box.machine} />}
 
             <div className="mt-auto flex flex-wrap items-end justify-between gap-x-4 gap-y-2 border-t border-border pt-3">
                 <div className="text-xs">
@@ -479,37 +516,49 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
                     waiting={waiting > 0}
                     from={from}
                     ask={ask}
+                    act={action.act}
                     open={() => {
-                        t3.reset();
+                        sheet.reset();
                         setOpen(true);
                     }}
                 />
             </div>
-            {open && enabled && (
+            {action.pending?.phase === 'failed' && (
+                <p role="alert" className="flex items-start justify-between gap-2 text-xs text-bad">
+                    <span>{action.pending.message}</span>
+                    <button type="button" aria-label="Close" className="px-1.5 py-0" onClick={action.dismiss}>
+                        ×
+                    </button>
+                </p>
+            )}
+            {open && enabled && !expired && (
                 <T3Sheet
                     id={box.id}
                     machine={box.machine}
-                    countdown={countdown}
-                    t3={t3}
+                    countdown={remaining(sheet.state, Date.now()) ?? countdown}
+                    t3={sheet}
                     close={() => {
                         setOpen(false);
-                        t3.reset();
+                        sheet.reset();
                     }}
                 />
             )}
             {changes && <BoxChanges box={box} confirm={changes.confirm} busy={busy} close={() => setChanges(null)} />}
         </article>
     );
-}
+});
 
 export default function BoxList({
     boxes,
     from,
+    expired,
     heading,
     children,
 }: {
-    boxes: ListedBox[];
+    boxes: HeldCard[];
     from: ListPage;
+    /** Past the page's authorization deadline: the T3 parts are hidden until a new frame. */
+    expired: boolean;
     heading: ReactNode;
     children?: ReactNode;
 }) {
@@ -520,7 +569,7 @@ export default function BoxList({
             {boxes.length > 0 && (
                 <div className="mt-4 grid grid-cols-[repeat(auto-fill,minmax(min(100%,22.5rem),1fr))] gap-3.5">
                     {boxes.map((box) => (
-                        <Card key={box.machine} box={box} from={from} />
+                        <Card key={box.machine} box={box} from={from} expired={expired} />
                     ))}
                 </div>
             )}

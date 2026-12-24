@@ -4,6 +4,7 @@ use serde_json::json;
 
 use crate::actions::github::GitHubSource;
 use crate::actions::{job_list, job_toast, warnings};
+use crate::http::list_page;
 use crate::models::User;
 
 pub struct HandleInertiaRequests;
@@ -19,6 +20,7 @@ impl inertia::Middleware for HandleInertiaRequests {
 
         Ok(props! {
             status => request.session().ok().and_then(|session| session.get::<String>("status")),
+            started_job => request.session().ok().and_then(|session| session.get::<u64>(list_page::STARTED_JOB)),
             user => user.map(|user| json!({
                 "login": user.login,
                 "name": user.name,

@@ -33,7 +33,9 @@ pub use self::simulated::{
 pub use self::source::GitHubSource;
 pub use self::target_state::target_state;
 pub use self::targets::{PullRequest, default_branch, pull_request};
-pub use self::token::{GitHubTokenNeeded, forget_newest_token, forget_token, newest_token, remember_token, token};
+pub use self::token::{
+    GitHubTokenNeeded, forget_newest_token, forget_token, newest_token, remember_token, token, token_in,
+};
 use crate::config::github::GitHub;
 
 /// A person as GitHub knows them.

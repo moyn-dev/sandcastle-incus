@@ -38,13 +38,15 @@ async fn the_list_is_the_rows_the_page_shows(app: Application) -> laravel::Resul
     let answer = get(&app, &token, "/api/cli/boxes").await.assert_ok().json();
     let page = app.get("/?view=mine").with_cookies_from(&browser).await;
 
-    // `sc` asks GitHub for the issue's state and title; the page loads them later (#419).
+    // `sc` asks GitHub for the issue's state and title; the page loads them later (#419). A page's
+    // card is the row with its status, T3 part and version (#567).
     let without_live = |rows: &Value| {
         let mut rows = rows.clone();
         for row in rows.as_array_mut().expect("rows") {
             let row = row.as_object_mut().expect("a row");
-            row.remove("issue_state");
-            row.remove("title");
+            for key in ["issue_state", "title", "status", "t3", "v"] {
+                row.remove(key);
+            }
         }
         rows
     };
