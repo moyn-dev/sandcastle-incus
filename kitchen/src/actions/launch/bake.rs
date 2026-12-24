@@ -19,6 +19,7 @@ use tokio::time::Instant;
 use super::run::{self, Failure, FromImage, Stopped, UNREADABLE_VALUE, stop};
 use super::{BoxName, BoxSecrets, KitchenSetup};
 use crate::actions::box_github::{BoxGitHubToken, ForBox};
+use crate::actions::box_images;
 use crate::actions::boxes::T3_PORT;
 use crate::actions::github::{self, Repository, ResolvedRepository};
 use crate::actions::github_app::{self, BoxAccess, BoxRepository, Named};
@@ -47,6 +48,14 @@ const GIT_NAME: &str = "Kitchen";
 
 /// Runs one attempt of a bake and records how it ended. Returns an error only for a failure worth
 /// a second attempt.
+/// What the bake's last line starts with: the tool versions the bake Machine has (#576), as
+/// `<mise>@<version>,…`, which the image's description keeps.
+const TOOLS_PREFIX: &str = "kitchen-image-tools=";
+
+/// Prints [`TOOLS_PREFIX`] and the installed tools, each `<mise>@<version>`, from `mise ls`. A
+/// failure prints nothing, and the image records no versions.
+const TOOLS_LINE: &str = r#"(cd && mise ls --current --json) 2>/dev/null | jq -r '[to_entries[] | select(.value[0].installed == true and (.value[0].version | type) == "string") | "\(.key)@\(.value[0].version)"] | "kitchen-image-tools=" + join(",")'"#;
+
 pub async fn bake(job: Job) -> laravel::Result<()> {
     let Some(begun) = jobs::begin(&job).await? else {
         return Ok(());
@@ -122,14 +131,20 @@ async fn phases(job: &Job, log: &mut JobLog, deadline: Instant) -> Result<(), Fa
     let command = format!(
         "{{ bash ~/.kitchen-setup/box/box.sh secrets && echo '== 4. box' && \
          bash ~/.kitchen-setup/box/box.sh {repository} repo - - {T3_PORT} && \
-         echo '== 5. generalize' && bash ~/.kitchen-setup/box/box.sh generalize; }} 2>&1"
+         echo '== 5. generalize' && bash ~/.kitchen-setup/box/box.sh generalize && \
+         {{ {TOOLS_LINE} || true; }}; }} 2>&1"
     );
+    let mut tools = None;
     let exit = run::stream(
         sc::connect(&name, &command)?
             .input(secrets.stdin())
             .timeout(22.minutes()),
         log,
-        |_| {},
+        |line| {
+            if let Some(list) = line.strip_prefix(TOOLS_PREFIX) {
+                tools = box_images::parse_tool_list(list.trim());
+            }
+        },
     )
     .await?;
     if exit != Some(0) {
@@ -175,6 +190,7 @@ async fn phases(job: &Job, log: &mut JobLog, deadline: Instant) -> Result<(), Fa
             .into_iter()
             .flat_map(|siblings| siblings.reached().map(|sibling| sibling.as_str().to_ascii_lowercase()))
             .collect(),
+        tools,
     };
     let moved = sc::move_alias(&alias, &target, &image.description())?;
     if run::run_logged(moved, log).await? != Some(0) {

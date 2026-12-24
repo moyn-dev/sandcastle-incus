@@ -79,7 +79,12 @@ pub fn parse_tools(description: &str) -> Option<BTreeMap<String, String>> {
     if words.next()? != DESCRIBED {
         return None;
     }
-    let list = words.find_map(|word| word.strip_prefix("tools="))?;
+    parse_tool_list(words.find_map(|word| word.strip_prefix("tools="))?)
+}
+
+/// `<mise>@<version>,…`, the value of a description's `tools=`, as `box-image.sh` and a bake
+/// write it. One bad entry, or more than [`MAX_TOOLS`], makes it `None`.
+pub fn parse_tool_list(list: &str) -> Option<BTreeMap<String, String>> {
     let mut tools = BTreeMap::new();
     for entry in list.split(',').filter(|entry| !entry.is_empty()) {
         let (mise, version) = entry.rsplit_once('@')?;

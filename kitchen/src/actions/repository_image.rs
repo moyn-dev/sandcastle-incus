@@ -6,12 +6,14 @@
 //! `kitchen-repo-<owner>-<repo>`, which names the newest build, `kitchen-repo-<owner>-<repo>-<UTC
 //! time>`. The stable alias's description is the image's metadata ([`RepositoryImage`]).
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use sha2::{Digest, Sha256};
 
+use crate::actions::box_images;
 use crate::actions::github::Repository;
 use crate::actions::jobs::{self, End, Start};
 use crate::actions::launch::BoxName;
@@ -49,6 +51,9 @@ pub struct RepositoryImage {
     /// The sibling repositories the bake's token reached, lower case: the image holds their
     /// clones.
     pub siblings: Vec<String>,
+    /// The tool versions the bake Machine had, by mise name (#576). `None` for an image baked
+    /// before they were recorded, or whose list does not parse; the image is still one.
+    pub tools: Option<BTreeMap<String, String>>,
 }
 
 impl RepositoryImage {
@@ -59,8 +64,8 @@ impl RepositoryImage {
         if words.next() != Some(MARKER) {
             return None;
         }
-        let (mut repository, mut build, mut base, mut setup, mut secrets, mut siblings) =
-            (None, None, None, None, None, None);
+        let (mut repository, mut build, mut base, mut setup, mut secrets, mut siblings, mut tools) =
+            (None, None, None, None, None, None, None);
         for word in words {
             let (key, value) = word.split_once('=')?;
             let slot = match key {
@@ -70,6 +75,7 @@ impl RepositoryImage {
                 "setup" => &mut setup,
                 "secrets" => &mut secrets,
                 "siblings" => &mut siblings,
+                "tools" => &mut tools,
                 // A later Kitchen may record more.
                 _ => continue,
             };
@@ -99,6 +105,7 @@ impl RepositoryImage {
             setup: setup.to_ascii_lowercase(),
             secrets: secrets.to_ascii_lowercase(),
             siblings,
+            tools: tools.and_then(box_images::parse_tool_list),
         })
     }
 
@@ -110,8 +117,21 @@ impl RepositoryImage {
             self.siblings.join(",")
         };
 
+        // No spaces in `tools=`, so an older Kitchen's parser, which skips a key it does not know,
+        // still reads the rest.
+        let tools = match &self.tools {
+            Some(tools) if !tools.is_empty() => format!(
+                " tools={}",
+                tools
+                    .iter()
+                    .map(|(mise, version)| format!("{mise}@{version}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            _ => String::new(),
+        };
         format!(
-            "{MARKER} repository={} build={} base={} setup={} secrets={} siblings={siblings}",
+            "{MARKER} repository={} build={} base={} setup={} secrets={} siblings={siblings}{tools}",
             self.repository, self.build, self.base, self.setup, self.secrets
         )
     }
@@ -481,7 +501,64 @@ mod tests {
             setup: setup_hash(Some("a"), None),
             secrets: secrets_hash([("API_KEY", "value")]),
             siblings: vec!["studio".to_owned(), "docs".to_owned()],
+            tools: None,
         }
+    }
+
+    /// An image's tools (#576) read back, and an older Kitchen's parser, which knows no `tools=`,
+    /// still reads the image: this is that parser's loop, which skips a key it does not know.
+    #[test]
+    fn the_tools_of_a_bake_read_back_and_leave_an_older_parse_as_it_was() {
+        let image = RepositoryImage {
+            tools: Some(BTreeMap::from([
+                ("codex".to_owned(), "0.180.0".to_owned()),
+                ("npm:t3".to_owned(), "0.1.17".to_owned()),
+            ])),
+            ..image()
+        };
+        let description = image.description();
+        assert!(
+            description.ends_with(" tools=codex@0.180.0,npm:t3@0.1.17"),
+            "{description}"
+        );
+        assert!(!description.split(' ').any(str::is_empty));
+        assert_eq!(RepositoryImage::parse(&image.alias, &description), Some(image.clone()));
+
+        let older = description.replace(" tools=", " later=");
+        assert_eq!(
+            RepositoryImage::parse(&image.alias, &older),
+            Some(RepositoryImage {
+                tools: None,
+                ..image.clone()
+            }),
+            "a key the parser does not know is passed over"
+        );
+        let bad = format!(
+            "{} tools=codex@0.180.0,bad entry",
+            RepositoryImage {
+                tools: None,
+                ..image.clone()
+            }
+            .description()
+        );
+        assert_eq!(
+            RepositoryImage::parse(&image.alias, &bad).map(|parsed| parsed.tools),
+            None,
+            "a word without `=` is no description at all, as before"
+        );
+        let unparsed = format!(
+            "{} tools=codex",
+            RepositoryImage {
+                tools: None,
+                ..image.clone()
+            }
+            .description()
+        );
+        assert_eq!(
+            RepositoryImage::parse(&image.alias, &unparsed).map(|parsed| parsed.tools),
+            Some(None),
+            "a tool list that does not parse leaves the image an image"
+        );
     }
 
     #[test]
