@@ -250,7 +250,7 @@ func toolsText(tools kitchenTools, now time.Time) string {
 				line += " at " + cellSafe(*model.CheckedAt)
 			}
 			if model.InstalledSuffice {
-				line += fmt.Sprintf("; %s is installed: start T3 again or Refresh", cellSafe(orDashPointer(model.Installed)))
+				line += fmt.Sprintf("; %s installed: restart T3", cellSafe(orDashPointer(model.Installed)))
 			}
 			b.WriteString(line + "\n")
 		}

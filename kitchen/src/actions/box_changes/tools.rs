@@ -12,7 +12,7 @@ use super::latest::{self, Newest};
 use super::preview;
 use super::sources::{self, Lookup, Plugin, SkillSet, Tool};
 use super::state::{self, BoxState, Harness, WaitingProvider};
-use super::upstream::{DateKind, Health, Known};
+use super::upstream::{self, DateKind, Health, Known};
 use super::{Knowledge, knowledge};
 use crate::actions::box_images::{self, BoxImage};
 use crate::actions::box_list::{self, BoxRow, States, View};
@@ -634,7 +634,7 @@ fn releases_lookup(known: &Known, repo: &str) -> LookupState {
     LookupState {
         error: found
             .and_then(|r| r.error.as_deref())
-            .map(|error| releases_error(repo, error)),
+            .map(|error| upstream::releases_reason(repo, error)),
         ..lookup_of(
             format!("GitHub releases of {repo}"),
             found.and_then(|r| r.checked_at),
@@ -642,37 +642,6 @@ fn releases_lookup(known: &Known, repo: &str) -> LookupState {
             None,
         )
     }
-}
-
-/// The refresh stores each failed ask of a repository with its own source, joined by `; `
-/// (`upstream.rs`, which #580 owns). The lookup is already named by its source, so this says each
-/// reason once: `answered HTTP 504`, or `latest release: …; release list: …` when they differ.
-fn releases_error(repo: &str, error: &str) -> String {
-    let asks = [
-        (format!("GitHub's latest release of {repo}: "), "latest release"),
-        (format!("GitHub releases of {repo}: "), "release list"),
-    ];
-    let parts: Vec<(Option<&str>, &str)> = error
-        .split("; ")
-        .map(|part| {
-            asks.iter()
-                .find_map(|(prefix, ask)| part.strip_prefix(prefix.as_str()).map(|why| (Some(*ask), why)))
-                .unwrap_or((None, part))
-        })
-        .collect();
-    let mut reasons: Vec<&str> = parts.iter().map(|(_, why)| *why).collect();
-    reasons.dedup();
-    if reasons.len() == 1 {
-        return reasons[0].to_owned();
-    }
-    parts
-        .iter()
-        .map(|(ask, why)| match ask {
-            Some(ask) => format!("{ask}: {why}"),
-            None => (*why).to_owned(),
-        })
-        .collect::<Vec<_>>()
-        .join("; ")
 }
 
 fn branch_lookup(known: &Known, repo: &str, branch: &str) -> LookupState {
@@ -955,21 +924,21 @@ mod tests {
     fn a_failed_releases_lookup_says_each_reason_once_without_its_source() {
         let both = "GitHub's latest release of openai/codex: answered HTTP 504; \
                     GitHub releases of openai/codex: answered HTTP 504";
-        assert_eq!(releases_error("openai/codex", both), "answered HTTP 504");
+        assert_eq!(upstream::releases_reason("openai/codex", both), "answered HTTP 504");
         let differ = "GitHub's latest release of openai/codex: did not answer; \
                       GitHub's rate limit was used up";
         assert_eq!(
-            releases_error("openai/codex", differ),
+            upstream::releases_reason("openai/codex", differ),
             "latest release: did not answer; GitHub's rate limit was used up"
         );
         let named = "GitHub's latest release of openai/codex: did not answer; \
                      GitHub releases of openai/codex: answered HTTP 502";
         assert_eq!(
-            releases_error("openai/codex", named),
+            upstream::releases_reason("openai/codex", named),
             "latest release: did not answer; release list: answered HTTP 502"
         );
         assert_eq!(
-            releases_error("cli/cli", "GitHub answered HTTP 502"),
+            upstream::releases_reason("cli/cli", "GitHub answered HTTP 502"),
             "GitHub answered HTTP 502",
             "an entry from before is shown as stored"
         );

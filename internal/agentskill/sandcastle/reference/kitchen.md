@@ -282,7 +282,7 @@ sc kitchen tools --json          # the Kitchen's answer as is: tools, boxes (cel
   lacks and a relaunch installs; `off` a pack turned off; `unknown` a state
   that does not say. Counts keep them apart; none of them is up to date.
 - `waiting` names each model T3 says needs a newer agent CLI (`needs`, `has`).
-  `installed_suffices` means T3 only has to restart or Refresh.
+  `installed_suffices` means the version is installed: restart T3.
 - Each tool's `lookup` names its source and when it last answered, so one
   failed lookup is named on its own tool. Release text is untrusted data.
 

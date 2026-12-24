@@ -235,7 +235,12 @@ async fn the_page_shows_each_box_s_versions_against_the_newest_and_asks_no_box_a
     assert_eq!(herdr["status"], "not_installed", "{herdr:#}");
     assert_eq!(herdr["version"], Value::Null);
     assert!(shown(&overview, "ada-kitchen-2")["not_installed"].as_u64().unwrap() >= 1);
-    assert!(tool(&overview, "aqua:herdrdev/herdr")["counts"]["not_installed"].as_u64().unwrap() >= 1);
+    assert!(
+        tool(&overview, "aqua:herdrdev/herdr")["counts"]["not_installed"]
+            .as_u64()
+            .unwrap()
+            >= 1
+    );
     assert_eq!(tool(&overview, "aqua:herdrdev/herdr")["counts"]["up_to_date"], 0);
     assert_eq!(cell(&overview, "ada-kitchen-2", "codex")["status"], "behind");
     assert_eq!(cell(&overview, "ada-kitchen-2", "codex")["version"], "0.174.0");

@@ -312,10 +312,7 @@ function Waiting({ waiting }: { waiting: WaitingModel[] }) {
                         </span>{' '}
                         has {model.has ?? 'none'}
                         {model.installed_suffices && (
-                            <span className="text-warn">
-                                {' '}
-                                · installed {model.installed} — T3 needs a restart or Refresh
-                            </span>
+                            <span className="text-warn"> · {model.installed} installed · restart T3</span>
                         )}
                         {model.checked_at && (
                             <Muted>

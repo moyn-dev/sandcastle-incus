@@ -1159,6 +1159,24 @@ async fn a_list_that_answers_504_leaves_the_newest_release_from_releases_latest_
     Ok(())
 }
 
+/// The relaunch sheet's line names the lookup once when both asks of a repository fail alike.
+#[laravel::test(app = simulated_app)]
+async fn a_releases_lookup_whose_two_asks_fail_names_its_source_once(_app: Application) -> laravel::Result<()> {
+    let _down = codex_and_sc(504, 504, 404);
+    upstream::refresh().await?;
+    let known = upstream::Known::of_tools().await?;
+    assert_eq!(
+        known.releases["openai/codex"].error.as_deref(),
+        Some(
+            "GitHub's latest release of openai/codex: answered HTTP 504; GitHub releases of openai/codex: answered HTTP 504"
+        ),
+        "the refresh keeps each ask's own words"
+    );
+    let said = known.health().error.unwrap_or_default();
+    assert_eq!(said.matches("openai/codex").count(), 1, "{said}");
+    Ok(())
+}
+
 #[laravel::test(app = simulated_app)]
 async fn a_failing_releases_latest_leaves_the_list_to_choose_as_before(_app: Application) -> laravel::Result<()> {
     let _latest_fails = codex_and_sc(
