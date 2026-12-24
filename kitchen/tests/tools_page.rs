@@ -208,7 +208,15 @@ async fn the_page_shows_each_box_s_versions_against_the_newest_and_asks_no_box_a
     assert_eq!(codex["lookup"]["error"], Value::Null);
     assert_eq!(
         codex["counts"],
-        json!({"behind": 1, "up_to_date": 1, "last_known_behind": 1, "unknown": 1, "absent": 0})
+        json!({
+            "behind": 1,
+            "up_to_date": 1,
+            "last_known_behind": 1,
+            "restart_t3": 0,
+            "last_known_restart_t3": 0,
+            "unknown": 1,
+            "absent": 0
+        })
     );
     assert_eq!(codex["image"]["note"], "the Box image was not read yet");
     let node = tool(&overview, "node");
@@ -222,7 +230,13 @@ async fn the_page_shows_each_box_s_versions_against_the_newest_and_asks_no_box_a
     assert_eq!(cell(&overview, "ada-kitchen-2", "codex")["status"], "behind");
     assert_eq!(cell(&overview, "ada-kitchen-2", "codex")["version"], "0.174.0");
     let outdated_t3 = cell(&overview, "ada-kitchen-2", "npm:t3");
-    assert_eq!(outdated_t3["status"], "behind", "the T3 that runs is older");
+    assert_eq!(
+        outdated_t3["status"], "restart_t3",
+        "the newest T3 is installed, and the one that runs is older"
+    );
+    assert_eq!(t3["counts"]["restart_t3"], 1);
+    assert_eq!(t3["counts"]["behind"], 0, "a relaunch would install nothing new");
+    assert_eq!(shown(&overview, "ada-kitchen-2")["restart_t3"], 1);
     assert_eq!(outdated_t3["version"], T3);
     assert_eq!(outdated_t3["runs"], "0.1.17");
     assert_eq!(shown(&overview, "ada-kitchen-2")["t3"]["update"], T3);
@@ -259,10 +273,17 @@ async fn a_failed_lookup_is_named_on_its_own_tool_alone_and_in_the_failures(app:
     let gh = tool(&overview, "gh");
     assert_eq!(gh["lookup"]["source"], "GitHub releases of cli/cli");
     let error = gh["lookup"]["error"].as_str().unwrap();
-    assert!(error.contains("cli/cli") && error.contains("HTTP 502"), "{error}");
+    assert!(error.contains("HTTP 502"), "{error}");
+    assert!(
+        !error.contains("cli/cli"),
+        "the source is named once, by `source`: {error}"
+    );
     assert_eq!(gh["lookup"]["answered_at"], Value::Null, "it never answered");
     assert!(gh["lookup"]["checked_at"].is_string());
-    assert!(gh["newest"]["unknown_why"].as_str().unwrap().contains("HTTP 502"));
+    assert_eq!(
+        gh["newest"]["unknown_why"], "the release lookup failed",
+        "the reason is the lookup's, said once"
+    );
     let failing: Vec<&str> = overview["tools"]
         .as_array()
         .unwrap()
@@ -280,9 +301,8 @@ async fn a_failed_lookup_is_named_on_its_own_tool_alone_and_in_the_failures(app:
             .collect::<Vec<_>>(),
         ["GitHub releases of cli/cli"]
     );
-    assert_eq!(
-        overview["upstream"]["error"].as_str(),
-        Some(error),
+    assert!(
+        overview["upstream"]["error"].as_str().unwrap().contains("HTTP 502"),
         "the refresh's own words"
     );
     Ok(())
@@ -348,7 +368,10 @@ async fn a_github_outage_leaves_the_page_working_with_the_age_of_its_answer(app:
 
     let codex = tool(&overview, "codex");
     assert_eq!(codex["newest"]["version"], CODEX, "the version known before stays");
-    assert!(codex["lookup"]["error"].as_str().unwrap().contains("504"), "{codex:#}");
+    assert_eq!(
+        codex["lookup"]["error"], "answered HTTP 504",
+        "both asks failed alike: the reason once, the source only in `source`"
+    );
     let answered: Timestamp = codex["lookup"]["answered_at"].as_str().unwrap().parse().unwrap();
     let checked: Timestamp = codex["lookup"]["checked_at"].as_str().unwrap().parse().unwrap();
     assert!(answered < start + 1.minute(), "the last answer is the first refresh's");

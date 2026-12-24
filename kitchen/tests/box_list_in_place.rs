@@ -86,6 +86,14 @@ async fn a_relaunch_from_the_tools_page_goes_back_to_it(app: Application) -> lar
             .assert_status(303)
             .assert_redirect_to(page);
         let mut job = newest_job().await?;
+        // The Tools page's card follows the job it started, as a Dashboard card does (#584).
+        app.get(page)
+            .with_cookies_from(&browser)
+            .await
+            .assert_inertia()
+            .component("Tools/Index")
+            .equals("started_job", json!({ "job": job.id, "machine": BOX }))
+            .etc();
         laravel::model::update!(job { state: JobState::Done }).await?;
     }
 

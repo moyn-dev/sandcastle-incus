@@ -60,6 +60,10 @@ export interface Counts {
     up_to_date: number;
     /** Behind in the state a stopped, silent or unread Box last said. */
     last_known_behind: number;
+    /** The newest is installed, but the running T3 still uses an older one: a T3 restart is enough. */
+    restart_t3: number;
+    /** The same in the state a stopped, silent or unread Box last said. */
+    last_known_restart_t3: number;
     unknown: number;
     absent: number;
 }
@@ -73,19 +77,22 @@ export interface BoxTools extends ListedBox {
     /** As the Dashboard's relaunch sheet reads it; `null` when the Box never said. */
     t3: (T3Versions & { agents: OlderAgent[] }) | null;
     cells: Cell[];
-    /** How many tools and packs are behind. */
+    /** How many tools and packs are behind: a relaunch installs them. */
     behind: number;
+    /** How many tools are installed at the newest, but the running T3 still uses an older one. */
+    restart_t3: number;
     /** `null`: the Box's state is from before the Kitchen asked. */
     waiting_models: WaitingProvider[] | null;
 }
 
-export type CellStatus = 'up_to_date' | 'behind' | 'unknown' | 'absent';
+/** `behind`: a relaunch installs the newest; `restart_t3`: it is installed, the running T3 still uses an older one. */
+export type CellStatus = 'up_to_date' | 'behind' | 'restart_t3' | 'unknown' | 'absent';
 
 export interface Cell {
     key: string;
     version: string | null;
     status: CellStatus;
-    /** T3's running version beside the installed one, or the older agent CLI the running T3 keeps. */
+    /** The older version the running T3 still uses: T3 itself, or the agent CLI it keeps. */
     runs: string | null;
 }
 

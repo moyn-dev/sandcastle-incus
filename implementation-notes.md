@@ -15588,3 +15588,20 @@ stops at the first page that holds a stable release it kept from before, and
 the kept ones fill in the rest. A first refresh, or one after the cache was
 lost, still reads up to 40 stable releases. Considered: one page only without
 a token, which loses the notes of older releases on such a Kitchen.
+
+## 2026-12-24: "restart T3" apart from "behind", and a lookup's reason said once (#576)
+
+- **A status of its own.** The Tools page counted a tool as behind when the running T3 kept an older
+  version than the one installed, even when the installed one was the newest. A relaunch then installs
+  nothing new; only a T3 restart moves it. The cell now has `restart_t3` (the installed version is the
+  newest, or no newest is known, and the running T3 still uses an older one) beside `behind` (older than
+  the newest). Both are counted apart on the Box (`behind`, `restart_t3`) and per tool (`restart_t3`,
+  `last_known_restart_t3`). A tool that is behind and also older in T3 stays `behind`: the relaunch
+  comes first, and its sheet offers the T3 restart. Alternative: one `behind` with a `needs` field;
+  rejected, because the counts must show at a glance which Boxes a relaunch moves.
+- **The error once.** #580 owns `upstream.rs`, which stores each failed ask of a repository as
+  `<source>: <reason>` joined by `; `. Rather than change that there, `tools.rs` reshapes it for the
+  Tools page, `sc kitchen tools` and MCP: the lookup's own `source` names it once, and the error is the
+  reason alone when every ask failed alike, else `latest release: …; release list: …`. A string that
+  does not carry the prefixes (an entry from before #580) is shown as stored. The relaunch preview's
+  `Health` keeps #580's text.

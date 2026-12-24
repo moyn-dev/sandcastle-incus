@@ -267,7 +267,8 @@ Box. It is the Kitchen's Tools page and MCP's `tool_versions`, read-only, from
 what the Kitchen keeps: no Box and no GitHub is asked for your own Boxes.
 
 ```bash
-sc kitchen tools                 # each tool: newest release, Box image version, Boxes behind; then failed lookups, waiting models, Boxes behind
+sc kitchen tools                 # each tool: newest release, Box image version, Boxes behind / restart T3; then failed lookups, waiting models, Boxes to update
+                                 # "behind": a relaunch installs the newest; "restart T3": it is installed, only the running T3 is old
 sc kitchen tools --others        # also the Boxes of others you may see (asks GitHub, as the Dashboard's Others view does)
 sc kitchen tools --json          # the Kitchen's answer as is: tools, boxes (cells per tool), waiting, image, failures
 ```

@@ -3,7 +3,15 @@ import { useState, type ReactNode } from 'react';
 
 import { RelaunchButton } from '@/components/BoxButtons';
 import BoxChanges, { type Confirm } from '@/components/BoxChanges';
-import { behindOn, cellsOf, countsLabel, prominent, type ToolCell } from '@/components/toolsView';
+import {
+    boxSummary,
+    cellsOf,
+    cellWords,
+    countsLabel,
+    outdatedOn,
+    prominent,
+    type ToolCell,
+} from '@/components/toolsView';
 import { returnTo } from '@/components/LaunchField';
 import useCardAction from '@/components/useCardAction';
 import When from '@/components/When';
@@ -181,13 +189,13 @@ function ImageVersion({ tool }: { tool: ToolRow }) {
 }
 
 function Counts({ tool, pick }: { tool: ToolRow; pick: (key: string) => void }) {
-    const { text, behind } = countsLabel(tool.counts);
-    if (!behind) return <span className={tool.counts.up_to_date > 0 ? 'text-ok' : 'text-muted'}>{text}</span>;
+    const { text, outdated } = countsLabel(tool.counts);
+    if (!outdated) return <span className={tool.counts.up_to_date > 0 ? 'text-ok' : 'text-muted'}>{text}</span>;
     return (
         <button
             type="button"
             className="px-2 py-0.5 text-sm font-semibold text-warn"
-            title={`Show the Boxes behind on ${tool.label}`}
+            title={`Show the Boxes that a relaunch or a T3 restart would move on ${tool.label}`}
             onClick={() => pick(tool.key)}
         >
             {text}
@@ -318,22 +326,21 @@ function Waiting({ waiting }: { waiting: WaitingModel[] }) {
     );
 }
 
-const STATUS: Record<ToolCell['cell']['status'], { word: string; tone: string }> = {
-    behind: { word: 'behind', tone: 'border-warn/60 bg-warn/10 text-warn' },
-    unknown: { word: 'unknown', tone: 'border-border bg-code text-muted' },
-    up_to_date: { word: 'up to date', tone: 'border-ok/40 text-ok' },
-    absent: { word: 'not on this Box', tone: 'border-border text-muted' },
+const TONE: Record<ToolCell['cell']['status'], string> = {
+    behind: 'border-warn/60 bg-warn/10 text-warn',
+    restart_t3: 'border-accent/60 bg-accent/10 text-accent',
+    unknown: 'border-border bg-code text-muted',
+    up_to_date: 'border-ok/40 text-ok',
+    absent: 'border-border text-muted',
 };
 
 function CellChip({ tool, cell }: ToolCell) {
-    const status = STATUS[cell.status];
+    const { word, note } = cellWords(cell);
     return (
-        <li className={`rounded-md border px-2 py-1 text-xs wrap-anywhere ${status.tone}`}>
+        <li className={`rounded-md border px-2 py-1 text-xs wrap-anywhere ${TONE[cell.status]}`}>
             <span className="font-semibold text-fg">{tool.label}</span>{' '}
-            {cell.version && <span className="font-mono">{cell.version}</span>} <span>{status.word}</span>
-            {cell.runs && cell.runs !== cell.version && (
-                <span className="block font-semibold text-warn">T3 runs {cell.runs}</span>
-            )}
+            {cell.version && <span className="font-mono">{cell.version}</span>} <span>{word}</span>
+            {note && <span className="block font-semibold">{note}</span>}
         </li>
     );
 }
@@ -357,9 +364,9 @@ function T3Line({ t3 }: { t3: BoxTools['t3'] }) {
     if (!t3 || (!t3.installed && !t3.running)) return null;
     const differs = !!t3.installed && !!t3.running && t3.installed !== t3.running;
     return (
-        <span className={`text-xs ${differs ? 'font-semibold text-warn' : 'text-muted'}`}>
-            T3 {differs ? `installed ${t3.installed}, running ${t3.running}` : (t3.running ?? t3.installed)}
-            {differs && ' · restart to use it'}
+        <span className={`text-xs ${differs ? 'font-semibold text-accent' : 'text-muted'}`}>
+            T3 {differs ? `${t3.installed} installed, T3 still uses ${t3.running}` : (t3.running ?? t3.installed)}
+            {differs && ' · restart T3'}
         </span>
     );
 }
@@ -368,7 +375,7 @@ function T3Line({ t3 }: { t3: BoxTools['t3'] }) {
 function Relaunch({ box }: { box: BoxTools }) {
     const from = returnTo(usePage().url);
     const [confirm, setConfirm] = useState<Confirm | null>(null);
-    const action = useCardAction();
+    const action = useCardAction(box.machine);
     const busy = action.busy || box.job?.state === 'queued' || box.job?.state === 'running';
     return (
         <>
@@ -386,6 +393,7 @@ function Relaunch({ box }: { box: BoxTools }) {
 function BoxCard({ box, tools }: { box: BoxTools; tools: ToolRow[] }) {
     const cells = cellsOf(box, tools);
     const shown = prominent(cells);
+    const summary = boxSummary(box);
     return (
         <li className="space-y-2 rounded-xl border border-border bg-card p-3 text-sm">
             <div className="flex flex-wrap items-start justify-between gap-2">
@@ -404,12 +412,8 @@ function BoxCard({ box, tools }: { box: BoxTools; tools: ToolRow[] }) {
                     </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                    <span className={box.behind > 0 ? 'font-semibold text-warn' : 'text-ok'}>
-                        {box.behind > 0
-                            ? `${box.behind} behind`
-                            : shown.length === 0 && box.known.state !== 'unknown'
-                              ? 'up to date'
-                              : ''}
+                    <span className={summary ? 'font-semibold text-warn' : 'text-ok'}>
+                        {summary ?? (shown.length === 0 && box.known.state !== 'unknown' ? 'up to date' : '')}
                     </span>
                     {box.can_reach && <Relaunch box={box} />}
                 </div>
@@ -447,13 +451,14 @@ function Boxes({
     clear: () => void;
 }) {
     const tool = filter ? tools.find((entry) => entry.key === filter) : undefined;
-    const shown = filter ? behindOn(boxes, filter) : boxes;
+    const shown = filter ? outdatedOn(boxes, filter) : boxes;
     return (
         <Section title="Boxes" id="boxes">
             {tool && (
                 <p className="mb-3 flex flex-wrap items-center gap-2 text-sm">
                     <span>
-                        Boxes behind on <b>{tool.label}</b>: {shown.length} of {boxes.length}
+                        Boxes behind on <b>{tool.label}</b> or waiting for a T3 restart: {shown.length} of{' '}
+                        {boxes.length}
                     </span>
                     <button type="button" className="px-2 py-0.5 text-sm" onClick={clear}>
                         Clear filter

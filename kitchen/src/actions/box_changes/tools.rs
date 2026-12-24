@@ -114,6 +114,10 @@ pub struct Counts {
     pub up_to_date: usize,
     /// Behind in the state a stopped, silent or unread Box last said.
     pub last_known_behind: usize,
+    /// The newest is installed, but the running T3 still uses an older one: a T3 restart moves it.
+    pub restart_t3: usize,
+    /// The same in the state a stopped, silent or unread Box last said.
+    pub last_known_restart_t3: usize,
     /// The Box never said, or no release or version is known to compare.
     pub unknown: usize,
     /// Not on the Box.
@@ -135,8 +139,10 @@ pub struct BoxTools {
     /// T3 as the Dashboard's relaunch sheet reads it: running, installed, update, agents.
     pub t3: Option<t3_version::Shown>,
     pub cells: Vec<Cell>,
-    /// How many tools and packs are behind.
+    /// How many tools and packs are behind: a relaunch installs them.
     pub behind: usize,
+    /// How many tools are installed at the newest but older in the running T3: a T3 restart moves them.
+    pub restart_t3: usize,
     /// What T3's caches say waits for a newer agent CLI. `None`: the Box's state is from before
     /// the Kitchen asked, or it never said.
     pub waiting_models: Option<Vec<WaitingProvider>>,
@@ -146,7 +152,10 @@ pub struct BoxTools {
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     UpToDate,
+    /// Older than the newest release: a relaunch installs it.
     Behind,
+    /// Installed at the newest (or no newest is known), but the running T3 still uses an older one.
+    RestartT3,
     Unknown,
     Absent,
 }
@@ -157,8 +166,7 @@ pub struct Cell {
     /// What the Box has: mise's version, a pack's versions per agent, a skill set's commits.
     pub version: Option<String>,
     pub status: Status,
-    /// T3's running version beside the installed one, or the older agent CLI the running T3
-    /// keeps (`T3 runs 0.174.0`). Either counts as behind.
+    /// The older version the running T3 still uses: T3 itself, or the agent CLI it keeps.
     pub runs: Option<String>,
 }
 
@@ -205,6 +213,7 @@ pub async fn overview(viewer: &mut Viewer<'_>, scope: Scope) -> laravel::Result<
             can_reach: row.reach,
             t3: box_state.map(|state| t3_of(state, newest_t3)),
             behind: cells.iter().filter(|cell| cell.status == Status::Behind).count(),
+            restart_t3: cells.iter().filter(|cell| cell.status == Status::RestartT3).count(),
             waiting_models: box_state.and_then(|state| state.waiting_models.clone()),
             known: known_state,
             cells,
@@ -226,6 +235,8 @@ pub async fn overview(viewer: &mut Viewer<'_>, scope: Scope) -> laravel::Result<
                     (Status::UpToDate, _) => counts.up_to_date += 1,
                     (Status::Behind, _) if last_known => counts.last_known_behind += 1,
                     (Status::Behind, _) => counts.behind += 1,
+                    (Status::RestartT3, _) if last_known => counts.last_known_restart_t3 += 1,
+                    (Status::RestartT3, _) => counts.restart_t3 += 1,
                 }
             }
             row
@@ -408,10 +419,11 @@ fn tool_cell(key: String, tool: &Tool, state: &BoxState, known: &Known) -> Cell 
     let installed = tools.get(&tool.mise).cloned();
     let is_t3 = tool.mise == sources::T3_MISE;
     let runs = if is_t3 {
-        state
-            .t3_running
-            .clone()
-            .filter(|running| Some(running) != installed.as_ref())
+        state.t3_running.clone().filter(|running| {
+            installed
+                .as_deref()
+                .is_some_and(|installed| !at_least(running, installed))
+        })
     } else {
         state
             .t3_older_agents()
@@ -421,19 +433,18 @@ fn tool_cell(key: String, tool: &Tool, state: &BoxState, known: &Known) -> Cell 
     };
     let status = match (&installed, latest::newest(tool, known)) {
         (None, _) if runs.is_none() => Status::Absent,
-        // The running T3 keeps an older agent CLI than the installed one: behind whatever is newest.
-        (_, Newest::Unknown(_)) if !is_t3 && runs.is_some() => Status::Behind,
+        // The running T3 uses an older version than the installed one, whatever is newest.
+        (Some(_), Newest::Unknown(_)) if runs.is_some() => Status::RestartT3,
         (_, Newest::Unknown(_)) => Status::Unknown,
         (have, Newest::Release(newest)) => {
             let newest = String::from(newest);
-            // T3's move is from the T3 that runs, as the preview counts it; an agent CLI's is
-            // the older of the installed one and the one the running T3 keeps.
-            let have = match is_t3 {
-                true => state.t3_running.as_ref().or(have.as_ref()),
-                false => have.as_ref(),
-            };
-            let behind = have.is_none_or(|have| !at_least(have, &newest)) || (!is_t3 && runs.is_some());
-            if behind { Status::Behind } else { Status::UpToDate }
+            match have {
+                Some(have) if at_least(have, &newest) && runs.is_some() => Status::RestartT3,
+                Some(have) if at_least(have, &newest) => Status::UpToDate,
+                // A relaunch installs the newest; for T3 the running one moves only with a restart,
+                // which the relaunch sheet offers.
+                _ => Status::Behind,
+            }
         }
     };
     Cell {
@@ -460,6 +471,11 @@ fn tool_newest(tool: &Tool, known: &Known) -> NewestRelease {
     let version = match latest::newest(tool, known) {
         Newest::Release(version) => String::from(version),
         Newest::Unknown(why) => {
+            // The lookup's own error says why, once, beside it.
+            let why = match why.starts_with("the release lookup failed: ") {
+                true => "the release lookup failed".to_owned(),
+                false => why,
+            };
             return NewestRelease {
                 unknown_why: Some(why),
                 ..NewestRelease::default()
@@ -577,12 +593,48 @@ fn lookup_of(
 
 fn releases_lookup(known: &Known, repo: &str) -> LookupState {
     let found = known.releases.get(repo);
-    lookup_of(
-        format!("GitHub releases of {repo}"),
-        found.and_then(|r| r.checked_at),
-        found.and_then(|r| r.answered_at),
-        found.and_then(|r| r.error.as_ref()),
-    )
+    LookupState {
+        error: found
+            .and_then(|r| r.error.as_deref())
+            .map(|error| releases_error(repo, error)),
+        ..lookup_of(
+            format!("GitHub releases of {repo}"),
+            found.and_then(|r| r.checked_at),
+            found.and_then(|r| r.answered_at),
+            None,
+        )
+    }
+}
+
+/// The refresh stores each failed ask of a repository with its own source, joined by `; `
+/// (`upstream.rs`, which #580 owns). The lookup is already named by its source, so this says each
+/// reason once: `answered HTTP 504`, or `latest release: …; release list: …` when they differ.
+fn releases_error(repo: &str, error: &str) -> String {
+    let asks = [
+        (format!("GitHub's latest release of {repo}: "), "latest release"),
+        (format!("GitHub releases of {repo}: "), "release list"),
+    ];
+    let parts: Vec<(Option<&str>, &str)> = error
+        .split("; ")
+        .map(|part| {
+            asks.iter()
+                .find_map(|(prefix, ask)| part.strip_prefix(prefix.as_str()).map(|why| (Some(*ask), why)))
+                .unwrap_or((None, part))
+        })
+        .collect();
+    let mut reasons: Vec<&str> = parts.iter().map(|(_, why)| *why).collect();
+    reasons.dedup();
+    if reasons.len() == 1 {
+        return reasons[0].to_owned();
+    }
+    parts
+        .iter()
+        .map(|(ask, why)| match ask {
+            Some(ask) => format!("{ask}: {why}"),
+            None => (*why).to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 fn branch_lookup(known: &Known, repo: &str, branch: &str) -> LookupState {
@@ -731,16 +783,55 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_cli_the_running_t3_keeps_older_counts_as_behind() {
+    fn an_installed_tool_that_the_running_t3_keeps_older_waits_for_a_t3_restart() {
         let known = known_codex("0.180.0");
         let mut state = state(Some("0.180.0"));
         state.t3_agents = Some([("codex".to_owned(), "0.174.0".to_owned())].into());
         let cell = tool_cell("codex".into(), codex(), &state, &known);
-        assert_eq!(cell.status, Status::Behind);
+        assert_eq!(cell.status, Status::RestartT3, "a relaunch would install nothing new");
         assert_eq!(cell.runs.as_deref(), Some("0.174.0"));
 
         let unlooked = tool_cell("codex".into(), codex(), &state, &Known::default());
-        assert_eq!(unlooked.status, Status::Behind, "behind whatever the newest is");
+        assert_eq!(unlooked.status, Status::RestartT3, "whatever the newest is");
+
+        let mut older = state.clone();
+        older.tools = Some([("codex".to_owned(), "0.177.0".to_owned())].into());
+        let cell = tool_cell("codex".into(), codex(), &older, &known);
+        assert_eq!(cell.status, Status::Behind, "a relaunch installs the newest");
+    }
+
+    #[test]
+    fn a_failed_releases_lookup_says_each_reason_once_without_its_source() {
+        let both = "GitHub's latest release of openai/codex: answered HTTP 504; \
+                    GitHub releases of openai/codex: answered HTTP 504";
+        assert_eq!(releases_error("openai/codex", both), "answered HTTP 504");
+        let differ = "GitHub's latest release of openai/codex: did not answer; \
+                      GitHub's rate limit was used up";
+        assert_eq!(
+            releases_error("openai/codex", differ),
+            "latest release: did not answer; GitHub's rate limit was used up"
+        );
+        let named = "GitHub's latest release of openai/codex: did not answer; \
+                     GitHub releases of openai/codex: answered HTTP 502";
+        assert_eq!(
+            releases_error("openai/codex", named),
+            "latest release: did not answer; release list: answered HTTP 502"
+        );
+        assert_eq!(
+            releases_error("cli/cli", "GitHub answered HTTP 502"),
+            "GitHub answered HTTP 502",
+            "an entry from before is shown as stored"
+        );
+
+        let mut known = Known::default();
+        let entry: Releases = serde_json::from_value(serde_json::json!({
+            "etag": null, "checked_at": null, "error": both, "items": []
+        }))
+        .unwrap();
+        known.releases.insert("openai/codex".into(), entry);
+        let lookup = releases_lookup(&known, "openai/codex");
+        assert_eq!(lookup.source, "GitHub releases of openai/codex");
+        assert_eq!(lookup.error.as_deref(), Some("answered HTTP 504"));
     }
 
     #[test]

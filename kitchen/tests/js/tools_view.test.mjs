@@ -3,48 +3,92 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { behindOn, cellsOf, countsLabel, prominent } from '../../resources/js/components/toolsView.ts';
+import {
+    boxSummary,
+    cellsOf,
+    cellWords,
+    countsLabel,
+    outdatedOn,
+    prominent,
+} from '../../resources/js/components/toolsView.ts';
 
 const tool = (key) => ({ key, kind: 'tool', label: key });
 const box = (machine, cells) => ({ machine, cells: Object.entries(cells).map(([key, status]) => ({ key, status })) });
 
-test('a click on a count shows the Boxes behind on that tool alone', () => {
+test('a click on a count shows the Boxes behind on that tool or waiting for a T3 restart to use it', () => {
     const boxes = [
         box('a', { codex: 'behind', node: 'up_to_date' }),
         box('b', { codex: 'up_to_date', node: 'behind' }),
+        box('c', { codex: 'restart_t3' }),
     ];
     assert.deepEqual(
-        behindOn(boxes, 'codex').map((b) => b.machine),
-        ['a'],
+        outdatedOn(boxes, 'codex').map((b) => b.machine),
+        ['a', 'c'],
     );
-    assert.deepEqual(behindOn(boxes, 'gone'), []);
+    assert.deepEqual(outdatedOn(boxes, 'gone'), []);
 });
 
-test('cells follow the order of the tools, and only behind or unknown ones are prominent', () => {
-    const cells = cellsOf(box('a', { node: 'unknown', codex: 'up_to_date', extra: 'behind' }), [
+test('cells follow the order of the tools, and behind, restart and unknown ones are prominent', () => {
+    const cells = cellsOf(box('a', { node: 'unknown', codex: 'up_to_date', t3: 'restart_t3', extra: 'behind' }), [
         tool('codex'),
         tool('node'),
+        tool('t3'),
     ]);
     assert.deepEqual(
         cells.map((c) => c.tool.key),
-        ['codex', 'node'],
+        ['codex', 'node', 't3'],
     );
     assert.deepEqual(
         prominent(cells).map((c) => c.tool.key),
-        ['node'],
+        ['node', 't3'],
     );
 });
 
-test('counts say behind, last known, up to date and unknown', () => {
-    const counts = (c) => ({ behind: 0, up_to_date: 0, last_known_behind: 0, unknown: 0, absent: 0, ...c });
+test('counts say behind and restart T3 apart, last known, up to date and unknown', () => {
+    const counts = (c) => ({
+        behind: 0,
+        up_to_date: 0,
+        last_known_behind: 0,
+        restart_t3: 0,
+        last_known_restart_t3: 0,
+        unknown: 0,
+        absent: 0,
+        ...c,
+    });
     assert.deepEqual(countsLabel(counts({ behind: 2, last_known_behind: 1 })), {
         text: '2 behind + 1 last known',
-        behind: true,
+        outdated: true,
     });
-    assert.deepEqual(countsLabel(counts({ last_known_behind: 1 })), { text: '1 behind, last known', behind: true });
+    assert.deepEqual(countsLabel(counts({ last_known_behind: 1 })), { text: '1 behind, last known', outdated: true });
+    assert.deepEqual(countsLabel(counts({ restart_t3: 1, up_to_date: 2 })), {
+        text: '1 restart T3',
+        outdated: true,
+    });
+    assert.deepEqual(countsLabel(counts({ behind: 1, last_known_restart_t3: 2 })), {
+        text: '1 behind · 2 restart T3, last known',
+        outdated: true,
+    });
     assert.deepEqual(countsLabel(counts({ up_to_date: 3, unknown: 1 })), {
         text: 'up to date · 1 unknown',
-        behind: false,
+        outdated: false,
     });
-    assert.deepEqual(countsLabel(counts({ absent: 2 })), { text: 'none shown', behind: false });
+    assert.deepEqual(countsLabel(counts({ absent: 2 })), { text: 'none shown', outdated: false });
+});
+
+test('an installed tool the running T3 keeps older says it is installed and that T3 must restart', () => {
+    assert.deepEqual(cellWords({ status: 'restart_t3', version: '0.180.0', runs: '0.174.0' }), {
+        word: 'installed',
+        note: 'T3 still uses 0.174.0 · restart T3',
+    });
+    assert.deepEqual(cellWords({ status: 'behind', version: '0.177.0', runs: '0.174.0' }), {
+        word: 'behind',
+        note: 'T3 still uses 0.174.0',
+    });
+    assert.deepEqual(cellWords({ status: 'behind', version: '0.177.0', runs: null }), { word: 'behind', note: null });
+});
+
+test("a Box's summary names what a relaunch and what a T3 restart would move", () => {
+    assert.equal(boxSummary({ behind: 2, restart_t3: 1 }), '2 behind · 1 restart T3');
+    assert.equal(boxSummary({ behind: 0, restart_t3: 1 }), '1 restart T3');
+    assert.equal(boxSummary({ behind: 0, restart_t3: 0 }), null);
 });
