@@ -473,6 +473,35 @@ async fn the_open_stream_hides_a_launchers_github_fields_once_the_allow_lapses_o
     Ok(())
 }
 
+/// The counts of a tab left open follow GitHub (#567): the stream counts others' Boxes again
+/// behind its rechecks once the stored count is old, runs no `sc`, and sends the new number.
+#[laravel::test(app = live_app)]
+async fn the_counts_of_an_open_stream_follow_github(app: Application) -> laravel::Result<()> {
+    let access = Arc::new(AtomicU16::new(2));
+    let _http = github_for_alice(&access);
+    let alice = cookies_of(&alice_through_github(&app).await);
+    let bob = User::factory().create().await?;
+    launched_box("alice", "kitchen", 7).await?;
+    launched_box(&bob.login, "kitchen", 9).await?;
+    let processes = keep_listing(&["alice-kitchen-7", &format!("{}-kitchen-9", bob.login)]).await;
+    let kitchen = serve(&app).await;
+    let mut stream = kitchen.stream("", &alice).await;
+    let mut counts = stream.next_named("frame", Duration::from_secs(5)).await["panels"]["counts"].clone();
+    while counts["others"] != 1 {
+        counts = stream.next_named("update", Duration::from_secs(5)).await["panels"]["counts"].clone();
+    }
+    assert_eq!(counts["active"], 1, "{counts}");
+
+    access.store(0, Ordering::SeqCst);
+    app.travel(31.seconds());
+    while counts["others"] != 0 {
+        counts = stream.next_named("update", Duration::from_secs(5)).await["panels"]["counts"].clone();
+    }
+    processes.assert_nothing_ran();
+
+    Ok(())
+}
+
 /// Each repository is asked on its own: GitHub refuses Alice one repository while it hangs on
 /// another, and the refused one's Box leaves her open stream at the next recheck, long before the
 /// hanging ask gives up. The other's Box stays on its last answer.

@@ -15185,3 +15185,10 @@ records the shape; these are the details the design left open.
   made three reads; a value of another shape is `None` for that key alone, as a read of one key answers): one pass
   median 12 to 25 ms over four runs (max 17 to 42 ms), five at once 92 to 139 ms. The load of the Box (70 to 75)
   moves these numbers more than the change did, so five at once shows no gain that the runs can tell apart.
+- **Step 1's attention poll test became a stream test.** `tests/box_list.rs`'s
+  `the_attention_poll_gives_the_stored_counts_and_counts_again_behind_them` reloaded `attention` and the counts
+  alone and asserted that no `sc ls` ran. Step 2 removes that poll: a partial reload is a whole page load again, so
+  it lists behind the page. The behaviour it guarded, an idle tab's counts following GitHub without `sc`, is now
+  the stream's, and `tests/dashboard_stream.rs` `the_counts_of_an_open_stream_follow_github` asserts it (it fails
+  when the stream's recheck stops counting behind). The stream's `others_counts::kept` also takes a view's live
+  number over the stored count, as step 1's final review made `of` do.
