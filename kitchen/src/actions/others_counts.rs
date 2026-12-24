@@ -96,12 +96,46 @@ fn key(user: &User) -> String {
     format!("others-counts:{}", user.id)
 }
 
+/// The numbers views last found with live answers, each with when. They are kept apart from the
+/// stored numbers, so they are written even before any count is stored, and a count that began
+/// before one stores that view's number instead of its own.
+fn listed_key(user: &User) -> String {
+    format!("{}:listed", key(user))
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+struct Found {
+    boxes: Option<(usize, Timestamp)>,
+    deleted: Option<(usize, Timestamp)>,
+}
+
+impl Found {
+    /// The count's numbers, with each number a view found after the count began in its place.
+    fn over(self, mut counts: OthersCounts) -> OthersCounts {
+        if let Some((boxes, at)) = self.boxes.filter(|(_, at)| *at > counts.at) {
+            counts.boxes = boxes;
+            counts.listed_at = counts.listed_at.max(Some(at));
+        }
+        if let Some((deleted, at)) = self.deleted.filter(|(_, at)| *at > counts.at) {
+            counts.deleted = deleted;
+            counts.listed_at = counts.listed_at.max(Some(at));
+        }
+        counts
+    }
+}
+
 /// Writes a number a view just found with live answers into the person's stored numbers, so a
 /// count stored before it, which may be higher, is not shown again. The numbers keep the time
 /// their count began, since the others are as old as that. Without stored numbers nothing is
 /// written: the next count finds them.
 pub async fn listed(user: &User, found: Listed) -> laravel::Result<()> {
     let store = cache::store(STORE)?;
+    let mut live: Found = store.get(&listed_key(user)).await.unwrap_or(None).unwrap_or_default();
+    match found {
+        Listed::Boxes(boxes) => live.boxes = Some((boxes, now())),
+        Listed::Deleted(deleted) => live.deleted = Some((deleted, now())),
+    }
+    store.put(&listed_key(user), live, USABLE_SECONDS.seconds()).await?;
     let Some(stored) = store.get::<OthersCounts>(&key(user)).await.unwrap_or(None) else {
         return Ok(());
     };
@@ -135,8 +169,8 @@ async fn anything_of_others(user: &User) -> laravel::Result<bool> {
 }
 
 /// Counts in the background and stores the numbers, unless GitHub failed to answer for a
-/// repository or a view wrote a number after the count began: then the stored numbers stay as
-/// they were. One count per person runs at a time, across the Kitchen's processes, and its
+/// repository: then the stored numbers stay as they were. A number a view found after the count
+/// began replaces the count's own. One count per person runs at a time, across the Kitchen's processes, and its
 /// numbers are stored only within its deadline and while it still holds the lock.
 fn count_behind(token: Token, user: User) -> laravel::Result<()> {
     task::background(async move {
@@ -152,11 +186,9 @@ fn count_behind(token: Token, user: User) -> laravel::Result<()> {
                     return Ok(());
                 };
                 let store = cache::store(STORE)?;
-                let stored: Option<OthersCounts> = store.get(&key(&user)).await.unwrap_or(None);
-                let overtaken = stored
-                    .and_then(|stored| stored.listed_at)
-                    .is_some_and(|listed_at| listed_at > counts.at);
-                if !overtaken && lock.refresh().await? {
+                let live: Found = store.get(&listed_key(&user)).await.unwrap_or(None).unwrap_or_default();
+                let counts = live.over(counts);
+                if lock.refresh().await? {
                     store.put(&key(&user), &counts, USABLE_SECONDS.seconds()).await?;
                 }
                 Ok(())
@@ -229,4 +261,43 @@ async fn counted(token: Token, user: &User) -> laravel::Result<Option<OthersCoun
 
 fn now() -> Timestamp {
     Timestamp::from(laravel::now())
+}
+
+#[cfg(test)]
+mod tests {
+    use laravel::time::Timestamp;
+
+    use super::{Found, OthersCounts};
+
+    fn at(second: i64) -> Timestamp {
+        Timestamp::from_second(second).unwrap()
+    }
+
+    fn counted_at(second: i64) -> OthersCounts {
+        OthersCounts {
+            boxes: 3,
+            deleted: 2,
+            running: 1,
+            at: at(second),
+            listed_at: None,
+        }
+    }
+
+    #[test]
+    fn a_number_a_view_found_after_the_count_began_wins() {
+        let found = Found {
+            boxes: Some((0, at(110))),
+            deleted: Some((5, at(90))),
+        };
+
+        let counts = found.over(counted_at(100));
+
+        assert_eq!((counts.boxes, counts.deleted, counts.running), (0, 2, 1));
+        assert_eq!(counts.listed_at, Some(at(110)));
+    }
+
+    #[test]
+    fn without_a_view_the_count_stands() {
+        assert_eq!(Found::default().over(counted_at(100)), counted_at(100));
+    }
 }

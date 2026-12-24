@@ -196,6 +196,12 @@ fn failed_key(key: &str) -> String {
     format!("{key}:failed")
 }
 
+/// When the last `sc ls` ended, whichever listing was kept: an older listing that ends last is not
+/// kept, but it still ended, and [`Kept::due`] counts from it.
+fn ended_key(key: &str) -> String {
+    format!("{key}:ended")
+}
+
 fn seconds_since(at: Timestamp) -> i64 {
     Timestamp::from(laravel::now()).duration_since(at).as_secs()
 }
@@ -208,6 +214,10 @@ fn seconds_since(at: Timestamp) -> i64 {
 async fn keep(listed: Option<&[Machine]>, ended: Ended) -> laravel::Result<()> {
     let store = cache::store(STORE)?;
     let key = kept_key()?;
+    let last_end: Option<Timestamp> = store.get(&ended_key(&key)).await.unwrap_or(None);
+    if last_end.is_none_or(|at| at < ended.finished_at) {
+        store.put(&ended_key(&key), ended.finished_at, 7.days()).await?;
+    }
     let Some(machines) = listed else {
         return store.put(&failed_key(&key), ended, 7.days()).await;
     };
@@ -244,10 +254,12 @@ pub async fn kept() -> laravel::Result<Kept> {
     let listed: Option<Listed> = store.get(&key).await.unwrap_or(None);
     let failed: Option<Ended> = store.get(&failed_key(&key)).await.unwrap_or(None);
     let observed_at = listed.as_ref().map(|listed| listed.observed_at);
+    let last_end: Option<Timestamp> = store.get(&ended_key(&key)).await.unwrap_or(None);
     let finished_at = listed
         .as_ref()
         .map(|listed| listed.finished_at)
-        .max(failed.map(|failed| failed.finished_at));
+        .max(failed.map(|failed| failed.finished_at))
+        .max(last_end);
 
     Ok(Kept {
         machines: listed.map(|listed| listed.machines),

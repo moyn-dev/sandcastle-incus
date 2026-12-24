@@ -158,6 +158,25 @@ decisions live in `docs/adr/`. Newest first.
 - **The card's `as of` comes from `checked_at` and the page's clock** (`StatusAge` with `useNow`), shown past 20
   seconds, in a component of its own so the clock re-renders the label and not the card.
 
+## 2026-12-24: what the fifth review of step 1 found (#567)
+
+- **A view's live number is kept apart and wins over an older count** (`others_counts::Found`). The fourth round
+  wrote it only into stored numbers, so with none stored it was lost, and a count that began before the view could
+  still store the older, higher number. Now each view's number and its time go to `others-counts:<id>:listed`, also
+  when nothing is stored, and a count behind stores the view's number in place of its own when the view listed after
+  the count began. Before this, an overtaken count was dropped whole, which also lost its other numbers. The
+  interleaving the review named (a view writing between a count's read and write) cannot be staged with the
+  framework's fakes; `Found::over` has unit tests.
+- **Every `sc ls` end is kept on its own key** (`sc-listing:<project>:ended`), whether its listing was kept or not,
+  so an older listing that ends last still starts the 15 second wait. `Kept::due` reads the latest of the three
+  ends. Not staged in a test for the same reason: the process fake answers at once and in order.
+- **A view without rows does not say it is refreshing.** `box_list::rows` starts no `sc ls` for no rows, so the page
+  no longer reloads twelve times for nothing.
+- **Not changed: a coworker's refresh younger than 20 s reaches a launcher with no stored refusal and no recent
+  allow.** Main returns a status younger than 20 s to anyone `find_box` admits, the launcher included, without
+  asking, so step 1 does not widen this. A refusal, once stored, wins over that status (fourth round). That a
+  refusal is forgotten after seven days matches main, which shows recorded titles always.
+
 ## 2026-12-24: what the fourth review of step 1 found (#567)
 
 - **A refusal stays in force until GitHub allows again.** A stored refusal lapsed after five minutes, and then a

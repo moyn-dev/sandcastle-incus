@@ -124,6 +124,8 @@ pub async fn show(
         }
     }
 
+    // A view without rows starts no `sc ls` (`box_list::rows`), so it waits for none.
+    let states_refreshing = kept.due() && !boxes.is_empty();
     Ok(inertia::render(
         "Dashboard",
         props! {
@@ -139,7 +141,7 @@ pub async fn show(
             // own clock, so a page whose list is not reloaded still ages them.
             states_as_of => kept.observed_at,
             // `sc ls` is asked behind the page: it reloads the rows once soon.
-            states_refreshing => kept.due(),
+            states_refreshing => states_refreshing,
             github_error => viewer.github_error(),
             herdr => herdr.links,
             attention => attention,
