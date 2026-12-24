@@ -11,16 +11,15 @@ decisions live in `docs/adr/`. Newest first.
   It needs no new repository and no new account. CI, the release workflow, `scripts/release-local.sh` (a clone of
   the commit) and the kitchen-e2e source tar read the checkout, so they find it. A git dependency on a fork was the
   alternative; it would need a repository to keep and a network fetch at every cold build.
-- **Two commits**: the first adds the crate exactly as crates.io serves it (its checksum is the one `Cargo.lock` had),
-  so the second commit's diff is the whole patch.
+- **The crate is added exactly as crates.io serves it** (its checksum is the one `Cargo.lock` had). `PATCH.md` says to
+  diff against the published `.crate`, so the patch can be read whatever way the pull request is merged.
 - **Only change 1, the write-first `claim`.** Change 2, holding the slot until its connections close, is what
-  laravel/rust-framework#1456 merged upstream on 2026-12-23. It touches the pool and two more crates, and change 1
+  laravel/rust-framework#1456 merged upstream on 2026-12-23. It changes four files of the database crate, and change 1
   alone made every test pass under an injected close delay of up to 1.5 s. A busy or locked error now stays an
   error: in the published crate any database error at the claim's read meant "rebuild the slot", which would have
   turned a lock held past the busy timeout into a rebuild of the slot.
 - **`UPDATE … SET seeded = seeded`** takes the write lock without changing the claim's later statements.
   `DELETE … RETURNING` would also work on SQLite. The `UPDATE` keeps the diff to one statement and one error rule.
-  It is SQLite-only in effect (MySQL counts changed rows), which `PATCH.md` says; the Kitchen tests only on SQLite.
 - **`vite.config.ts` leaves `patches/**` out of `vp fmt`**, which otherwise reformats the crate's `Cargo.toml` and
   `.cargo_vcs_info.json` and fails `npm run check`. Upstream's files stay byte for byte as published.
 

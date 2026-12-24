@@ -11,7 +11,9 @@ There is one change, in `src/db/migrations/refresh.rs`. `claim` now starts with 
 `UPDATE refreshed_database SET seeded = seeded WHERE fingerprint = ?`. It then reads and deletes
 as before. A busy or locked error from SQLite is now returned as an error and no longer leads to a
 rebuild of the slot. Any other database error, such as a missing table, still leads to a rebuild.
-`git log -p -- kitchen/patches` shows the change: the first commit adds the crate unchanged.
+To see the change, diff this directory against the published crate,
+`https://static.crates.io/crates/laravel-rust-database/laravel-rust-database-0.2.0.crate`.
+Only `src/db/migrations/refresh.rs` and this file differ.
 
 ## Why
 
@@ -22,9 +24,6 @@ the first lock of a transaction. So a write that overlapped the closing connecti
 with "database is locked" at application boot, and did not wait the 10 s that the Kitchen sets.
 Now that the first statement writes, the next test waits until the earlier connection has closed.
 See moyn-dev/sandcastle-incus#336 for the measurements.
-
-The `UPDATE` matches rows and SQLite counts matched rows. MySQL counts only changed rows, so this
-form fits SQLite only, which is the only database the Kitchen tests use.
 
 ## When it goes away
 
