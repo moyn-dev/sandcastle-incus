@@ -2120,7 +2120,7 @@ func TestTailscaleUpDryRunRedactsAuthKey(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload.InstanceName != "sc2-acme-default" {
+	if payload.InstanceName != "sidecar" {
 		t.Fatalf("InstanceName = %q", payload.InstanceName)
 	}
 	if !payload.HasAuthKey {
@@ -2163,7 +2163,7 @@ func TestTailscaleUpUsesCurrentTenant(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload.Reference != "acme" || payload.InstanceName != "sc2-acme-default" {
+	if payload.Reference != "acme" || payload.InstanceName != "sidecar" {
 		t.Fatalf("payload = %#v", payload)
 	}
 }
@@ -2196,7 +2196,7 @@ func TestTailscaleUpRunsExecutor(t *testing.T) {
 	if !runner.called {
 		t.Fatal("expected tailscale runner call")
 	}
-	if runner.plan.InstanceName != "sc2-acme-default" {
+	if runner.plan.InstanceName != "sidecar" {
 		t.Fatalf("InstanceName = %q", runner.plan.InstanceName)
 	}
 	if runner.plan.AuthKey != "tskey-secret" {
@@ -2280,7 +2280,7 @@ func TestTailscaleDownUsesCurrentTenant(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload.Reference != "acme" || payload.InstanceName != "sc2-acme-default" {
+	if payload.Reference != "acme" || payload.InstanceName != "sidecar" {
 		t.Fatalf("payload = %#v", payload)
 	}
 }

@@ -3,6 +3,7 @@ package incusx
 import (
 	"context"
 	"fmt"
+	"github.com/moyn-dev/sandcastle-incus/internal/naming"
 	"io"
 	"net/http"
 	"path"
@@ -57,7 +58,8 @@ func (s TopologyStore) GetTopology(ctx context.Context, request tenant.TopologyR
 	}
 	projectServer := server.UseProject(request.IncusProject)
 	infraServer := server.UseProject(request.InfraProject)
-	tailscaleInstance := tenant.TailscaleInstanceName(request.IncusProject)
+	// The Tailscale sidecar is the instance "sidecar" in the infra project (#370).
+	tailscaleInstance := naming.V2SidecarInstanceName
 	topology := tenant.Topology{
 		TailscaleInstance: tailscaleInstance,
 		DurableVolumes:    map[string]bool{},

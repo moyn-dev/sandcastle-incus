@@ -1121,6 +1121,7 @@ echo "token len: ${#TOKEN}"
 - CoreDNS: `incus exec big:sc2-e2etest --project sc2-e2etest -- /usr/local/bin/coredns -version` → `CoreDNS-1.14.3`, service `active`. ✅
 - `$TOKEN` non-empty (~640 chars). ✅
 - ⚠️ **Tailscale readiness race:** the automated `tailscale up` during create can land before `tailscaled` is ready → sidecar shows `Logged out`. Manual `tailscale up --auth-key=$TAILSCALE_AUTH_KEY --advertise-routes=10.249.0.0/24` **succeeds** (joins as `sc2-e2etest`). **Fix pending:** add a `tailscaled` readiness wait/retry in `v2TailscaleUp`.
+- **`sc tailscale` repair (#370, operator):** with the admin remote, `sc --remote <admin-remote> tailscale status $TENANT` reports `Running`, the sidecar's tailnet IP and the advertised `/24`; `sc --remote <admin-remote> tailscale up $TENANT --auth-key "$TAILSCALE_AUTH_KEY"` succeeds on an already-joined sidecar (no "mention all non-default flags" refusal) and leaves its tailnet hostname, `--accept-dns=false`, `tag:sandcastle` and the accept-routes value of the tenant's tailnet egress unchanged (`incus exec --project sc2-$TENANT sidecar -- tailscale debug prefs`). With a tenant's restricted remote, each of `up`/`status`/`down` fails and says operator (admin Incus) access is needed. Unit-covered (`TestPlansTargetTheSidecarInTheInfraProject`, `TestPlanUpPassesTheConvergeSettings`); the live run needs a person.
 
 ---
 

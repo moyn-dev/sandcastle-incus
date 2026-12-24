@@ -38,12 +38,6 @@ const (
 	V2HomeShareProfileName = "homeshare"
 )
 
-// TailscaleInstanceName returns the Incus instance name for the tenant's Tailscale sidecar.
-// It uses the Incus project name so the host appears with the tenant identity in the Tailnet.
-func TailscaleInstanceName(incusProjectName string) string {
-	return incusProjectName
-}
-
 // PrivateNetworkName returns the bridge network name for a tenant. Bridge networks are subject to
 // Linux's 15-char IFNAMSIZ-1 limit, so long project names use a stable hashed name instead of a
 // truncation that can collide across tenants.

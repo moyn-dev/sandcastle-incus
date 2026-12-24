@@ -28,9 +28,16 @@ type UpPlan struct {
 	InstanceName    string         `json:"instanceName"`
 	AdvertiseRoutes []string       `json:"advertiseRoutes"`
 	AdvertiseTags   []string       `json:"advertiseTags,omitempty"`
-	HasAuthKey      bool           `json:"hasAuthKey"`
-	AuthKey         string         `json:"-"`
-	Command         []string       `json:"command"`
+	// AcceptRoutes follows the tenant's tailnet egress, as the tenant
+	// converge sets it (ADR-0033).
+	AcceptRoutes bool `json:"acceptRoutes"`
+	// DefaultHostname is the tailnet hostname used when the sidecar has
+	// none yet: the converge's fallback, the infra project name. A sidecar
+	// that already has one keeps it (read from its prefs when up runs).
+	DefaultHostname string   `json:"defaultHostname"`
+	HasAuthKey      bool     `json:"hasAuthKey"`
+	AuthKey         string   `json:"-"`
+	Command         []string `json:"command"`
 }
 
 type RunSession struct {
@@ -64,9 +71,11 @@ func PlanUp(ctx context.Context, admin config.Admin, store tenant.IncusTenantSto
 	plan := UpPlan{
 		Reference:       ref.String(),
 		Tenant:          summary,
-		InstanceName:    tenant.TailscaleInstanceName(summary.IncusName),
+		InstanceName:    naming.V2SidecarInstanceName,
 		AdvertiseRoutes: []string{summary.PrivateCIDR},
 		AdvertiseTags:   tags,
+		AcceptRoutes:    summary.TailnetEgress,
+		DefaultHostname: summary.InfraProject,
 		HasAuthKey:      strings.TrimSpace(request.AuthKey) != "",
 		AuthKey:         strings.TrimSpace(request.AuthKey),
 	}
@@ -78,8 +87,13 @@ func ExecCommand(plan UpPlan) []string {
 	return command(plan, false)
 }
 
+// command is `tailscale up` with every setting the tenant converge gives the
+// sidecar (tenant_create_v2.go v2TailscaleUp): advertised route and tags,
+// --accept-dns=false, accept-routes from the egress toggle, and the hostname.
+// Tailscale refuses an `up` that leaves out a non-default setting, so the
+// hostname is the sidecar's current one, read from its prefs at run time.
 func command(plan UpPlan, redact bool) []string {
-	args := []string{"tailscale", "up", "--timeout=" + DefaultUpTimeout, "--advertise-routes=" + strings.Join(plan.AdvertiseRoutes, ",")}
+	args := []string{"tailscale", "up", "--timeout=" + DefaultUpTimeout, "--advertise-routes=" + strings.Join(plan.AdvertiseRoutes, ","), "--accept-dns=false", tenant.SidecarAcceptRoutesFlag(plan.AcceptRoutes)}
 	if len(plan.AdvertiseTags) > 0 {
 		args = append(args, "--advertise-tags="+strings.Join(plan.AdvertiseTags, ","))
 	}
@@ -91,9 +105,10 @@ func command(plan UpPlan, redact bool) []string {
 		args = append(args, "--auth-key="+authKey)
 	}
 	if redact {
-		return args
+		return append(args, "--hostname=<current, else "+plan.DefaultHostname+">")
 	}
-	return []string{"/bin/sh", "-lc", tailscaledBootstrapScript() + "; exec " + strings.Join(shellQuoteArgs(args), " ")}
+	hostname := "hn=$(tailscale debug prefs 2>/dev/null | sed -n 's/^[[:space:]]*\"Hostname\":[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p' | head -n 1); [ -n \"$hn\" ] || hn=" + shellQuoteArgs([]string{plan.DefaultHostname})[0]
+	return []string{"/bin/sh", "-lc", tailscaledBootstrapScript() + "; " + hostname + "; exec " + strings.Join(shellQuoteArgs(args), " ") + ` "--hostname=$hn"`}
 }
 
 func tailscaledBootstrapScript() string {
@@ -165,7 +180,9 @@ func findTenant(ctx context.Context, store tenant.IncusTenantStore, ref naming.T
 	for _, summary := range tenants {
 		if summary.Tenant == ref.Tenant {
 			if summary.PrivateCIDR == "" {
-				return tenant.Summary{}, fmt.Errorf("Sandcastle tenant %s has no private CIDR", ref.String())
+				// A tenant certificate cannot read the infra project, which
+				// holds the network and the sidecar.
+				return tenant.Summary{}, fmt.Errorf("Sandcastle tenant %s: its infra project is not readable with these credentials; sc tailscale acts on the tenant sidecar and needs operator (admin Incus) access", ref.String())
 			}
 			return summary, nil
 		}
