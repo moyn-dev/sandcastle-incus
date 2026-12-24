@@ -55,6 +55,8 @@ pub struct Overview {
     pub failed_updates: Vec<Failed>,
     /// The Box image a new Box is created from.
     pub image: BoxImage,
+    /// Each build of the Box image and of the shown Boxes' Repository images, with what moved (#576, part 4).
+    pub image_history: super::images::ImageHistory,
     /// When the release lookups last ran, as the relaunch preview says it.
     pub upstream: Health,
     /// Every lookup whose last ask failed, each named by its source.
@@ -276,6 +278,16 @@ pub async fn overview(viewer: &mut Viewer<'_>, scope: Scope) -> laravel::Result<
         });
     }
 
+    let repositories: Vec<(u64, String)> = seen
+        .iter()
+        .filter_map(|(record, _)| {
+            record
+                .github_repository_id
+                .map(|id| (id, format!("{}/{}", record.owner, record.repo)))
+        })
+        .collect();
+    let image_history = super::images::history(&repositories).await?;
+
     let tools = parts
         .iter()
         .enumerate()
@@ -308,6 +320,7 @@ pub async fn overview(viewer: &mut Viewer<'_>, scope: Scope) -> laravel::Result<
         failed_updates,
         boxes,
         image,
+        image_history,
         upstream: known.health(),
         failures: failures(&known),
         states_as_of: kept.observed_at,

@@ -173,6 +173,7 @@ fn props(page: &TestResponse) -> Value {
         "waiting",
         "failed_updates",
         "image",
+        "image_history",
         "upstream",
         "failures",
         "states_as_of",
@@ -512,6 +513,7 @@ async fn the_page_sc_and_mcp_answer_the_same(app: Application) -> laravel::Resul
         "waiting",
         "failed_updates",
         "image",
+        "image_history",
         "upstream",
         "failures",
     ] {
@@ -604,6 +606,118 @@ async fn the_box_image_s_versions_are_read_from_its_build_alias_by_fingerprint(
     assert!(overview["image"]["failed_at"].is_string());
     assert!(overview["image"]["error"].as_str().unwrap().contains("image aliases"));
     assert_eq!(overview["image"]["build"], "kitchen-box-20261201-100000");
+    Ok(())
+}
+
+/// Part 4: each build of the Box image and of the Repository images of the Boxes shown, newest
+/// first, with what moved since the build before and the releases between; a build from before
+/// versions were recorded says so, and another repository's image is not named.
+#[laravel::test(app = simulated_app)]
+async fn the_image_history_names_what_moved_between_builds_with_its_releases(app: Application) -> laravel::Result<()> {
+    refresh_upstream().await?;
+    let browser = sign_in(&app, &Person::new("ada")).await;
+    let (mut record, _) = launched_box("ada", "kitchen", 1).await?;
+    laravel::model::update!(record {
+        github_repository_id: Some(77_u64)
+    })
+    .await?;
+    keep_listing(&["ada-kitchen-1"], &[]).await;
+
+    let (old_box, new_box) = ("b".repeat(64), "a".repeat(64));
+    let (old_repo, new_repo, other) = ("d".repeat(64), "e".repeat(64), "f".repeat(64));
+    let stable = format!("kitchen-repo-{ORG}-kitchen");
+    let bake = |build: &str, codex: &str| {
+        format!(
+            "kitchen-repo-image repository=77 build={build} base={new_box} setup={} secrets={} siblings=- tools=codex@{codex},npm:t3@{T3}",
+            "1".repeat(64),
+            "2".repeat(64)
+        )
+    };
+    let (old_build, new_build) = (format!("{stable}-20261220-100000"), format!("{stable}-20261224-100000"));
+    let images = json!([
+        {"name": "", "fingerprint": old_box, "createdAt": "2026-12-01T10:05:00Z", "description": ""},
+        {"name": "", "fingerprint": new_box, "createdAt": "2026-12-24T10:05:00Z", "description": ""},
+        {"name": "", "fingerprint": old_repo, "createdAt": "2026-12-20T10:05:00Z", "description": ""},
+        {"name": "", "fingerprint": new_repo, "createdAt": "2026-12-24T11:05:00Z", "description": ""},
+        {"name": "", "fingerprint": other, "createdAt": "2026-12-24T11:05:00Z", "description": ""}
+    ]);
+    let others = json!({"name": "kitchen-repo-acme-secret", "fingerprint": other,
+        "description": format!("kitchen-repo-image repository=88 build=kitchen-repo-acme-secret-20261224-100000 base={new_box} setup={} secrets={} siblings=- tools=codex@0.1.0", "1".repeat(64), "2".repeat(64))});
+    {
+        let _sc = images_sc(
+            json!([
+                {"name": "kitchen-box-latest", "fingerprint": new_box, "description": ""},
+                {"name": "kitchen-box-20261224-100000", "fingerprint": new_box, "description": "kitchen-box-image tools=codex@0.174.0"},
+                {"name": "kitchen-box-20261201-100000", "fingerprint": old_box, "description": ""},
+                {"name": stable, "fingerprint": old_repo, "description": bake(&old_build, "0.174.0")},
+                {"name": old_build, "fingerprint": old_repo, "description": ""},
+                others
+            ]),
+            images.clone(),
+        );
+        box_images::refresh().await?;
+    }
+    // The next bake moves the stable alias; the older build keeps the versions read while it was the newest.
+    {
+        let _sc = images_sc(
+            json!([
+                {"name": "kitchen-box-latest", "fingerprint": new_box, "description": ""},
+                {"name": "kitchen-box-20261224-100000", "fingerprint": new_box, "description": "kitchen-box-image tools=codex@0.174.0"},
+                {"name": "kitchen-box-20261201-100000", "fingerprint": old_box, "description": ""},
+                {"name": stable, "fingerprint": new_repo, "description": bake(&new_build, CODEX)},
+                {"name": old_build, "fingerprint": old_repo, "description": ""},
+                {"name": new_build, "fingerprint": new_repo, "description": ""},
+                others
+            ]),
+            images,
+        );
+        box_images::refresh().await?;
+    }
+
+    let processes = process::fake().prevent_stray_processes();
+    let overview = props(&app.get("/tools").with_cookies_from(&browser).await);
+    processes.assert_nothing_ran();
+    let history = &overview["image_history"];
+
+    let box_image = history["box_image"].as_array().unwrap();
+    assert_eq!(box_image.len(), 2);
+    assert_eq!(box_image[0]["alias"], "kitchen-box-20261224-100000");
+    assert_eq!(box_image[0]["in_use"], true);
+    assert_eq!(box_image[0]["recorded"], true);
+    assert_eq!(
+        box_image[0]["since"],
+        Value::Null,
+        "the build before it recorded nothing"
+    );
+    assert_eq!(box_image[1]["recorded"], false);
+    assert_eq!(box_image[1]["in_use"], false);
+
+    let repositories = history["repositories"].as_array().unwrap();
+    assert_eq!(
+        repositories.len(),
+        1,
+        "another repository's image is not named: {repositories:?}"
+    );
+    assert_eq!(repositories[0]["repository"], format!("{ORG}/kitchen"));
+    let builds = repositories[0]["builds"].as_array().unwrap();
+    assert_eq!(builds.len(), 2);
+    assert_eq!(builds[0]["alias"], new_build);
+    assert_eq!(builds[0]["in_use"], true);
+    assert_eq!(builds[0]["since"], old_build);
+    let moves = builds[0]["moves"].as_array().unwrap();
+    assert_eq!(moves.len(), 1, "only Codex moved: {moves:?}");
+    assert_eq!(moves[0]["label"], "Codex");
+    assert_eq!(moves[0]["from"], "0.174.0");
+    assert_eq!(moves[0]["to"], CODEX);
+    assert_eq!(moves[0]["releases"][0]["version"], CODEX);
+    assert_eq!(
+        moves[0]["releases"][0]["notes"], "<script>alert(1)</script>",
+        "text, which React escapes"
+    );
+    assert_eq!(builds[1]["alias"], old_build);
+    assert_eq!(builds[1]["in_use"], false);
+    assert_eq!(builds[1]["recorded"], true, "kept from when it was the newest");
+    assert!(!overview.to_string().contains("acme-secret"));
     Ok(())
 }
 

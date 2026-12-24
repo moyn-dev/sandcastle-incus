@@ -22,6 +22,8 @@ import type {
     BoxTools,
     Cell,
     FailedUpdate,
+    ImageBuild,
+    ImageHistory as History,
     LookupState,
     ToolRow,
     ToolsOverview,
@@ -364,6 +366,97 @@ function FailedUpdates({ failed }: { failed: FailedUpdate[] }) {
     );
 }
 
+function Moves({ build }: { build: ImageBuild }) {
+    if (!build.recorded) return <Muted>versions not recorded for this build</Muted>;
+    if (!build.since) return <Muted>the oldest recorded build shown</Muted>;
+    if (build.moves.length === 0) return <Muted>no tool moved</Muted>;
+    return (
+        <ul className="m-0 list-none space-y-1 p-0">
+            {build.moves.map((move) => (
+                <li key={move.key}>
+                    <b>{move.label}</b>{' '}
+                    <span className="font-mono">
+                        {move.from ?? 'none'} → {move.to ?? 'removed'}
+                    </span>
+                    {move.releases.length > 0 && (
+                        <details className="text-xs">
+                            <summary className="cursor-pointer text-muted">
+                                {move.releases_total} release{move.releases_total === 1 ? '' : 's'}
+                                {move.releases_total > move.releases.length &&
+                                    `, the newest ${move.releases.length} shown`}
+                            </summary>
+                            {move.releases.map((release) => (
+                                <div key={release.version} className="mt-1.5">
+                                    <a href={release.url} className="font-mono text-accent" rel="noreferrer">
+                                        {release.version}
+                                    </a>
+                                    {release.published_at && (
+                                        <span className="text-muted">
+                                            {' '}
+                                            · <When at={release.published_at} />
+                                        </span>
+                                    )}
+                                    {release.notes && (
+                                        <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap rounded bg-code p-2">
+                                            {release.notes}
+                                        </pre>
+                                    )}
+                                </div>
+                            ))}
+                        </details>
+                    )}
+                </li>
+            ))}
+        </ul>
+    );
+}
+
+function Builds({ builds }: { builds: ImageBuild[] }) {
+    return (
+        <ul className="m-0 list-none space-y-1.5 p-0 text-sm">
+            {builds.map((build) => (
+                <li key={build.fingerprint} className="rounded-lg border border-border px-3 py-2 wrap-anywhere">
+                    <code className="rounded bg-code px-1.5 py-0.5">{build.alias}</code>{' '}
+                    <span className="text-muted">
+                        built <When at={build.built_at} />
+                    </span>
+                    {build.in_use && <span className="ml-1.5 text-ok">· new Boxes start from it</span>}
+                    {build.gone_at && (
+                        <span className="ml-1.5 text-muted">
+                            · removed <When at={build.gone_at} />
+                        </span>
+                    )}
+                    <div className="mt-1">
+                        <Moves build={build} />
+                    </div>
+                </li>
+            ))}
+        </ul>
+    );
+}
+
+function ImageHistory({ history }: { history: History }) {
+    if (history.box_image.length === 0 && history.repositories.length === 0) return null;
+    return (
+        <Section title="Image history" id="image-history">
+            {history.box_image.length > 0 && (
+                <>
+                    <h3 className="mt-0 mb-1.5 text-sm font-medium">Box image</h3>
+                    <Builds builds={history.box_image} />
+                </>
+            )}
+            {history.repositories.map((repository) => (
+                <div key={repository.repository} className="mt-3">
+                    <h3 className="mt-0 mb-1.5 text-sm font-medium">
+                        Repository image of <span className="font-mono">{repository.repository}</span>
+                    </h3>
+                    <Builds builds={repository.builds} />
+                </div>
+            ))}
+        </Section>
+    );
+}
+
 const TONE: Record<ToolCell['cell']['status'], string> = {
     behind: 'border-warn/60 bg-warn/10 text-warn',
     restart_t3: 'border-accent/60 bg-accent/10 text-accent',
@@ -531,6 +624,7 @@ export default function ToolsIndex({
     waiting,
     failed_updates,
     image,
+    image_history,
     upstream,
     failures,
     states_as_of,
@@ -580,6 +674,7 @@ export default function ToolsIndex({
             </Section>
             <Waiting waiting={waiting} />
             <FailedUpdates failed={failed_updates} />
+            <ImageHistory history={image_history} />
             <Boxes boxes={boxes} tools={tools} filter={filter} clear={() => setFilter(null)} />
         </AppLayout>
     );

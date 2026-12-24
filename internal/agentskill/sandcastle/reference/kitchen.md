@@ -283,6 +283,10 @@ sc kitchen tools --json          # the Kitchen's answer as is: tools, boxes (cel
   that does not say. Counts keep them apart; none of them is up to date.
 - `failed_updates` names each tool a Box's newest Launch tried to move that
   stayed (`wanted`, `keeps`, `why`, `job`): look at that job's log.
+- `image_history` lists the builds of the Box image and of the Repository
+  images of the Boxes shown, newest first, each with `moves` since the build
+  before it (`from`, `to`, the releases between). `recorded: false` is a build
+  from before the bake recorded its versions: nothing to compare.
 - `waiting` names each model T3 says needs a newer agent CLI (`needs`, `has`).
   `installed_suffices` means the version is installed: restart T3.
 - Each tool's `lookup` names its source and when it last answered, so one

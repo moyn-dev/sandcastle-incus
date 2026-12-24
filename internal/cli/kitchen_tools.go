@@ -25,6 +25,7 @@ type kitchenTools struct {
 	Waiting         []kitchenWaiting  `json:"waiting"`
 	FailedUpdates   []kitchenFailed   `json:"failed_updates"`
 	Image           kitchenBoxImage   `json:"image"`
+	ImageHistory    kitchenImageHist  `json:"image_history"`
 	Upstream        kitchenUpstream   `json:"upstream"`
 	Failures        []kitchenLookup   `json:"failures"`
 	StatesAsOf      *string           `json:"states_as_of"`
@@ -81,6 +82,68 @@ type kitchenFailed struct {
 	Keeps   *string `json:"keeps"`
 	Job     uint64  `json:"job"`
 	EndedAt string  `json:"ended_at"`
+}
+
+type kitchenImageHist struct {
+	BoxImage     []kitchenImageBuild `json:"box_image"`
+	Repositories []struct {
+		Repository string              `json:"repository"`
+		Builds     []kitchenImageBuild `json:"builds"`
+	} `json:"repositories"`
+}
+
+type kitchenImageBuild struct {
+	Alias    string  `json:"alias"`
+	BuiltAt  string  `json:"built_at"`
+	InUse    bool    `json:"in_use"`
+	GoneAt   *string `json:"gone_at"`
+	Recorded bool    `json:"recorded"`
+	Since    *string `json:"since"`
+	Moves    []struct {
+		Label         string  `json:"label"`
+		From          *string `json:"from"`
+		To            *string `json:"to"`
+		ReleasesTotal int     `json:"releases_total"`
+	} `json:"moves"`
+}
+
+// imageBuildsText prints one image's builds, newest first, with what moved;
+// release notes are left to the page and --json.
+func imageBuildsText(b *strings.Builder, title string, builds []kitchenImageBuild) {
+	fmt.Fprintf(b, "  %s:\n", title)
+	for _, build := range builds {
+		fmt.Fprintf(b, "    %s, built %s", cellSafe(build.Alias), cellSafe(build.BuiltAt))
+		if build.InUse {
+			b.WriteString(", new Boxes start from it")
+		}
+		if build.GoneAt != nil {
+			b.WriteString(", removed " + cellSafe(*build.GoneAt))
+		}
+		switch {
+		case !build.Recorded:
+			b.WriteString(": versions not recorded for this build\n")
+		case build.Since == nil:
+			b.WriteString(": the oldest recorded build shown\n")
+		case len(build.Moves) == 0:
+			b.WriteString(": no tool moved\n")
+		default:
+			b.WriteString("\n")
+			for _, move := range build.Moves {
+				fmt.Fprintf(b, "      %s %s → %s", cellSafe(move.Label), cellSafe(versionOr(move.From, "none")), cellSafe(versionOr(move.To, "removed")))
+				if move.ReleasesTotal > 0 {
+					fmt.Fprintf(b, " (%d releases)", move.ReleasesTotal)
+				}
+				b.WriteString("\n")
+			}
+		}
+	}
+}
+
+func versionOr(value *string, none string) string {
+	if value == nil {
+		return none
+	}
+	return *value
 }
 
 type kitchenWaiting struct {
@@ -280,6 +343,16 @@ func toolsText(tools kitchenTools, now time.Time) string {
 				line += ", " + cellSafe(*failed.Wanted) + " did not arrive"
 			}
 			fmt.Fprintf(&b, "%s: %s (job %d, %s)\n", line, cellSafe(failed.Why), failed.Job, cellSafe(failed.EndedAt))
+		}
+	}
+
+	if len(tools.ImageHistory.BoxImage) > 0 || len(tools.ImageHistory.Repositories) > 0 {
+		b.WriteString("\nImage history:\n")
+		if len(tools.ImageHistory.BoxImage) > 0 {
+			imageBuildsText(&b, "Box image", tools.ImageHistory.BoxImage)
+		}
+		for _, repository := range tools.ImageHistory.Repositories {
+			imageBuildsText(&b, "Repository image of "+cellSafe(repository.Repository), repository.Builds)
 		}
 	}
 

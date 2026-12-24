@@ -125,7 +125,7 @@ fn builds(rows: &mut [&ImageBuild], in_use: Option<&str>, known: &Known) -> Vec<
         .map(|(at, row)| {
             let now = tools(row);
             let before = at.checked_sub(1).map(|at| rows[at]);
-            let was = before.and_then(|before| tools(before));
+            let was = before.and_then(&tools);
             let moves = match (&was, &now) {
                 (Some(was), Some(now)) => moves(was, now, known),
                 _ => Vec::new(),

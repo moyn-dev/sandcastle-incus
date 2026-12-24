@@ -15619,3 +15619,11 @@ a token, which loses the notes of older releases on such a Kitchen.
   newest, and `unknown` when an agent's plugin list was not read. `absent` is left for a pack for no
   agent CLI on the Box. Alternative: count a missing tool as `behind`; rejected, because "8 behind"
   should keep meaning versions to move and the person asked to see "not installed".
+
+## 2026-12-24: the image history reads what the Kitchen already keeps (#576, part 4)
+
+- A bake's tool versions come from one more line of the bake's existing streamed command (`kitchen-image-tools=…`), not a new `sc connect`: the bake tests' strict fakes pin every command, and a second connect would add a call to every bake.
+- Repository image rows are read from the stable alias, the only alias with a description. A build is seen while it is the newest; when a newer bake moves the alias, its row keeps the versions read then. A Repository build is gone when its image is no longer listed, not when no alias names it, since a bake keeps the older build for a rollback.
+- Only repositories of the Boxes shown are named, by `boxes.github_repository_id`, so the page names no repository the person cannot see. Alternative: every Repository image to everyone, which leaks repository names.
+- Moves compare a build with the one before it of the same image, and only when both recorded versions. Builds from before #576 say "versions not recorded for this build" until the next build; there is nothing to compare them with.
+- Release notes: at most 5 releases per move and 1,500 characters each, from the release cache alone. Untrusted text, rendered as text.

@@ -13,6 +13,8 @@ export interface ToolsOverview {
     /** The tools each shown Box's newest Launch tried to move and that stayed at their old version. */
     failed_updates: FailedUpdate[];
     image: BoxImage;
+    /** Each build of the Box image and of the shown Boxes' Repository images, newest first. */
+    image_history: ImageHistory;
     /** As the relaunch preview says it. */
     upstream: ChangePreview['upstream'];
     /** Every lookup whose last ask failed, each named by its source. */
@@ -173,4 +175,35 @@ export interface LookupState {
     /** `null` when it never answered, or last answered before the Kitchen noted it. */
     answered_at: string | null;
     error: string | null;
+}
+
+/** The image history (#576, part 4). */
+export interface ImageHistory {
+    box_image: ImageBuild[];
+    repositories: { repository: string; builds: ImageBuild[] }[];
+    read_at: string | null;
+}
+
+export interface ImageBuild {
+    alias: string;
+    fingerprint: string;
+    built_at: string;
+    /** A Launch creates a new Box from this build now. */
+    in_use: boolean;
+    gone_at: string | null;
+    /** Whether its tool versions were recorded: a build from before #576 has none. */
+    recorded: boolean;
+    /** What moved since `since`, old to new; empty when either build is unrecorded. */
+    moves: ImageMove[];
+    since: string | null;
+}
+
+export interface ImageMove {
+    key: string;
+    label: string;
+    from: string | null;
+    to: string | null;
+    /** Newest first, at most five. */
+    releases: { version: string; url: string; published_at: string | null; notes: string }[];
+    releases_total: number;
 }
