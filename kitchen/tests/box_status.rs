@@ -14,7 +14,7 @@ use laravel::process::{self, ProcessFake};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
-use serde_json::{Value, json};
+use serde_json::json;
 use support::answered;
 
 const SIMULATE_TOKEN: &str = "e2e-shared-secret";
@@ -535,7 +535,7 @@ async fn the_page_renders_without_github_and_the_status_comes_from_github_after(
     app: Application,
 ) -> laravel::Result<()> {
     let _processes = sc_listing();
-    let _http = github_with_pull_21();
+    let http = github_with_pull_21();
     let alice = alice_through_github(&app).await;
     let machine = boxed("alice", "issues", 7, "issues/7").await?;
 
@@ -544,10 +544,8 @@ async fn the_page_renders_without_github_and_the_status_comes_from_github_after(
         .component("Dashboard")
         .equals("boxes.0.machine", machine.as_str())
         .equals("boxes.0.title", "Recorded title 7")
-        // Nothing is known yet: the page answers at once and asks GitHub behind it (#567).
-        .equals("boxes.0.status.pull", Value::Null)
-        .equals("boxes.0.status.refreshing", true)
         .etc();
+    http.assert_not_sent(|request| request.url().contains("/repos/"));
 
     answered(&app, &alice, &format!("/boxes/{machine}/status"))
         .await

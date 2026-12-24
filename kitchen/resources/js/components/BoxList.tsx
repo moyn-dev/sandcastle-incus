@@ -1,12 +1,7 @@
 import { Link } from '@inertiajs/react';
 import { memo, useEffect, useReducer, useState, type ReactNode } from 'react';
 
-import useBoxStatus, {
-    activity as activityOf,
-    parse,
-    threads as threadsOf,
-    usage as usageOf,
-} from '@/hooks/useBoxStatus';
+import useBoxStatus, { activity as activityOf, threads as threadsOf, usage as usageOf } from '@/hooks/useBoxStatus';
 import useNow from '@/hooks/useNow';
 import type { ListPage } from '@/types/boxes';
 import type { HeldCard } from '@/types/dashboard';
@@ -15,13 +10,14 @@ import BoxButtons, { RelaunchButton } from './BoxButtons';
 import BoxChanges, { ChangesLine, type Confirm } from './BoxChanges';
 import Age, { duration } from './Age';
 import BoxIcon from './BoxIcon';
+import { githubOf } from './cardGitHub';
 import JobStateTag from './JobStateTag';
 import Sparkline from './Sparkline';
 import T3Sheet from './T3Sheet';
 import ThreadLines from './ThreadLines';
 import T3Version from './T3Version';
 import useCardAction from './useCardAction';
-import { ageMs, remaining, unavailable, useT3, type T3 } from './useT3';
+import { ageMs, remaining, unavailable, UNAVAILABLE_AFTER_FAILURES, useT3, type T3 } from './useT3';
 import When from './When';
 import WorkProgress, { TargetBadge } from './WorkProgress';
 
@@ -305,9 +301,10 @@ function samplesOf(status: unknown) {
 
 /**
  * One Box as a card (#462): who and what on top, then its T3 and threads, its numbers, and its launch and buttons.
- * The card comes complete with the page and its stream keeps the Box's state, numbers, T3 and job current (#567).
- * What GitHub says comes from `/boxes/{machine}/status` alone, as step 1 asked it (`useBoxStatus`), and from the
- * page's first response until that answers: both follow the same gate. An open T3 sheet reads T3 itself.
+ * The card comes complete with the page, but for what GitHub says, and its stream keeps the Box's state, numbers, T3
+ * and job current (#567). What GitHub says comes from `/boxes/{machine}/status` alone, asked at once and then as
+ * step 1 asked it (`useBoxStatus`). An open T3 sheet reads T3 itself, and so does every card of a Kitchen without the
+ * `t3-attention` tick (`ask`), as before step 2.
  */
 const Card = memo(function Card({ box, from, expired }: { box: HeldCard; from: ListPage; expired: boolean }) {
     const [open, setOpen] = useState(false);
@@ -318,11 +315,17 @@ const Card = memo(function Card({ box, from, expired }: { box: HeldCard; from: L
     const action = useCardAction();
     const busy = action.busy || box.job?.state === 'queued' || box.job?.state === 'running';
     const enabled = box.reach && box.state === 'running' && !busy;
-    // The sheet reads T3 itself while it is open, and shows nothing past the page's authorization deadline.
-    const sheet = useT3(box.machine, enabled && open && !expired, open);
+    // The sheet reads T3 itself while it is open, and so does the card when nothing read the Box for it (`ask`); neither
+    // shows anything past the page's authorization deadline.
     const part = expired ? null : box.t3;
-    const state = enabled && !expired ? t3State(box) : null;
-    const down = !enabled || part?.state === 'unavailable' || unavailable(state, Date.now());
+    const asks = part?.state === 'ask';
+    const sheet = useT3(box.machine, enabled && (open || asks) && !expired, open);
+    const state = enabled && !expired ? (asks ? (sheet.state ?? null) : t3State(box)) : null;
+    const down =
+        !enabled ||
+        part?.state === 'unavailable' ||
+        unavailable(state, Date.now()) ||
+        (asks && (sheet.failures >= UNAVAILABLE_AFTER_FAILURES || (!state && sheet.failures > 0)));
     // An unavailable card counts no threads and no link: what it knows may be over.
     const live = down ? undefined : (state ?? undefined);
     const waiting = live?.threads.filter((t) => t.state === 'waiting').length ?? 0;
@@ -330,24 +333,19 @@ const Card = memo(function Card({ box, from, expired }: { box: HeldCard; from: L
     const countdown = remaining(live, Date.now());
     const old = !!state && state.stale;
     const github = useBoxStatus(box.machine);
-    const [first] = useState(() => parse(box.status));
-    const status = github.status ?? first;
-    const stale = github.failed || !!status?.stale;
+    const { status, stale } = github;
     const sampled = samplesOf(box.status);
-    const issueState = status ? status.issue_state : box.issue_state;
-    // A status that withholds GitHub's fields drops the row's title too.
-    const title = status?.github_hidden ? status.title : (status?.title ?? box.title);
+    const { issueState, title, pulls, checkedAt, changes: relaunch } = githubOf(status, box);
     const running = box.state === 'running';
     const usage = running ? sampled.usage : null;
     const activity = running ? sampled.activity : null;
     // The threads are T3's: past the deadline the page hides them with the T3 part.
     const threads = running && !expired ? sampled.threads : null;
     const { noun } = box.target;
-    const pulls = status?.pulls ?? [];
     const targetState =
         noun === 'pull request' ? (pulls[0]?.state ?? issueState) : noun === 'issue' ? issueState : null;
     // Before GitHub has answered once, "no pull request yet" would be a guess. A repository's Box may never make one.
-    const progress = pulls.length > 0 || (noun === 'issue' && !!status?.checked_at);
+    const progress = pulls.length > 0 || (noun === 'issue' && !!checkedAt);
 
     useEffect(() => {
         const timer = window.setInterval(tick, countdown ? 1000 : 60000);
@@ -485,7 +483,7 @@ const Card = memo(function Card({ box, from, expired }: { box: HeldCard; from: L
                     </div>
                 )}
                 {threads?.t3 && !(box.reach && down) && <T3Version versions={threads.t3} />}
-                {status?.changes && <ChangesLine changes={status.changes} open={() => setChanges({ confirm: null })} />}
+                {relaunch && <ChangesLine changes={relaunch} open={() => setChanges({ confirm: null })} />}
                 <RelaunchButton box={box} t3={threads?.t3 ?? null} busy={busy} from={from} ask={ask} act={action.act} />
                 {threads && <ThreadLines threads={threads} />}
             </section>

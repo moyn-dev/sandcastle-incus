@@ -9,7 +9,7 @@ import {
     type DashboardState,
     authorizedAt,
     initial,
-    mayReloadFor,
+    onEnd,
     offsetOf,
     reduce,
 } from './dashboardState';
@@ -93,7 +93,8 @@ function parsed(event: MessageEvent): unknown {
  * 30-second retry failed too, or no `EventSource`) the page reloads its frame every minute and tries the stream again;
  * one reload runs at a time, and its response is dropped when a stream event or ping arrived after it started. A
  * stream that ends for any reason but `reauth`, or whose `reauth` connection fails before its frame, first hides the T3
- * parts (`withheld`), then reloads the page, once a minute per reason, or retries the stream. A hidden tab, also one
+ * parts (`withheld`), then reloads the page, once a minute per reason, or retries the stream; where the browser refuses session storage it
+ * never reloads itself and offers a Reload button. A hidden tab, also one
  * opened in the background, closes its stream after a minute and tries nothing until it is visible again. The T3 parts
  * count 45 seconds after the Kitchen last checked the session and the membership; past that the page hides them. The
  * stream carries nothing GitHub says about a Box: each card asks `/boxes/{machine}/status` for that (`useBoxStatus`).
@@ -250,7 +251,9 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
                 // retries the stream later.
                 dispatch({ type: 'withhold' });
                 const reason = record(end) && typeof end.reason === 'string' ? end.reason : 'unknown';
-                if (!mayReloadFor(reason)) return fail();
+                const next = onEnd(reason);
+                if (next === 'prompt') dispatch({ type: 'prompt' });
+                if (next !== 'reload') return fail();
                 closed = true;
                 window.location.reload();
             });

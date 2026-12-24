@@ -15243,8 +15243,8 @@ the premise that the stream asks GitHub itself: its repository asks, their allow
 asks, the budget, the rate-limit pause, the MCP token on the stream and the in-memory refusal had produced four of
 seven blockers. Live Others and Deleted views are a follow-up issue.
 
-- **What GitHub says on a card comes from `/boxes/{machine}/status` alone.** The first response carries it
-  (`pull_status::of_all`, step 1's gate), and each card then asks `/status` with step 1's `hooks/useBoxStatus.ts`,
+- **What GitHub says on a card comes from `/boxes/{machine}/status` alone.** (Since the review of 35c91e42 the first
+  response no longer carries it either; see the next section.) Each card then asks `/status` with step 1's `hooks/useBoxStatus.ts`,
   restored from 30273055. The only edit is `export` on `parse` and three validators, which the card uses for the
   stream's samples. The stream's cards carry no pull request status and no `changes` (`RowStatus::status` is
   `None`), because `changes` reads GitHub's cached answers too. Alternative: let stream frames carry statuses from
@@ -15278,10 +15278,35 @@ seven blockers. Live Others and Deleted views are a follow-up issue.
   alone does not hide the record's. Decided by the coordinator.
 - **The page's state is a module without React** (`hooks/dashboardState.ts`), so Node's own test runner checks it
   (`npm run test:js`, run by `npm run check`): no browser test harness exists, and Node 24 strips the types itself.
-  A ping counts as an applied event, so a reload that started before it is dropped, and the reload throttle falls
-  back to the page's memory where session storage throws.
+  A ping counts as an applied event, so a reload that started before it is dropped. (The fallback to the page's
+  memory where session storage throws is gone since the review of 35c91e42.)
 - **Findings about the count's allow (finding 2 of the third review) and the stream's budget are moot:** the stream
   starts no count of others and asks GitHub about no repository.
+
+## 2026-12-24: step 2 of #567, the review of 35c91e42
+
+The scope is frozen: these are the review's five fixes and nothing else.
+
+- **No GitHub field in the page's props.** The card kept its first status and then preferred its last poll, so an
+  Inertia reload that brought a refusal, or browser Back restoring an older page from history, could show an old
+  pull request. The props' cards now carry `CardStatus { usage, activity, threads }` and the row; every GitHub field
+  (`pull`, `pulls`, `checked_at`, `github_hidden`, `github_refused`, `changes`) comes from the card's own
+  `/boxes/{machine}/status`, asked at mount and polled by main's `useBoxStatus`. `components/cardGitHub.ts`
+  (`githubOf`) applies main's rule for title and issue state. `pull_status::of_all`, `visibility::stored_all` and
+  `each`, and `box_changes::summaries` went away with it; `box_statuses.rs`, `pull_status.rs` and `box_changes` are
+  back to main. Cost: a card shows its pull request one request later than the first response did, and each load
+  makes one `/status` request per card at once, as v0.91.0 did. The first response still holds every non-GitHub
+  part complete.
+- **A retry rechecks the membership.** `compare()` built again with the yes it had, after a departure came in. The
+  decision is now `Answers::t3`, read on every build, which gives nothing once the answer is a departure, and the
+  stream ends with `membership`. A unit test checks it: a race on the stream is not deterministic.
+- **Expiry by the Kitchen's clock.** The badge and others' counts compared `counts_as_of` with the browser's clock.
+  The page keeps `offset` (the frame's `now` minus the browser's) and ages by it.
+- **Without the tick the card asks `/t3` itself.** With `KITCHEN_T3_ATTENTION=false` there is no snapshot, so the
+  Others view, and the own views, lost T3. The card's T3 part is then `ask`, and the card polls `/t3` as in v0.92.0.
+- **No reload without session storage.** The in-memory throttle reset with every document, so a page that met the
+  same end after each reload could reload in a loop. Where storage throws, `onEnd` answers `prompt`: the page keeps
+  retrying the stream and shows a Reload button, and never reloads itself.
 
 ## 2026-12-24: the Kitchen's latest-release table (#574)
 

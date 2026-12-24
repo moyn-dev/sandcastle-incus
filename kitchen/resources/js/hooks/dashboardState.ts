@@ -10,31 +10,26 @@ export const COUNTS_USABLE_MS = 5 * 60_000;
 /** A stream that ends for the same reason again within this long is retried, not answered with a new page. */
 const SAME_END_MS = 60_000;
 
-/** The page's own record of its last reloads, by reason, for a browser that refuses session storage. */
-const reloadedAt = new Map<string, number>();
+/** What the page does when its stream ends for a reason: reload, retry the stream, or offer a reload. */
+export type OnEnd = 'reload' | 'retry' | 'prompt';
 
 /**
  * Whether the page may reload itself for this end of its stream: once a minute per reason, so an end the new page
- * meets again cannot reload it in a loop. Session storage keeps the time across the reload; where the browser refuses
- * it, the page's own memory keeps it until the reload.
+ * meets again cannot reload it in a loop. Session storage keeps the time across the reload. Where the browser refuses
+ * it, nothing would remember the reload in the next document, so the page never reloads itself and offers a Reload
+ * button instead (`prompt`).
  */
-export function mayReloadFor(reason: string, now = Date.now()): boolean {
+export function onEnd(reason: string, now = Date.now()): OnEnd {
     const key = `dashboard-stream-end:${reason}`;
-    let last: number | undefined;
     try {
         const stored = globalThis.sessionStorage.getItem(key);
-        last = stored === null ? undefined : Number(stored);
-    } catch {
-        last = reloadedAt.get(key);
-    }
-    if (last !== undefined && Number.isFinite(last) && now - last < SAME_END_MS) return false;
-    reloadedAt.set(key, now);
-    try {
+        const last = stored === null ? undefined : Number(stored);
+        if (last !== undefined && Number.isFinite(last) && now - last < SAME_END_MS) return 'retry';
         globalThis.sessionStorage.setItem(key, String(now));
+        return 'reload';
     } catch {
-        // Kept in memory alone.
+        return 'prompt';
     }
-    return true;
 }
 
 export interface DashboardState {
@@ -51,6 +46,10 @@ export interface DashboardState {
     withheld: boolean;
     /** Others' numbers as the page's last load gave them: the stream sends none, so they stay until the next. */
     loaded: Loaded;
+    /** The page's clock minus the Kitchen's, so ages of the Kitchen's times are by the Kitchen's clock. */
+    offset: number;
+    /** The stream ended and the page may not reload itself: it offers a Reload button. */
+    reloadPrompt: boolean;
 }
 
 interface Loaded {
@@ -88,7 +87,8 @@ export type Action =
     /** A response of the page: a navigation, or a partial reload that started at `applied`. */
     | { type: 'props'; frame: Frame; startedAt?: number }
     | { type: 'expire' }
-    | { type: 'withhold' };
+    | { type: 'withhold' }
+    | { type: 'prompt' };
 
 function held(card: CardData, now: string, kept: HeldCard | undefined): HeldCard {
     if (kept && kept.v === card.v) return kept;
@@ -125,6 +125,8 @@ function replace(state: DashboardState | null, frame: Frame, offset: number, loa
         cards,
         panels: loaded ? frame.panels : withLoaded(frame.panels, kept),
         loaded: kept,
+        offset,
+        reloadPrompt: false,
         applied: (state?.applied ?? 0) + 1,
         authorizedAt: at,
         expired: Date.now() - at > AUTHORIZED_FOR_MS,
@@ -172,6 +174,8 @@ export function reduce(state: DashboardState, action: Action): DashboardState {
             return state.expired ? state : { ...state, expired: true };
         case 'withhold':
             return state.withheld ? state : { ...state, expired: true, withheld: true };
+        case 'prompt':
+            return state.reloadPrompt ? state : { ...state, reloadPrompt: true };
     }
 }
 
@@ -179,9 +183,13 @@ export function initial(frame: Frame): DashboardState {
     return replace(null, frame, offsetOf(frame.now), loadedOf(frame.panels));
 }
 
-/** Whether the stored counts of others, counted at `countsAsOf`, are too old to show. */
-export function othersExpired(countsAsOf: string | null, now: number): boolean {
-    return countsAsOf !== null && now - Date.parse(countsAsOf) >= COUNTS_USABLE_MS;
+/**
+ * Whether the stored counts of others, counted at `countsAsOf` by the Kitchen's clock, are too old to show at `now`,
+ * by the page's: the page's clock may be off, so the age is taken on the Kitchen's.
+ */
+export function othersExpired(state: DashboardState, now: number): boolean {
+    const countsAsOf = state.panels.counts_as_of;
+    return countsAsOf !== null && now - state.offset - Date.parse(countsAsOf) >= COUNTS_USABLE_MS;
 }
 
 /**
@@ -191,6 +199,6 @@ export function othersExpired(countsAsOf: string | null, now: number): boolean {
  */
 export function runningJobs(state: DashboardState, now: number): number | null {
     const { panels } = state;
-    if (othersExpired(panels.counts_as_of, now)) return panels.own_running_jobs;
+    if (othersExpired(state, now)) return panels.own_running_jobs;
     return panels.running_jobs;
 }

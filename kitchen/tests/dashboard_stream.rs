@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
 use app::actions::box_list::View;
-use app::actions::cards::{self, Samples, Statuses, T3Allowed};
+use app::actions::cards::{self, Origin, Samples, T3Allowed};
 use app::actions::github;
 use app::actions::others_counts::Others;
 use app::actions::sc::{self, MachineState};
@@ -40,6 +40,28 @@ const QUICK: Pace = Pace {
     ping_every: Duration::from_secs(15),
     lifetime: Duration::from_secs(600),
 };
+
+/// [`quick_app`] with the `t3-attention` tick on, whose reads the cards' T3 parts are.
+fn ticking_app() -> Application {
+    dashboard_streams::set_pace(QUICK);
+    kitchen().with_env("KITCHEN_T3_ATTENTION", "true").create()
+}
+
+/// [`live_app`] with the `t3-attention` tick on.
+fn live_ticking_app() -> Application {
+    dashboard_streams::set_pace(QUICK);
+    app::testing::configure()
+        .with_envs([
+            ("APP_URL", KITCHEN),
+            ("GITHUB_CLIENT_ID", "Iv23-kitchen"),
+            ("GITHUB_CLIENT_SECRET", "kitchen-secret"),
+            ("KITCHEN_GITHUB_ORG", ORG),
+            ("KITCHEN_SC_BIN", "sc"),
+            ("KITCHEN_LAUNCH_PROJECT", PROJECT),
+            ("KITCHEN_T3_ATTENTION", "true"),
+        ])
+        .create()
+}
 
 fn quick_app() -> Application {
     dashboard_streams::set_pace(QUICK);
@@ -303,9 +325,10 @@ fn machines(cards: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The first response holds every card complete: its row, its status and its T3 part, so the
-/// page asks nothing per card.
-#[laravel::test(app = quick_app)]
+/// The first response holds every card complete but for what GitHub says: its row, its samples
+/// and its T3 part, and no pull request status, which each card asks `/boxes/{machine}/status`
+/// for (#567).
+#[laravel::test(app = ticking_app)]
 async fn the_first_response_holds_every_card_complete(app: Application) -> laravel::Result<()> {
     let lena = sign_in(&app, &Person::new("lena").writes("moyn-dev/kitchen")).await;
     launched_box("lena", "kitchen", 7).await?;
@@ -319,7 +342,20 @@ async fn the_first_response_holds_every_card_complete(app: Application) -> larav
         .etc();
     for card in page.prop("boxes").and_then(Value::as_array).expect("cards") {
         assert!(card["v"].is_string(), "{card}");
-        assert!(card["status"]["pulls"].is_array(), "the status is in the card: {card}");
+        for field in [
+            "pull",
+            "pulls",
+            "checked_at",
+            "github_hidden",
+            "github_refused",
+            "changes",
+        ] {
+            assert!(card["status"].get(field).is_none(), "no {field} in the props: {card}");
+        }
+        assert!(
+            card["status"].get("usage").is_some(),
+            "the samples are in the card: {card}"
+        );
         assert_eq!(card["t3"]["state"], "unavailable", "the T3 part is in the card: {card}");
     }
     processes.assert_nothing_ran();
@@ -447,10 +483,9 @@ async fn the_stream_asks_github_about_the_membership_alone(app: Application) -> 
     let frame = stream.next_named("frame", Duration::from_secs(5)).await;
     let card = &frame["cards"][0];
     assert_eq!(card["title"], "Recorded title 7", "{frame}");
-    for field in ["pull", "pulls", "checked_at", "github_hidden"] {
+    for field in ["pull", "pulls", "checked_at", "github_hidden", "changes"] {
         assert!(card["status"].get(field).is_none(), "no {field} on the stream: {frame}");
     }
-    assert!(card["status"]["changes"].is_null(), "no changes on the stream: {frame}");
     assert!(card["status"].get("usage").is_some(), "{frame}");
     // A few rechecks.
     laravel::task::sleep(1.seconds()).await;
@@ -472,7 +507,7 @@ async fn the_stream_asks_github_about_the_membership_alone(app: Application) -> 
 /// The Others view has no stream, so its first response settles the T3 part itself (#567): with
 /// a membership too old to serve from what is stored, the page asks GitHub, as each card's `/t3`
 /// did before, and no card says "checking". A view with a stream leaves it to the stream.
-#[laravel::test(app = live_app)]
+#[laravel::test(app = live_ticking_app)]
 async fn the_others_view_settles_the_t3_part_in_its_first_response(app: Application) -> laravel::Result<()> {
     let access = Arc::new(AtomicU16::new(2));
     let _http = github_for_alice(&access);
@@ -498,6 +533,25 @@ async fn the_others_view_settles_the_t3_part_in_its_first_response(app: Applicat
         [format!("{}-kitchen-9", bob.login)]
     );
     assert_eq!(cards[0]["t3"]["state"], "unavailable", "{cards:?}");
+
+    Ok(())
+}
+
+/// A Kitchen without the `t3-attention` tick has read no Box, so a card's T3 part tells the card
+/// to ask `/boxes/{machine}/t3` itself (`ask`), as before step 2, on the Others view too; that
+/// request reads the Box.
+#[laravel::test(app = quick_app)]
+async fn without_the_tick_a_card_asks_t3_itself(app: Application) -> laravel::Result<()> {
+    let alice = sign_in(&app, &Person::new("alice").writes("moyn-dev/kitchen")).await;
+    sign_in(&app, &Person::new("bob").writes("moyn-dev/kitchen")).await;
+    launched_box("bob", "kitchen", 9).await?;
+    let _processes = keep_listing(&["bob-kitchen-9"]).await;
+
+    let others = app.get("/?view=others").with_cookies_from(&alice).await;
+    let others = others.assert_inertia();
+    let cards = others.prop("boxes").and_then(Value::as_array).expect("cards").clone();
+    assert_eq!(machines(&Value::Array(cards.clone())), ["bob-kitchen-9"]);
+    assert_eq!(cards[0]["t3"]["state"], "ask", "{cards:?}");
 
     Ok(())
 }
@@ -765,7 +819,7 @@ async fn projection_cost(_app: Application) -> laravel::Result<()> {
     // Each tab keeps the samples it read; an idle pass reads them again only after a new one.
     let mut tab = Samples::default();
     assert_eq!(
-        cards::frame(&lena, &decision, false, Statuses::Kept, &mut tab)
+        cards::frame(&lena, &decision, false, Origin::Stream, &mut tab)
             .await?
             .cards
             .len(),
@@ -774,7 +828,7 @@ async fn projection_cost(_app: Application) -> laravel::Result<()> {
     let mut one = Vec::new();
     for _ in 0..20 {
         let started = Instant::now();
-        cards::frame(&lena, &decision, false, Statuses::Kept, &mut tab).await?;
+        cards::frame(&lena, &decision, false, Origin::Stream, &mut tab).await?;
         one.push(started.elapsed());
     }
     let mut tabs: Vec<Samples> = (0..5).map(|_| Samples::default()).collect();
@@ -783,7 +837,7 @@ async fn projection_cost(_app: Application) -> laravel::Result<()> {
         let started = Instant::now();
         futures_util::future::try_join_all(
             tabs.iter_mut()
-                .map(|tab| cards::frame(&lena, &decision, false, Statuses::Kept, tab)),
+                .map(|tab| cards::frame(&lena, &decision, false, Origin::Stream, tab)),
         )
         .await?;
         five.push(started.elapsed());
@@ -830,24 +884,10 @@ async fn first_response_cost(app: Application) -> laravel::Result<()> {
         let decision = cards::decide(&mut viewer, View::Active, T3Allowed::Yes, Others::NoToken).await?;
         decide.push(started.elapsed());
         let started = Instant::now();
-        let frame = cards::frame(
-            &lena,
-            &decision,
-            false,
-            Statuses::AskBehind(&mut viewer),
-            &mut Samples::default(),
-        )
-        .await?;
+        let frame = cards::frame(&lena, &decision, false, Origin::Page, &mut Samples::default()).await?;
         fresh.push(started.elapsed());
         let started = Instant::now();
-        cards::frame(
-            &lena,
-            &decision,
-            false,
-            Statuses::AskBehind(&mut viewer),
-            &mut kept_samples,
-        )
-        .await?;
+        cards::frame(&lena, &decision, false, Origin::Page, &mut kept_samples).await?;
         warm.push(started.elapsed());
         let started = Instant::now();
         let bytes = serde_json::to_vec(&frame)?.len();

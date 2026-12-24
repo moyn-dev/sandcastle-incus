@@ -18,6 +18,8 @@ export interface T3Device {
 export type T3Part =
     /** The first response could not settle the membership: the stream's first frame brings it. */
     | { state: 'checking' }
+    /** The Kitchen runs no `t3-attention` tick: the card asks `/boxes/{machine}/t3` itself. */
+    | { state: 'ask' }
     | { state: 'off' }
     | { state: 'unavailable' }
     | {
@@ -34,11 +36,8 @@ export type T3Part =
 export interface CardData extends ListedBox {
     /** A hash of the card: the same `v` is the same card. */
     v: string;
-    /**
-     * What `/boxes/{machine}/status` answers, in the page's first response. A stream's card holds only the samples and
-     * the threads (`usage`, `activity`, `threads`): what GitHub says comes from `/status`.
-     */
-    status: BoxStatus | Pick<BoxStatus, 'usage' | 'activity' | 'threads'>;
+    /** The samples and the threads (`actions::cards::CardStatus`): what GitHub says comes from `/status` alone. */
+    status: Pick<BoxStatus, 'usage' | 'activity' | 'threads'>;
     /** `null` for a Box the person does not reach. */
     t3: T3Part | null;
 }

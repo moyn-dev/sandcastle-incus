@@ -42,7 +42,7 @@ use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
 use crate::actions::box_list::View;
-use crate::actions::cards::{self, Frame, Samples, Statuses, T3Allowed};
+use crate::actions::cards::{self, Frame, Origin, Samples, T3Allowed};
 use crate::actions::github;
 use crate::actions::others_counts::Others;
 use crate::actions::reach::{self, Reach, TokenFrom};
@@ -148,7 +148,10 @@ impl Answers {
                 self.member_at = Some(Instant::now());
                 self.unconfirmed = false;
             }
-            Reach::No(_) => self.left = true,
+            Reach::No(_) => {
+                self.left = true;
+                self.member_at = None;
+            }
             Reach::Unconfirmed => self.unconfirmed = true,
             Reach::Unknown => return,
         }
@@ -156,6 +159,21 @@ impl Answers {
         if self.unconfirmed {
             self.refused_at = self.changes;
         }
+    }
+
+    /// What the T3 part may show by the answers now, and until when: `None` once GitHub said the
+    /// person left, after which nothing more is sent.
+    fn t3(&self, now: Instant, tolerance: Duration) -> Option<(T3Allowed, Instant)> {
+        if self.left {
+            return None;
+        }
+        let member = self.member_at.filter(|at| now.duration_since(*at) <= tolerance);
+        let t3 = match member {
+            Some(_) if !self.unconfirmed => T3Allowed::Yes,
+            _ => T3Allowed::No,
+        };
+        // The moment the membership's yes this frame uses stops counting.
+        Some((t3, member.map_or(now + tolerance, |at| at + tolerance)))
     }
 
     fn settled(&mut self, round: u64) {
@@ -381,22 +399,23 @@ impl Watch {
         loop {
             let now = Instant::now();
             let tolerance = self.pace.github_tolerance;
-            let (changes, until, t3, authorized_at) = {
+            // Every build, a retry too, reads the membership's answer again: after a departure
+            // nothing more is sent but the end.
+            let decided = {
                 let answers = self.lock();
-                let member = answers.member_at.filter(|at| now.duration_since(*at) <= tolerance);
-                let t3 = match member {
-                    Some(_) if !answers.unconfirmed => T3Allowed::Yes,
-                    _ => T3Allowed::No,
-                };
-                // The moment the membership's yes this frame uses stops counting.
-                let until = member.map_or(now + tolerance, |at| at + tolerance);
-                (answers.changes, until, t3, answers.settled_at)
+                answers
+                    .t3(now, tolerance)
+                    .map(|(t3, until)| (answers.changes, until, t3, answers.settled_at))
+            };
+            let Some((changes, until, t3, authorized_at)) = decided else {
+                return Ok(Some(self.end(Ending::Membership)));
             };
             // The stream sends nothing of others: the page keeps their numbers from its load.
             let mut viewer = Viewer::held(None, &user);
             let decision = cards::decide(&mut viewer, self.view, t3, Others::NoToken).await?;
-            let mut frame = cards::frame(&user, &decision, self.herdr, Statuses::Kept, &mut self.samples).await?;
-            // Sent only when no answer came in meanwhile and none it used stopped counting.
+            let mut frame = cards::frame(&user, &decision, self.herdr, Origin::Stream, &mut self.samples).await?;
+            // Sent only when no answer came in meanwhile and the one it used still counts; otherwise
+            // built again from the answers as they are now.
             if self.lock().changes != changes || Instant::now() >= until {
                 continue;
             }
@@ -502,4 +521,44 @@ async fn session_now(opened: &Opened) -> laravel::Result<Option<Option<Token>>> 
     };
 
     Ok(Some(github::token_in(&attributes, &user).ok()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::actions::reach::Lost;
+
+    const TOLERANCE: Duration = Duration::from_secs(300);
+
+    /// A departure that comes in after a yes leaves no T3 part to send: the stream ends.
+    #[test]
+    fn a_departure_after_a_yes_leaves_nothing_to_send() {
+        let mut answers = Answers::default();
+        answers.membership(1, Reach::Yes);
+        assert!(matches!(
+            answers.t3(Instant::now(), TOLERANCE),
+            Some((T3Allowed::Yes, _))
+        ));
+
+        answers.membership(2, Reach::No(Lost::Membership));
+        assert!(answers.t3(Instant::now(), TOLERANCE).is_none());
+        // A late yes of an older ask brings nothing back.
+        answers.membership(1, Reach::Yes);
+        assert!(answers.t3(Instant::now(), TOLERANCE).is_none());
+    }
+
+    /// A membership that cannot be confirmed hides the T3 part at once, and a yes past the
+    /// tolerance counts no more.
+    #[test]
+    fn an_unconfirmed_or_old_yes_shows_no_t3_part() {
+        let mut answers = Answers::default();
+        answers.membership(1, Reach::Yes);
+        let later = Instant::now() + TOLERANCE + Duration::from_secs(1);
+        assert!(matches!(answers.t3(later, TOLERANCE), Some((T3Allowed::No, _))));
+        answers.membership(2, Reach::Unconfirmed);
+        assert!(matches!(
+            answers.t3(Instant::now(), TOLERANCE),
+            Some((T3Allowed::No, _))
+        ));
+    }
 }

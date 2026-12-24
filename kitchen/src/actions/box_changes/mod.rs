@@ -19,7 +19,7 @@ pub mod sources;
 pub mod state;
 pub mod upstream;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use laravel::time::{SignedDuration, Timestamp};
@@ -182,28 +182,17 @@ async fn knowledge(record: &BoxRecord, last: Option<&Observed>) -> laravel::Resu
 pub async fn summary(record: &BoxRecord) -> laravel::Result<Summary> {
     let last = state::last(record).await?;
     let known = Known::read(&last.iter().collect::<Vec<_>>(), false).await?;
-    summarized(record, last.as_ref(), &known).await
-}
-
-/// [`summary`] of each of many Boxes, by record id, with one read of their states and of what is
-/// known upstream: the Dashboard's frame builds every card's line each second (#567).
-pub async fn summaries(records: &[BoxRecord]) -> laravel::Result<HashMap<u64, Summary>> {
-    let last = state::last_of(records).await?;
-    let known = Known::read(&last.values().collect::<Vec<_>>(), false).await?;
-    let mut summaries = HashMap::with_capacity(records.len());
-    for record in records {
-        summaries.insert(record.id, summarized(record, last.get(&record.id), &known).await?);
-    }
-    Ok(summaries)
-}
-
-async fn summarized(record: &BoxRecord, last: Option<&Observed>, known: &Known) -> laravel::Result<Summary> {
-    let built = preview::build(last.map(|observed| &observed.state), known, &Blobs::new(), false);
+    let built = preview::build(
+        last.as_ref().map(|observed| &observed.state),
+        &known,
+        &Blobs::new(),
+        false,
+    );
     Ok(Summary {
         up_to_date: last.is_some() && built.count == 0,
         summary: built.summary,
         count: built.count,
-        known: knowledge(record, last).await?,
+        known: knowledge(record, last.as_ref()).await?,
     })
 }
 

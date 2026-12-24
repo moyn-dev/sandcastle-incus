@@ -6,8 +6,8 @@
 //! Boxes others launched that the person sees (`Viewer::lists`), the archives and counts as
 //! `GET /` has them, and whether membership lets the T3 part show. A [`frame`] is then built from
 //! stored state alone: the Kitchen's records, the kept `sc ls` listing, the caches the ticks and
-//! samplers fill. Only the page load asks GitHub for pull request statuses behind the answer
-//! ([`Statuses::AskBehind`]); a frame of the stream asks nobody.
+//! samplers fill. No card holds what GitHub says about its Box: each card asks
+//! `/boxes/{machine}/status` for that, as before step 2.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -19,15 +19,14 @@ use sha2::{Digest, Sha256};
 
 use crate::actions::attention::{self, Kept};
 use crate::actions::box_activity::{self, BoxActivity};
-use crate::actions::box_changes;
 use crate::actions::box_list::{self, BoxRow, States, View};
 use crate::actions::box_usage::{self, BoxUsage, History};
 use crate::actions::boxes::Access;
 use crate::actions::dashboard::{self, Attention, BoxThreads};
 use crate::actions::others_counts::Others;
-use crate::actions::pull_status::{self, BoxStatus};
 use crate::actions::visibility::Viewer;
 use crate::actions::{archives, pairing, sc, t3, warnings};
+use crate::config::attention::Attention as Tick;
 use crate::http::handlers::archives::summary;
 use crate::models::{Archive, BoxRecord, Job, JobState, User};
 
@@ -105,38 +104,16 @@ pub async fn decide(
     })
 }
 
-/// A card's status: the pull request status, with the Box's CPU and memory and its agents'
-/// activity from the stored samples beside it, and its T3 threads as the `t3-attention` tick
-/// last read them. `GET /boxes/{machine}/status` answers the same. The activity's and the
-/// threads' texts were redacted before they were stored. A card of the stream holds no pull
-/// request status and no `changes`: what GitHub says comes from `/status` alone.
+/// What a card holds beside its row that needs no GitHub: the Box's CPU and memory and its
+/// agents' activity from the stored samples, and its T3 threads as the `t3-attention` tick last
+/// read them, the fields of `GET /boxes/{machine}/status` that the stream keeps current. The
+/// activity's and the threads' texts were redacted before they were stored. What GitHub says, and
+/// what a relaunch changes, are not in it: each card asks `/status` for those (#567).
 #[derive(Debug, Serialize)]
-pub struct RowStatus {
-    #[serde(flatten)]
-    pub status: Option<BoxStatus>,
+pub struct CardStatus {
     pub usage: Option<BoxUsage>,
     pub activity: Option<BoxActivity>,
     pub threads: Option<BoxThreads>,
-    /// What a relaunch would bring (#548), from the kept state and GitHub's cached answers.
-    pub changes: Option<box_changes::Summary>,
-}
-
-impl RowStatus {
-    pub async fn of(
-        record: &BoxRecord,
-        status: Option<BoxStatus>,
-        usage: Option<BoxUsage>,
-        activity: Option<BoxActivity>,
-        changes: Option<box_changes::Summary>,
-    ) -> laravel::Result<Self> {
-        Ok(Self {
-            status,
-            usage,
-            activity,
-            threads: dashboard::threads(record).await?,
-            changes,
-        })
-    }
 }
 
 /// What a card shows of the Box's T3, from the tick's last read: what the list view of
@@ -146,6 +123,9 @@ impl RowStatus {
 pub enum T3Part {
     /// The first response could not settle the membership: the stream's first frame brings it.
     Checking,
+    /// The Kitchen runs no `t3-attention` tick, so nothing read the Box: the card asks
+    /// `/boxes/{machine}/t3` itself, as before step 2, which then reads it.
+    Ask,
     Off,
     Unavailable,
     Read {
@@ -161,6 +141,9 @@ pub enum T3Part {
 
 impl T3Part {
     async fn of(record: &BoxRecord, user: &User) -> laravel::Result<Self> {
+        if !laravel::config().section::<Tick>().tick {
+            return Ok(Self::Ask);
+        }
         Ok(match attention::kept(record).await? {
             Kept::Stopped => Self::Off,
             Kept::Unread => Self::Unavailable,
@@ -188,7 +171,7 @@ impl T3Part {
 struct CardBody {
     #[serde(flatten)]
     row: BoxRow,
-    status: RowStatus,
+    status: CardStatus,
     /// `None` for a Box the person does not reach.
     t3: Option<T3Part>,
 }
@@ -326,15 +309,13 @@ impl Samples {
     }
 }
 
-/// Where the pull request statuses of a frame come from.
-pub enum Statuses<'v, 'a> {
-    /// A page load: GitHub is asked behind a status older than 20 seconds with the person's token
-    /// (`pull_status::of`), and `sc ls` behind an old listing.
-    AskBehind(&'v mut Viewer<'a>),
-    /// The stream: nothing is asked, and the cards carry no pull request status and no
-    /// `changes`. The page reads those from `/boxes/{machine}/status`, which follows step 1's
-    /// gate, so one source decides what GitHub says on a card.
-    Kept,
+/// Who builds a frame: a page load, which asks `sc ls` behind an old listing, or the stream,
+/// which asks nobody. Neither puts what GitHub says about a Box in a card: each card asks
+/// `/boxes/{machine}/status` for that (#567).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Page,
+    Stream,
 }
 
 /// The frame of `decision` for `user` now.
@@ -342,13 +323,13 @@ pub async fn frame(
     user: &User,
     decision: &Decision,
     herdr: bool,
-    mut statuses: Statuses<'_, '_>,
+    origin: Origin,
     samples: &mut Samples,
 ) -> laravel::Result<Frame> {
     let kept = sc::kept().await?;
-    let states = match statuses {
-        Statuses::AskBehind(_) => States::Kept(&kept),
-        Statuses::Kept => States::KeptOnly(&kept),
+    let states = match origin {
+        Origin::Page => States::Kept(&kept),
+        Origin::Stream => States::KeptOnly(&kept),
     };
     // Rows ask no GitHub, so this viewer never reads a token.
     let mut rows_viewer = Viewer::held(None, user);
@@ -405,33 +386,14 @@ pub async fn frame(
     let mut read = ids.clone();
     read.extend(own_ids.iter().filter(|id| !ids.contains(id)));
     let activity = box_activity::of_boxes(&mut samples.activity, &read).await?;
-    let shown: Vec<BoxRecord> = rows.iter().map(|row| records[&row.machine].clone()).collect();
-    // What a relaunch changes is a line on the card: an error loses the line, not the cards. It
-    // reads GitHub's cached answers, so like the pull request status it is the page's alone.
-    let (mut statuses, mut changes) = match &mut statuses {
-        Statuses::AskBehind(viewer) => (
-            Some(pull_status::of_all(viewer, &shown).await?),
-            box_changes::summaries(&shown)
-                .await
-                .inspect_err(|error| tracing::warn!(%error, "what a relaunch changes was not read"))
-                .unwrap_or_default(),
-        ),
-        Statuses::Kept => (None, HashMap::new()),
-    };
     let mut cards = Vec::with_capacity(rows.len());
     for mut row in rows {
         let record = &records[&row.machine];
-        let status = statuses
-            .as_mut()
-            .map(|statuses| statuses.remove(&record.id).expect("a status for every shown Box"));
-        let status = RowStatus::of(
-            record,
-            status,
-            usage.get(&record.id).cloned(),
-            activity.get(&record.id).cloned(),
-            changes.remove(&record.id),
-        )
-        .await?;
+        let status = CardStatus {
+            usage: usage.get(&record.id).cloned(),
+            activity: activity.get(&record.id).cloned(),
+            threads: dashboard::threads(record).await?,
+        };
         let t3 = match (row.reach, decision.t3) {
             (false, _) | (true, T3Allowed::No) => None,
             (true, T3Allowed::Unsettled) => Some(T3Part::Checking),

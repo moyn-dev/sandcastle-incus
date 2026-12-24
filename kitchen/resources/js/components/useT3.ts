@@ -37,6 +37,8 @@ export interface T3 {
     stale: boolean;
 }
 
+/** Failed reads in a row after which a card that reads T3 itself says T3 is unavailable (#552). */
+export const UNAVAILABLE_AFTER_FAILURES = 3;
 /** Age of the last known state after which the card says T3 is unavailable (#552). */
 export const UNAVAILABLE_AFTER_MS = 2 * 60_000;
 

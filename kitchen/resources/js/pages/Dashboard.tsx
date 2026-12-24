@@ -131,7 +131,7 @@ export default function Dashboard(props: Props) {
     const current = VIEWS.find((entry) => entry.view === view) ?? VIEWS[0];
     // Stored counts of others' Boxes age in a tab left open: past five minutes they are not shown, nor is others' share
     // of the running jobs.
-    const expired = othersExpired(counts_as_of, now);
+    const expired = othersExpired(live, now);
     const count = (entry: View) => (expired && (entry === 'others' || entry === 'deleted') ? null : counts[entry]);
     const from: ListPage = view === 'active' ? '/' : `/?view=${view}`;
 
@@ -173,6 +173,14 @@ export default function Dashboard(props: Props) {
                     </div>
                 }
             >
+                {live.reloadPrompt && (
+                    <p role="alert">
+                        The live view stopped.{' '}
+                        <button type="button" onClick={() => window.location.reload()}>
+                            Reload
+                        </button>
+                    </p>
+                )}
                 {banners.sandcastle_error && <p role="alert">{banners.sandcastle_error}</p>}
                 {banners.states_as_of && view !== 'deleted' && <StatesAge at={banners.states_as_of} />}
                 {banners.github_error && <p role="alert">{banners.github_error}</p>}
