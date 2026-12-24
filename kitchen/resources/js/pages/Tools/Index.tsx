@@ -1,9 +1,10 @@
-import { Link } from '@inertiajs/react';
+import { Link, usePage } from '@inertiajs/react';
 import { useState, type ReactNode } from 'react';
 
 import { RelaunchButton } from '@/components/BoxButtons';
 import BoxChanges, { type Confirm } from '@/components/BoxChanges';
 import { behindOn, cellsOf, countsLabel, prominent, type ToolCell } from '@/components/toolsView';
+import { returnTo } from '@/components/LaunchField';
 import useCardAction from '@/components/useCardAction';
 import When from '@/components/When';
 import AppLayout from '@/layouts/AppLayout';
@@ -363,14 +364,15 @@ function T3Line({ t3 }: { t3: BoxTools['t3'] }) {
     );
 }
 
-/** The Dashboard's relaunch button and sheet for one Box. A relaunch from here returns to the Dashboard. */
+/** The Dashboard's relaunch button and sheet for one Box. A relaunch from here comes back to this page. */
 function Relaunch({ box }: { box: BoxTools }) {
+    const from = returnTo(usePage().url);
     const [confirm, setConfirm] = useState<Confirm | null>(null);
     const action = useCardAction();
     const busy = action.busy || box.job?.state === 'queued' || box.job?.state === 'running';
     return (
         <>
-            <RelaunchButton box={box} t3={box.t3} busy={busy} from="/?view=mine" ask={setConfirm} act={action.act} />
+            <RelaunchButton box={box} t3={box.t3} busy={busy} from={from} ask={setConfirm} act={action.act} />
             {action.pending?.phase === 'failed' && (
                 <span role="alert" className="text-xs text-bad">
                     {action.pending.message}

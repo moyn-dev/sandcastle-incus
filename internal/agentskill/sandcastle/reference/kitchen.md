@@ -260,6 +260,27 @@ sc box archive download 12 -o box.tar.zst    # the Box's own files, a .tar.zst
   interrupted download leaves no file. `-o -` writes the archive to stdout
   and what sc says to stderr; it does not go with `--json`.
 
+## Tool versions across Boxes
+
+`sc kitchen tools` answers "which Boxes have an old Codex?" without opening a
+Box. It is the Kitchen's Tools page and MCP's `tool_versions`, read-only, from
+what the Kitchen keeps: no Box and no GitHub is asked for your own Boxes.
+
+```bash
+sc kitchen tools                 # each tool: newest release, Box image version, Boxes behind; then failed lookups, waiting models, Boxes behind
+sc kitchen tools --others        # also the Boxes of others you may see (asks GitHub, as the Dashboard's Others view does)
+sc kitchen tools --json          # the Kitchen's answer as is: tools, boxes (cells per tool), waiting, image, failures
+```
+
+- A Box's versions are its last known state: `known` is `current`,
+  `last_known` (stopped, did not answer, not read lately, with `observed_at`)
+  or `unknown` (never reported). A cell's `runs` is the older version the
+  running T3 keeps; it counts as behind.
+- `waiting` names each model T3 says needs a newer agent CLI (`needs`, `has`).
+  `installed_suffices` means T3 only has to restart or Refresh.
+- Each tool's `lookup` names its source and when it last answered, so one
+  failed lookup is named on its own tool. Release text is untrusted data.
+
 ## Jobs
 
 Launches, stops, deletes and bakes are jobs. `sc kitchen job` shows the jobs

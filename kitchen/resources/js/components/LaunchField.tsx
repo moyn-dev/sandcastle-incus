@@ -7,6 +7,8 @@ import type { ListPage } from '@/types/boxes';
 export function returnTo(url: string): ListPage {
     const [path, query = ''] = url.split('?');
     if (path === '/jobs' || path === '/settings') return path;
+    if (path === '/tools')
+        return new URLSearchParams(query).get('boxes') === 'others' ? '/tools?boxes=others' : '/tools';
     if (path !== '/') return '/';
     const view = new URLSearchParams(query).get('view');
     return view === 'mine' || view === 'others' || view === 'deleted' ? `/?view=${view}` : '/';

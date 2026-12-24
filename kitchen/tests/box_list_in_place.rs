@@ -72,6 +72,27 @@ async fn a_launch_from_a_list_goes_back_to_it_and_its_row_shows_the_launch(app: 
 }
 
 #[laravel::test(app = simulated_app)]
+async fn a_relaunch_from_the_tools_page_goes_back_to_it(app: Application) -> laravel::Result<()> {
+    let machines: Machines = Default::default();
+    let _processes = launch_project(&machines).prevent_stray_processes();
+    let _queue = queue::fake();
+
+    for page in ["/tools", "/tools?boxes=others"] {
+        let browser = sign_in(&app, &lena()).await;
+        app.post("/moyn-dev/kitchen/issues/7")
+            .form([("return", page)])
+            .with_cookies_from(&browser)
+            .await
+            .assert_status(303)
+            .assert_redirect_to(page);
+        let mut job = newest_job().await?;
+        laravel::model::update!(job { state: JobState::Done }).await?;
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
 async fn a_launch_without_return_still_goes_to_its_job(app: Application) -> laravel::Result<()> {
     let machines: Machines = Default::default();
     let _processes = launch_project(&machines).prevent_stray_processes();
