@@ -304,11 +304,15 @@ fn tool_entry(tool: &Tool, state: Option<&BoxState>, known: &Known, detail: bool
         entry.change = Change::Added;
     }
     if is_t3 {
-        entry.note = Some(match running {
-            Some(running) => format!(
+        // `have` is the T3 the Box's config.toml names, which T3's unit starts after a crash or a reboot.
+        entry.note = Some(match (running, have) {
+            (Some(running), Some(named)) if named != running => format!(
+                "T3 {running} runs. A relaunch installs {to} and leaves T3 {running} running. Update T3 (Restart T3 now, in Update / relaunch box) restarts T3 onto {to}, which ends every agent session on the Box; until then T3's unit starts T3 {named}, the one the Box's mise config names."
+            ),
+            (Some(running), _) => format!(
                 "T3 {running} runs. A relaunch installs {to} and leaves T3 {running} running. Update T3 (Restart T3 now, in Update / relaunch box) restarts T3 onto {to}, which ends every agent session on the Box; until then T3's unit keeps starting {running}."
             ),
-            None => format!("A relaunch installs {to}; T3 starts with it when it does not answer."),
+            (None, _) => format!("A relaunch installs {to}; T3 starts with it when it does not answer."),
         });
     }
     if detail && let Some(repo) = &tool.repo {
@@ -1024,7 +1028,17 @@ mod tests {
             note.contains("Update T3") && note.contains("ends every agent session"),
             "{note}"
         );
-        assert!(note.contains("keeps starting 0.1.13"), "{note}");
+        assert!(
+            note.contains("until then T3's unit starts T3 0.1.17, the one the Box's mise config names."),
+            "{note}"
+        );
+
+        let same = state_with(&[(sources::T3_MISE, "0.1.13")], Some("0.1.13"));
+        let note = tool_entry(&tool(sources::T3_MISE), Some(&same), &known, false)
+            .unwrap()
+            .note
+            .unwrap();
+        assert!(note.contains("until then T3's unit keeps starting 0.1.13."), "{note}");
 
         let running_newest = state_with(&[(sources::T3_MISE, "0.1.18")], Some("0.1.18"));
         assert!(tool_entry(&tool(sources::T3_MISE), Some(&running_newest), &known, false).is_none());
