@@ -44,6 +44,23 @@ decisions live in `docs/adr/`. Newest first.
 - **The bench needs no change**: the tick's asks go through simulated GitHub's `Source::of`, which logs
   `simulated GitHub answers`, and with no page open in the idle phase they are the only ones, so `github_answers`
   over `seconds` is the background asks per minute.
+## 2026-12-24: The Kitchen patches laravel-rust-database 0.2.0 (#336)
+
+- **The copy lives in `kitchen/patches/laravel-rust-database-0.2.0/`**, pulled in by `[patch.crates-io]` with a path.
+  It needs no new repository and no new account. CI, the release workflow, `scripts/release-local.sh` (a clone of
+  the commit) and the kitchen-e2e source tar read the checkout, so they find it. A git dependency on a fork was the
+  alternative; it would need a repository to keep and a network fetch at every cold build.
+- **The crate is added exactly as crates.io serves it** (its checksum is the one `Cargo.lock` had). `PATCH.md` says to
+  diff against the published `.crate`, so the patch can be read whatever way the pull request is merged.
+- **Only change 1, the write-first `claim`.** Change 2, holding the slot until its connections close, is what
+  laravel/rust-framework#1456 merged upstream on 2026-12-23. It changes four files of the database crate, and change 1
+  alone made every test pass under an injected close delay of up to 1.5 s. A busy or locked error now stays an
+  error: in the published crate any database error at the claim's read meant "rebuild the slot", which would have
+  turned a lock held past the busy timeout into a rebuild of the slot.
+- **`UPDATE … SET seeded = seeded`** takes the write lock without changing the claim's later statements.
+  `DELETE … RETURNING` would also work on SQLite. The `UPDATE` keeps the diff to one statement and one error rule.
+- **`vite.config.ts` leaves `patches/**` out of `vp fmt`**, which otherwise reformats the crate's `Cargo.toml` and
+  `.cargo_vcs_info.json` and fails `npm run check`. Upstream's files stay byte for byte as published.
 
 ## 2026-12-24: The Kitchen's test lock failures: `--no-fail-fast` here, the fix in the framework (#336, #581)
 
@@ -15814,3 +15831,12 @@ A Launch job can run twice (`tries = 2`, or after an interruption), and both att
 - **Failure.** A failed project read fails the command, including a revoke (which before swallowed every lookup error). A revoke still treats "no live certificate" as nothing to do, through the sentinel `errNoMemberCertificate`.
 - **Alternatives.** Forbid dashes in tenant names (out of scope in the brief), or test the remainder of the name against the project list without metadata (still ambiguous). Reading projects only when no entry carries the member's certificate name keeps the common path at one API call.
 - **Left.** App projects carry no install prefix. On two installs sharing a daemon whose prefixes are `sc2` and `sc2-alice`, a tenant `alice` on each would both own `sc2-alice-alice-*`-shaped names; the infra check rules out the other install's infra project, but not such an app project. No install uses a prefix that ends in a tenant name today.
+
+## 2026-12-24: one pending enrollment token per device login (#133)
+
+- **Decision.** A device login records its enrollment token's Incus operation UUID in `device_logins.token_operation` and its latest poll in `device_logins.last_poll_at` (two additive columns, `ensureColumn`). Each provision of the login calls `TrustManager.EnsureToken`, which reuses that operation while it is pending, was made for the same certificate name, restriction and project set (compared as a set), and stays valid for 2 more minutes; otherwise it removes a still-pending one and mints a new one. The token string is rebuilt from the live operation (`ToCertificateAddToken`), so no token secret is stored.
+- **Ending.** A loop in `Serve` (every minute) removes the token of each login whose expiry has passed and that nobody polled for 15 minutes, then clears the column only if it still names that operation. Expiry alone is not the end: an approved login stays usable past its 10 minutes while the CLI waits up to ~25 minutes for the tailnet, and enrollment may prompt afterwards. A redeemed token's operation is gone, so its removal is a 404 no-op.
+- **Races.** The stored operation is read inside the per-device provisioning lock, not from the poll's earlier snapshot, and written right after provisioning on a context that outlives the provision deadline; if that write fails, the new token is removed.
+- **Design review.** Reviewed before coding by a separate agent; its changes (lock-time read, compare-and-swap clear, record on a detached context, expiry margin, set comparison, 15-minute grace, tests through the poll path) are all in.
+- **Alternatives.** A per-token expiry: the Incus API has none, only the server-wide `core.remote_token_expiry`, which other installs on the host share (out of scope). Storing the token itself: a live credential in the Auth Database for no gain. No token when the client's certificate is already trusted: released CLIs wait and enroll only when the poll carries a token, so it is still minted, reused, and reaped.
+- **Left.** Tokens minted before this change are not recorded anywhere and stay pending; removing them is for a person (runbook in the PR).

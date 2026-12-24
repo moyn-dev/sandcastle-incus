@@ -508,7 +508,23 @@ func (h handler) provisionPersonalTenant(ctx context.Context, login DeviceLogin,
 	if _, err := h.db.ExecContext(ctx, "UPDATE device_logins SET message = ? WHERE device_code = ? AND provisioned_at = ''", "Provisioning Personal Tenant for "+user.UserKey+".", login.DeviceCode); err != nil {
 		return DeviceLogin{}, err
 	}
-	result, err := h.provisioner.EnsurePersonalTenant(ctx, user, ProvisionOptions{TailscaleAuthKey: tailscaleAuthKey, DNSSuffix: dnsSuffix, InitialProject: initialProject, ClientCertificatePEM: clientCertificatePEM})
+	// Read under the device's provisioning lock, not from the poll's earlier
+	// snapshot: a provision that just ended may have recorded a token.
+	pendingToken, err := deviceTokenOperation(ctx, h.db, login.DeviceCode)
+	if err != nil {
+		return DeviceLogin{}, err
+	}
+	result, err := h.provisioner.EnsurePersonalTenant(ctx, user, ProvisionOptions{TailscaleAuthKey: tailscaleAuthKey, DNSSuffix: dnsSuffix, InitialProject: initialProject, ClientCertificatePEM: clientCertificatePEM, PendingTokenOperation: pendingToken})
+	if err == nil && result.TokenOperation != "" && result.TokenOperation != pendingToken {
+		// Record the token before anything else can fail, and even past the
+		// provision's deadline, so no token is left pending unrecorded.
+		if recordErr := recordDeviceTokenOperation(context.WithoutCancel(ctx), h.db, login.DeviceCode, result.TokenOperation); recordErr != nil {
+			if remover, ok := h.tokenRemover(); ok {
+				_ = remover.DeleteToken(context.WithoutCancel(ctx), result.TokenOperation)
+			}
+			return DeviceLogin{}, recordErr
+		}
+	}
 	if err != nil {
 		message := "Personal Tenant provisioning failed: " + err.Error()
 		_, _ = h.db.ExecContext(ctx, "UPDATE device_logins SET message = ? WHERE device_code = ? AND provisioned_at = ''", message, login.DeviceCode)
@@ -715,6 +731,11 @@ VALUES (?, ?, ?, ?, ?, ?)
 func PollDeviceLogin(ctx context.Context, db *sql.DB, deviceCode string, now time.Time) (DeviceLogin, error) {
 	login, err := findDeviceLoginByDeviceCode(ctx, db, deviceCode)
 	if err != nil {
+		return DeviceLogin{}, err
+	}
+	// Every poll shows the login is still in use: its enrollment token is
+	// kept until the login has not been polled for deviceTokenReapGrace.
+	if _, err := db.ExecContext(ctx, "UPDATE device_logins SET last_poll_at = ? WHERE device_code = ?", now.UTC().Format(time.RFC3339), login.DeviceCode); err != nil {
 		return DeviceLogin{}, err
 	}
 	if login.Status == DeviceStatusPending && !now.Before(login.ExpiresAt) {

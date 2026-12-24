@@ -38,6 +38,10 @@ type ProvisionOptions struct {
 	// project at first login (issue #93); empty means "default" (or the stored
 	// name on re-login). Not immutable.
 	InitialProject string
+	// PendingTokenOperation is the Incus operation of the enrollment token an
+	// earlier poll of this device login created. Provisioning reuses it while
+	// it is pending, so repeated polls leave one token, not one per poll (#133).
+	PendingTokenOperation string
 }
 
 type PersonalTenantResult struct {
@@ -62,10 +66,26 @@ type PersonalTenantResult struct {
 	// sidecar has a tailnet IP.
 	TailscaleLoginURL string
 	Message           string
+	// TokenOperation is the Incus operation behind Token, recorded on the
+	// device login so its token is reused by later polls and removed when the
+	// login ends unused (#133).
+	TokenOperation string
 }
 
 type TrustTokenCreator interface {
 	CreateToken(context.Context, usertrust.UserPlan) (usertrust.TokenResult, error)
+}
+
+// tokenEnsurer reuses a device login's pending enrollment token
+// (incusx.TrustManager.EnsureToken).
+type tokenEnsurer interface {
+	EnsureToken(ctx context.Context, plan usertrust.UserPlan, previousOperation string) (usertrust.TokenResult, error)
+}
+
+// TokenRemover removes a pending enrollment token by its Incus operation
+// (incusx.TrustManager.DeleteToken). A token already redeemed is not an error.
+type TokenRemover interface {
+	DeleteToken(ctx context.Context, operation string) error
 }
 
 // V2CreateResult is what the v2 provisioning closure reports back: the
@@ -97,7 +117,7 @@ type Provisioner struct {
 // ensurePersonalTenantV2 provisions (or re-ensures) the caller's v2 tenant via
 // V2Create and mints a restricted enrollment token scoped to its default
 // project. The SSH key is applied separately by the device flow after approval.
-func (p Provisioner) ensurePersonalTenantV2(ctx context.Context, userKey string, sshPublicKey string, unixUser string, tailscaleAuthKey string, dnsSuffix string, initialProject string, clientCertificatePEM string) (PersonalTenantResult, error) {
+func (p Provisioner) ensurePersonalTenantV2(ctx context.Context, userKey string, sshPublicKey string, unixUser string, tailscaleAuthKey string, dnsSuffix string, initialProject string, clientCertificatePEM string, pendingTokenOperation string) (PersonalTenantResult, error) {
 	if p.Trust == nil {
 		return PersonalTenantResult{}, fmt.Errorf("trust manager is not configured")
 	}
@@ -191,7 +211,14 @@ func (p Provisioner) ensurePersonalTenantV2(ctx context.Context, userKey string,
 			}
 		}
 	}
-	tok, err := p.Trust.CreateToken(ctx, tokenPlan)
+	// The response always carries a token, even when the client's certificate
+	// is already trusted: released CLIs keep waiting, and enroll, only with one.
+	var tok usertrust.TokenResult
+	if ensurer, ok := p.Trust.(tokenEnsurer); ok {
+		tok, err = ensurer.EnsureToken(ctx, tokenPlan, pendingTokenOperation)
+	} else {
+		tok, err = p.Trust.CreateToken(ctx, tokenPlan)
+	}
 	if err != nil {
 		return PersonalTenantResult{}, err
 	}
@@ -221,6 +248,7 @@ func (p Provisioner) ensurePersonalTenantV2(ctx context.Context, userKey string,
 		TenantTailnetReady:  created.SidecarTailnetIP != "",
 		TailscaleLoginURL:   created.TailscaleLoginURL,
 		Message:             message,
+		TokenOperation:      tok.Operation,
 	}, nil
 }
 
@@ -255,7 +283,7 @@ func (p Provisioner) EnsurePersonalTenant(ctx context.Context, user User, option
 	if p.V2Create == nil {
 		return PersonalTenantResult{}, fmt.Errorf("v2 provisioning is not configured")
 	}
-	return p.ensurePersonalTenantV2(ctx, userKey, user.SSHPublicKey, p.profileUnixUser(user), options.TailscaleAuthKey, options.DNSSuffix, options.InitialProject, options.ClientCertificatePEM)
+	return p.ensurePersonalTenantV2(ctx, userKey, user.SSHPublicKey, p.profileUnixUser(user), options.TailscaleAuthKey, options.DNSSuffix, options.InitialProject, options.ClientCertificatePEM, options.PendingTokenOperation)
 }
 
 // profileUnixUser picks the login user baked into the tenant's default profile:

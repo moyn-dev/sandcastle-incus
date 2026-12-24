@@ -491,6 +491,9 @@ func (r HTTPRunner) Serve(ctx context.Context, plan ServePlan) error {
 		// Machine was deleted, refresh proxy-device connect on IP change (Spec #111).
 		go r.runRouteReconcileLoop(ctx, db, logger, plan.AuthHostname)
 	}
+	if remover, ok := provisionerTokenRemover(provisioner); ok {
+		go runDeviceTokenReapLoop(ctx, db, logger, remover)
+	}
 	errCh := make(chan error, 1)
 	go func() {
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -926,6 +929,16 @@ ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.upd
 	// Browser-chosen initial-project short name (issue #93). Stored at approval;
 	// the CLI --default-project flag overrides it at poll time when present.
 	if err := ensureColumn(ctx, db, "device_logins", "initial_project", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	// The Incus operation of the login's pending enrollment token, and the
+	// time of its latest poll: a login reuses its token, and the token is
+	// removed once the login has ended unused (#133). The token itself is
+	// never stored; it is read back from the live operation.
+	if err := ensureColumn(ctx, db, "device_logins", "token_operation", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := ensureColumn(ctx, db, "device_logins", "last_poll_at", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 	if err := ensureColumn(ctx, db, "users", "ssh_public_key", "TEXT NOT NULL DEFAULT ''"); err != nil {
