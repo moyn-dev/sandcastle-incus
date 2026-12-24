@@ -5,9 +5,10 @@ installs, tenants, users, images, and appliances. It uses the **global**
 `~/.config/incus/` admin certificates, while the tenant CLI uses the per-remote
 restricted certificates — that split must survive any change.
 
-`sc admin update` targets the install `sc ls` is on. `sc-adm` on its own follows
-the ambient Incus default remote unless `SANDCASTLE_REMOTE` or `admin_remote`
-says otherwise. On a host with several sandcastles, name the target explicitly.
+`sc admin update` targets the install `sc ls` is on. `sc-adm` picks its Incus
+remote in this order: `SANDCASTLE_ADMIN_REMOTE`, `SANDCASTLE_REMOTE`,
+`admin_remote` from config.yml, then detection (else the ambient Incus default
+remote, with a warning). A named remote is never replaced by another host. On a host with several sandcastles, name the target explicitly.
 
 ## Installing a sandcastle
 
@@ -207,6 +208,13 @@ the plan first — use it.
 **`sc-adm tenant create` re-run without `--unix-user` / `--ssh-key` overwrites the
 stored values with defaults**, breaking login for that tenant. Repair through the
 product path: an `sc login` against the auth-app re-renders the profile.
+
+`sc-adm tenant create` takes its CIDR and storage pools from the flags
+(`--cidr-pool`, `--storage-pool`), then `SANDCASTLE_CIDR_POOL` /
+`SANDCASTLE_STORAGE_POOL`, then the targeted install's Auth App environment,
+then that install's tenants; it prints each pool and its source on stderr. An
+existing tenant keeps its network (its own /16 unless a pool is named) and its
+recorded storage pool; a different storage pool is refused.
 
 `--purge` on delete removes durable tenant volumes and the Incus project. Without
 it the volumes survive. The Tenant DNS Suffix is immutable, so a tenant

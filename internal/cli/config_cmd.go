@@ -47,7 +47,7 @@ func newConfigShowCommand(config commandConfig) *cobra.Command {
 			fmt.Fprintf(config.stdout, "  remote:       %q\n", config.adminConfig.Remote)
 			fmt.Fprintf(config.stdout, "  auth.hostname: %q\n", config.adminConfig.AuthHostname)
 			fmt.Fprintf(config.stdout, "  auth.hostname.effective: %q\n", commandAuthHostname(config, ""))
-			fmt.Fprintf(config.stdout, "  admin_remote: %q  (used by sc admin; SANDCASTLE_ADMIN_REMOTE overrides)\n", config.adminConfig.AdminRemote)
+			fmt.Fprintf(config.stdout, "  admin_remote: %q  (used by sc admin; for sc-adm SANDCASTLE_ADMIN_REMOTE, then SANDCASTLE_REMOTE, override it)\n", config.adminConfig.AdminRemote)
 			fmt.Fprintf(config.stdout, "  user incus config:  %q\n", userPath)
 			fmt.Fprintf(config.stdout, "  admin incus config: ~/.config/incus/ (global default)\n")
 			return nil

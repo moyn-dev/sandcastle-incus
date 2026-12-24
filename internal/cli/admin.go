@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 
 	"context"
 	"github.com/moyn-dev/sandcastle-incus/internal/authapp"
@@ -164,6 +165,7 @@ func newAdminTenantCreateV2Command(config commandConfig, opts *rootOptions) *cob
 	var tailscaleAuthKey string
 	var sidecarImage string
 	var cidrPool string
+	var storagePool string
 	var unixUser string
 	var dnsSuffix string
 	var initialProject string
@@ -216,14 +218,40 @@ func newAdminTenantCreateV2Command(config commandConfig, opts *rootOptions) *cob
 					return fmt.Errorf("list allocated CIDRs: %w", err)
 				}
 			}
-			// The pool the tenant's /24 comes from: an explicit flag, else the
-			// configured pool (SANDCASTLE_CIDR_POOL / seed), else the /16 this
-			// install's existing tenants already occupy — so a create on a
-			// running install lands beside its siblings without the operator
-			// having to look the pool up — and only then the built-in default.
-			admin.CIDRPool = resolveTenantCIDRPool(cidrPool, admin.CIDRPool, reuse.OccupiedCIDRs)
-			if strings.TrimSpace(cidrPool) == "" {
-				fmt.Fprintf(config.stderr, "CIDR pool: %s\n", admin.CIDRPool)
+			// Both pools come from the install this command targets (#316):
+			// flag, then environment, then the install's own record (its
+			// Auth App's environment), then its existing tenants, then the
+			// built-in default. An existing tenant keeps the storage pool it
+			// records (#227).
+			readRecord := sync.OnceValue(func() incusx.InstallPools {
+				if config.tenantCreator.Server == nil && strings.TrimSpace(config.tenantCreator.Remote) == "" {
+					return incusx.InstallPools{}
+				}
+				return config.tenantCreator.InstallPools(cmd.Context(), admin.IncusProjectPrefix, func(warning string) {
+					fmt.Fprintf(config.stderr, "Warning: %s\n", warning)
+				})
+			})
+			var cidrSource string
+			// An existing tenant keeps its network. Unless the operator named
+			// a pool, its own /16 is the pool its /24 is checked against: an
+			// install's record may name another range than the one this
+			// command used to pick for it, and a re-run must still converge.
+			ownPool, ownPoolOK := cidrSixteen(reuse.OwnCIDR)
+			if ownPoolOK && strings.TrimSpace(cidrPool) == "" && !admin.CIDRPoolSet {
+				admin.CIDRPool, cidrSource = ownPool, "tenant "+args[0]
+			} else {
+				admin.CIDRPool, cidrSource = resolveTenantCIDRPool(cidrPool, admin, readRecord, reuse.InstallCIDRs)
+			}
+			fmt.Fprintf(config.stderr, "CIDR pool: %s (from %s)\n", admin.CIDRPool, cidrSource)
+			requestedPool, requestedPoolSource := explicitStoragePool(storagePool, admin)
+			if strings.TrimSpace(reuse.StoragePool) != "" {
+				fmt.Fprintf(config.stderr, "Storage pool: %s (from tenant %s)\n", reuse.StoragePool, args[0])
+			} else if requestedPool == "" {
+				var poolSource string
+				admin.StoragePool, poolSource = resolveInstallStoragePool(admin, readRecord, reuse.InstallStoragePools)
+				fmt.Fprintf(config.stderr, "Storage pool: %s (from %s)\n", admin.StoragePool, poolSource)
+			} else {
+				fmt.Fprintf(config.stderr, "Storage pool: %s (from %s)\n", requestedPool, requestedPoolSource)
 			}
 			plan, err := tenant.PlanCreateV2(admin, tenant.CreateRequest{
 				Reference:              args[0],
@@ -240,6 +268,9 @@ func newAdminTenantCreateV2Command(config commandConfig, opts *rootOptions) *cob
 				ExistingProjects:       reuse.Projects,
 				Members:                memberList,
 				ExistingMembers:        reuse.Members,
+				StoragePool:            requestedPool,
+				StoragePoolSource:      requestedPoolSource,
+				ExistingStoragePool:    reuse.StoragePool,
 			})
 			if err != nil {
 				return err
@@ -318,7 +349,8 @@ func newAdminTenantCreateV2Command(config commandConfig, opts *rootOptions) *cob
 	command.Flags().StringArrayVar(&members, "member", nil, "GitHub username granted Tenant Access to this Shared Tenant (repeatable; each must have logged in to this install already)")
 	command.Flags().StringVar(&tailscaleAuthKey, "tailscale-authkey", "", "the tenant's Tailscale auth key (joins the sidecar to the tenant's tailnet)")
 	command.Flags().StringVar(&sidecarImage, "sidecar-image", "", "system-container base image (alias or fingerprint) for the sidecar; defaults to the configured base")
-	command.Flags().StringVar(&cidrPool, "cidr-pool", "", "CIDR pool to allocate the tenant's /24 from (default: the configured pool, else the /16 this install's tenants already occupy, else 10.249.0.0/16)")
+	command.Flags().StringVar(&cidrPool, "cidr-pool", "", "CIDR pool to allocate the tenant's /24 from (default: SANDCASTLE_CIDR_POOL, else the install's recorded pool, else the /16 this install's tenants already occupy, else 10.249.0.0/16)")
+	command.Flags().StringVar(&storagePool, "storage-pool", "", "storage pool for a new tenant's volumes (default: SANDCASTLE_STORAGE_POOL, else the install's recorded pool, else the pool this install's tenants use, else default); an existing tenant keeps its recorded pool")
 	command.Flags().StringVar(&unixUser, "unix-user", "", "login user baked into the default-project profile (default: the tenant name; \"dev\" when that is not a valid Unix username)")
 	command.Flags().StringVar(&dnsSuffix, "dns-suffix", "", "Tenant DNS Suffix — the single-label final part of machine hostnames <machine>.<project>.<suffix> (default: the tenant name; immutable once created)")
 	command.Flags().StringVar(&initialProject, "initial-project", "", "name for the tenant's initial project — the middle part of machine hostnames <machine>.<project>.<suffix> (default: default)")
@@ -1594,29 +1626,75 @@ func newAdminTenantRemoveSSHKeyCommand(config commandConfig) *cobra.Command {
 // configuration, nor an existing tenant of the install names one.
 const defaultTenantCIDRPool = "10.249.0.0/16"
 
-// resolveTenantCIDRPool picks the pool for `tenant create`: explicit flag >
-// configured pool > the /16 of the install's occupied /24s (the first one,
-// sorted, so it is stable) > the built-in default.
-func resolveTenantCIDRPool(flag string, configured string, occupied []string) string {
+// resolveTenantCIDRPool picks the pool for `tenant create` and names where
+// it came from: flag > environment > the install's record > the /16 this
+// install's tenants occupy > the built-in default. Other installs' networks
+// never suggest the pool (#316); they stay occupied in the allocator.
+func resolveTenantCIDRPool(flag string, admin config.Admin, record func() incusx.InstallPools, installCIDRs []string) (string, string) {
 	if v := strings.TrimSpace(flag); v != "" {
-		return v
+		return v, "--cidr-pool"
 	}
-	// The admin defaults carry a built-in pool even when nothing configured
-	// one; only an explicitly set pool (env / seed / flag) counts as configured.
-	if v := strings.TrimSpace(configured); v != "" && v != config.DefaultCIDRPool {
-		return v
+	if admin.CIDRPoolSet && strings.TrimSpace(admin.CIDRPool) != "" {
+		return strings.TrimSpace(admin.CIDRPool), "SANDCASTLE_CIDR_POOL"
 	}
-	sorted := append([]string{}, occupied...)
+	if r := record(); r.CIDRPool != "" {
+		return r.CIDRPool, r.Source
+	}
+	sorted := append([]string{}, installCIDRs...)
 	sort.Strings(sorted)
 	for _, cidr := range sorted {
-		ip, _, err := net.ParseCIDR(strings.TrimSpace(cidr))
-		if err != nil || ip.To4() == nil {
-			continue
+		if pool, ok := cidrSixteen(cidr); ok {
+			return pool, "this install's tenants"
 		}
-		v4 := ip.To4()
-		return fmt.Sprintf("%d.%d.0.0/16", v4[0], v4[1])
 	}
-	return defaultTenantCIDRPool
+	return defaultTenantCIDRPool, "built-in default"
+}
+
+// cidrSixteen is the IPv4 /16 containing cidr.
+func cidrSixteen(cidr string) (string, bool) {
+	ip, _, err := net.ParseCIDR(strings.TrimSpace(cidr))
+	if err != nil || ip.To4() == nil {
+		return "", false
+	}
+	v4 := ip.To4()
+	return fmt.Sprintf("%d.%d.0.0/16", v4[0], v4[1]), true
+}
+
+// explicitStoragePool is the storage pool the operator named for this
+// command, if any, and where: the flag, else SANDCASTLE_STORAGE_POOL.
+func explicitStoragePool(flag string, admin config.Admin) (string, string) {
+	if v := strings.TrimSpace(flag); v != "" {
+		return v, "--storage-pool"
+	}
+	if admin.StoragePoolSet && strings.TrimSpace(admin.StoragePool) != "" {
+		return strings.TrimSpace(admin.StoragePool), "SANDCASTLE_STORAGE_POOL"
+	}
+	return "", ""
+}
+
+// resolveInstallStoragePool picks a new tenant's storage pool when the
+// operator named none: the install's record, else the pool most of this
+// install's tenants use (ties: the first by name), else the built-in default.
+func resolveInstallStoragePool(admin config.Admin, record func() incusx.InstallPools, installPools []string) (string, string) {
+	if r := record(); r.StoragePool != "" {
+		return r.StoragePool, r.Source
+	}
+	counts := map[string]int{}
+	for _, pool := range installPools {
+		if pool = strings.TrimSpace(pool); pool != "" {
+			counts[pool]++
+		}
+	}
+	best := ""
+	for pool, n := range counts {
+		if best == "" || n > counts[best] || (n == counts[best] && pool < best) {
+			best = pool
+		}
+	}
+	if best != "" {
+		return best, "this install's tenants"
+	}
+	return admin.StoragePool, "built-in default"
 }
 
 func newAdminTenantRerenderCommand(config commandConfig) *cobra.Command {

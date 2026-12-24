@@ -306,3 +306,25 @@ func TestParallelLoginsOfOneTenantBothEnroll(t *testing.T) {
 		t.Fatal("the second login's token is no longer redeemable")
 	}
 }
+
+// #227: a repeated login keeps the storage pool the tenant records, even when
+// the Auth App's own environment names another.
+func TestRepeatedLoginKeepsTheRecordedStoragePool(t *testing.T) {
+	var planned tenant.CreatePlanV2
+	admin := config.AdminDefaults() // StoragePool "default"
+	p := Provisioner{
+		Admin:   admin,
+		Tenants: tenant.MemoryStore{Projects: v2TenantProjectsForAuthTest(authTestTenant{Tenant: "thies", CIDR: "10.248.4.0/24", Pool: "local"})},
+		Trust:   recordingTrust{},
+		V2Create: func(_ context.Context, plan tenant.CreatePlanV2, _ string) (V2CreateResult, error) {
+			planned = plan
+			return V2CreateResult{}, nil
+		},
+	}
+	if _, err := p.EnsurePersonalTenant(context.Background(), User{UserKey: "thies"}, ProvisionOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if planned.StoragePool != "local" {
+		t.Fatalf("StoragePool = %q, want the recorded local", planned.StoragePool)
+	}
+}

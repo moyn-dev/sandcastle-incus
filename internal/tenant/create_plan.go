@@ -103,6 +103,14 @@ type CreateRequest struct {
 	// granted later with `sc-adm tenant grant`.
 	Members         []string
 	ExistingMembers []string
+	// StoragePool is a pool the operator asked for explicitly (flag or
+	// environment; StoragePoolSource names which, for the error). An existing
+	// tenant keeps ExistingStoragePool, its recorded pool, and a differing
+	// request is refused: its volumes live there (#227). Empty request and
+	// no record: the admin's pool.
+	StoragePool         string
+	StoragePoolSource   string
+	ExistingStoragePool string
 }
 
 type SidecarPlan struct {
