@@ -409,6 +409,32 @@ async fn a_launcher_revoked_after_a_recent_allow_gets_no_cached_fields(app: Appl
     Ok(())
 }
 
+/// Another person's failed ask opens nothing to the launcher (#567): with a failure kept for the
+/// Box, as a coworker's ask behind leaves it, and GitHub's refusal stored for Bob, his status has
+/// none of the cached fields, and they are `github_hidden`.
+#[laravel::test(app = simulated_app)]
+async fn a_coworkers_failed_ask_shows_a_refused_launcher_nothing(app: Application) -> laravel::Result<()> {
+    let bob = sign_in(&app, "bob").await;
+    let machine = boxed("bob", "pull", 12, "simulated/12").await?;
+    let path = format!("/boxes/{machine}/status");
+    answered(&app, &bob, &path).await;
+    let (bob_without, _) = revoked_bob(&app, &path).await?;
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(&machine))
+        .await?
+        .expect("a Box");
+    let failed = format!("box-status:{}:{}:failed", record.machine, record.target()?);
+    cache::store("database")?
+        .put(&failed, Timestamp::from(laravel::now()), 60.seconds())
+        .await?;
+
+    app.travel(31.seconds());
+    let status = app.get(&path).with_cookies_from(&bob_without).await;
+    status.assert_json(json!({ "pull": null, "pulls": [], "checked_at": null, "github_hidden": true }));
+    status.assert_dont_see("Simulated pull request 12");
+
+    Ok(())
+}
+
 /// A Kitchen with a real GitHub client.
 const LIVE: [(&str, &str); 6] = [
     ("APP_URL", "https://kitchen.example.dev"),

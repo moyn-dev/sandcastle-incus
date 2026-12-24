@@ -281,6 +281,24 @@ function parse(value: unknown): BoxStatus | null {
 }
 
 /**
+ * The answer to show while the Kitchen asks GitHub for the launcher's own Box behind it: the
+ * card keeps the GitHub fields it already shows until the one ask three seconds later, as long as
+ * a poll waited for GitHub before #567. A refusal is not `refreshing`, so it clears them at once.
+ */
+function held(last: BoxStatus | null, next: BoxStatus): BoxStatus {
+    if (!next.github_hidden || !last || last.github_hidden) return next;
+    return {
+        ...next,
+        pull: last.pull,
+        pulls: last.pulls,
+        title: last.title,
+        issue_state: last.issue_state,
+        checked_at: last.checked_at,
+        github_hidden: false,
+    };
+}
+
+/**
  * Where the Box's issue and pull request stand on GitHub, asked once the row is shown and every
  * 45 seconds while the tab is visible, with the Box's CPU and memory and its agents' activity from the Kitchen's samples. A failed ask keeps
  * the last answer and sets `failed`. An answer the Kitchen is still asking GitHub for (`refreshing`) is asked again once
@@ -315,9 +333,9 @@ export default function useBoxStatus(machine: string) {
             }
             asking = false;
             if (controller.signal.aborted) return;
-            if (next) setStatus(next);
-            setFailed(!next);
             const follow = !!next?.refreshing && !followed;
+            if (next) setStatus((last) => (follow ? held(last, next) : next));
+            setFailed(!next);
             followed = follow;
             if (document.visibilityState === 'visible')
                 timer = window.setTimeout(ask, follow ? REFRESHING_MS : EVERY_MS);
