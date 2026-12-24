@@ -3,7 +3,6 @@ package incusx
 import (
 	"context"
 	"fmt"
-	"github.com/moyn-dev/sandcastle-incus/internal/naming"
 	"io"
 	"net/http"
 	"path"
@@ -14,6 +13,7 @@ import (
 	"github.com/lxc/incus/v6/shared/api"
 	machine "github.com/moyn-dev/sandcastle-incus/internal/machine"
 	"github.com/moyn-dev/sandcastle-incus/internal/meta"
+	"github.com/moyn-dev/sandcastle-incus/internal/naming"
 	tenant "github.com/moyn-dev/sandcastle-incus/internal/tenant"
 )
 

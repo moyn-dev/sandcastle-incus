@@ -180,9 +180,10 @@ func findTenant(ctx context.Context, store tenant.IncusTenantStore, ref naming.T
 	for _, summary := range tenants {
 		if summary.Tenant == ref.Tenant {
 			if summary.PrivateCIDR == "" {
-				// A tenant certificate cannot read the infra project, which
-				// holds the network and the sidecar.
-				return tenant.Summary{}, fmt.Errorf("Sandcastle tenant %s: its infra project is not readable with these credentials; sc tailscale acts on the tenant sidecar and needs operator (admin Incus) access", ref.String())
+				// The infra project holds the network and the sidecar. A tenant
+				// certificate cannot read it; with admin access it is missing
+				// or lacks its CIDR record.
+				return tenant.Summary{}, fmt.Errorf("Sandcastle tenant %s has no readable infra project with a private CIDR; sc tailscale acts on the tenant sidecar and needs operator (admin Incus) access", ref.String())
 			}
 			return summary, nil
 		}
