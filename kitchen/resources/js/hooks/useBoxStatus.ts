@@ -358,7 +358,14 @@ export default function useBoxStatus(machine: string) {
         }
         function shown() {
             window.clearTimeout(timer);
-            if (document.visibilityState !== 'visible') return;
+            // A hidden tab ends its run, and drops the fields a card held: shown again, the next
+            // ask begins a run of its own.
+            if (document.visibilityState !== 'visible') {
+                follows = 0;
+                if (withheld) setStatus(withheld);
+                withheld = null;
+                return;
+            }
             // At once, or three seconds after the last ask began, whichever is later.
             timer = window.setTimeout(ask, Math.max(0, askedAt + REFRESHING_MS - Date.now()));
         }
