@@ -313,7 +313,7 @@ if [[ -n $gitea_token_file ]]; then
   scp -q "$(readlink -f "$(command -v tea)")" "$host:.local/bin/tea"
   # tea reads the token from its environment, so it is on no command line.
   on "bash -lc 'read -r GITEA_SERVER_TOKEN; export GITEA_SERVER_TOKEN
-    tea login list -o simple 2>/dev/null | grep -qF \"$gitea_url\" ||
+    tea login list -o simple 2>/dev/null | grep -cF \"$gitea_url\" >/dev/null ||
       tea login add --name workstation --url \"$gitea_url\" --git-credentials'" < "$gitea_token_file"
 fi
 
@@ -359,16 +359,16 @@ systemctl --user -q enable workstation-t3.service
 if ((changed)) || ! curl -fs -o /dev/null -m 3 "http://127.0.0.1:$port"; then systemctl --user restart workstation-t3.service; fi
 for _ in $(seq 90); do curl -fs -o /dev/null -m 2 "http://127.0.0.1:$port" && break; sleep 1; done
 curl -fs -o /dev/null -m 2 "http://127.0.0.1:$port" || { journalctl --user -u workstation-t3 -n 20 --no-pager; exit 1; }
-command -v sc-port >/dev/null && { sc-port list | grep -qx "$port" || sc-port open "$port" >/dev/null; }
+command -v sc-port >/dev/null && { sc-port list | grep -cx "$port" >/dev/null || sc-port open "$port" >/dev/null; }
 echo "T3 answers on port $port"
 EOF
-  https="$(sc host "$target" 2>/dev/null | awk '$1=="https"{print $2; exit}')"
+  https="$(sc host "$target" 2>/dev/null | awk '$1=="https" && !n++{print $2}')"
   [[ -z $https ]] || echo "T3: $https (tailnet only)"
 fi
 
 if [[ -n $auto_pair ]]; then
   step "T3 auto-pair on port $auto_pair"
-  https="$(sc host "$target" 2>/dev/null | awk '$1=="https"{print $2; exit}')"
+  https="$(sc host "$target" 2>/dev/null | awk '$1=="https" && !n++{print $2}')"
   [[ -n $https ]] || die "sc host shows no HTTPS name for $target"
   on 'mkdir -p ~/.local/bin && cat > ~/.local/bin/t3-auto-pair && chmod 755 ~/.local/bin/t3-auto-pair' <<'PY'
 #!/usr/bin/env python3
@@ -413,7 +413,7 @@ export XDG_RUNTIME_DIR=\${XDG_RUNTIME_DIR:-/run/user/\$(id -u)}
 systemctl --user daemon-reload
 systemctl --user -q enable workstation-t3-auto-pair.service
 systemctl --user restart workstation-t3-auto-pair.service
-command -v sc-port >/dev/null && { sc-port list | grep -qx $auto_pair || sc-port open $auto_pair >/dev/null; }
+command -v sc-port >/dev/null && { sc-port list | grep -cx $auto_pair >/dev/null || sc-port open $auto_pair >/dev/null; }
 for _ in \$(seq 20); do curl -s -o /dev/null -m 2 http://127.0.0.1:$auto_pair/x && break; sleep 1; done
 EOF
   echo "Auto-pair: https://$auto_pair-${https#https://} (tailnet only; bookmark it)"
@@ -422,7 +422,7 @@ fi
 if ((pair)); then
   step "T3 pairing link (15 minutes)"
   # t3 pair names the machine by its tailnet address over http; the link goes to its HTTPS name instead.
-  https="$(sc host "$target" 2>/dev/null | awk '$1=="https"{print $2; exit}')"
+  https="$(sc host "$target" 2>/dev/null | awk '$1=="https" && !n++{print $2}')"
   token="$(on "bash -lc 't3 pair --ttl 15m --label \"workstation \$(date +%F-%H%M)\"'" | sed -n 's/^Token: //p')"
   [[ -n $token ]] || die "t3 pair gave no token: is T3 running (--t3)?"
   url="${https:-http://$host:3000}/pair#token=$token"
@@ -449,7 +449,7 @@ for remote in "${admin_remotes[@]}"; do
     incus config trust add-certificate "$remote:" "$certfile" --name "workstation-$machine-$project"
     rm -f "$certfile"
   fi
-  on "incus remote list -f csv | grep -q '^$remote,' || incus remote add '$remote' '$url' --accept-certificate --auth-type tls"
+  on "incus remote list -f csv | grep -c '^$remote,' >/dev/null || incus remote add '$remote' '$url' --accept-certificate --auth-type tls"
 done
 
 if ((!skip_login)); then
@@ -474,12 +474,12 @@ jot ls --mine --server $jot_server >/dev/null 2>&1 && ok jot "signed in" || ok j
 gh auth status >/dev/null 2>&1 && ok gh "signed in" || ok gh "not signed in"
 if [ -n "\${OP_SERVICE_ACCOUNT_TOKEN:-}" ]; then op vault list >/dev/null 2>&1 && ok 1password "\$(op vault list --format json | jq -r 'map(.name)|join(", ")')" || ok 1password "token REFUSED"; else ok 1password "no token"; fi
 if [ -n "\${ANTHROPIC_BASE_URL:-}" ]; then ok "model proxy" "\$ANTHROPIC_BASE_URL \$(curl -s -o /dev/null -w %{http_code} -H "Authorization: Bearer \$PROXY_API_KEY" "\$ANTHROPIC_BASE_URL/v1/models")"; else ok "model proxy" none; fi
-command -v t3 >/dev/null && ok t3 "\$(t3 --version 2>/dev/null | head -1), service \$(systemctl --user is-active workstation-t3 2>/dev/null || echo none)" || ok t3 "not installed"
+command -v t3 >/dev/null && ok t3 "\$(t3 --version 2>/dev/null | sed -n 1p), service \$(systemctl --user is-active workstation-t3 2>/dev/null || echo none)" || ok t3 "not installed"
 systemctl --user -q is-active workstation-t3-auto-pair 2>/dev/null && ok "t3 auto-pair" active
-command -v agy >/dev/null && ok agy "\$(agy --version 2>/dev/null | head -1)" || ok agy "not installed"
-command -v claude >/dev/null && ok claude "\$(claude --version 2>/dev/null | head -1)" || ok claude MISSING
-command -v codex >/dev/null && ok codex "\$(codex --version 2>/dev/null | head -1)" || ok codex MISSING
-command -v herdr >/dev/null && ok herdr "\$(herdr --version 2>/dev/null | head -1)" || ok herdr MISSING
+command -v agy >/dev/null && ok agy "\$(agy --version 2>/dev/null | sed -n 1p)" || ok agy "not installed"
+command -v claude >/dev/null && ok claude "\$(claude --version 2>/dev/null | sed -n 1p)" || ok claude MISSING
+command -v codex >/dev/null && ok codex "\$(codex --version 2>/dev/null | sed -n 1p)" || ok codex MISSING
+command -v herdr >/dev/null && ok herdr "\$(herdr --version 2>/dev/null | sed -n 1p)" || ok herdr MISSING
 ok "git identity" "\$(git config --global user.email || echo none)"
 for h in ${ssh_hosts[*]}; do env -u SSH_AUTH_SOCK ssh -o BatchMode=yes -o ConnectTimeout=8 "\$h" true 2>/dev/null </dev/null && ok "ssh \$h" "own key works" || ok "ssh \$h" FAILED; done
 [ -d ~/home/.git ] && ok "home repo" "\$(git -C ~/home remote get-url origin)" || ok "home repo" none
