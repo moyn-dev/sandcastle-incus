@@ -15156,7 +15156,8 @@ thieso2: "the browser should be part of the base image and not make launches slo
   release. A tool with `matching` counts a GitHub release only with an asset whose name holds it, as mise does, so a
   release of this repository without the CLI's tarball is not one a Box can install. claude: GitHub lists `v2.1.358`
   while `mise latest` answered `2.1.357`; the table takes GitHub's, and a release mise cannot download yet is the Box's
-  `!!` line, as the design's rule for a failed install says.
+  `!!` line, as the design's rule for a failed install says. (That gap was mise's `minimum_release_age` cooldown, see
+  the entry on it below, not the versions host.)
 - **A failed lookup keeps the versions it found before.** The table names a version whenever one was ever found in the
   line; a reason only when none was. GitHub's rate limit ends the round for GitHub, not for npm, Node or 1Password.
 - **The refresh asks GitHub with an installation token of the Kitchen's App** (`github_app::repository_reader` on
@@ -15209,3 +15210,22 @@ thieso2: "the browser should be part of the base image and not make launches slo
   step `61-plugins` takes agy's version from the image's `config.toml` (`mise current`), as `mise.toml` says `latest`.
 - **Measured with the real mise in a scratch home** (`tool_step launch` alone, 11 tools): a new Box 55 s; no update
   4.2 s with lookups, 0.7 s with `latest.tsv`; one update (codex 0.179.0 to 0.180.0) 8.4 to 12.2 s.
+
+## 2026-12-24: no release cooldown for the Box's tools (#574, review)
+
+- **What.** mise 2026.12.15 has a `minimum_release_age` cooldown on by default: `mise latest` hides releases younger
+  than it (`mise latest github:moyn-dev/sandcastle-incus` gave 0.81.1 with it, 0.91.0 with
+  `MISE_MINIMUM_RELEASE_AGE=0`; claude 2.1.357 against 2.1.358). The design had blamed mise's versions host; with the
+  cooldown off the versions host gave the same answer. The image build's resolver (`box.sh` `tool_latest`),
+  `scripts/box-tools.sh build` and `scripts/box-image.sh update` now set `MISE_MINIMUM_RELEASE_AGE=0`, so they give
+  the latest release, as the Kitchen's table does.
+- **The tradeoff.** A cooldown is a supply-chain defence: a release that is pulled or found malicious within days never
+  reaches a Box. The issue asks for the very latest release of every tool at every Launch (GPT-6.3 Astra needed a Codex
+  from the day before), so the Kitchen's table gets no cooldown either. What a Box still checks is the publisher's
+  checksums, attestations and signatures (README.md, "The tools"), and a moved version must answer its version command.
+- **Instead,** every `mise install`, `mise exec` and `mise latest` of the Box's tools runs under `env -i` (`tool_env`):
+  only `HOME`, `USER`, `PATH`, `LANG`, the `MISE_*` settings and, on github.com, `MISE_GITHUB_TOKEN`. An install
+  script of a compromised release does not see `PROXY_API_KEY`, `GH_TOKEN` or a Repository secret in its
+  environment. It runs as the login user and can still read `~/.kitchen-setup/env`; that is the limit of this change.
+- **Rejected:** a cooldown of a few days in the Kitchen's table (contradicts the issue), and a per-tool allow list of
+  fresh releases (one more file to keep, for a benefit the publisher's attestations mostly give).

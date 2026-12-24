@@ -75,9 +75,11 @@ and every Launch, a relaunch too, moves the Box on to the latest release of each
 - **have** is the version `config.toml` names, as mise resolves it; an older Box's copy of the old pins counts.
 - **want** is the newest stable release. A Launch's `~/.kitchen-setup/latest.tsv` names it, the Kitchen's table, so
   no Box asks GitHub for a version. Without the file, as at an image build, `box.sh` looks it up itself:
-  `MISE_USE_VERSIONS_HOST=false mise latest <tool>` (`<tool>@24` for Node; mise's versions host lags behind GitHub),
-  and for `op` `.version` of `https://app-updates.agilebits.com/check/1/0/CLI2/en/2.0.0/N`, since mise lists none.
-  `GITHUB_TOKEN` passes through when it is set.
+  `MISE_USE_VERSIONS_HOST=false MISE_MINIMUM_RELEASE_AGE=0 mise latest <tool>` (`<tool>@24` for Node), and for `op`
+  `.version` of `https://app-updates.agilebits.com/check/1/0/CLI2/en/2.0.0/N`, since mise lists none. mise's
+  `minimum_release_age` cooldown hides releases younger than its age: with it, on 2026-12-24, `mise latest
+  github:moyn-dev/sandcastle-incus` answered 0.81.1 and `mise latest claude` 2.1.357, without it 0.91.0 and 2.1.358,
+  with the versions host on or off. The versions host is off so that the answer is GitHub's own.
 - A want newer than have is installed beside it, `mise install <tool>@<want>`, with mise's own checks: GitHub's sha256
   digest of the asset, the aqua registry's checksums, the attestations and signatures where the publisher has them,
   Node's `SHASUMS256.txt`, npm's `integrity` for T3 and each of its dependencies. For `op`, whose download mise only
@@ -89,9 +91,11 @@ and every Launch, a relaunch too, moves the Box on to the latest release of each
   does not name, or a lookup that failed: `!! <tool>: no release known (<why>); keeps <have>`. A release of another
   Node major: `!! node: <want> is not of the line 24 of box/mise.toml; keeps <have>`. A tool that is not on the Box
   and cannot be installed (herdr on an older Box) says `keeps none, it is not on this Box`.
-- Downloads run with `MISE_GITHUB_TOKEN` set to the Box's `GH_TOKEN`, only when `GH_HOST` is unset (github.com): the
-  installation's 5000 requests an hour, not the 60 that the Boxes behind one address share. A Box without an update
-  makes no such call.
+- Every `mise install`, `mise exec` and `mise latest` of these tools runs under `env -i` with `HOME`, `USER`, `PATH`,
+  `LANG` and the `MISE_*` settings alone, so no install script sees `PROXY_API_KEY`, `GH_TOKEN` or a Repository
+  secret. On github.com (`GH_HOST` unset) it also gets `MISE_GITHUB_TOKEN`, the Box's `GH_TOKEN` (an image build's
+  `GITHUB_TOKEN` without one): the installation's 5000 requests an hour, not the 60 that the Boxes behind one address
+  share. A Box without an update makes no such call.
 - Of each tool's installs in `~/.local/share/mise/installs`, the one `config.toml` names, the one before it, any that a
   process runs from (read from `/proc/*/exe` and `/proc/*/cmdline`, never printed: an argument can hold a secret) and,
   for T3, the one in `t3-next` stay. Older ones go: `removed <tool> <version>`.
@@ -144,6 +148,13 @@ follows, until T3 answers with `serverVersion` the new version: `T3 <new> answer
 `failed`. The Launch goes on when the old T3 answers, and stops with exit 1 when neither does. The new T3 stays
 installed and in `t3-next`, and the next Update T3 tries it again. Only the latest `before-` and `failed-` copy stay.
 
+`<old>` is the T3 that ran on this userdata: on Update T3 the T3 that answers, when it is still installed, also when
+`config.toml` names another (an older `box.sh` let the two part), else the one `config.toml` names. Every Update T3
+whose running T3 is not the newest goes through `t3_move`, so it is always copied first and can always go back. A copy
+that fails (a full disk, a file T3 cannot read) changes nothing: `config.toml` names `<old>`, T3 and its keeper start
+again, and the log has `!! T3 <new>: its data could not be copied (<why>); T3 <old> stays`. The step closes `failed`,
+the Launch goes on, and `<new>` waits in `t3-next`.
+
 ## herdr
 
 People open a Box in herdr through its "Add to herdr" link (`herdr-add://`). herdr is a tool of `mise.toml`
@@ -152,7 +163,8 @@ People open a Box in herdr through its "Add to herdr" link (`herdr-add://`). her
 - `~/.config/herdr/config.toml` is copied from `/.sc/platform/etc/herdr/config.toml` only when the person has none,
   so their own stays. Without the platform's file nothing is copied. `KITCHEN_HERDR_CONFIG` names another, for tests.
 - `herdr integration install` runs for `claude`, `codex` and `antigravity-cli` (herdr's name for agy), for each that is
-  on the Box. Each adds herdr's hook script (`~/.claude/hooks/herdr-agent-state.sh`, `~/.codex/herdr-agent-state.sh`,
+  on the Box (`~/.gemini/config` is made first for agy, since herdr refuses a Box where agy has not made it yet;
+  checked with herdr 0.9.5, `images/boxtest/herdr.sh`). Each adds herdr's hook script (`~/.claude/hooks/herdr-agent-state.sh`, `~/.codex/herdr-agent-state.sh`,
   `~/.gemini/config/hooks/herdr-agent-state.sh`) and its hook beside the others, in `~/.claude/settings.json`,
   `~/.codex/hooks.json` (with `[features] hooks = true` in `~/.codex/config.toml`) and `~/.gemini/config/hooks.json`.
   The Launch's own hooks and settings (the compaction hook, the model proxy) and a person's own stay; herdr 0.9.5
@@ -191,9 +203,13 @@ Box that has none (#574): there it gives the starting versions in `~/.config/mis
 next step removes, as it removes every lock there). From
 then on the second step `tools` moves each tool by mise at every Launch, as on any Box ("The tools").
 
-- `install-bundle.sh probe`, run by the Launch after it sends the files, prints `tool-bundle: arch <amd64|arm64>`
-  and `tool-bundle: holds <sha256>` for each bundle the Box has installed and unchanged. A Box that holds the
-  bundle gets the manifest alone; the payload is not sent again.
+- `install-bundle.sh probe`, run by the Launch after it sends the files, prints `tool-bundle: arch <amd64|arm64>`.
+  On a Box that has a bundle (a `current` link) it then prints `tool-bundle: current <sha256>`: such a Box never
+  installs another bundle, so the Kitchen sends it no manifest and no payload, reads nothing from its store or
+  cache for it, and logs `The Box has the tool bundle <sha256:12> already: no bundle was sent, and its tools move by
+  mise.` A store that cannot be read does not stop that Launch. On a Box without one it prints
+  `tool-bundle: holds <sha256>` for each staged bundle that is intact; a Box that holds the bundle gets the
+  manifest alone.
 - `install-bundle.sh receive <manifest-base64> [--payload]` writes `~/.kitchen-setup/tool-bundle/manifest.json`.
   With `--payload` stdin is the payload, kept in `incoming/` only when its size and sha256 are the manifest's. A
   payload that broke off or changed in transit is refused with the release's name and nothing of it stays.

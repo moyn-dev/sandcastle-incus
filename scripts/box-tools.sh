@@ -22,7 +22,7 @@
 # pins-digest  sha256:<hex> over those of mise.toml, mise.lock and the files under .mise/ that exist (now mise.toml
 #              alone): the tool specs a bundle was built from. kitchen/build.rs computes the same
 # build        resolves each tool of mise.toml to its newest release inside its spec (mise latest, with mise's
-#              versions host off; 1Password's CLI from 1Password's update endpoint), writes them as exact versions
+#              minimum_release_age cooldown and its versions host off; 1Password's CLI from 1Password's update endpoint), writes them as exact versions
 #              into a new config.toml, locks them with mise lock for the three platforms, checks that lock
 #              (lock-check), installs it with the mise on PATH into a new empty home on this machine's architecture
 #              only, and writes DIR/<name>.tar.zst and DIR/<name>.json, the unsigned manifest, whose tools are the
@@ -288,7 +288,8 @@ build() {
     MISE_DATA_DIR="$data" MISE_CACHE_DIR="$work/cache" MISE_STATE_DIR="$work/state")
   local mise
   mise=$(command -v mise)
-  # The newest release of each tool inside its spec. mise's versions host lags GitHub, so it is off. 1Password's CLI
+  # The newest release of each tool inside its spec. mise's minimum_release_age cooldown hides releases younger than
+  # its age, so it is off (MISE_MINIMUM_RELEASE_AGE=0), and the versions host too, so the answer is GitHub's. 1Password's CLI
   # has no version list in mise; 1Password's update endpoint names its newest release.
   local key spec version resolved=''
   while IFS=$'\t' read -r key spec; do
@@ -296,10 +297,10 @@ build() {
       version=$(curl -fsS https://app-updates.agilebits.com/check/1/0/CLI2/en/2.0.0/N | jq -r '.version // empty') ||
         die "1Password's update endpoint did not answer"
     elif [ "$spec" = latest ]; then
-      version=$(cd "$home" && "${clean[@]}" MISE_USE_VERSIONS_HOST=false "$mise" latest "$key") ||
+      version=$(cd "$home" && "${clean[@]}" MISE_USE_VERSIONS_HOST=false MISE_MINIMUM_RELEASE_AGE=0 "$mise" latest "$key") ||
         die "mise found no release of $key"
     else
-      version=$(cd "$home" && "${clean[@]}" MISE_USE_VERSIONS_HOST=false "$mise" latest "$key@$spec") ||
+      version=$(cd "$home" && "${clean[@]}" MISE_USE_VERSIONS_HOST=false MISE_MINIMUM_RELEASE_AGE=0 "$mise" latest "$key@$spec") ||
         die "mise found no release of $key@$spec"
     fi
     [[ $version =~ ^[0-9A-Za-z][0-9A-Za-z.+_-]*$ ]] || die "$key: '$version' is no version"

@@ -68,15 +68,15 @@ PLAN
   [ -z "$dry" ] || exit 0
   command -v mise >/dev/null || die "needs mise"
   step "1. tools"
-  # As box.sh tools looks them up (images/box/box.sh, tool_latest): mise's versions host lags behind GitHub, and mise
-  # lists no versions of 1Password's CLI.
+  # As box.sh tools looks them up (images/box/box.sh, tool_latest): mise's minimum_release_age cooldown would hide the
+  # newest releases, so it is off, the versions host too, and mise lists no versions of 1Password's CLI.
   while read -r tool spec; do
     if [ "$tool" = aqua:1password/cli ]; then
       newest=$(curl -fsS -m 20 https://app-updates.agilebits.com/check/1/0/CLI2/en/2.0.0/N | jq -r '.version // empty') || newest=''
     else
       q=$tool
       [ "$spec" = latest ] || q=$tool@$spec
-      newest=$(MISE_USE_VERSIONS_HOST=false mise latest "$q" 2>/dev/null) || newest=''
+      newest=$(MISE_USE_VERSIONS_HOST=false MISE_MINIMUM_RELEASE_AGE=0 mise latest "$q" 2>/dev/null) || newest=''
     fi
     if [ -n "$newest" ]; then echo "$tool $newest"; else echo "!! $tool: no release known"; outcome=failed; fi
   done <<<"$tools"

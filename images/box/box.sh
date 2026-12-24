@@ -259,11 +259,18 @@ t3_installed_version() { cat "$t3_next_file" 2>/dev/null || (cd && mise current 
 valid_version() { [[ ${1:-} =~ ^[0-9][0-9A-Za-z.+-]*$ ]]; }
 # newer <a> <b>   a is a later version than b
 newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; }
-# tool_env <command...>   the command with the Box's GitHub token for mise's downloads, only on github.com: a token
-# raises GitHub's limit from the 60 an hour that the Boxes behind one address share. GITHUB_TOKEN, as an image build
-# may have it, passes as it is.
+# tool_env <command...>   the command in an environment of its own: HOME, USER, PATH, LANG and the MISE_* settings, so
+# no install script of a tool sees PROXY_API_KEY, GH_TOKEN or a Repository secret. On github.com alone (GH_HOST unset)
+# it gets MISE_GITHUB_TOKEN, from the Box's GH_TOKEN, else an image build's GITHUB_TOKEN: a token raises GitHub's limit
+# from the 60 an hour that the Boxes behind one address share.
 tool_env() {
-  if [ -n "${GH_TOKEN:-}" ] && [ -z "${GH_HOST:-}" ]; then MISE_GITHUB_TOKEN=$GH_TOKEN "$@"; else "$@"; fi
+  local e=(HOME="$HOME" USER="${USER:-$(id -un)}" PATH="$PATH" LANG="${LANG:-C.UTF-8}") v token=''
+  for v in $(compgen -e); do
+    if [[ $v == MISE_* ]] && [ "$v" != MISE_GITHUB_TOKEN ]; then e+=("$v=${!v}"); fi
+  done
+  [ -n "${GH_HOST:-}" ] || token=${GH_TOKEN:-${MISE_GITHUB_TOKEN:-${GITHUB_TOKEN:-}}}
+  [ -z "$token" ] || e+=(MISE_GITHUB_TOKEN="$token")
+  env -i "${e[@]}" "$@"
 }
 # tool_config <tool>=<version>...   writes config.toml: box/mise.toml's tools, in its order and with its options, each at
 # the version given. A tool without one is left out. Sets wrote when it wrote.
@@ -289,7 +296,8 @@ for name, spec in specs.items():
 ' "$home/box/mise.toml" "$@" | put "$cfg_file"
 }
 # tool_latest <tool> <spec>   the newest stable release, as mise or 1Password give it. Else exit 1, the reason on
-# stdout. mise's versions host is off: it lags behind GitHub.
+# stdout. mise's minimum_release_age cooldown is off: it hides releases younger than its age, and a Box takes the
+# latest. mise's versions host is off too, so the answer is GitHub's own.
 tool_latest() {
   local v=''
   if [ "$1" = "$op_tool" ]; then
@@ -299,7 +307,7 @@ tool_latest() {
   else
     local q=$1
     [ "$2" = latest ] || q=$1@$2
-    v=$(cd && MISE_USE_VERSIONS_HOST=false tool_env timeout 60 mise latest "$q" 2>/dev/null) ||
+    v=$(cd && tool_env env MISE_USE_VERSIONS_HOST=false MISE_MINIMUM_RELEASE_AGE=0 timeout 60 mise latest "$q" 2>/dev/null) ||
       { echo "mise latest $q failed"; return 1; }
   fi
   valid_version "$v" || { echo "the lookup gave no version"; return 1; }
@@ -324,7 +332,7 @@ tool_check() {
   [ -n "$cmd" ] || { echo "has no version command in box/tool-commands.tsv"; return 1; }
   if [ "$1" = "$op_tool" ] && ! op_signed "$2"; then echo "does not carry 1Password's signature (op.sig)"; return 1; fi
   # shellcheck disable=SC2086 # the command is meant to split
-  out=$(cd && timeout 900 mise exec "$1@$2" -- $cmd 2>&1 </dev/null) || { echo "did not run: $cmd: ${out##*$'\n'}"; return 1; }
+  out=$(cd && tool_env timeout 900 mise exec "$1@$2" -- $cmd 2>&1 </dev/null) || { echo "did not run: $cmd: ${out##*$'\n'}"; return 1; }
   [[ $out == *"$2"* ]] || { echo "answers $cmd with ${out%%$'\n'*}"; return 1; }
 }
 # tool_versions   config.toml written from ver, the version of each tool the Box runs
@@ -1277,7 +1285,7 @@ if [ "${1:-}" = browser ]; then
   installed_t3=$(t3_installed_version)
   if [ -n "$installed_t3" ] && [ ! -x "$HOME/.t3/runtime/versions/$installed_t3/t3" ]; then
     # A download that never ends would hold the unit, and every Launch after, for ever.
-    (cd && timeout 900 mise exec "npm:t3@$installed_t3" -- t3 --version >/dev/null) || echo "!! T3 $installed_t3's runtime did not download"
+    (cd && tool_env timeout 900 mise exec "npm:t3@$installed_t3" -- t3 --version >/dev/null) || echo "!! T3 $installed_t3's runtime did not download"
   fi
   # The Chrome each T3 pins, as the image has it, so T3 downloads nothing on first use.
   for v in "${versions[@]}"; do
@@ -2151,7 +2159,8 @@ else
   for agent in claude codex agy; do
     command -v "$agent" >/dev/null || continue
     target=$agent
-    [ "$agent" != agy ] || target=antigravity-cli
+    # herdr's integration for agy writes into ~/.gemini/config, and refuses a Box where agy has not made it yet.
+    [ "$agent" != agy ] || { target=antigravity-cli; mkdir -p "$HOME/.gemini/config"; }
     herdr integration install "$target" >/dev/null 2>&1 ||
       echo "!! herdr integration install $target failed: herdr does not show the state of $agent's sessions"
   done
@@ -2219,24 +2228,36 @@ t3_answers() { curl -fs -o /dev/null -m 2 "http://127.0.0.1:$port"; }
 t3_answers_as() { [ "$(curl -fs -m 2 "http://127.0.0.1:$port/.well-known/t3/environment" | jq -r '.serverVersion // empty' 2>/dev/null)" = "$1" ]; }
 t3_broken() { systemctl --user --no-pager status "$unit" || true; tail -20 "$home/t3.log"; exit 1; }
 # t3_copy <userdata> <copy>   T3's userdata as it is, with T3 stopped: the SQLite files with their -wal and -shm. The
-# attachments are hard links, since T3 does not change those files.
+# attachments are hard links, since T3 does not change those files. Exit 1 at the first file that does not copy.
 t3_copy() {
   local e
-  mkdir -p "$2"
+  mkdir -p "$2" || return 1
   for e in "$1"/* "$1"/.[!.]*; do
     [ -e "$e" ] || continue
-    if [ "${e##*/}" = attachments ]; then cp -al "$e" "$2/"; else cp -a "$e" "$2/"; fi
+    if [ "${e##*/}" = attachments ]; then cp -al "$e" "$2/" || return 1; else cp -a "$e" "$2/" || return 1; fi
   done
 }
 # t3_move <old> <new>   T3 stopped with its keeper, its userdata copied to userdata.before-<old>, config.toml names the
 # new T3, and T3 starts. A new T3 that does not answer, as serverVersion <new>, goes: its userdata moves aside to
 # userdata.failed-<new>, the copy moves back whole, and the old T3 starts again. Only the latest of each copy stays.
+# A copy that fails starts the old T3 again at once, untouched. <old> is the T3 that ran on this userdata; either
+# way out of a failure it is what config.toml names, and <new> waits in t3-next for the next Update T3.
 t3_move() {
   local old=$1 new=$2 ud=$HOME/.t3/userdata out why
   t3_guard "Updating T3"
   systemctl --user stop "$keep" "$unit"
   rm -rf "$HOME"/.t3/userdata.before-*
-  [ ! -d "$ud" ] || t3_copy "$ud" "$HOME/.t3/userdata.before-$old"
+  if [ -d "$ud" ] && ! out=$(t3_copy "$ud" "$HOME/.t3/userdata.before-$old" 2>&1); then
+    rm -rf "$HOME/.t3/userdata.before-$old"
+    tool_ver[npm:t3]=$old
+    tool_versions
+    echo "$new" > "$t3_next_file"
+    systemctl --user start "$unit" "$keep"
+    unit_answers "$unit" t3_answers || t3_broken
+    echo "!! T3 $new: its data could not be copied (${out##*$'\n'}); T3 $old stays"
+    outcome=failed
+    return 0
+  fi
   tool_ver[npm:t3]=$new
   tool_versions
   systemctl --user restart "$unit"
@@ -2255,6 +2276,7 @@ t3_move() {
   [ ! -d "$HOME/.t3/userdata.before-$old" ] || mv "$HOME/.t3/userdata.before-$old" "$ud"
   tool_ver[npm:t3]=$old
   tool_versions
+  echo "$new" > "$t3_next_file"
   systemctl --user restart "$unit"
   unit_answers "$unit" t3_answers || t3_broken
   echo "!! T3 $new did not answer (${why:-no answer}): back on T3 $old, with its threads as before the update"
@@ -2267,8 +2289,12 @@ if [ -n "$t3_runs" ] && [ -n "$t3_installed" ] && [ "$t3_runs" != "$t3_installed
   # An older box.sh's T3 runs outside the unit and holds the port, so a restart of the unit could not replace it.
   if [ "${KITCHEN_UPDATE_T3:-}" = 1 ] && systemctl --user -q is-active "$unit" 2>/dev/null; then
     echo "T3 $t3_runs runs and $t3_installed is installed: restarting T3"
-    if [ "$t3_installed" != "$t3_serving" ]; then
-      t3_move "$t3_serving" "$t3_installed"
+    # The T3 to go back to is the one that ran on this userdata, also when config.toml names another; the one
+    # config.toml names only when that one is no longer installed.
+    t3_old=$t3_serving
+    if (cd && mise where "npm:t3@$t3_runs" >/dev/null 2>&1); then t3_old=$t3_runs; fi
+    if [ "$t3_old" != "$t3_installed" ]; then
+      t3_move "$t3_old" "$t3_installed"
     else
       t3_guard "Updating T3"
       systemctl --user restart "$unit"

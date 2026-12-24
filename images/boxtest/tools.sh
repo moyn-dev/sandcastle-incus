@@ -730,7 +730,10 @@ case "$2 $3" in
   "-q is-enabled") grep -qxF "$4" "$HOME/enabled" 2>/dev/null ;;
   "-q disable") drop enabled "${@:5}"; drop active "${@:5}" ;;
   "-q is-active") grep -qxF "$4" "$HOME/active" 2>/dev/null ;;
-  "-q start" | "restart "*) drop active "${@: -1}"; echo "${@: -1}" >> "$HOME/active"
+  # A T3 that ran before ($HOME/t3-ran) ends with any stop or restart of its unit.
+  "stop "*) [[ " $* " != *" kitchen-t3.service "* ]] || rm -f "$HOME/t3-ran" ;;
+  "start "*) for u in "${@:3}"; do drop active "$u"; echo "$u" >> "$HOME/active"; done; rm -f "$HOME/t3-ran" ;;
+  "-q start" | "restart "*) drop active "${@: -1}"; echo "${@: -1}" >> "$HOME/active"; [ "${@: -1}" != kitchen-t3.service ] || rm -f "$HOME/t3-ran"
     # A T3 that starts writes its database: with $HOME/t3-follows, the version config.toml names.
     if [ "${@: -1}" = kitchen-t3.service ] && [ -e "$HOME/t3-follows" ] && [ -d "$HOME/.t3/userdata" ]; then
       echo "wal of $(sed -n "s/^\"npm:t3\" = \"\(.*\)\"$/\1/p" "$HOME/.config/mise/config.toml")" > "$HOME/.t3/userdata/state.sqlite-wal"
@@ -751,7 +754,10 @@ case "$*" in
   *user.sandcastle.v2.default-port*) cat "$HOME/default-port" 2>/dev/null || exit 22 ;;
   # With $HOME/t3-follows, T3 is the one config.toml names, and answers unless $HOME/t3-broken/<its version> is there.
   *127.0.0.1:3773/.well-known/t3/environment)
-    if [ -e "$HOME/t3-follows" ]; then
+    # $HOME/t3-ran: a T3 of that version still runs, whatever config.toml names, until its unit stops.
+    if [ -e "$HOME/t3-ran" ]; then
+      echo "{\"serverVersion\":\"$(cat "$HOME/t3-ran")\"}"
+    elif [ -e "$HOME/t3-follows" ]; then
       v=$(sed -n "s/^\"npm:t3\" = \"\(.*\)\"$/\1/p" "$HOME/.config/mise/config.toml")
       [ ! -e "$HOME/t3-broken/$v" ] || exit 22
       echo "{\"serverVersion\":\"$v\"}"
@@ -839,6 +845,8 @@ case "$1 $2" in
   "which jot") [ "$PWD" = "$HOME" ] && echo "$HOME/stub/jot" ;;
   "ls --current") [ "$3" = --missing ] || echo "gh 2.106.0" ;;
   "current npm:t3") cat "$HOME/t3-installed" 2>/dev/null ;;
+  # Only the installed T3 is there: an older one that still runs was removed.
+  "where npm:t3@"*) [ "$2" = "npm:t3@$(cat "$HOME/t3-installed" 2>/dev/null)" ] || exit 1 ;;
   "tasks info") exit 1 ;;
   "exec "*) shift 3; exec "$@" ;;
 esac
@@ -2429,6 +2437,19 @@ inuse=$(launch https://proxy.test)
 exact "an install a process runs from stays, beside the one before and the new one" "0.174.09.9.109.9.9" sh -c "ls '$lb/.local/share/mise/installs/codex' | xargs | tr -d ' '"
 exact "and no command line is printed" "0" grep -c SECRET-IN-ARGV <<<"$inuse"
 rm -rf "$lb/proc/4242"
+# mise and the install scripts it runs see none of the Launch's secrets, only the token of the Box for GitHub.
+touch "$lb/mise-env"
+latest codex=9.9.10 github:superradcompany/microsandbox=0.8.5
+LAUNCH_KEY=pk_SECRET_PROXY launch https://proxy.test >/dev/null
+rm "$lb/mise-env"
+# The calls that download the moved tool or run it: each block from its "-- mise install|exec" line to the next block,
+# without the names bash itself sets.
+mise_runs=$(awk '/^-- mise / { keep = ($3 == "install" || $3 == "exec") && /microsandbox@/ } keep && !/^(PWD|SHLVL|_)$/' "$lb/mise-env.log")
+check "mise installs a moved tool" "-- mise install --quiet github:superradcompany/microsandbox@0.8.5" echo "$mise_runs"
+check "and checks it from its install" "-- mise exec github:superradcompany/microsandbox@0.8.5 -- msb --version" echo "$mise_runs"
+exact "no mise install or exec sees PROXY_API_KEY, GH_TOKEN or the Launch's other values" "0" grep -c -e '^PROXY_API_KEY$' -e '^GH_' <<<"$mise_runs"
+check "the install gets the Box's token as MISE_GITHUB_TOKEN, and nothing more" "$(printf -- "-- mise install --quiet github:superradcompany/microsandbox@0.8.5\nHOME\nLANG\nMISE_GITHUB_TOKEN\nPATH\nUSER\ntoken: the Launch's")" echo "$mise_runs"
+rm -f "$lb/mise-env.log"
 # Lookups and downloads that fail keep the version the Box has, with a line, and the Launch ends well.
 mkdir -p "$lb/download-fails" "$lb/answers-wrong"
 touch "$lb/download-fails/gh@9.0.0" "$lb/answers-wrong/node@24.99.0"
@@ -2512,6 +2533,58 @@ rm -f "$lb/t3-broken/0.1.18"
 check "a T3 that does not answer moves to the one installed" "T3 does not answer, and 0.1.19 is installed: T3 starts on it" echo "$moved_down"
 cfg_has "which serves" npm:t3 0.1.19
 exact "and the Launch ends well" "rc=0" tail -1 <<<"$moved_down"
+# Update T3 when the T3 that runs is not the one config.toml names: the one that ran on the userdata is the one to go
+# back to, and every such update copies the userdata first.
+echo "threads of 0.1.18, which runs" > "$lb/.t3/userdata/state.sqlite"
+echo 0.1.18 > "$lb/t3-ran"
+ran_other=$(update_t3 1)
+check "Update T3 beside a T3 that runs and config.toml does not name copies the userdata of the one that runs" "T3 0.1.19 answers; T3 0.1.18's userdata is kept in $lb/.t3/userdata.before-0.1.18 until the next update" echo "$ran_other"
+check "the copy is the userdata it ran on" "threads of 0.1.18, which runs" cat "$lb/.t3/userdata.before-0.1.18/state.sqlite"
+cfg_has "and config.toml names the new T3" npm:t3 0.1.19
+exact "and it ends well" "rc=0" tail -1 <<<"$ran_other"
+echo "threads of 0.1.18, which runs" > "$lb/.t3/userdata/state.sqlite"
+echo 0.1.18 > "$lb/t3-ran"
+touch "$lb/t3-broken/0.1.19"
+echo ended > "$lb/t3-unit"
+ran_back=$(update_t3 1)
+rm -f "$lb/t3-unit" "$lb/t3-shows" "$lb/t3-broken/0.1.19"
+check "a new T3 that does not answer goes back to the T3 that ran, not to the one config.toml named" "!! T3 0.1.19 did not answer (kitchen-t3.service is inactive: it ended): back on T3 0.1.18, with its threads as before the update" echo "$ran_back"
+cfg_has "config.toml names the T3 that ran" npm:t3 0.1.18
+check "with its threads" "threads of 0.1.18, which runs" cat "$lb/.t3/userdata/state.sqlite"
+exact "and the new T3 waits in t3-next for the next Update T3" "0.1.19" cat "$lb/.kitchen-setup/t3-next"
+exact "the Launch ends well" "rc=0" tail -1 <<<"$ran_back"
+# The same with a T3 in t3-next: config.toml names 0.1.18, 0.1.19 waits, and 0.1.17 still runs (a process runs from its
+# install, so it stays installed).
+on_lb bash -c "cd && '$lb/.local/bin/mise' install --quiet npm:t3@0.1.17"
+mkdir -p "$lb/proc/4243"
+printf '%s\0' "$lb/.local/share/mise/installs/npm-t3/0.1.17/bin/t3" > "$lb/proc/4243/cmdline"
+echo "threads of 0.1.17, which runs" > "$lb/.t3/userdata/state.sqlite"
+echo 0.1.17 > "$lb/t3-ran"
+touch "$lb/t3-broken/0.1.19"
+echo ended > "$lb/t3-unit"
+next_back=$(update_t3 1)
+rm -f "$lb/t3-unit" "$lb/t3-shows" "$lb/t3-broken/0.1.19"
+rm -rf "$lb/proc/4243"
+check "with a T3 in t3-next, a failed update goes back to the T3 that ran" "!! T3 0.1.19 did not answer (kitchen-t3.service is inactive: it ended): back on T3 0.1.17, with its threads as before the update" echo "$next_back"
+cfg_has "and config.toml names it" npm:t3 0.1.17
+check "with its threads" "threads of 0.1.17, which runs" cat "$lb/.t3/userdata/state.sqlite"
+exact "the Launch ends well" "rc=0" tail -1 <<<"$next_back"
+# A copy that fails leaves the old T3 running: started again with its keeper, its userdata untouched.
+mkdir -p "$lb/.t3/userdata/locked"
+echo secret > "$lb/.t3/userdata/locked/a"
+chmod 000 "$lb/.t3/userdata/locked/a"
+: > "$lb/calls"
+no_copy=$(update_t3 1)
+chmod 644 "$lb/.t3/userdata/locked/a"
+rm -rf "$lb/.t3/userdata/locked"
+check "a userdata that cannot be copied keeps the old T3, with a line" "!! T3 0.1.19: its data could not be copied (cp: cannot open '$lb/.t3/userdata/locked/a' for reading: Permission denied); T3 0.1.17 stays" echo "$no_copy"
+check "which closes the step as failed" "$(printf -- "T3 0.1.17 stays\nT3 answers on http://%s:3773 (#12)\n   failed" "$(hostname -f)")" echo "$no_copy"
+check "T3 and its keeper start again" "systemctl --user start kitchen-t3.service kitchen-t3-keep.target" cat "$lb/calls"
+exact "T3 is active again" "1" grep -cx kitchen-t3.service "$lb/active"
+cfg_has "config.toml names the old T3" npm:t3 0.1.17
+exact "no half copy is left" "0" sh -c "ls -d '$lb'/.t3/userdata.before-* 2>/dev/null | wc -l"
+exact "the new T3 waits in t3-next" "0.1.19" cat "$lb/.kitchen-setup/t3-next"
+exact "and the Launch ends well" "rc=0" tail -1 <<<"$no_copy"
 # A new Box, where no T3 has served, starts on the newest T3 at once.
 mv "$lb/.t3/userdata" "$lb/userdata.saved"
 latest npm:t3=0.1.20 codex=9.9.11
@@ -2543,6 +2616,7 @@ rm -rf "$lb/.config/herdr"
 launch https://proxy.test >/dev/null
 check "herdr's config is seeded from the platform's" "onboarding = false" cat "$lb/.config/herdr/config.toml"
 check "herdr's integrations are installed for Claude Code, Codex and agy" "$(printf 'herdr integration install claude\nherdr integration install codex\nherdr integration install antigravity-cli')" cat "$lb/calls"
+exact "with agy's config directory made first, which herdr's integration for agy needs" "1" sh -c "ls -d '$lb/.gemini/config' | wc -l"
 echo 'theme = "mine"' > "$lb/.config/herdr/config.toml"
 jq '.hooks.Stop += [{hooks: [{type: "command", command: "my-own-stop"}]}] | .model = "mine"' "$lb/.claude/settings.json" > "$lb/settings.new" && mv "$lb/settings.new" "$lb/.claude/settings.json"
 herdr_second=$(launch https://proxy.test)

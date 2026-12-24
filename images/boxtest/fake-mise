@@ -7,7 +7,12 @@
 #   download-fails/<tool>@<v>     mise install of it fails as a download that broke off
 #   answers-wrong/<tool>@<v>      the installed command prints another version
 #   t3-broken/<v>                 (read by the test's curl) a T3 of that version does not answer
+#   mise-env                      each call appends the names in its environment, and whether MISE_GITHUB_TOKEN is the
+#                                 Launch's GH_TOKEN, to $HOME/mise-env.log
 set -uo pipefail
+if [ -e "$HOME/mise-env" ]; then
+  { echo "-- mise $*"; env | cut -d= -f1 | sort; [ "${MISE_GITHUB_TOKEN:-}" != ghs_LAUNCH ] || echo "token: the Launch's"; } >> "$HOME/mise-env.log"
+fi
 data=${MISE_DATA_DIR:-$HOME/.local/share/mise}
 cfg=$HOME/.config/mise/config.toml
 dir_of() { local t=${1//:/-}; echo "$data/installs/${t//\//-}"; }
