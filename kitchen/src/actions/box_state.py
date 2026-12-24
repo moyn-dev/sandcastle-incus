@@ -161,6 +161,69 @@ def t3_running():
         return json.loads(answer.read()).get("serverVersion")
 
 
+# The agent CLIs T3 starts, by their mise name and the directory mise installs them in.
+T3_AGENTS = {
+    "codex": "codex",
+    "claude": "claude",
+    "github:google-antigravity/antigravity-cli": "github-google-antigravity-antigravity-cli",
+}
+
+
+def t3_server_pid(proc):
+    """The T3 server under kitchen-t3.service: the first process below the unit's MainPID whose program is `t3`."""
+    out = subprocess.run(
+        ["systemctl", "--user", "show", "-p", "MainPID", "--value", "kitchen-t3.service"],
+        capture_output=True, text=True, timeout=5, check=True,
+    ).stdout.strip()
+    queue = [out] if out.isdigit() and out != "0" else []
+    seen = set()
+    while queue:
+        pid = queue.pop(0)
+        if pid in seen:
+            continue
+        seen.add(pid)
+        # with_docker's sudo is root's: its program is not ours to read, its children are.
+        try:
+            program = os.readlink(proc / pid / "exe")
+        except OSError:
+            program = ""
+        if os.path.basename(program) == "t3":
+            return pid
+        for task in sorted((proc / pid / "task").glob("*/children")):
+            queue.extend(task.read_text().split())
+    return None
+
+
+def t3_agents():
+    """The agent CLIs the running T3 starts whatever mise names: each install dir of T3's PATH before mise's shims.
+
+    A T3 started through its mise shim has them (`mise exec` puts them first); one `box.sh serve` started from its
+    real paths has none, so its agents go through their shims. Only PATH is read from T3's environment, never kept
+    or printed with anything else of it (PROXY_API_KEY is there too). `None` when no T3 server is found.
+    """
+    proc = Path(os.environ.get("kitchen_proc") or "/proc")
+    pid = t3_server_pid(proc)
+    if pid is None:
+        return None
+    path = next(
+        (var[5:].decode(errors="replace") for var in (proc / pid / "environ").read_bytes().split(b"\0") if var.startswith(b"PATH=")),
+        "",
+    )
+    data = Path(os.environ.get("MISE_DATA_DIR") or HOME / ".local/share/mise")
+    installs = f"{data}/installs/"
+    found = {}
+    for entry in path.split(":"):
+        if entry.rstrip("/") == f"{data}/shims":
+            break
+        if not entry.startswith(installs):
+            continue
+        parts = entry[len(installs):].split("/")
+        for tool, folder in T3_AGENTS.items():
+            if len(parts) >= 2 and parts[0] == folder and parts[1] and tool not in found:
+                found[tool] = parts[1]
+    return found
+
+
 def setup():
     path = KITCHEN / "kitchen-setup.toml"
     if not path.is_file():
@@ -195,6 +258,7 @@ def main():
         "skills": guarded(lambda: skills(sorted(names))) or {},
         "changed": guarded(changed_skill_sets) or {},
         "t3_running": guarded(t3_running),
+        "t3_agents": guarded(t3_agents),
     }
     choices = guarded(packs)
     if choices is not None:

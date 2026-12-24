@@ -27,7 +27,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use self::preview::{Blobs, Built};
-use self::state::{BoxState, Observed};
+use self::state::{BoxState, Observed, OlderAgent};
 use self::upstream::{Health, Known};
 use crate::actions::attention::{self, State as T3State};
 use crate::actions::launch;
@@ -113,6 +113,8 @@ pub struct T3 {
     pub latest: Option<String>,
     /// `latest` under its name from before #574, which an older `sc box changes` prints.
     pub pinned: Option<String>,
+    /// The agent CLIs the running T3 keeps older than the installed ones, which Update T3 moves.
+    pub agents: Vec<OlderAgent>,
 }
 
 /// A thread a T3 restart would end.
@@ -229,6 +231,7 @@ pub async fn preview(record: &BoxRecord) -> laravel::Result<Preview> {
             installed: state.and_then(|state| state.tools.as_ref()?.get(sources::T3_MISE).cloned()),
             latest: latest::newest_t3(&known).map(String::from),
             pinned: latest::newest_t3(&known).map(String::from),
+            agents: state.map(BoxState::t3_older_agents).unwrap_or_default(),
         },
         built,
         working,

@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::actions::box_changes::latest;
+use crate::actions::box_changes::state::OlderAgent;
 use crate::actions::box_changes::upstream::Known;
 
 /// `major.minor.patch`, the only form a stable release has. Anything else a Box prints is no version.
@@ -64,14 +65,19 @@ pub struct Shown {
     versions: Versions,
     /// The version an update brings the Box to. `None` when it runs that one or a newer.
     update: Option<Version>,
+    /// The agent CLIs the running T3 keeps older than the installed ones: Update T3 restarts T3 onto them also
+    /// when `update` is `None`.
+    agents: Vec<OlderAgent>,
 }
 
 impl Shown {
-    /// `newest` is the T3 a Launch installs now ([`newest`]).
-    pub fn new(versions: Versions, newest: Option<Version>) -> Self {
+    /// `newest` is the T3 a Launch installs now ([`newest`]); `agents` what the Box's last state says
+    /// ([`BoxState::t3_older_agents`](crate::actions::box_changes::state::BoxState::t3_older_agents)).
+    pub fn new(versions: Versions, newest: Option<Version>, agents: Vec<OlderAgent>) -> Self {
         Self {
             versions,
             update: newest.filter(|newest| versions.running.is_some_and(|running| running < *newest)),
+            agents: if versions.running.is_some() { agents } else { Vec::new() },
         }
     }
 }
@@ -95,6 +101,7 @@ mod tests {
                     installed: Some(Version(0, 1, 18)),
                 },
                 newest,
+                Vec::new(),
             )
             .update
         };
@@ -103,6 +110,27 @@ mod tests {
         assert_eq!(shown(Some(Version(0, 1, 19)), Some(newest)), None);
         assert_eq!(shown(None, Some(newest)), None);
         assert_eq!(shown(Some(Version(0, 0, 9)), None), None, "no release known: no offer");
+    }
+
+    #[test]
+    fn an_older_agent_cli_is_shown_beside_the_newest_t3_and_only_for_a_t3_that_runs() {
+        let codex = OlderAgent {
+            name: "Codex".into(),
+            running: "0.174.0".into(),
+            installed: "0.180.0".into(),
+        };
+        let newest = Version(0, 1, 17);
+        let running = Versions {
+            running: Some(newest),
+            installed: Some(newest),
+        };
+        let shown = Shown::new(running, Some(newest), vec![codex.clone()]);
+        assert_eq!((shown.update, shown.agents), (None, vec![codex.clone()]));
+        assert!(
+            Shown::new(Versions::default(), Some(newest), vec![codex])
+                .agents
+                .is_empty()
+        );
     }
 
     #[test]

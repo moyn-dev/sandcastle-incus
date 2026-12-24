@@ -746,6 +746,8 @@ case "$2 $3" in
       *) printf "ActiveState=active\nNRestarts=0\n" ;;
     esac ;;
   "--no-pager status") echo "the status of $4" ;;
+  # The MainPID of the unit, a process of $HOME/proc, from $HOME/t3-mainpid.
+  "show -p") cat "$HOME/t3-mainpid" 2>/dev/null || echo 0 ;;
 esac'
   # T3 answers, or fails for the number of asks that $HOME/t3-down holds.
   # The guest API answers the Box's default port from $HOME/default-port, or fails without it.
@@ -845,6 +847,7 @@ case "$1 $2" in
   "which jot") [ "$PWD" = "$HOME" ] && echo "$HOME/stub/jot" ;;
   "ls --current") [ "$3" = --missing ] || echo "gh 2.106.0" ;;
   "current npm:t3") cat "$HOME/t3-installed" 2>/dev/null ;;
+  "current codex") cat "$HOME/codex-installed" 2>/dev/null ;;
   # Only the installed T3 is there: an older one that still runs was removed.
   "where npm:t3@"*) [ "$2" = "npm:t3@$(cat "$HOME/t3-installed" 2>/dev/null)" ] || exit 1 ;;
   "tasks info") exit 1 ;;
@@ -1711,6 +1714,34 @@ mv "$lb/cgroup.outside" "$lb/cgroup"
 echo '{"serverVersion":"0.1.17"}' > "$lb/t3-runs"
 update_t3 1 >/dev/null
 exact "a T3 that runs the installed version is not restarted" "$((restarts_before + 1))" t3_restarts
+# A T3 started through its shim keeps the Codex of its start on its PATH, before mise's shims: Update T3 restarts it
+# also when its version is the newest. box.sh serve's T3 has the shims first and is not restarted.
+t3_proc() { # t3_proc <PATH>: kitchen-t3.service's bash (pid 200), with_docker's sudo, node and the T3 server
+  local pid program child m=$lb/.local/share/mise
+  rm -rf "${lb:?}"/proc/20[0-3]
+  for pid in 200 201 202 203; do
+    case $pid in 200) program=/usr/bin/bash ;; 201) program=/nonexistent/sudo ;; 202) program=$m/installs/node/24.23.0/bin/node ;; 203) program=$lb/.t3/runtime/versions/0.1.17/t3 ;; esac
+    child=$((pid + 1))
+    [ "$pid" != 203 ] || child=''
+    mkdir -p "$lb/proc/$pid/task/$pid"
+    ln -s "$program" "$lb/proc/$pid/exe"
+    echo "$child" > "$lb/proc/$pid/task/$pid/children"
+    printf 'PROXY_API_KEY=pk-secret\0PATH=%s\0' "$1" > "$lb/proc/$pid/environ"
+  done
+  echo 200 > "$lb/t3-mainpid"
+}
+echo 0.180.0 > "$lb/codex-installed"
+t3_proc "$lb/.kitchen-setup/box/bin:$lb/.local/share/mise/installs/codex/0.174.0/bin:$lb/.local/share/mise/shims:/usr/bin"
+kept=$(update_t3 '')
+exact "a plain Launch leaves a T3 with an older Codex running" "$((restarts_before + 1))" t3_restarts
+pinned=$(update_t3 1)
+check "Update T3 restarts a T3 of the newest version that keeps an older Codex" "T3 0.1.17 runs with Codex 0.174.0 (0.180.0 installed): restarting T3" echo "$pinned"
+exact "once, and ends well" "$((restarts_before + 2))rc=0" sh -c "grep -c 'restart kitchen-t3.service' '$lb/calls'; echo '$(tail -1 <<<"$pinned")'"
+exact "and prints nothing else of T3's environment" "" grep -o pk-secret <<<"$kept$pinned"
+t3_proc "$lb/.kitchen-setup/box/bin:$lb/.local/share/mise/shims:$lb/.local/share/mise/installs/codex/0.174.0/bin:/usr/bin"
+update_t3 1 >/dev/null
+exact "a T3 box.sh serve started, with the shims first, is not restarted" "$((restarts_before + 2))" t3_restarts
+rm -rf "${lb:?}"/proc/20[0-3] "$lb/t3-mainpid" "$lb/codex-installed"
 # T3's browser (#561). A runtime's `t3 browser setup` finds the host ready unless $HOME/browser-missing-<version> is
 # there. As the user it then asks for root, and under sudo, which the stub runs, it installs and removes the file.
 # $HOME/browser-fails fails it as the user, $HOME/browser-root-fails as root, and $HOME/browser-root-noop makes the root

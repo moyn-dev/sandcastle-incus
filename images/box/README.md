@@ -156,6 +156,37 @@ that fails (a full disk, a file T3 cannot read) changes nothing: `config.toml` n
 again, and the log has `!! T3 <new>: its data could not be copied (<why>); T3 <old> stays`. The step closes `failed`,
 the Launch goes on, and `<new>` waits in `t3-next`.
 
+#### A T3 that keeps the agent CLIs of its start
+
+A T3 started before #574 went through its mise shim, and `mise exec` put each tool's install directory of that moment
+first on its `PATH` (`~/.local/share/mise/installs/codex/0.174.0/bin`, before `~/.local/share/mise/shims`). That T3
+starts the same Codex, Claude Code and agy for every new session, whatever a later Launch installed, also when it runs
+the newest T3. The Kitchen's read of the Box (`box_state.py`, `t3_agents`) and `box.sh` (`t3_pinned_agents`) find the T3
+server under `kitchen-t3.service` (the unit's `MainPID`, then the first process below it whose program is `t3`; the
+`sudo` of `with_docker` is root's and is passed through), read only `PATH` from its `/proc/<pid>/environ`, never
+another variable (`PROXY_API_KEY` is there) and never a command line, and name the version of each of `codex`, `claude`
+and `github:google-antigravity/antigravity-cli` whose `installs/<tool>/<v>/` comes before the shims. A T3 that
+`box.sh serve` started has `box/bin` and the shims first and keeps none.
+
+When one of them is older than the version `config.toml` names, the Dashboard offers **Restart T3 now** in **Update /
+relaunch box**, also when T3's own version is the newest, and the preview's T3 row says `T3 <v> runs with Codex
+0.174.0, 0.180.0 is installed: Update T3 ... restarts T3, which ends every agent session on the Box`. With
+`KITCHEN_UPDATE_T3=1` and T3's version unchanged, the step `t3` then prints `T3 <v> runs with Codex 0.174.0 (0.180.0
+installed): restarting T3` and restarts the unit (after `t3_guard`); the restart starts T3 the new way, so the next
+Codex moves without one.
+
+#### When T3 reads a new Codex's models
+
+T3 0.1.17 (read in its runtime, `~/.t3/runtime/versions/0.1.17/t3`, a Bun binary whose bundled JavaScript is plain
+text) builds a ready Codex's model list when it starts and again only on a sign-in change or when someone presses
+**Refresh** in T3's provider settings or model picker. It does not watch the `codex` binary or `~/.codex/config.toml`,
+and its periodic provider check skips a Codex that is ready: `shouldRefreshCodexProviderOnInterval` is
+`auth.status !== "unauthenticated" && (status !== "ready" || usageLimits.unavailable.reason === "probeFailed")`. So in a
+T3 that `box.sh serve` started, a new Codex session runs the Codex a Launch moved to at once, but a model that needs
+that Codex (GPT-6.3 Astra) is listed as needing an update until T3 restarts or someone presses Refresh. In a T3 that
+keeps the older Codex, Refresh asks the older Codex again, so only Update T3 brings the model in (inferred: that Refresh resolves `codex` on T3's own `PATH`).
+implementation-notes.md (2026-12-24, "What T3 reads when Codex moves") has the evidence.
+
 ## herdr
 
 People open a Box in herdr through its "Add to herdr" link (`herdr-add://`). herdr is a tool of `mise.toml`

@@ -188,6 +188,7 @@ fn current_state() -> BoxState {
         skills,
         changed: BTreeMap::new(),
         t3_running: Some(t3_pin()),
+        t3_agents: Some(BTreeMap::new()),
         packs: BTreeMap::new(),
     }
 }

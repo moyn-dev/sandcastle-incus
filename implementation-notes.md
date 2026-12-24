@@ -15229,3 +15229,49 @@ thieso2: "the browser should be part of the base image and not make launches slo
   environment. It runs as the login user and can still read `~/.kitchen-setup/env`; that is the limit of this change.
 - **Rejected:** a cooldown of a few days in the Kitchen's table (contradicts the issue), and a per-tool allow list of
   fresh releases (one more file to keep, for a benefit the publisher's attestations mostly give).
+
+## 2026-12-24: a T3 that keeps the agent CLIs of its start (#574, gap)
+
+- **What.** A T3 started through its mise shim has each tool's install dir of its start first on `PATH`, so it keeps
+  that Codex, Claude Code and agy for every session. `box_state.py` (`t3_agents`) and `box.sh` (`t3_pinned_agents`)
+  read them from `/proc/<T3 server>/environ`, PATH only: the install dirs of `codex`, `claude` and
+  `github:google-antigravity/antigravity-cli` before mise's shims. The Kitchen compares them with `mise current`
+  (`BoxState::t3_older_agents`) and offers Update T3 on the Dashboard (`t3_version::Shown.agents`), in the preview's T3
+  row (a `kept` entry when T3's version is the newest, so it counts as no change) and in `sc box changes` (`t3.agents`,
+  additive). `box.sh` restarts T3 on `KITCHEN_UPDATE_T3=1` with T3's version unchanged only when it finds an older
+  agent CLI itself, so a stale Kitchen state cannot end sessions for nothing.
+- **Which process.** The unit's MainPID is `box.sh serve`'s bash; below it `with_docker`'s sudo (root's, its `exe` and
+  `environ` unreadable), then node and the T3 runtime (`~/.t3/runtime/versions/<v>/t3`). Both readers take the first
+  process below MainPID whose program is `t3`, passing over what they cannot read. On this Box that is the runtime,
+  whose PATH has `installs/claude/2.1.336`, `installs/codex/0.174.0/bin` and
+  `installs/github-google-antigravity-antigravity-cli/1.5.31` before the shims.
+- **Two readers.** The Dashboard's T3 read (`t3.sh`) does not carry the agents: the Dashboard reads them from the
+  Box's last kept state (`box_changes::state::last`, at most `READ_EVERY` old), so one Python reader feeds the preview
+  and the Dashboard. `box.sh` needs its own, in bash, at the Launch; `tests/box_state_script.rs` runs both on one fake
+  `/proc` so they cannot drift.
+
+## 2026-12-24: What T3 reads when Codex moves
+
+Read in T3 0.1.17's runtime, `~/.t3/runtime/versions/0.1.17/t3` (a Bun binary; the bundled JavaScript is plain text, so
+"line" here is a byte offset of that file, found with `grep -bo`). No T3 was started or signalled.
+
+- The Codex provider (`CodexDriver.create`; `refreshOnInterval:ute` at offset 126632123) passes `refreshOnInterval: ute`, which is
+  `shouldRefreshCodexProviderOnInterval` (export list at 135187688), defined at 132878148 as
+  `t=>t.auth.status!=="unauthenticated"&&(t.status!=="ready"||t.usageLimits?.unavailable?.reason==="probeFailed")`.
+  `ManagedServerProvider.refreshOnInterval` (126378114) refreshes only usage limits for a ready, signed-in provider. So
+  the periodic check (`providerHealthRefreshInterval`) never re-reads a ready Codex's models.
+- The only watch is on the Codex home, filtered to `auth.json` (`authChanges`, 126634315:
+  `l.watch(ae,…).pipe(Fh(e=>u.basename(e.path)==="auth.json"))`), whose change runs `ie.refresh`. A moved `codex`
+  binary or `config.toml` triggers nothing. The version watch that does refresh (`_.changes…e.version===t.version`,
+  126610430) is for T3's managed Codex (`setupMode: managed`), not a Codex on `PATH`.
+- Opening a session does not refresh either: Codex sets `checksVersionAtHandshake: true` (126631221), and only an
+  adapter without it re-reads the snapshot at `openSession` (133203631).
+- What does: T3's start (initial snapshot and `refreshInBackground`), and the client's Refresh (`server.refreshProviders`
+  with `refreshModels: true`, `client/assets/ProviderModelPicker-0X4E_b08.js`, "Refresh provider status", and the
+  Settings providers page). Models whose catalog `minVersion` the detected Codex does not reach become
+  `updateRequiredModels` (`codexUpdateRequiredModels`), which is how GPT-6.3 Astra shows with Codex 0.174.0.
+- **So:** only at start (or a manual Refresh). The preview's note says the newer Codex's models appear in T3's picker
+  only after the restart. A T3 that `box.sh serve` started runs a moved Codex in new sessions at once, but lists its new
+  models only after a restart or a Refresh (README.md, "When T3 reads a new Codex's models").
+- **Rejected:** a scratch T3 on another port to watch it happen. The code paths above are unambiguous, and a scratch T3
+  would need its own Codex sign-in to reach `ready`.

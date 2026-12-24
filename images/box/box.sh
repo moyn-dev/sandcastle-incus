@@ -255,6 +255,48 @@ t3_next_file=$home/t3-next
 op_tool=aqua:1password/cli
 # t3_installed_version   the newest T3 installed: the one t3-next names, else the one config.toml names
 t3_installed_version() { cat "$t3_next_file" 2>/dev/null || (cd && mise current npm:t3 2>/dev/null) || true; }
+# t3_pinned_agents   one line "<install dir name> <version>" for each of codex, claude and agy whose install dir comes
+# before mise's shims on the PATH of the T3 server under kitchen-t3.service: a T3 started through its shim keeps them
+# for every session (README.md, "When T3 moves"). Reads only PATH of T3's environment and prints nothing else of it.
+# The Kitchen's box_state.py reads the same (t3_agents); KITCHEN_PROC names another /proc, for the tests.
+t3_pinned_agents() {
+  local proc=${KITCHEN_PROC:-/proc} pid queue t3='' entry rest tool v
+  pid=$(systemctl --user show -p MainPID --value kitchen-t3.service 2>/dev/null) || return 0
+  [[ $pid =~ ^[1-9][0-9]*$ ]] || return 0
+  queue=("$pid")
+  while [ "${#queue[@]}" -gt 0 ]; do
+    pid=${queue[0]} queue=("${queue[@]:1}")
+    if [ "$(basename "$(readlink "$proc/$pid/exe" 2>/dev/null)" 2>/dev/null)" = t3 ]; then t3=$pid; break; fi
+    # shellcheck disable=SC2207 # pids, one a word
+    queue+=($(cat "$proc/$pid"/task/*/children 2>/dev/null))
+  done
+  [ -n "$t3" ] || return 0
+  while IFS= read -r -d: entry; do
+    [ "${entry%/}" != "$mise_data/shims" ] || break
+    rest=${entry#"$mise_data/installs/"}
+    tool=${rest%%/*} v=${rest#*/}
+    v=${v%%/*}
+    [ "$rest" != "$entry" ] && [ "$rest" != "$tool" ] && [ -n "$v" ] || continue
+    case $tool in codex | claude | github-google-antigravity-antigravity-cli) echo "$tool $v" ;; esac
+  done < <(tr '\0' '\n' < "$proc/$t3/environ" 2>/dev/null | sed -n 's/^PATH=//p' | sed -n 1p | tr -d '\n'; printf ':') |
+    awk '!seen[$1]++'
+}
+# t3_older_agents   "Codex 0.174.0 (0.180.0 installed)" for each agent CLI T3 keeps at another version than
+# config.toml names, joined with ", "; nothing when T3 keeps none.
+t3_older_agents() {
+  local dir v tool name have out=()
+  while read -r dir v; do
+    case $dir in
+      codex) tool=codex name=Codex ;;
+      claude) tool=claude name='Claude Code' ;;
+      *) tool=github:google-antigravity/antigravity-cli name=agy ;;
+    esac
+    have=$(cd && mise current "$tool" 2>/dev/null) || have=''
+    [ -z "$have" ] || [ "$have" = "$v" ] || out+=("$name $v ($have installed)")
+  done < <(t3_pinned_agents)
+  local IFS=,
+  [ "${#out[@]}" -eq 0 ] || printf '%s\n' "${out[*]}" | sed 's/,/, /g'
+}
 # A version as the Kitchen's table or a lookup gives it; anything else is no version.
 valid_version() { [[ ${1:-} =~ ^[0-9][0-9A-Za-z.+-]*$ ]]; }
 # newer <a> <b>   a is a later version than b
@@ -2304,6 +2346,14 @@ if [ -n "$t3_runs" ] && [ -n "$t3_installed" ] && [ "$t3_runs" != "$t3_installed
   else
     echo "T3 $t3_runs runs and $t3_installed is installed: it runs from T3's next start, or from Update on the Kitchen's Dashboard"
   fi
+elif [ -n "$t3_runs" ] && [ "${KITCHEN_UPDATE_T3:-}" = 1 ] && systemctl --user -q is-active "$unit" 2>/dev/null &&
+  t3_older=$(t3_older_agents) && [ -n "$t3_older" ]; then
+  # A T3 started through its shim keeps the agent CLIs of its start; box.sh serve starts it so that they move.
+  echo "T3 $t3_runs runs with $t3_older: restarting T3"
+  t3_guard "Updating T3"
+  systemctl --user restart "$unit"
+  unit_answers "$unit" t3_answers || t3_broken
+  wrote=1
 elif ! t3_answers; then
   if [ -n "$t3_installed" ] && [ -n "$t3_serving" ] && [ "$t3_installed" != "$t3_serving" ]; then
     echo "T3 does not answer, and $t3_installed is installed: T3 starts on it"

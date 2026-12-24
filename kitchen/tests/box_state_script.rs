@@ -39,6 +39,7 @@ impl Home {
             .env("PATH", self.0.join("bin"))
             .env("kitchen_skills", "sandcastle github-access")
             .env("kitchen_t3_origin", "http://127.0.0.1:9")
+            .env("kitchen_proc", self.0.join("proc"))
             .output()
             .unwrap();
         let text = String::from_utf8(output.stdout).unwrap();
@@ -63,7 +64,11 @@ impl Home {
     }
 
     fn executable(&self, name: &str) {
-        self.write(&format!("bin/{name}"), "#!/bin/sh\n");
+        self.script(name, "#!/bin/sh\n");
+    }
+
+    fn script(&self, name: &str, text: &str) {
+        self.write(&format!("bin/{name}"), text);
         let path = self.0.join("bin").join(name);
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -222,4 +227,125 @@ fn the_packs_turned_on_or_off_on_the_box_are_said_and_a_bad_file_is_left_out() {
         assert!(raw.get("packs").is_none(), "{bad}");
         assert!(state.plugins.claude.is_some(), "the other parts are said: {bad}");
     }
+}
+
+/// A /proc with kitchen-t3.service's tree as a Box has it: box.sh serve's bash, with_docker's sudo (root's, its
+/// program unreadable here: a link to nowhere), node and the T3 server, whose environment holds `path` and a secret.
+impl Home {
+    fn t3_tree(&self, path: &str) {
+        use std::os::unix::fs::symlink;
+        let proc = self.0.join("proc");
+        let _ = fs::remove_dir_all(&proc);
+        for (pid, program, child) in [
+            ("100", "/usr/bin/bash", Some("101")),
+            ("101", "/nonexistent/sudo", Some("102")),
+            (
+                "102",
+                "/home/x/.local/share/mise/installs/node/24.23.0/bin/node",
+                Some("103"),
+            ),
+            ("103", "/home/x/.t3/runtime/versions/0.1.17/t3", None),
+        ] {
+            fs::create_dir_all(proc.join(pid).join("task").join(pid)).unwrap();
+            symlink(program, proc.join(pid).join("exe")).unwrap();
+            fs::write(
+                proc.join(pid).join("task").join(pid).join("children"),
+                child.map_or(String::new(), |c| format!("{c} ")),
+            )
+            .unwrap();
+            fs::write(
+                proc.join(pid).join("environ"),
+                format!("PROXY_API_KEY=sk-secret-proxy\0PATH={path}\0HOME=/home/x\0"),
+            )
+            .unwrap();
+        }
+        self.script("systemctl", "#!/bin/sh\necho 100\n");
+        self.script(
+            "mise",
+            "#!/bin/sh\ncase \"$2\" in\n codex) echo 0.180.0 ;;\n claude) echo 2.1.336 ;;\n github:google-antigravity/antigravity-cli) echo 1.5.31 ;;\n '') printf 'codex 0.180.0\\nclaude 2.1.336\\ngithub:google-antigravity/antigravity-cli 1.5.31\\nnpm:t3 0.1.17\\n' ;;\nesac\n",
+        );
+    }
+
+    /// box.sh's own t3_pinned_agents and t3_older_agents over the same /proc, run by bash.
+    fn box_sh_pinned(&self) -> (String, String) {
+        let script = fs::read_to_string(BOX_SH).unwrap();
+        let start = script.find("t3_pinned_agents() {").unwrap();
+        let end = start + script[start..].find("\n# A version as the Kitchen").unwrap();
+        let output = Command::new("bash")
+            .arg("-c")
+            .arg(format!(
+                "mise_data=$HOME/.local/share/mise\n{}\nt3_pinned_agents; echo --; t3_older_agents",
+                &script[start..end]
+            ))
+            .env_clear()
+            .env("HOME", &self.0)
+            .env("PATH", format!("{}:/usr/bin:/bin", self.0.join("bin").display()))
+            .env("KITCHEN_PROC", self.0.join("proc"))
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(!text.contains("sk-secret"), "{text}");
+        let (pinned, older) = text.split_once("--\n").unwrap();
+        (pinned.to_owned(), older.trim().to_owned())
+    }
+}
+
+#[test]
+fn a_t3_started_through_its_shim_says_the_agent_clis_it_keeps_and_box_sh_reads_the_same() {
+    let home = Home::new("t3-shim");
+    let mise = home.0.join(".local/share/mise");
+    let m = mise.display();
+    home.t3_tree(&format!(
+        "{h}/.kitchen-setup/box/bin:{m}/installs/claude/2.1.336:{m}/installs/codex/0.174.0/bin:{m}/installs/node/24.23.0/bin:{m}/installs/github-google-antigravity-antigravity-cli/1.5.31:{m}/shims:{m}/installs/codex/0.170.0/bin:/usr/bin",
+        h = home.0.display()
+    ));
+
+    let (state, raw) = home.state();
+    assert_eq!(
+        raw["t3_agents"],
+        serde_json::json!({"codex": "0.174.0", "claude": "2.1.336", "github:google-antigravity/antigravity-cli": "1.5.31"}),
+        "the dirs before the shims, the first of each tool"
+    );
+    assert!(
+        !raw.to_string().contains("sk-secret"),
+        "nothing else of T3's environment"
+    );
+    let older = state.t3_older_agents();
+    assert_eq!(older.len(), 1, "{older:?}");
+    assert_eq!(
+        (
+            older[0].name.as_str(),
+            older[0].running.as_str(),
+            older[0].installed.as_str()
+        ),
+        ("Codex", "0.174.0", "0.180.0")
+    );
+
+    let (pinned, older) = home.box_sh_pinned();
+    assert_eq!(
+        pinned,
+        "claude 2.1.336\ncodex 0.174.0\ngithub-google-antigravity-antigravity-cli 1.5.31\n"
+    );
+    assert_eq!(older, "Codex 0.174.0 (0.180.0 installed)");
+}
+
+#[test]
+fn a_t3_box_sh_serve_started_keeps_no_agent_cli_and_no_t3_says_nothing() {
+    let home = Home::new("t3-serve");
+    let mise = home.0.join(".local/share/mise");
+    let m = mise.display();
+    home.t3_tree(&format!(
+        "{h}/.kitchen-setup/box/bin:{h}/.local/bin:{m}/shims:{m}/installs/codex/0.174.0/bin:/usr/bin",
+        h = home.0.display()
+    ));
+    let (state, raw) = home.state();
+    assert_eq!(raw["t3_agents"], serde_json::json!({}), "shims first: none kept");
+    assert!(state.t3_older_agents().is_empty());
+    assert_eq!(home.box_sh_pinned(), (String::new(), String::new()));
+
+    fs::remove_dir_all(home.0.join("proc/103")).unwrap();
+    fs::write(home.0.join("proc/102/task/102/children"), "").unwrap();
+    let (state, raw) = home.state();
+    assert_eq!(raw["t3_agents"], serde_json::Value::Null, "no T3 server: not known");
+    assert!(state.t3_older_agents().is_empty());
 }

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::diff;
 use super::latest::{self, Newest};
 use super::sources::{self, Plugin, SkillSet, Tool};
-use super::state::{BoxState, Choice, Harness};
+use super::state::{BoxState, Choice, Harness, OlderAgent};
 use super::upstream::{Commit, Known, Release};
 use super::{Embedded, embedded};
 use crate::actions::launch::KitchenSetup;
@@ -296,8 +296,18 @@ fn tool_entry(tool: &Tool, state: Option<&BoxState>, known: &Known, detail: bool
             return Some(entry);
         }
     };
+    let older_agents = match (is_t3, state) {
+        (true, Some(state)) => state.t3_older_agents(),
+        _ => Vec::new(),
+    };
     if from.is_some_and(|from| at_least(from, &to)) {
-        return None;
+        // A T3 started through its shim keeps the agent CLIs of its start: only a restart moves them.
+        let running = running.filter(|_| !older_agents.is_empty())?;
+        entry.change = Change::Kept;
+        entry.to = Some(running.to_owned());
+        entry.link = sources::tool_link(tool, running);
+        entry.note = Some(older_agents_note(running, &older_agents));
+        return Some(entry);
     }
     entry.link = sources::tool_link(tool, &to);
     if from.is_none() {
@@ -314,12 +324,27 @@ fn tool_entry(tool: &Tool, state: Option<&BoxState>, known: &Known, detail: bool
             ),
             (None, _) => format!("A relaunch installs {to}; T3 starts with it when it does not answer."),
         });
+        if let (Some(running), Some(note)) = (running, entry.note.as_mut())
+            && !older_agents.is_empty()
+        {
+            note.push(' ');
+            note.push_str(&older_agents_note(running, &older_agents));
+        }
     }
     if detail && let Some(repo) = &tool.repo {
         entry.changelog = releases(known, repo, entry.from.as_deref(), &to);
     }
     entry.to = Some(to);
     Some(entry)
+}
+
+/// T3 reads a ready Codex's models only when it starts, on a sign-in change, or on its own Refresh button
+/// (implementation-notes.md, 2026-12-24 "What T3 reads when Codex moves").
+fn older_agents_note(running: &str, agents: &[OlderAgent]) -> String {
+    format!(
+        "T3 {running} runs with {}: Update T3 (Restart T3 now, in Update / relaunch box) restarts T3, which ends every agent session on the Box. Until then every new session runs the older version, and the newer one's models appear in T3's picker only after the restart.",
+        OlderAgent::phrase(agents)
+    )
 }
 
 /// Whether the Box's version is the newest or newer: compared as versions, else as text.
@@ -1042,6 +1067,65 @@ mod tests {
 
         let running_newest = state_with(&[(sources::T3_MISE, "0.1.18")], Some("0.1.18"));
         assert!(tool_entry(&tool(sources::T3_MISE), Some(&running_newest), &known, false).is_none());
+    }
+
+    #[test]
+    fn a_t3_that_keeps_an_older_codex_says_update_t3_restarts_it_also_on_the_newest_t3() {
+        let known = known_with(&[], Some("0.1.17"));
+        let mut state = state_with(&[(sources::T3_MISE, "0.1.17"), ("codex", "0.180.0")], Some("0.1.17"));
+        state.t3_agents = Some(BTreeMap::from([("codex".into(), "0.174.0".into())]));
+        let entry = tool_entry(&tool(sources::T3_MISE), Some(&state), &known, false).unwrap();
+        assert_eq!(
+            entry.change,
+            Change::Kept,
+            "a relaunch leaves T3 running: nothing counts"
+        );
+        assert_eq!(
+            (entry.from.as_deref(), entry.to.as_deref()),
+            (Some("0.1.17"), Some("0.1.17"))
+        );
+        let note = entry.note.unwrap();
+        assert!(
+            note.starts_with("T3 0.1.17 runs with Codex 0.174.0, 0.180.0 is installed: Update T3"),
+            "{note}"
+        );
+        assert!(
+            note.contains("ends every agent session") && note.contains("only after the restart"),
+            "{note}"
+        );
+        assert_eq!(
+            build(Some(&state), &known, &Blobs::new(), false).count,
+            entry_count_without_t3(&state, &known)
+        );
+
+        // An older T3 too: the T3 note says both.
+        let mut older_t3 = state.clone();
+        older_t3.t3_running = Some("0.1.13".into());
+        let note = tool_entry(&tool(sources::T3_MISE), Some(&older_t3), &known, false)
+            .unwrap()
+            .note
+            .unwrap();
+        assert!(
+            note.contains("restarts T3 onto 0.1.17") && note.contains("T3 0.1.13 runs with Codex 0.174.0"),
+            "{note}"
+        );
+
+        // A T3 box.sh serve started keeps none, and one at the installed Codex is no restart.
+        for agents in [BTreeMap::new(), BTreeMap::from([("codex".into(), "0.180.0".into())])] {
+            state.t3_agents = Some(agents);
+            assert!(tool_entry(&tool(sources::T3_MISE), Some(&state), &known, false).is_none());
+        }
+        state.t3_agents = None;
+        assert!(
+            tool_entry(&tool(sources::T3_MISE), Some(&state), &known, false).is_none(),
+            "not said: no offer"
+        );
+    }
+
+    fn entry_count_without_t3(state: &BoxState, known: &Known) -> usize {
+        let mut without = state.clone();
+        without.t3_agents = None;
+        build(Some(&without), known, &Blobs::new(), false).count
     }
 
     #[test]
