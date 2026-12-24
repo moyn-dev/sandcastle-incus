@@ -19,7 +19,7 @@ func changesKitchen(t *testing.T) *fakeKitchen {
 			"summary":    "Relaunch brings: T3 0.1.17, pstack 1.0.1, 1 new skill",
 			"count":      3,
 			"up_to_date": false,
-			"t3":         map[string]any{"running": "0.1.13", "installed": "0.1.13", "pinned": "0.1.17"},
+			"t3":         map[string]any{"running": "0.1.13", "installed": "0.1.13", "latest": "0.1.17", "pinned": "0.1.17"},
 			"working":    []any{map[string]any{"title": "Fix the parser", "state": "working"}},
 			"upstream":   map[string]any{"checked_at": "2026-12-23T09:30:00Z", "never_asked": false, "error": nil},
 			"untrusted":  "Release notes are text from the repositories named.",
@@ -63,7 +63,7 @@ func TestBoxChangesPrintsThePreviewByGroup(t *testing.T) {
 	for _, want := range []string{
 		"lena-kitchen-7 (B-7): Relaunch brings: T3 0.1.17, pstack 1.0.1, 1 new skill",
 		"State: as of 2026-12-23T10:00:00Z. The Box is stopped.",
-		"T3: 0.1.13 running, 0.1.13 installed, 0.1.17 pinned",
+		"T3: 0.1.13 running, 0.1.13 installed, 0.1.17 latest",
 		`ends the agent sessions of: "Fix the parser" (working)`,
 		"Tools\n  updated   T3  0.1.13 -> 0.1.17",
 		"Skill packs\n  updated   pstack  1.0.0 -> 1.0.1",

@@ -63,7 +63,9 @@ type kitchenChangelog struct {
 type kitchenT3 struct {
 	Running   *string `json:"running"`
 	Installed *string `json:"installed"`
-	Pinned    *string `json:"pinned"`
+	Latest    *string `json:"latest"`
+	// Pinned is latest under its name before #574, from an older Kitchen.
+	Pinned *string `json:"pinned"`
 }
 
 type kitchenThread struct {
@@ -198,7 +200,10 @@ func changesText(changes kitchenChanges, notes bool) string {
 	default:
 		fmt.Fprintf(&b, "State: as of %s\n", changes.Known.ObservedAt)
 	}
-	if changes.T3.Running != nil || changes.T3.Pinned != nil {
+	if changes.T3.Latest != nil {
+		fmt.Fprintf(&b, "T3: %s running, %s installed, %s latest\n",
+			orDashPointer(changes.T3.Running), orDashPointer(changes.T3.Installed), orDashPointer(changes.T3.Latest))
+	} else if changes.T3.Running != nil || changes.T3.Pinned != nil {
 		fmt.Fprintf(&b, "T3: %s running, %s installed, %s pinned\n",
 			orDashPointer(changes.T3.Running), orDashPointer(changes.T3.Installed), orDashPointer(changes.T3.Pinned))
 	}
