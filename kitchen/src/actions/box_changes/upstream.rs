@@ -54,7 +54,11 @@ const COMMITS_KEPT: usize = 100;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Releases {
     pub etag: Option<String>,
+    /// When it was last asked, answered or not.
     pub checked_at: Option<Timestamp>,
+    /// When it last answered, with a 2xx or a `304`. `None` in an entry kept before #576.
+    #[serde(default)]
+    pub answered_at: Option<Timestamp>,
     /// Why the last ask did not give an answer. The releases are the last ones GitHub gave.
     pub error: Option<String>,
     pub items: Vec<Release>,
@@ -77,14 +81,37 @@ pub struct Release {
 pub struct Listed {
     pub etag: Option<String>,
     pub checked_at: Option<Timestamp>,
+    #[serde(default)]
+    pub answered_at: Option<Timestamp>,
     pub error: Option<String>,
     pub versions: Vec<Version>,
+    /// When each listed version came out, as Node's `index.json` says, or when the refresh first
+    /// found it listed (npm, 1Password), carried over each time the list is read again (#576).
+    #[serde(default)]
+    pub dates: BTreeMap<String, Dated>,
+}
+
+/// The date of a listed version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dated {
+    pub date: String,
+    pub kind: DateKind,
+}
+
+/// Whether a date is the publisher's release date or the time the Kitchen first found the version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DateKind {
+    Released,
+    Found,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Branch {
     pub etag: Option<String>,
     pub checked_at: Option<Timestamp>,
+    #[serde(default)]
+    pub answered_at: Option<Timestamp>,
     pub error: Option<String>,
     pub head: Option<String>,
 }
@@ -446,6 +473,7 @@ async fn releases(github: &GitHub, repo: &str, mut old: Releases) -> (Releases, 
         };
         if response.status().as_u16() == 304 {
             old.error = None;
+            old.answered_at = old.checked_at;
             return (old, Outcome::Answered);
         }
         if page == 1 {
@@ -468,6 +496,7 @@ async fn releases(github: &GitHub, repo: &str, mut old: Releases) -> (Releases, 
         Releases {
             etag,
             checked_at: old.checked_at,
+            answered_at: old.checked_at,
             error: None,
             items,
         },
@@ -561,6 +590,7 @@ async fn head(github: &GitHub, repo: &str, branch: &str, mut old: Branch) -> (Br
         }
     }
     old.error = None;
+    old.answered_at = old.checked_at;
     (old, Outcome::Answered)
 }
 
@@ -659,6 +689,7 @@ async fn versions(config: &UpstreamConfig, tool: &Tool, mut old: Listed) -> List
     let status = response.status().as_u16();
     if status == 304 {
         old.error = None;
+        old.answered_at = old.checked_at;
         return old;
     }
     if !response.status().is_success() {
@@ -669,7 +700,14 @@ async fn versions(config: &UpstreamConfig, tool: &Tool, mut old: Listed) -> List
         Some(versions) => Listed {
             etag: response.header("etag").map(str::to_owned),
             checked_at: old.checked_at,
+            answered_at: old.checked_at,
             error: None,
+            dates: dated(
+                &versions,
+                &released_dates(&tool.lookup, response.bytes()),
+                &old.dates,
+                old.checked_at.unwrap_or_else(|| Timestamp::from(laravel::now())),
+            ),
             versions,
         },
         None => {
@@ -677,6 +715,68 @@ async fn versions(config: &UpstreamConfig, tool: &Tool, mut old: Listed) -> List
             old
         }
     }
+}
+
+/// Each version's date (#576): the publisher's, else the time the refresh first found it listed,
+/// kept from the earlier list while the version stays listed.
+fn dated(
+    versions: &[Version],
+    released: &BTreeMap<String, String>,
+    before: &BTreeMap<String, Dated>,
+    now: Timestamp,
+) -> BTreeMap<String, Dated> {
+    versions
+        .iter()
+        .map(|version| {
+            let key = String::from(*version);
+            let date = match released.get(&key) {
+                Some(date) => Dated {
+                    date: date.clone(),
+                    kind: DateKind::Released,
+                },
+                None => before
+                    .get(&key)
+                    .filter(|kept| kept.kind == DateKind::Found)
+                    .cloned()
+                    .unwrap_or_else(|| Dated {
+                        date: now.to_string(),
+                        kind: DateKind::Found,
+                    }),
+            };
+            (key, date)
+        })
+        .collect()
+}
+
+/// The release dates a publisher's answer names, by version: only Node's `index.json` has them,
+/// as `YYYY-MM-DD`; anything else is no date.
+fn released_dates(lookup: &Lookup, body: &[u8]) -> BTreeMap<String, String> {
+    #[derive(Deserialize)]
+    struct Entry {
+        version: String,
+        date: Option<String>,
+    }
+    if *lookup != Lookup::Node {
+        return BTreeMap::new();
+    }
+    let entries: Vec<Entry> = serde_json::from_slice(body).unwrap_or_default();
+    entries
+        .into_iter()
+        .filter_map(|entry| {
+            let date = entry.date.filter(|date| is_date(date))?;
+            let version: Version = entry.version.strip_prefix('v')?.parse().ok()?;
+            Some((String::from(version), date))
+        })
+        .collect()
+}
+
+fn is_date(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() == 10
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(at, byte)| if at == 4 || at == 7 { *byte == b'-' } else { byte.is_ascii_digit() })
 }
 
 fn host(url: &str) -> &str {
@@ -829,6 +929,27 @@ mod tests {
             None,
             "a release without the CLI's asset is not one mise installs"
         );
+    }
+
+    #[test]
+    fn a_found_date_is_kept_while_its_version_stays_listed_and_a_release_date_wins() {
+        let v = |text: &str| text.parse::<Version>().unwrap();
+        let first: Timestamp = "2026-12-01T10:00:00Z".parse().unwrap();
+        let later: Timestamp = "2026-12-24T10:00:00Z".parse().unwrap();
+        let none = BTreeMap::new();
+        let once = dated(&[v("0.1.17")], &none, &BTreeMap::new(), first);
+        assert_eq!(once["0.1.17"].kind, DateKind::Found);
+        let again = dated(&[v("0.1.17"), v("0.1.18")], &none, &once, later);
+        assert_eq!(again["0.1.17"], once["0.1.17"], "carried over");
+        assert_eq!(again["0.1.18"].date, later.to_string());
+        let released = released_dates(
+            &Lookup::Node,
+            br#"[{"version":"v24.24.0","date":"2026-12-01"},{"version":"v25.1.0","date":"<b>"},{"version":"v27.0.0-alpha.1","date":"2026-12-02"}]"#,
+        );
+        assert_eq!(released, BTreeMap::from([("24.24.0".to_owned(), "2026-12-01".to_owned())]));
+        assert!(released_dates(&Lookup::Npm("t3".into()), b"[]").is_empty());
+        let node = dated(&[v("24.24.0")], &released, &again, later);
+        assert_eq!(node["24.24.0"].kind, DateKind::Released);
     }
 
     #[test]
