@@ -134,6 +134,12 @@ const TOOLS: &[Tool] = &[
         &[],
     ),
     tool(
+        "tool_versions",
+        "Which version of each tool and skill pack (T3, Codex, Claude Code, agy, herdr, gh, sc, Node, the other tools of the Box image's mise.toml, and the skill packs) the Boxes have, read-only, from what the Kitchen keeps: per tool the newest release with its date and link, its lookup (source, answered_at, checked_at, error), the version in the current Box image, and counts of the Boxes shown (behind, up_to_date, last_known_behind, restart_t3, last_known_restart_t3, unknown, absent). Per Box (boxes): its id, machine, repository, known (current, last_known with why, or unknown), behind and restart_t3, a cell per tool (version; status: up_to_date, behind (a relaunch installs the newest), restart_t3 (installed, but the running T3 still uses an older one: restart T3), unknown or absent; runs: the older version the running T3 still uses), its T3 running and installed, and waiting_models. waiting lists the models T3 says need a newer agent CLI, with needs and has. Your own Boxes by default; boxes: others adds the Boxes of others you may see.",
+        &[],
+        &["boxes"],
+    ),
+    tool(
         "launch_box",
         "Launch a repository, issue or pull request. Optionally wait for the job. Without new it is your first Box for the target: a Box that is ready or launching already is returned, not started again, and existing, started and note say so. new: true launches another Box beside the ones you have, named <first name>-i2, -i3 and so on; an issue's or a pull request's works on its own branch box/<its name>, a pull request's started from its head; a repository's on the default branch. Give new a request_id of your choosing and pass the same one to retry safely: it returns the Box that request made. With a message the Box starts that thread (title and model optional, as for start_thread) in place of the default one that reads the issue or pull request; a Box that is ready or launching already answers 409, so use start_thread there.",
         &["target"],
@@ -260,6 +266,7 @@ impl Tool {
             }
             "schema" => json!({"type":"object"}),
             "view" => json!({"type":"string","enum":["mine","others","deleted"]}),
+            "boxes" => json!({"type":"string","enum":["mine","others"]}),
             "range" => json!({"type":"string","enum":["1h","6h","24h","7d","30d"]}),
             "agent" => json!({"type":"string","enum":["claude","codex","agy","t3"]}),
             "outcome" => json!({"type":"string","enum":["commit","pushed","pull","merged","none"]}),

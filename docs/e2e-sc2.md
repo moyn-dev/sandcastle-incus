@@ -6904,6 +6904,25 @@ a tree byte-identical (`diff -r`) to the one T3 0.1.17 downloaded itself, owned 
 of the follow-up took 13–16 ms against #563's step at 0.4–1.7 s (54c's timing). The ownership fix-up ran with `sudo`
 in a scratch home: a file the root run made went back to the user, one of uid 999 that was there before stayed.
 
+## Phase 55 — Kitchen: the Tools page, which version each Box has (#576, first part) ⚠️ written, not yet run: no runner step and no install has these steps
+
+The Tools page (`/tools`), `sc kitchen tools` and the MCP tool `tool_versions` answer one JSON: each tool of the Box
+image's `mise.toml` and each skill pack with its newest release, the Box image's version and how many Boxes are
+behind; each Box with its versions; and the models T3 says wait for a newer agent CLI. `$C` is a current Box, `$O` a
+Box with an older Codex whose T3 lists a model that needs a newer one, `$S` a stopped Box, `$N` a Box that never
+reported its state, and `$X` a Box of another person in a repository you can read. Nothing in this phase starts,
+relaunches or connects to a Box. **PASS:** every row.
+
+| Step | Do, and what must be observed |
+|---|---|
+| **55a** Boxes with an old Codex | `/tools` lists Codex with the newest release, its date and a link starting `https://github.com/`; its counts name `$O` as behind, `$C` as up to date, `$S` as last-known behind (the cell says the state's time and `The Box is stopped.`) and `$N` as unknown. `sc ls` still says `$S` is stopped |
+| **55b** the versions match the Boxes | for `$C`, `$O` and `$S` each version cell is what `sc connect <box> -- mise current` printed when the Box last ran; T3's cell shows the installed and the running version and marks them when they differ; an agent CLI whose newest version is installed while the running T3 keeps an older one says `<version> installed`, `T3 still uses <version> · restart T3`, and counts under `restart T3`, not behind; the same holds for T3 itself when the newest is installed and an older one runs |
+| **55c** a model that waits | on `$O`, `~/.t3/caches/codex.json` has `updateRequiredModels`; within 5 minutes of the Box's next T3 tick the page lists that model with the version it needs and the version `$O` has, and T3's `checkedAt`. Nothing of the file but `version`, `checkedAt` and the models reaches the Kitchen: `sqlite3 storage/app/database.sqlite "select state from box_states"` holds no `auth` |
+| **55d** the Box image | after `kitchen images:read` on the Kitchen's Machine (or the next 30-minute round), the page names the build `KITCHEN_BOX_IMAGE` points at (`kitchen-box-<UTC time>`), the time it was read, and per tool the version of its `kitchen-box-image tools=…` description; a build from before that description says `not recorded for this build` |
+| **55e** a GitHub outage | with `KITCHEN_UPSTREAM_API_URL` set to an address that refuses, after `kitchen upstream:refresh` the page still loads with the last newest releases, each GitHub lookup says `lookup failed <time>: did not answer` and when it last answered, its source named once beside it (`GitHub releases of <repo>: did not answer` under the failed lookups; never the source twice), a tool whose newest is not known says `the release lookup failed`, and npm, nodejs.org and 1Password lookups stay answered |
+| **55f** whose Boxes | without `?boxes=others` the page lists only your Boxes and asks GitHub nothing (the Kitchen's log shows no `api.github.com` request for it); with it `$X` is listed and counted, a launcher-alone Box of another person is not, and `sc kitchen tools --others` without a grant gets the trip through GitHub (`428`) |
+| **55g** three doors, one answer | `sc kitchen tools --json`, the MCP tool `tool_versions` from Claude Code, Codex and agy, and the page's props give the same `tools`, `boxes` and `waiting`; none of them runs `sc` or connects to a Box |
+
 ## Phase 39 — Personal jot access on Boxes (#388)
 
 The automated checks use dummy values. Run `cargo test --locked --test jot

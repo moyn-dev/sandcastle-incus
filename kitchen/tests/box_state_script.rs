@@ -379,3 +379,58 @@ fn a_mise_alias_on_t3_s_path_counts_as_the_version_it_links_to() {
     assert_eq!(pinned, "codex 0.180.0\nclaude 2.1.336\n");
     assert_eq!(older, "");
 }
+
+#[test]
+fn the_models_t3_says_wait_for_an_update_are_said_with_nothing_else_of_t3_s_caches() {
+    let home = Home::new("waiting");
+    let (state, _) = home.state();
+    assert_eq!(state.waiting_models, Some(Vec::new()), "no caches dir: none waits");
+
+    home.write(
+        ".t3/caches/codex.json",
+        r#"{"version":"0.174.0","checkedAt":"2026-12-24T14:37:19.771Z","auth":{"token":"sk-secret-auth"},
+            "versionAdvisory":{"status":"behind"},
+            "updateRequiredModels":[
+              {"slug":"gpt-6.3-astra","name":"GPT-6.3 Astra","minVersion":"0.177.3","extra":"sk-secret-extra"},
+              {"slug":"no-version","name":"x"},
+              "not an object"
+            ]}"#,
+    );
+    home.write(
+        ".t3/caches/claudeAgent.json",
+        r#"{"version":"2.1.358","checkedAt":"2026-12-24T14:37:19.806Z","auth":{"key":"sk-secret-claude"}}"#,
+    );
+    home.write(".t3/caches/broken.json", "{not json");
+    home.write(".t3/caches/notes.txt", "ignored");
+    let long = "m".repeat(500);
+    let many: Vec<String> = (0..70)
+        .map(|n| format!(r#"{{"slug":"s{n}","name":"{long}","minVersion":"1.0.{n}"}}"#))
+        .collect();
+    home.write(
+        ".t3/caches/pi.json",
+        &format!(r#"{{"version":"1","updateRequiredModels":[{}]}}"#, many.join(",")),
+    );
+
+    let (state, raw) = home.state();
+    let text = raw["waiting_models"].to_string();
+    assert!(!text.contains("sk-secret"), "{text}");
+    assert!(!text.contains("versionAdvisory") && !text.contains("auth"), "{text}");
+    let waiting = state.waiting_models.unwrap();
+    let providers: Vec<&str> = waiting.iter().map(|p| p.provider.as_str()).collect();
+    assert_eq!(
+        providers,
+        ["claudeAgent", "codex", "pi"],
+        "a file that does not parse is left out alone"
+    );
+    let claude = &waiting[0];
+    assert!(claude.models.is_empty(), "no key: none waits");
+    assert_eq!(claude.version.as_deref(), Some("2.1.358"));
+    let codex = &waiting[1];
+    assert_eq!(codex.checked_at.as_deref(), Some("2026-12-24T14:37:19.771Z"));
+    assert_eq!(codex.models.len(), 1, "a bad entry is dropped alone");
+    assert_eq!(codex.models[0].name, "GPT-6.3 Astra");
+    assert_eq!(codex.models[0].min_version, "0.177.3");
+    let pi = &waiting[2];
+    assert_eq!(pi.models.len(), 63, "64 models in all");
+    assert!(pi.models.iter().all(|model| model.name.chars().count() == 200));
+}

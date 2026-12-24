@@ -306,6 +306,7 @@ var kitchenCommandTree = map[string][]string{
 	"kitchen cleanup run":      {"yes"},
 	"kitchen github-app":       {},
 	"kitchen image rebuild":    {},
+	"kitchen tools":            {"others"},
 }
 
 // builtKitchenTree walks the Kitchen commands and returns each command

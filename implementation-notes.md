@@ -5,6 +5,71 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-24: `sc kitchen tools` and the Box image's tool versions (#576, PR A, Go and script)
+
+- **`sc kitchen tools` reads into a small Go struct and prints `--json` raw**, as `sc box changes` does: only the fields
+  the text prints are typed, so a field the Kitchen adds reaches `--json` without an `sc` release.
+- **A `404` from `/api/cli/tools` is "the Kitchen is older than this sc"**, not a missing Box: the endpoint takes no
+  name, so a 404 can only mean the route is not there. The sentence keeps the Kitchen's own error wrapped.
+- **The text lists only the Boxes behind, each with its behind tools**, and counts "N of M" over all Boxes shown; an
+  up-to-date Box adds nothing a reader acts on. A behind cell prints `<label> <have> → <newest>`; when the Box has the
+  newest but T3 still runs an older one, the arrow is left out and `, T3 runs <x>` says why it is behind.
+- **Ages are printed beside the Kitchen's stamps** (`(3h ago)`), computed from `time.Now()` in `sc`, only for the
+  answer of a failed lookup and the Box image's read: those are the "how stale is this" questions. Other stamps stay
+  as the Kitchen sent them.
+- **Every Kitchen string goes through `cellSafe`**, `terminalSafe` plus newlines to spaces, so a release name cannot
+  break a table row or reach the terminal as an escape sequence.
+- **`sc box changes` says `Lookups:` instead of `GitHub:`**, since the upstream error can name npm, nodejs.org or
+  1Password too. Main (#580) had not changed it.
+- **`box-image.sh build` reads versions with `mise ls --current --json` and keeps only installed entries**, as
+  `box.sh`'s own have-list does (line 479). It filters with the Kitchen parser's exact rules (`box_images.rs`
+  `parse_tools`: `[A-Za-z0-9:/._@+-]`, 1 to 200 bytes, at most 64 tools) and stops before 1000 characters, so a pair
+  the parser would refuse never makes the whole description unreadable: the parser drops the description on one bad
+  entry. Rejected: reading `mise current` text as `box_state.py` does, which splits on spaces and would need the same
+  guesswork in bash.
+- **The description is written with `sc image alias set <build> <build>` right after `sc image save`**: save sets no
+  description, and alias set accepts an alias name as its target. A failure to read the versions, or to write them,
+  is one `!!` line; the build goes on. A list with no valid pair writes no description, the same as a failed read.
+
+## 2026-12-24: the Tools page's backend (#576, PR A)
+
+- **One reader, `box_changes::tools::overview`, returns one `Overview`** that the page renders as its props and
+  `/api/cli/tools` and MCP return as JSON. Rejected: a page-only shape with a second one for `sc`, which the parity
+  tests would then have to compare field by field.
+- **A Box row is the Dashboard's `BoxRow`, flattened, from the kept `sc ls` (`States::KeptOnly`).** The relaunch sheet's
+  `RelaunchButton` needs `mine`, `state` and `target.path`; building them again would drift from the Dashboard.
+  `KeptOnly`, not `Kept`, so the page never starts a listing behind itself. `box_list::rows` is `pub` (main made it so).
+- **`Scope::Others` is the person's own Boxes plus the Others view**, not the Others view alone, so the counts answer
+  "how many Boxes I may see are behind". It asks `box_list::seen(.., View::Others)`, the Dashboard's rule.
+- **A cell has five states: up to date, behind, unknown, absent and, from the Box's knowledge, last-known behind.**
+  The issue named four counts; a tool the Box does not have (agy on a Box without it) is neither behind nor unknown,
+  so `absent` is counted apart. A pack counts only the agents that have it: a pack turned off is not behind.
+- **T3 is behind on its running version, as the preview counts it; an agent CLI is behind when the running T3 keeps
+  an older one** (`runs`), even with the newest installed: until a T3 restart every new session runs the older one.
+- **`Health` is unchanged; each lookup is named in `LookupState` and `Overview.failures`.** The first plan was to
+  make `Health.error` name its source and add `failures` to it. #580 owns the error wording in `upstream.rs` (the
+  issue's comment), so this branch only adds `answered_at` and `Listed.dates` there, and `tools.rs` names each source
+  from the cache entry it read. `Health.error` keeps #580's words, which name their source since #580.
+- **A partial failure of a repository's releases keeps the old `answered_at`**: when `releases/latest` answers and the
+  list fails, the newest version may be fresh but the row says the last whole answer. Conservative on purpose.
+- **The source of a lookup is named from its cache key when read**, so entries kept before this change are named
+  too, and `answered_at` is `None` for them (`#[serde(default)]`).
+- **Listed dates: one map `dates` of version to `{date, kind}`**, Node's `index.json` date (`released`, only
+  `YYYY-MM-DD`) or the refresh's time when it first found the version (`found`), carried over while the version
+  stays listed. Node's map holds every stable release (about 700 short entries), which the cache already holds as
+  versions.
+- **The Box image in use is found by the fingerprint `KITCHEN_BOX_IMAGE` named at the last read**, kept with the
+  read's time in the cache key `box-images:read`, because the page runs no `sc`. A build whose description does not
+  parse, or names one bad entry, has `tools` `NULL` ("not recorded"): a half-read list would show wrong versions.
+  `built_at` is the image's `createdAt`, else the time in its alias name.
+- **Waiting models are read per T3 cache file**, the file stem as the provider (`codex`, `claudeAgent`,
+  `antigravity`), and `installed_suffices` says when mise already has the needed version and only T3's restart or
+  Refresh is missing. The mapping of a provider to its mise tool is a three-row table in `tools.rs`.
+- **A minimal `pages/Tools/Index.tsx` is in this commit**, because the framework's Inertia assertion needs a page
+  file; the frontend part of #576 replaces it.
+- **This Box had no Rust**: the toolchain pinned in `kitchen/rust-toolchain.toml` (1.100.1) was installed with rustup
+  under `~/.cargo` to build and test.
+
 ## 2026-12-24: a workstation for each context (`scripts/workstation.sh`)
 
 - **Two contexts are two machines, not two folders.** Memory, session history, MCP servers and logins of the agents
@@ -15523,3 +15588,20 @@ stops at the first page that holds a stable release it kept from before, and
 the kept ones fill in the rest. A first refresh, or one after the cache was
 lost, still reads up to 40 stable releases. Considered: one page only without
 a token, which loses the notes of older releases on such a Kitchen.
+
+## 2026-12-24: "restart T3" apart from "behind", and a lookup's reason said once (#576)
+
+- **A status of its own.** The Tools page counted a tool as behind when the running T3 kept an older
+  version than the one installed, even when the installed one was the newest. A relaunch then installs
+  nothing new; only a T3 restart moves it. The cell now has `restart_t3` (the installed version is the
+  newest, or no newest is known, and the running T3 still uses an older one) beside `behind` (older than
+  the newest). Both are counted apart on the Box (`behind`, `restart_t3`) and per tool (`restart_t3`,
+  `last_known_restart_t3`). A tool that is behind and also older in T3 stays `behind`: the relaunch
+  comes first, and its sheet offers the T3 restart. Alternative: one `behind` with a `needs` field;
+  rejected, because the counts must show at a glance which Boxes a relaunch moves.
+- **The error once.** #580 owns `upstream.rs`, which stores each failed ask of a repository as
+  `<source>: <reason>` joined by `; `. Rather than change that there, `tools.rs` reshapes it for the
+  Tools page, `sc kitchen tools` and MCP: the lookup's own `source` names it once, and the error is the
+  reason alone when every ask failed alike, else `latest release: …; release list: …`. A string that
+  does not carry the prefixes (an entry from before #580) is shown as stored. The relaunch preview's
+  `Health` keeps #580's text.

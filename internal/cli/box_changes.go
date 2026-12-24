@@ -253,9 +253,9 @@ func changesText(changes kitchenChanges, notes bool) string {
 		}
 	}
 	if changes.Upstream.Error != nil {
-		fmt.Fprintf(&b, "\nGitHub: %s\n", *changes.Upstream.Error)
+		fmt.Fprintf(&b, "\nLookups: %s\n", *changes.Upstream.Error)
 	} else if changes.Upstream.NeverAsked {
-		b.WriteString("\nGitHub: not asked yet; the newest releases are not known.\n")
+		b.WriteString("\nLookups: not asked yet; the newest releases are not known.\n")
 	}
 	if notes {
 		fmt.Fprintf(&b, "\n%s\n", changes.Untrusted)

@@ -56,6 +56,8 @@ mod mcp;
 mod me;
 #[path = "cli_parity/repository_secrets.rs"]
 mod repository_secrets;
+#[path = "cli_parity/tools.rs"]
+mod tools;
 
 /// The repository every subject is in.
 pub const REPO: &str = "kitchen";
@@ -295,6 +297,7 @@ fn rows() -> Vec<Row> {
     rows.extend(cleanup::rows());
     rows.extend(jot::rows());
     rows.extend(me::rows());
+    rows.extend(tools::rows());
 
     rows
 }
@@ -482,6 +485,7 @@ const CONTRACT: &[(&str, &str, &str)] = &[
     ("PUT", "/cli/jot", "/cli/jot"),
     ("DELETE", "/cli/jot", "/cli/jot"),
     ("GET", "/cli/me", "/cli/me"),
+    ("GET", "/cli/tools", "/cli/tools"),
     ("GET", "/cli/admin/github-app", "/cli/admin/github-app"),
     ("GET", "/cli/tokens", "/cli/tokens"),
     ("DELETE", "/cli/tokens/{token}", "/cli/tokens/999999"),
