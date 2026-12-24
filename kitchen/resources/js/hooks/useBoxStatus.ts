@@ -319,11 +319,14 @@ export default function useBoxStatus(machine: string) {
         let asking = false;
         // Asks in a row that followed a `refreshing` answer.
         let follows = 0;
+        // When the last ask began: no ask begins sooner than three seconds after it.
+        let askedAt = -Infinity;
         let withheld: BoxStatus | null = null;
 
         async function ask() {
             if (asking) return;
             asking = true;
+            askedAt = Date.now();
             window.clearTimeout(timer);
             let next = null;
             try {
@@ -339,8 +342,9 @@ export default function useBoxStatus(machine: string) {
             }
             asking = false;
             if (controller.signal.aborted) return;
-            const follow = !!next?.refreshing && follows < FOLLOW_UPS;
             const running = follows > 0;
+            // A run goes on through a failed fetch: the ask behind may still answer.
+            const follow = (next ? next.refreshing : running) && follows < FOLLOW_UPS;
             // Only the first answer that withholds the fields keeps them, for one follow-up.
             const holding = follow && !running;
             if (next) setStatus((last) => (holding ? held(last, next) : next));
@@ -348,18 +352,15 @@ export default function useBoxStatus(machine: string) {
             else if (withheld) setStatus(withheld);
             withheld = holding && next?.github_hidden ? next : null;
             setFailed(!next);
-            // A run that reached its cap stays there until an answer is no longer `refreshing`.
-            follows = next?.refreshing ? Math.min(follows + 1, FOLLOW_UPS) : 0;
+            follows = follow ? follows + 1 : 0;
             if (document.visibilityState === 'visible')
                 timer = window.setTimeout(ask, follow ? REFRESHING_MS : EVERY_MS);
         }
         function shown() {
-            if (document.visibilityState !== 'visible') window.clearTimeout(timer);
-            // A run of follow-ups keeps its pace of one ask in three seconds.
-            else if (follows > 0 && follows < FOLLOW_UPS) {
-                window.clearTimeout(timer);
-                timer = window.setTimeout(ask, REFRESHING_MS);
-            } else void ask();
+            window.clearTimeout(timer);
+            if (document.visibilityState !== 'visible') return;
+            // At once, or three seconds after the last ask began, whichever is later.
+            timer = window.setTimeout(ask, Math.max(0, askedAt + REFRESHING_MS - Date.now()));
         }
 
         void ask();
