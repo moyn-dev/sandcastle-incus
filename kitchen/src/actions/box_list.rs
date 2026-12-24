@@ -228,7 +228,7 @@ pub async fn launch_job(record: &BoxRecord) -> laravel::Result<Option<Job>> {
 /// The rows of Boxes the person sees, with what Sandcastle says of each Machine, the newest job,
 /// and where the issue or pull request stands: on GitHub with `ask_github`, else as stored. One
 /// row per record, in their order.
-pub(crate) async fn rows(
+pub async fn rows(
     viewer: &mut Viewer<'_>,
     seen: Vec<(BoxRecord, Access)>,
     herdr: bool,

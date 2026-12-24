@@ -8,7 +8,8 @@
         "dev:vite": "vp dev",
         "build": "vp build",
         "types:check": "tsc --noEmit",
-        "check": "vp check",
+        "test:js": "node --test tests/js/*.test.mjs",
+        "check": "vp check && npm run test:js",
         "check:fix": "vp check --fix"
     },
     "dependencies": {

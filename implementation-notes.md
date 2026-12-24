@@ -15177,6 +15177,173 @@ thieso2: "the browser should be part of the base image and not make launches slo
   serves is older (review of #568): without it, every Launch between a pin move and Update T3 printed `!!` and ran the
   setup again. **generalize waits for the background run**, up to 10 minutes, and fails after it: a bake saved
   during its apt would hold a half-done dpkg in every Box made from it.
+## 2026-12-23: ready cards, pushed (#567, step 2)
+
+Design: `567-steps-2-3.md`, "Step 2", R1 and the final decisions with the amendment from step 1's review. ADR-0006
+records the shape; these are the details the design left open.
+
+- **The card is the row flattened, plus `v`, `status` and `t3`, keyed by `machine`.** The prop stays `boxes`, so
+  every test path such as `boxes.0.state` keeps working. Alternative: a new `cards` prop beside `boxes`, rejected as
+  two copies of each row.
+- **`v` is the first 8 bytes of the SHA-256 of the card's JSON, as hex.** The card holds times, never ages, so an
+  unchanged Box hashes alike: `age_seconds` is not sent, the frame carries `now`, and the page computes the T3 age on
+  receipt. Alternative: a version per writer, rejected because writers signal nothing (design, R1).
+- **`t3` is a tagged enum** (`checking`, `off`, `unavailable`, `read {…}`) and is `null` when the person does not
+  reach the Box. `GET /` settles the membership from what is stored only (`membership::served_from_store`), and an
+  unsettled one shows `T3: checking…` until the stream's first frame, so the page load asks GitHub nothing for it.
+- **A stream never refreshes a pull request status or `sc ls`** (`Statuses::Kept`, `States::KeptOnly`): only a page
+  load asks behind them. A status shows its age while the page stays open. Step 3 (#554) refreshes them in the
+  background; until then a page open for an hour shows hour-old statuses with their age.
+- **The stream rechecks every 30 seconds** (the fastest poll it replaced). See "what the review of step 2 found" for
+  how each repository is asked on its own.
+- **The session is read again only with the `database` driver** (`session_now`): the row by id within the lifetime,
+  decrypted when `SESSION_ENCRYPT` is set, its `_auth.web.id`. It also touches `last_activity`, as the polls did,
+  so a Dashboard left open keeps its session. That is a deviation from "read only": without it a passive tab would
+  sign the person out where it did not before. Other drivers keep the token held at open, and every
+  connection ends after 15 minutes with `reauth` (see below).
+- **The stream ends on a deploy without its end event** (the framework's shutdown), and a `version`
+  (`VERSION+COMMIT`) different from the page's makes it reload once.
+- **Per-card queries stay per record**, except the hour of usage and activity samples, kept per stream, and what a
+  relaunch changes, read for all cards at once (`box_changes::summaries`).
+- **A Kitchen with the `t3-attention` tick off shows its cards' T3 part as unavailable**, since a stream never reads
+  a Box. Its T3 sheet still reads the Box. Deviation from the old card, which read the Box itself every 30 seconds.
+- **Actions name their job.** `after_start` flashes `started_job`, shared as a prop; `/jobs/{id}/state` adds
+  `failure`, redacted. `useCardAction` follows that job id, so a newer job of the Box cannot hide how this one ended.
+- **The authorization deadline is `authorized_at` plus 45 seconds** (see the review of step 2). Past it the page
+  hides the GitHub fields and T3 parts; past 5 minutes it reloads the frame through Inertia first.
+- **A fallback reload carries the number of events applied when it started** and is dropped if a stream event came
+  in after it, so a slow reload never undoes a newer card.
+- **Left to step 1**: who sees the GitHub fields of a launcher's own card and how counts of others are computed. The
+  card builder and `decide` call step 1's functions (`others_counts`, `box_list::seen`, `pull_status`,
+  `visibility::denied`) and reimplement neither.
+- **Projection cost**: see the review of step 2 below for the numbers after the samples were kept per stream.
+
+## 2026-12-24: what the review of step 2 found (#567)
+
+- **Every connection lasts 15 minutes at most** (`Pace::lifetime`, `end {reason:"reauth"}`), whatever the session
+  driver, and the page opens a new one without a reload. One bound for both reasons the review named (a session the
+  stream cannot read again, a cookie a long response never renews) instead of two timers.
+- **`authorized_at` is when the newest recheck settled**: every ask of it answered or gave up. The page's deadline is
+  that plus 45 seconds (the 30-second recheck plus its 10-second asks), not 30, so a stream whose asks take their
+  time does not hide the cards between two rechecks. The page converts it with the offset of its clock from the
+  Kitchen's at the connection's first frame, so a late event keeps the time it was decided at.
+- **The stream's pace is per thread** in tests (`set_pace`): a test and the Kitchen it serves share the test's
+  thread, so a test may set its own pace without racing the others of its binary.
+- **Projection cost** (`tests/dashboard_stream.rs`, ignored `projection_cost`: 20 running Boxes of one person, 60
+  usage and 60 activity samples each, the frame a stream builds each second, release build, on this Box while other
+  builds and a benchmark ran, load average 62 to 80 on 32 cores). Before: one pass median 298 ms (max 602 ms), five
+  at once 662 ms. After keeping the samples per stream (`box_usage::History`, read again only when the table's
+  newest id changes; the rolling hour and staleness are applied to the kept samples at each frame's time) and
+  letting the attention panel reuse the activity read: 57 ms (max 79 ms), five at once 304 ms. After reading what a
+  relaunch changes for all cards at once (`box_changes::summaries`: one read of the recorded states and one of the
+  upstream caches, where each card read them all): 26 ms (max 62 ms), five at once 104 ms. Of those 26 ms, the
+  gate's three cache reads per card took 8.5 ms, the T3 parts 5 ms, the attention panel 5 ms, the rows, the threads
+  and the changes 2 to 3 ms each, the rest hashing and serializing. After reading the gate's answers, statuses and
+  failures for all cards at once (`pull_status::gates` over the frame's Boxes, then the stream's; since step 2 was made smaller only the first response reads them, `of_all`; three `many` reads where each card
+  made three reads; a value of another shape is `None` for that key alone, as a read of one key answers): one pass
+  median 12 to 25 ms over four runs (max 17 to 42 ms), five at once 92 to 139 ms. The load of the Box (70 to 75)
+  moves these numbers more than the change did, so five at once shows no gain that the runs can tell apart.
+- **Step 1's attention poll test is gone with the poll.** `tests/box_list.rs`'s
+  `the_attention_poll_gives_the_stored_counts_and_counts_again_behind_them` reloaded `attention` and the counts
+  alone and asserted that no `sc ls` ran. Step 2 removes that poll: a partial reload is a whole page load again, so
+  it lists behind the page, and the stream counts nothing of others, so others' counts follow GitHub at the next
+  load (see "step 2 made smaller" below).
+## 2026-12-24: the coordinator's second review of step 2 (#567)
+
+- **A ping carries the `authorized_at` of the last frame sent**, not the newest recheck's: a recheck that settled
+  after a refusal the stream could not yet build would otherwise move the page's deadline past a frame it never got.
+  When a refusal waits and the frame build fails, the stream ends with `error` rather than pinging on. No test: a
+  failing frame build needs a database fault the tests cannot induce at that moment.
+- **A successful stop, start or delete notes the Machine's new state** (`sc::note`, `{key}:noted`) instead of
+  touching the kept listing. Writing the state into the listing would make its `observed_at` lie about when
+  Sandcastle answered, and let an older `sc ls` that finishes later write the old state back. A note applies while it
+  is newer than the listing, and a listing asked for after it replaces it. Before, the card waited for the job's
+  closing `sc ls`, which can take 25 seconds, instead of the two seconds e2e 20u asks.
+- **The Dashboard's first response, profiled.** In a release build with 20 Boxes and an hour of samples (the ignored
+  `first_response_cost`, Box load 38 to 67), `GET /` took 199 ms median. Inside the frame the samples read took about
+  55 ms, the rows 5, the changes 6, the cards loop (statuses, T3, threads) about 24 and attention 15; about 35 ms was
+  outside the frame. Two cuts: a page load keeps the person's samples in the process for their next one
+  (`Samples::of_page`, `keep_for_page`) and reads only what was sampled since, and the pull request gates are read
+  for all cards at once (`pull_status::of_all`, shared with `kept`). After: 49.5 ms median, max 326 ms (the first,
+  cold load), at a load of 61 to 69. A person's first load after a restart still reads the whole hour.
+- **The page runs one frame reload at a time** and drops its response when a stream event arrived after it started.
+  Two reloads in flight shared one marker, so the second response was taken for a navigation and reconnected the
+  stream. A tab opened in the background now closes its stream after a minute, and the 30-second retry runs before the
+  page falls back to reloading every minute, as the docs said.
+
+## 2026-12-24: step 2 made smaller: own Boxes only, and a stream that asks GitHub nothing about a Box (#567)
+
+thieso2 decided that the stream sends live updates for the person's own Boxes alone. The Others and Deleted views,
+with their rows and counts, load and refresh with the page, with today's access checks, and get nothing from the
+stream; nobody sees more of others than a page load shows them. After the next review the coordinator also removed
+the premise that the stream asks GitHub itself: its repository asks, their allow, the 40-second window, the shared
+asks, the budget, the rate-limit pause, the MCP token on the stream and the in-memory refusal had produced four of
+seven blockers. Live Others and Deleted views are a follow-up issue.
+
+- **What GitHub says on a card comes from `/boxes/{machine}/status` alone.** (Since the review of 35c91e42 the first
+  response no longer carries it either; see the next section.) Each card then asks `/status` with step 1's `hooks/useBoxStatus.ts`,
+  restored from 30273055. The only edit is `export` on `parse` and three validators, which the card uses for the
+  stream's samples. The stream's cards carry no pull request status and no `changes` (`RowStatus::status` is
+  `None`), because `changes` reads GitHub's cached answers too. Alternative: let stream frames carry statuses from
+  the same gate, rejected because a frame and a `/status` answer read at different moments can still disagree, and
+  the card would need a rule for which one wins.
+- **The stream checks the session and the membership every 30 seconds, fixed.** The membership is asked as before,
+  a task with a 10-second deadline and a number; nothing stretches the interval, and no budget or pause is left.
+  `authorized_at` and the page's 45-second deadline now hide only the T3 parts, which follow the membership.
+- **The Others view settles the T3 part in its first response** (`home::show`). Without a stream its cards said
+  `T3: checking…` until a reload. When no stored yes serves the membership, the Others view's response asks it, at
+  most 10 seconds; anything but a yes leaves the T3 part out. Alternative: let each card ask `/t3` again, as before
+  step 2, rejected because it brings back one request per card for one answer about the person.
+- **The badge drops others' share once their counts are too old** (`dashboardState.ts`, `runningJobs`). The page
+  hid others' counts after five minutes but still added others' running jobs from the same old count. Now the badge
+  is computed from the one panel snapshot: past five minutes after `counts_as_of` it is the person's own jobs.
+- **Others' numbers stay as the page loaded them** (`withLoaded`). A frame of the stream decides with
+  `Others::NoToken`, so it carries no count of others' Boxes or archives, no `counts_as_of` and only the person's own
+  running jobs (`own_running_jobs`, a new panel). The page keeps the loaded counts, their age and others' share of
+  the badge. Before step 2 the own views reloaded others' counts every 15 seconds, and the Others view followed
+  `sc ls` for 36 seconds after a load; now they wait for the next load.
+- **Removed:** others' rows and counts in stream frames, the outage grace (`Authorized::keep`), the token audience
+  rule and the `github` end, the count started behind a recheck (`others_counts::Budget`), the stream's repository
+  asks (`shared_ask`, `ASKS`, `SPENT`, `PAUSED`, `Pace::interval`, `allow_for`, `ask_budget`, `budget_window`), the
+  stream's allow and refusal in `pull_status` (`kept`, `Statuses::Kept { allowed, refused }`), `Viewer::answered`,
+  and simulated GitHub's per-test answers and hangs (`POST /auth/simulate/answers`, `set_simulated_answer`,
+  `set_simulated_hang`), which only the stream's tests and e2e 20u used. The page withholds the T3 parts at every
+  end but a plain `reauth`, and no longer anything GitHub said. The Deleted view lost its deadline state.
+- **Pushed back, no change: the record's title and target state beside `github_hidden` (finding 1).** v0.91.0 shows
+  the launcher's own row title and issue state from the Kitchen's record, which the webhook keeps current, whatever
+  GitHub says, unless a refusal is stored, and step 1 kept that rule. A status that hides GitHub's fields for age
+  alone does not hide the record's. Decided by the coordinator.
+- **The page's state is a module without React** (`hooks/dashboardState.ts`), so Node's own test runner checks it
+  (`npm run test:js`, run by `npm run check`): no browser test harness exists, and Node 24 strips the types itself.
+  A ping counts as an applied event, so a reload that started before it is dropped. (The fallback to the page's
+  memory where session storage throws is gone since the review of 35c91e42.)
+- **Findings about the count's allow (finding 2 of the third review) and the stream's budget are moot:** the stream
+  starts no count of others and asks GitHub about no repository.
+
+## 2026-12-24: step 2 of #567, the review of 35c91e42
+
+The scope is frozen: these are the review's five fixes and nothing else.
+
+- **No GitHub field in the page's props.** The card kept its first status and then preferred its last poll, so an
+  Inertia reload that brought a refusal, or browser Back restoring an older page from history, could show an old
+  pull request. The props' cards now carry `CardStatus { usage, activity, threads }` and the row; every GitHub field
+  (`pull`, `pulls`, `checked_at`, `github_hidden`, `github_refused`, `changes`) comes from the card's own
+  `/boxes/{machine}/status`, asked at mount and polled by main's `useBoxStatus`. `components/cardGitHub.ts`
+  (`githubOf`) applies main's rule for title and issue state. `pull_status::of_all`, `visibility::stored_all` and
+  `each`, and `box_changes::summaries` went away with it; `box_statuses.rs`, `pull_status.rs` and `box_changes` are
+  back to main. Cost: a card shows its pull request one request later than the first response did, and each load
+  makes one `/status` request per card at once, as v0.91.0 did. The first response still holds every non-GitHub
+  part complete.
+- **A retry rechecks the membership.** `compare()` built again with the yes it had, after a departure came in. The
+  decision is now `Answers::t3`, read on every build, which gives nothing once the answer is a departure, and the
+  stream ends with `membership`. A unit test checks it: a race on the stream is not deterministic.
+- **Expiry by the Kitchen's clock.** The badge and others' counts compared `counts_as_of` with the browser's clock.
+  The page keeps `offset` (the frame's `now` minus the browser's) and ages by it.
+- **Without the tick the card asks `/t3` itself.** With `KITCHEN_T3_ATTENTION=false` there is no snapshot, so the
+  Others view, and the own views, lost T3. The card's T3 part is then `ask`, and the card polls `/t3` as in v0.92.0.
+- **No reload without session storage.** The in-memory throttle reset with every document, so a page that met the
+  same end after each reload could reload in a loop. Where storage throws, `onEnd` answers `prompt`: the page keeps
+  retrying the stream and shows a Reload button, and never reloads itself.
 
 ## 2026-12-24: the Kitchen's latest-release table (#574)
 
@@ -15312,3 +15479,34 @@ Read in T3 0.1.17's runtime, `~/.t3/runtime/versions/0.1.17/t3` (a Bun binary; t
   models only after a restart or a Refresh (README.md, "When T3 reads a new Codex's models").
 - **Rejected:** a scratch T3 on another port to watch it happen. The code paths above are unambiguous, and a scratch T3
   would need its own Codex sign-in to reach `ready`.
+
+## 2026-12-24: The newest release from `releases/latest`, the list in pages of 20 (#580)
+
+- **What.** `upstream::releases` asks `GET /repos/{repo}/releases/latest` first, with its own ETag (`Releases::latest_etag`),
+  then the list at `per_page=20` for at most 15 pages (the 300 releases of before). The latest release, through the same
+  `stable(matching)` filter, is added to the items once (deduplicated by version) and kept on `Releases::latest`, so a
+  `304` of `latest` still has it to add when the list is read anew. `latest.rs` and the preview read `items` unchanged.
+- **Why both, not `latest` alone.** `latest` is the publisher's mark; mise's `matching` (the sandcastle CLI: a Kitchen-only
+  release is marked latest), a prerelease marked latest, and a line like Node's need the list. Choosing over the union keeps
+  today's choice wherever `latest` is excluded.
+- **Failures.** A failed list keeps the old items plus the pages read before the failure; `latest` keeps its old release.
+  Errors join with `; ` and each names its source, so the preview says which failed. A `404` of `latest` (a repository
+  without a release) is no failure. A rate limit on `latest` ends the round as before.
+- **Requests.** Before: 1 to 3 per repository (`per_page=100`). After: 2 (two `304` when unchanged) to 16. Codex and T3,
+  with many alphas and nightlies, read all 15 pages whenever their first page changed: about 30 requests a refresh more
+  than before. Within the App's installation limit (5,000 an hour) that is nothing; a Kitchen whose upstream is not the
+  App's GitHub asks without a token (60 an hour), and two refreshes an hour can then reach the rate limit, which ends the
+  round and marks the rest, as before. Rejected: fewer pages (the changelog of a Box several Codex releases behind needs
+  them) and stopping at the first release already cached (an edited or removed older release would never be read again).
+- **npm, Node, 1Password** errors already named their host (`app-updates.agilebits.com answered HTTP 503`); left as they are.
+
+## 2026-12-24 — The release list stops at a release it kept (#580)
+
+Pages of 20 in place of 100 mean up to 15 requests per repository when the
+first page changed, and Codex and T3 change it with every alpha or nightly.
+A Kitchen without its App's token asks unauthenticated (60 an hour, and a
+`304` counts there), so one refresh could take most of the hour. The list now
+stops at the first page that holds a stable release it kept from before, and
+the kept ones fill in the rest. A first refresh, or one after the cache was
+lost, still reads up to 40 stable releases. Considered: one page only without
+a token, which loses the notes of older releases on such a Kitchen.

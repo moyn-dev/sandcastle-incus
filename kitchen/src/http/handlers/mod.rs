@@ -45,6 +45,7 @@ pub mod cli_sign_in_polls;
 pub mod cli_sign_ins;
 pub mod cli_token_revocations;
 pub mod cli_tokens;
+pub mod dashboard_streams;
 pub mod fallback;
 pub mod github_app;
 pub mod github_app_setup;

@@ -196,6 +196,54 @@ fn failed_key(key: &str) -> String {
     format!("{key}:failed")
 }
 
+/// What a job that just stopped, started or deleted a Machine noted of it, kept until a listing
+/// asked for after it comes in.
+fn noted_key(key: &str) -> String {
+    format!("{key}:noted")
+}
+
+/// A Machine's state as a job left it: `None` when it deleted the Machine.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Noted {
+    machine: String,
+    state: Option<MachineState>,
+    at: Timestamp,
+}
+
+/// Notes that a job just left the Machine `name` in `state` (`None`: deleted), so the kept
+/// listing shows it at once and the Dashboard's stream sends the card within its next frame
+/// (#567), before `sc ls` is asked again. A listing asked for after the note replaces it; one
+/// asked for before it never writes back the old state. A note that cannot be written is only
+/// logged: the next listing brings the state.
+pub async fn note(name: &str, state: Option<MachineState>) {
+    let noted = async {
+        let store = cache::store(STORE)?;
+        let key = kept_key()?;
+        store
+            .lock(&format!("{key}:keeping"), KEEP_LEASE_SECONDS.seconds())
+            .block(KEEP_WAIT_SECONDS.seconds())
+            .get(|| async {
+                let observed_at = store
+                    .get::<Listed>(&key)
+                    .await
+                    .unwrap_or(None)
+                    .map(|listed| listed.observed_at);
+                let mut notes: Vec<Noted> = store.get(&noted_key(&key)).await.unwrap_or(None).unwrap_or_default();
+                notes.retain(|note| note.machine != name && observed_at.is_none_or(|at| note.at > at));
+                notes.push(Noted {
+                    machine: name.to_owned(),
+                    state,
+                    at: Timestamp::from(laravel::now()),
+                });
+                store.put(&noted_key(&key), notes, 7.days()).await
+            })
+            .await
+    };
+    if let Err(error) = noted.await {
+        tracing::warn!(machine = name, %error, "a Machine's new state was not noted for the Dashboard");
+    }
+}
+
 /// When the last `sc ls` ended, whichever listing was kept: an older listing that ends last is not
 /// kept, but it still ended, and [`Kept::due`] counts from it.
 fn ended_key(key: &str) -> String {
@@ -258,6 +306,20 @@ pub async fn kept() -> laravel::Result<Kept> {
     let listed: Option<Listed> = store.get(&key).await.unwrap_or(None);
     let failed: Option<Ended> = store.get(&failed_key(&key)).await.unwrap_or(None);
     let observed_at = listed.as_ref().map(|listed| listed.observed_at);
+    let notes: Vec<Noted> = store.get(&noted_key(&key)).await.unwrap_or(None).unwrap_or_default();
+    let listed = listed.map(|mut listed| {
+        for note in notes.iter().filter(|note| note.at > listed.observed_at) {
+            match note.state {
+                Some(state) => listed
+                    .machines
+                    .iter_mut()
+                    .filter(|machine| machine.name == note.machine)
+                    .for_each(|machine| machine.state = state),
+                None => listed.machines.retain(|machine| machine.name != note.machine),
+            }
+        }
+        listed
+    });
     let last_end: Option<Timestamp> = store.get(&ended_key(&key)).await.unwrap_or(None);
     let finished_at = listed
         .as_ref()

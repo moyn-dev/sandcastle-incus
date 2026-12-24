@@ -37,7 +37,7 @@ export interface T3 {
     stale: boolean;
 }
 
-/** Failed reads in a row after which the card says T3 is unavailable (#552). */
+/** Failed reads in a row after which a card that reads T3 itself says T3 is unavailable (#552). */
 export const UNAVAILABLE_AFTER_FAILURES = 3;
 /** Age of the last known state after which the card says T3 is unavailable (#552). */
 export const UNAVAILABLE_AFTER_MS = 2 * 60_000;
@@ -47,14 +47,9 @@ export function ageMs(state: Pick<T3, 'age_seconds' | 'received_at'>, now: numbe
     return state.age_seconds * 1000 + Math.max(0, now - state.received_at);
 }
 
-/** Whether the card says "T3 unavailable": a read failed and nothing was ever known, several reads failed in a row, or what it knows is too old. */
-export function unavailable(
-    failures: number,
-    state: Pick<T3, 'age_seconds' | 'received_at'> | null | undefined,
-    now: number,
-) {
-    if (!state) return failures > 0;
-    return failures >= UNAVAILABLE_AFTER_FAILURES || ageMs(state, now) > UNAVAILABLE_AFTER_MS;
+/** Whether the card says "T3 unavailable" because what it knows is too old. */
+export function unavailable(state: Pick<T3, 'age_seconds' | 'received_at'> | null | undefined, now: number) {
+    return !!state && ageMs(state, now) > UNAVAILABLE_AFTER_MS;
 }
 
 function record(value: unknown): value is Record<string, unknown> {

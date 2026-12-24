@@ -50,7 +50,7 @@ function point(value: unknown): value is UsagePoint {
     );
 }
 
-function usage(value: unknown): value is BoxUsage {
+export function usage(value: unknown): value is BoxUsage {
     return (
         record(value) &&
         Array.isArray(value.points) &&
@@ -95,7 +95,7 @@ function lastTool(value: unknown): boolean {
     );
 }
 
-function activity(value: unknown): value is BoxActivity {
+export function activity(value: unknown): value is BoxActivity {
     return (
         record(value) &&
         Array.isArray(value.points) &&
@@ -219,7 +219,7 @@ function versions(value: unknown): boolean {
     );
 }
 
-function threads(value: unknown): value is BoxThreads {
+export function threads(value: unknown): value is BoxThreads {
     return (
         record(value) &&
         nullableString(value.observed_at) &&
@@ -254,7 +254,7 @@ function changes(value: unknown): value is ChangeSummary {
     );
 }
 
-function parse(value: unknown): BoxStatus | null {
+export function parse(value: unknown): BoxStatus | null {
     if (
         !record(value) ||
         !(value.threads === undefined || value.threads === null || threads(value.threads)) ||
