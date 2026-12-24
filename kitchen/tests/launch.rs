@@ -1181,6 +1181,7 @@ async fn the_box_files_travel_in_the_binary(_app: Application) -> laravel::Resul
     let archive = app::actions::launch::box_files_archive(
         Some("[features]\n"),
         FirstThread::given(Some("Go"), None, None).as_ref(),
+        "codex\t0.180.0\n",
     )?;
     let mut entries = Vec::new();
     for entry in tar::Archive::new(archive.as_slice()).entries()? {
@@ -1194,6 +1195,7 @@ async fn the_box_files_travel_in_the_binary(_app: Application) -> laravel::Resul
         ("box/bin/gh", 0o755),
         ("box/kitchen.py", 0o755),
         ("box/mise.toml", 0o644),
+        ("latest.tsv", 0o644),
         ("kitchen-setup.toml", 0o644),
         ("thread/message", 0o644),
         ("thread/provider", 0o644),
@@ -1204,13 +1206,87 @@ async fn the_box_files_travel_in_the_binary(_app: Application) -> laravel::Resul
             "{expected:?} in {entries:?}"
         );
     }
-    let without = app::actions::launch::box_files_archive(None, None)?;
-    assert!(
-        tar::Archive::new(without.as_slice())
-            .entries()?
-            .all(|entry| entry.unwrap().path().unwrap().starts_with("box"))
-    );
+    let without = app::actions::launch::box_files_archive(None, None, "")?;
+    assert!(tar::Archive::new(without.as_slice()).entries()?.all(|entry| {
+        let path = entry.unwrap().path().unwrap().into_owned();
+        path.starts_with("box") || path == std::path::Path::new("latest.tsv")
+    }));
 
+    Ok(())
+}
+
+/// #574: a release newer than the Box image's tools and this Kitchen's own files reaches the Box by
+/// the refresh alone: the Launch's `latest.tsv` names it, and no Kitchen release is needed.
+#[laravel::test(app = simulated_app)]
+async fn a_release_found_by_the_refresh_reaches_the_box_in_latest_tsv(app: Application) -> laravel::Result<()> {
+    let newer = "0.999.0";
+    for file in ["box/mise.toml", "box/README.md"] {
+        assert!(
+            !app::actions::launch::box_file(file).unwrap_or_default().contains(newer),
+            "{newer} is newer than anything the Kitchen's Box files name"
+        );
+    }
+    {
+        let _upstream = client::fake()
+            .with(
+                "api.github.com/repos/openai/codex/releases*",
+                json!([
+                    {"tag_name": "rust-v1.0.0-alpha.1", "html_url": "https://github.com/openai/codex/releases/tag/a", "prerelease": true},
+                    {"tag_name": format!("rust-v{newer}"), "html_url": "https://github.com/openai/codex/releases/tag/n", "prerelease": false},
+                    {"tag_name": "rust-v0.174.0", "html_url": "https://github.com/openai/codex/releases/tag/o", "prerelease": false}
+                ]),
+            )
+            .with("registry.npmjs.org/-/package/t3/dist-tags", json!({"latest": "0.1.42"}))
+            .with("nodejs.org/dist/index.json", json!([{"version": "v25.0.0"}, {"version": "v24.30.1"}]))
+            .with("app-updates.agilebits.com/*", 503)
+            .with("api.github.com/*", json!([]));
+        app::actions::box_changes::upstream::refresh().await?;
+    }
+    let machines = Machines::default();
+    let processes = sc(&machines, box_output());
+    let signed_in = sign_in_as_bob(&app).await;
+
+    app.post("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&signed_in)
+        .await;
+
+    let sent = processes
+        .ran()
+        .into_iter()
+        .find(|process| process.command().contains("tar -x -C"))
+        .expect("the Box files were sent");
+    assert!(
+        sent.command()
+            .contains("rm -rf ~/.kitchen-setup/kitchen-setup.toml ~/.kitchen-setup/latest.tsv"),
+        "the last Launch's table goes first: {}",
+        sent.command()
+    );
+    let mut table = None;
+    for entry in tar::Archive::new(sent.input().unwrap_or_default()).entries()? {
+        let mut entry = entry?;
+        if entry.path()?.as_os_str() == "latest.tsv" {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut entry, &mut text)?;
+            table = Some(text);
+        }
+    }
+    let table = table.expect("latest.tsv at the tar's root");
+    let lines: Vec<&str> = table.lines().collect();
+    assert!(lines.contains(&format!("codex\t{newer}").as_str()), "{table}");
+    assert!(lines.contains(&"npm:t3\t0.1.42"), "{table}");
+    assert!(
+        lines.contains(&"node\t24.30.1"),
+        "Node stays in its major line: {table}"
+    );
+    assert!(
+        lines
+            .contains(&"aqua:1password/cli\t-\tthe release lookup failed: app-updates.agilebits.com answered HTTP 503"),
+        "{table}"
+    );
+    assert!(
+        lines.iter().any(|line| line.starts_with("claude\t-\t")),
+        "a tool with no release known says why: {table}"
+    );
     Ok(())
 }
 

@@ -40,20 +40,52 @@ fn release(repo: &str, tag: &str, notes: &str) -> Value {
         "published_at": "2026-12-20T10:00:00Z", "body": notes, "draft": false, "prerelease": false})
 }
 
+/// The newest T3 npm lists, newer than any the Box image or this Kitchen's files name.
+const T3_NEWEST: &str = "0.1.99";
+
 fn t3_pin() -> String {
-    sources::tools()
-        .iter()
-        .find(|tool| tool.mise == "npm:t3")
-        .unwrap()
-        .pin
-        .clone()
+    T3_NEWEST.to_owned()
 }
 
-/// GitHub as the refresh finds it: pstack 1.0.1 and mattpocock 1.3.2 released, T3's pin released
-/// with a nightly after it, and tstack's branch at [`TSTACK_HEAD`].
+/// The newest release the fake upstreams list for each tool of `box/mise.toml`.
+fn newest(tool: &sources::Tool) -> String {
+    match tool.mise.as_str() {
+        "npm:t3" => T3_NEWEST.into(),
+        "node" => "24.24.0".into(),
+        "aqua:1password/cli" => "2.44.0".into(),
+        _ => "1.2.3".into(),
+    }
+}
+
+/// npm, nodejs.org and 1Password as the refresh finds them.
+fn publishers(fake: client::HttpFake) -> client::HttpFake {
+    fake.with(
+        "registry.npmjs.org/-/package/t3/dist-tags",
+        json!({"latest": T3_NEWEST, "nightly": "0.1.100-nightly.1"}),
+    )
+    .with(
+        "nodejs.org/dist/index.json",
+        json!([{"version": "v25.0.0"}, {"version": "v24.24.0"}, {"version": "v24.1.0"}]),
+    )
+    .with("app-updates.agilebits.com/*", json!({"version": "2.44.0"}))
+}
+
+/// GitHub as the refresh finds it: pstack 1.0.1 and mattpocock 1.3.2 released, T3's newest
+/// released with a nightly after it, every other tool at [`newest`], and tstack's branch at
+/// [`TSTACK_HEAD`].
 fn github() -> client::HttpFake {
     let pin = t3_pin();
-    let mut fake = client::fake();
+    let mut fake = publishers(client::fake());
+    for tool in sources::tools() {
+        if let sources::Lookup::GitHub(repo) = &tool.lookup
+            && repo != T3_REPO
+        {
+            let tag = format!("v{}", newest(tool));
+            let mut listed = release(repo, &tag, "A tool.");
+            listed["assets"] = json!([{"name": format!("sandcastle_{}_linux_amd64.tar.gz", newest(tool))}]);
+            fake = fake.with(&format!("api.github.com/repos/{repo}/releases*"), json!([listed]));
+        }
+    }
     for plugin in other_plugins() {
         fake = fake.with(
             &format!("api.github.com/repos/{}/releases*", plugin.repo),
@@ -139,7 +171,7 @@ fn current_state() -> BoxState {
         tools: Some(
             sources::tools()
                 .iter()
-                .map(|tool| (tool.mise.clone(), tool.pin.clone()))
+                .map(|tool| (tool.mise.clone(), newest(tool)))
                 .collect(),
         ),
         plugins: Plugins {
@@ -456,7 +488,7 @@ async fn github_failing_or_rate_limiting_keeps_the_version_change_and_says_why(
     let (record, _) = launched_box("ada", "kitchen", 7).await?;
     kept(&record, &outdated_state()).await?;
     {
-        let _limited = client::fake().with(
+        let _limited = publishers(client::fake()).with(
             "api.github.com/*",
             client::response().status(403).header("x-ratelimit-remaining", "0"),
         );
@@ -473,7 +505,7 @@ async fn github_failing_or_rate_limiting_keeps_the_version_change_and_says_why(
     let t3 = entry(&preview, "T3");
     assert_eq!(
         t3["change"], "updated",
-        "the pin is the Kitchen's own: no GitHub needed"
+        "T3's newest release is npm's: GitHub's rate limit does not hold it up"
     );
     assert_eq!(t3["changelog"]["kind"], "unavailable");
     assert!(

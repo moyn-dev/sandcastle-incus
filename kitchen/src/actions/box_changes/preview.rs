@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::diff;
+use super::latest::{self, Newest};
 use super::sources::{self, Plugin, SkillSet, Tool};
 use super::state::{BoxState, Choice, Harness};
 use super::upstream::{Commit, Known, Release};
@@ -239,11 +240,6 @@ fn harness_list(harnesses: &[Harness]) -> String {
     join(&harnesses.iter().map(|h| h.label()).collect::<Vec<_>>())
 }
 
-/// Whether a mise version satisfies a pin: the same, or within it (`24` holds `24.23.0`).
-pub(super) fn satisfies(have: &str, pin: &str) -> bool {
-    have == pin || have.starts_with(&format!("{pin}."))
-}
-
 fn releases(known: &Known, repo: &str, from: Option<&str>, to: &str) -> Option<Changelog> {
     let Ok(to) = to.parse::<Version>() else {
         return None;
@@ -265,53 +261,69 @@ fn releases(known: &Known, repo: &str, from: Option<&str>, to: &str) -> Option<C
 fn tool_entry(tool: &Tool, state: Option<&BoxState>, known: &Known, detail: bool) -> Option<Entry> {
     let tools = state.and_then(|state| state.tools.as_ref());
     let have = tools.and_then(|tools| tools.get(&tool.mise)).map(String::as_str);
+    let is_t3 = tool.mise == sources::T3_MISE;
+    let running = state.and_then(|state| state.t3_running.as_deref()).filter(|_| is_t3);
+    // T3's move is from the T3 that runs: an installed newer one waits for Update T3.
+    let from = running.or(have);
     let mut entry = Entry {
         group: Group::Tools,
         name: tool.label.clone(),
         change: Change::Updated,
-        from: have.map(str::to_owned),
-        to: Some(tool.pin.clone()),
+        from: from.map(str::to_owned),
+        to: None,
         note: None,
-        link: sources::tool_link(tool, &tool.pin),
+        link: None,
         changelog: None,
     };
-    let is_t3 = tool.mise == sources::T3_MISE;
-    let running = state.and_then(|state| state.t3_running.as_deref());
-    match (tools, have) {
-        (None, _) => {
+    if tools.is_none() {
+        entry.change = Change::Unknown;
+        entry.link = from.and_then(|from| sources::tool_link(tool, from));
+        entry.note = Some(match state {
+            Some(_) => "mise did not say which version the Box has.".into(),
+            None => "Not known what the Box has.".into(),
+        });
+        return Some(entry);
+    }
+    let to = match latest::newest(tool, known) {
+        Newest::Release(version) => String::from(version),
+        Newest::Unknown(why) => {
             entry.change = Change::Unknown;
-            entry.note = Some(match state {
-                Some(_) => "mise did not say which version the Box has.".into(),
-                None => "Not known what the Box has.".into(),
+            entry.link = from.and_then(|from| sources::tool_link(tool, from));
+            entry.note = Some(match have {
+                Some(have) => format!("No release is known ({why}), so the Launch keeps {have}."),
+                None => format!("No release is known ({why}), so the Launch cannot install it."),
             });
             return Some(entry);
         }
-        (Some(_), None) => entry.change = Change::Added,
-        (Some(_), Some(have)) if satisfies(have, &tool.pin) => {
-            let stale_t3 = is_t3 && running.is_some_and(|running| !satisfies(running, &tool.pin));
-            if !stale_t3 {
-                return None;
-            }
-            entry.from = running.map(str::to_owned);
-            entry.note = Some(format!(
-                "Installed, but T3 {} still runs. Restart T3 now, in Update / relaunch box, restarts it, which ends every agent session on the Box.",
-                running.unwrap_or_default()
-            ));
-        }
-        (Some(_), Some(_)) => {}
+    };
+    if from.is_some_and(|from| at_least(from, &to)) {
+        return None;
     }
-    if is_t3 && entry.note.is_none() {
+    entry.link = sources::tool_link(tool, &to);
+    if from.is_none() {
+        entry.change = Change::Added;
+    }
+    if is_t3 {
         entry.note = Some(match running {
             Some(running) => format!(
-                "A relaunch installs it and leaves T3 {running} running. Restart T3 now, in Update / relaunch box, also restarts T3, which ends every agent session on the Box."
+                "T3 {running} runs. A relaunch installs {to} and leaves T3 {running} running. Update T3 (Restart T3 now, in Update / relaunch box) restarts T3 onto {to}, which ends every agent session on the Box; until then T3's unit keeps starting {running}."
             ),
-            None => "A relaunch installs it; T3 starts with it when it does not answer.".into(),
+            None => format!("A relaunch installs {to}; T3 starts with it when it does not answer."),
         });
     }
     if detail && let Some(repo) = &tool.repo {
-        entry.changelog = releases(known, repo, entry.from.as_deref(), &tool.pin);
+        entry.changelog = releases(known, repo, entry.from.as_deref(), &to);
     }
+    entry.to = Some(to);
     Some(entry)
+}
+
+/// Whether the Box's version is the newest or newer: compared as versions, else as text.
+fn at_least(have: &str, newest: &str) -> bool {
+    match (have.parse::<Version>(), newest.parse::<Version>()) {
+        (Ok(have), Ok(newest)) => have >= newest,
+        _ => have == newest,
+    }
 }
 
 /// The packs the Box's last `kitchen-setup.toml` wants: the default the Box's own choices change.
@@ -909,6 +921,113 @@ mod tests {
         ] {
             assert!(!is_script(path), "{path}");
         }
+    }
+
+    fn state_with(tools: &[(&str, &str)], t3_running: Option<&str>) -> BoxState {
+        let mut state: BoxState = serde_json::from_value(serde_json::json!({})).unwrap();
+        state.tools = Some(tools.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect());
+        state.t3_running = t3_running.map(str::to_owned);
+        state
+    }
+
+    fn known_with(codex: &[&str], t3: Option<&str>) -> Known {
+        let mut known = Known::default();
+        known.releases.insert(
+            "openai/codex".into(),
+            super::super::upstream::Releases {
+                items: codex
+                    .iter()
+                    .map(|version| Release {
+                        tag: format!("rust-v{version}"),
+                        version: version.parse().unwrap(),
+                        name: None,
+                        url: String::new(),
+                        published_at: None,
+                        notes: String::new(),
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+        );
+        if let Some(t3) = t3 {
+            known.listed.insert(
+                sources::T3_MISE.into(),
+                super::super::upstream::Listed {
+                    versions: vec![t3.parse().unwrap()],
+                    ..Default::default()
+                },
+            );
+        }
+        known
+    }
+
+    fn tool(mise: &str) -> Tool {
+        let lookup = match mise {
+            sources::T3_MISE => sources::Lookup::Npm("t3".into()),
+            _ => sources::Lookup::GitHub("openai/codex".into()),
+        };
+        Tool {
+            mise: mise.into(),
+            label: mise.into(),
+            spec: "latest".into(),
+            matching: None,
+            repo: None,
+            lookup,
+        }
+    }
+
+    #[test]
+    fn a_tool_goes_from_the_box_s_version_to_the_newest_release_and_says_when_none_is_known() {
+        let state = state_with(&[("codex", "0.174.0")], None);
+        let entry = tool_entry(
+            &tool("codex"),
+            Some(&state),
+            &known_with(&["0.180.0", "0.174.0"], None),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            (entry.change, entry.from.as_deref(), entry.to.as_deref()),
+            (Change::Updated, Some("0.174.0"), Some("0.180.0"))
+        );
+        let newer = state_with(&[("codex", "0.180.0")], None);
+        assert!(tool_entry(&tool("codex"), Some(&newer), &known_with(&["0.180.0"], None), false).is_none());
+
+        let unknown = tool_entry(&tool("codex"), Some(&state), &Known::default(), false).unwrap();
+        assert_eq!((unknown.change, unknown.to.as_deref()), (Change::Unknown, None));
+        assert_eq!(
+            unknown.note.as_deref(),
+            Some("No release is known (not looked up yet), so the Launch keeps 0.174.0.")
+        );
+        let missing = tool_entry(
+            &tool("codex"),
+            Some(&state_with(&[], None)),
+            &known_with(&["0.180.0"], None),
+            false,
+        )
+        .unwrap();
+        assert_eq!(missing.change, Change::Added);
+    }
+
+    #[test]
+    fn t3_goes_from_the_running_t3_and_the_note_says_update_t3_restarts_it() {
+        let state = state_with(&[(sources::T3_MISE, "0.1.17")], Some("0.1.13"));
+        let known = known_with(&[], Some("0.1.18"));
+        let entry = tool_entry(&tool(sources::T3_MISE), Some(&state), &known, false).unwrap();
+        assert_eq!(
+            (entry.from.as_deref(), entry.to.as_deref()),
+            (Some("0.1.13"), Some("0.1.18"))
+        );
+        let note = entry.note.unwrap();
+        assert!(note.contains("leaves T3 0.1.13 running"), "{note}");
+        assert!(
+            note.contains("Update T3") && note.contains("ends every agent session"),
+            "{note}"
+        );
+        assert!(note.contains("keeps starting 0.1.13"), "{note}");
+
+        let running_newest = state_with(&[(sources::T3_MISE, "0.1.18")], Some("0.1.18"));
+        assert!(tool_entry(&tool(sources::T3_MISE), Some(&running_newest), &known, false).is_none());
     }
 
     #[test]

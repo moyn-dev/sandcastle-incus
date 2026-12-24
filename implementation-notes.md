@@ -15140,3 +15140,32 @@ thieso2: "the browser should be part of the base image and not make launches slo
   serves is older (review of #568): without it, every Launch between a pin move and Update T3 printed `!!` and ran the
   setup again. **generalize waits for the background run**, up to 10 minutes, and fails after it: a bake saved
   during its apt would hold a half-done dpkg in every Box made from it.
+
+## 2026-12-24: the Kitchen's latest-release table (#574)
+
+- **One table, from the upstream refresh, for the Launch, the preview and the Dashboard.** `box_changes::latest`
+  picks each tool's newest stable release from the refresh's cache and every Launch sends it as `latest.tsv` at the
+  tar's root. The preview's "to", the history's expectation and the Dashboard's Update offer (`t3_version::newest`)
+  read the same table, so they say what a Launch installs. Rejected: the Box asking `mise latest` itself (50 Boxes
+  would cost GitHub 50 rounds) and the Kitchen running `mise lock` (mise and a token on the Kitchen's host).
+- **Where each version comes from is a `Lookup` per tool, decided from the mise name** (`sources::read_tools`):
+  `npm:` tools from npm's `dist-tags.latest`, `node` from `nodejs.org/dist/index.json` inside the spec's major,
+  `aqua:1password/cli` from 1Password's update check, every other tool from its repository's GitHub releases
+  (`aqua:` and `github:` names give the repository). Checked against `mise latest` with mise 2026.12.15 on 2026-12-24:
+  codex `rust-v0.180.0` is `0.180.0`, agy's tags have no prefix, herdr's `preview-*` and msb's `v0.9.0-rc.2` are no
+  release. A tool with `matching` counts a GitHub release only with an asset whose name holds it, as mise does, so a
+  release of this repository without the CLI's tarball is not one a Box can install. claude: GitHub lists `v2.1.358`
+  while `mise latest` answered `2.1.357`; the table takes GitHub's, and a release mise cannot download yet is the Box's
+  `!!` line, as the design's rule for a failed install says.
+- **A failed lookup keeps the versions it found before.** The table names a version whenever one was ever found in the
+  line; a reason only when none was. GitHub's rate limit ends the round for GitHub, not for npm, Node or 1Password.
+- **The refresh asks GitHub with an installation token of the Kitchen's App** (`github_app::repository_reader` on
+  `KITCHEN_GITHUB_ORG`, one mint per round, the existing helper `kitchen secrets:leftovers` uses) when
+  `KITCHEN_UPSTREAM_API_URL` is the App's own GitHub, since GitHub waives a `304`'s cost only for an authorized
+  request. Otherwise (no App, another GitHub such as the e2e mock, a failed mint) it asks without, as before.
+- **T3's row goes from the T3 that runs**, not from mise's current one, and the history expects a move of T3 only from
+  a Launch with Update T3: a plain relaunch installs the newest beside the running T3 (design, section 6).
+- **`t3.pinned` stays in the preview's answer, with the value of `t3.latest`**, because `sc box changes` of an
+  installed release prints it; the Go side moves to `latest`.
+- **`build.rs`'s pins digest covers the files that exist**: `mise.lock` and `.mise/` are gone, so it is the digest of
+  `mise.toml` alone, as `scripts/box-tools.sh pins-digest` computes it (`tests/tool_bundle.rs`).

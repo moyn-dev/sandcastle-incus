@@ -8,7 +8,7 @@ use laravel::time::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use super::preview::{
-    self, BOX_SCRIPTS, Blobs, Built, Group, INSTRUCTIONS, is_script, plugin_versions, satisfies, set_commits, short,
+    self, BOX_SCRIPTS, Blobs, Built, Group, INSTRUCTIONS, is_script, plugin_versions, set_commits, short,
     versions_phrase,
 };
 use super::sources;
@@ -169,12 +169,6 @@ pub fn expected(built: &Built) -> Vec<PartChange> {
         .collect()
 }
 
-/// Whether a part ended at the version the preview expected. A tool's pin may be a prefix, as
-/// node's "24" is of "24.1.0"; a pack on several harnesses must have it on each.
-fn reached(group: Group, expected: &str, got: &str) -> bool {
-    got == expected || (group == Group::Tools && satisfies(got, expected))
-}
-
 /// Where the result differs from the preview: a part it expected to change that did not, or did
 /// to another version, and a part that changed unexpected. [`T3_RUNNING`] is the restart's, and a
 /// pack turned on or off on the Box meanwhile is that choice's.
@@ -199,7 +193,7 @@ pub fn differences(expected: &[PartChange], changes: &[PartChange]) -> Vec<Diffe
             Some(change)
                 if matches!(want.group, Group::Tools | Group::SkillPacks)
                     && let (Some(wanted), Some(got)) = (&want.to, &change.to)
-                    && !reached(want.group, wanted, got) =>
+                    && wanted != got =>
             {
                 found.push(Difference {
                     group: want.group,
@@ -277,9 +271,14 @@ async fn begins(job: &Job, update_t3: bool) -> laravel::Result<Option<Begun>> {
         &Blobs::new(),
         false,
     );
+    // Only Update T3 moves the T3 that runs; a plain relaunch installs the newest beside it.
+    let expected = expected(&built)
+        .into_iter()
+        .filter(|want| update_t3 || want.name != sources::T3_LABEL)
+        .collect();
     Ok(Some(Begun {
         record,
-        expected: expected(&built),
+        expected,
         before,
         started_at: Timestamp::from(laravel::now()),
         update_t3,

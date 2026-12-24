@@ -585,6 +585,12 @@ impl RepositoryReader {
         &self.token
     }
 
+    /// The token itself, for the upstream refresh's reads of public repositories (#574), where an
+    /// authorized `304` costs no rate limit.
+    pub fn secret(&self) -> &str {
+        self.token.secret()
+    }
+
     pub async fn named(&self, repository: &Repository) -> laravel::Result<Named> {
         Ok(match github::resolve_for_app(self.token.secret(), repository).await? {
             Some(resolved) => Named::Repository(resolved),

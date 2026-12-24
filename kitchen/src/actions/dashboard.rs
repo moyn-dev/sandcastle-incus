@@ -318,7 +318,9 @@ pub async fn threads(record: &BoxRecord) -> laravel::Result<Option<BoxThreads>> 
         State::Stopped => (None, true),
     };
     let t3 = match &state {
-        State::Running(snapshot) | State::Unknown(Some(snapshot)) => Some(snapshot.versions.into()),
+        State::Running(snapshot) | State::Unknown(Some(snapshot)) => {
+            Some(t3_version::Shown::new(snapshot.versions, t3_version::newest().await?))
+        }
         State::Unknown(None) | State::Stopped => None,
     };
 

@@ -74,7 +74,7 @@ export interface ChangePreview {
     count: number;
     entries: ChangeEntry[];
     up_to_date: boolean;
-    t3: { running: string | null; installed: string | null; pinned: string | null };
+    t3: { running: string | null; installed: string | null; latest: string | null; pinned: string | null };
     /** The threads that work or wait now; a T3 restart ends their agent sessions. */
     working: EndingThread[];
     working_observed_at: string | null;

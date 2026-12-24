@@ -517,14 +517,16 @@ async fn launch(
     }
 }
 
-/// Phase 2: the Box files of this release, and the repository's `kitchen-setup.toml` beside them.
+/// Phase 2: the Box files of this release, the newest release of each tool as the upstream refresh
+/// last found it, and the repository's `kitchen-setup.toml` beside them.
 pub(super) async fn send_files(
     name: &BoxName,
     kitchen_setup: Option<&str>,
     thread: Option<&FirstThread>,
     log: &mut JobLog,
 ) -> Result<(), Failure> {
-    let archive = box_files_archive(kitchen_setup, thread)?;
+    let latest = box_changes::latest::Table::read().await?.render();
+    let archive = box_files_archive(kitchen_setup, thread, &latest)?;
     // A Launch without a first thread leaves the last one's files, so a relaunch keeps that thread.
     let old_thread = if thread.is_some() {
         " ~/.kitchen-setup/thread"
@@ -535,7 +537,7 @@ pub(super) async fn send_files(
         sc::connect(
             name,
             &format!(
-                "mkdir -p ~/.kitchen-setup && rm -rf ~/.kitchen-setup/kitchen-setup.toml ~/.kitchen-setup/tool-bundle{old_thread} && \
+                "mkdir -p ~/.kitchen-setup && rm -rf ~/.kitchen-setup/kitchen-setup.toml ~/.kitchen-setup/latest.tsv ~/.kitchen-setup/tool-bundle{old_thread} && \
                  tar -x -C ~/.kitchen-setup"
             ),
         )?
