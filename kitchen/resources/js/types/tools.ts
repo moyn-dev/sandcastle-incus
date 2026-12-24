@@ -130,7 +130,7 @@ export interface BoxImage {
 
 /** One lookup of the background refresh: its source, when it was last asked and last answered, and why its last ask failed. */
 export interface LookupState {
-    /** Such as `GitHub releases of openai/codex`, `npm registry (t3)`, `nodejs.org`. */
+    /** Such as `GitHub releases of openai/codex`, `npm registry (t3)`, `Node's release index`. */
     source: string;
     checked_at: string | null;
     /** `null` when it never answered, or last answered before the Kitchen noted it. */

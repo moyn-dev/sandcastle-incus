@@ -599,7 +599,7 @@ fn tool_lookup(tool: &Tool, known: &Known) -> Option<LookupState> {
     let source = match &tool.lookup {
         Lookup::GitHub(repo) => return Some(releases_lookup(known, repo)),
         Lookup::Npm(package) => format!("npm registry ({package})"),
-        Lookup::Node => "nodejs.org".to_owned(),
+        Lookup::Node => "Node's release index".to_owned(),
         Lookup::OnePassword => "1Password update check".to_owned(),
         Lookup::Nowhere => return None,
     };
