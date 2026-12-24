@@ -176,20 +176,44 @@ struct CardBody {
     t3: Option<T3Part>,
 }
 
+impl CardBody {
+    /// When the tick last read the Box's T3: the T3 part's time, else its threads'.
+    fn read_at(&self) -> Option<Timestamp> {
+        match &self.t3 {
+            Some(T3Part::Read { observed_at, .. }) => Some(*observed_at),
+            _ => self.status.threads.as_ref().and_then(|threads| threads.observed_at),
+        }
+    }
+}
+
+/// Where a card holds the time of its last T3 read, which `v` leaves out.
+const READ_TIMES: [&str; 2] = ["/t3/observed_at", "/status/threads/observed_at"];
+
 /// One Box's card for its viewer: its row, status and T3 part, and `v`, a hash of them as they
-/// are serialized. Each holds times, never ages, so a card whose data did not change keeps its
-/// `v` and is not sent again.
+/// are serialized but for the time of the last T3 read. Each holds times, never ages, so a card
+/// whose data did not change keeps its `v` and is not sent again. The tick reads every Box's T3
+/// every 15 seconds, so that time changes on every card: the stream sends it alone (`reads`),
+/// and the card only when something else changed, its `stale` included (#567).
 #[derive(Serialize)]
 pub struct Card {
     #[serde(flatten)]
     body: CardBody,
     pub v: String,
+    #[serde(skip)]
+    pub read_at: Option<Timestamp>,
 }
 
 impl Card {
     fn of(body: CardBody) -> laravel::Result<Self> {
-        let v = hash(&serde_json::to_vec(&body)?);
-        Ok(Self { body, v })
+        let mut hashed = serde_json::to_value(&body)?;
+        for pointer in READ_TIMES {
+            if let Some(time) = hashed.pointer_mut(pointer) {
+                *time = Value::Null;
+            }
+        }
+        let v = hash(&serde_json::to_vec(&hashed)?);
+        let read_at = body.read_at();
+        Ok(Self { body, v, read_at })
     }
 
     pub fn machine(&self) -> &str {

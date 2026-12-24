@@ -24,9 +24,15 @@ poll of its card.
    did before. A Kitchen without the `t3-attention` tick has no snapshot to
    read: the T3 part is `ask` and the card asks `/boxes/{m}/t3` itself, as in
    v0.92.0.
-2. **`v` is a hash of the card as serialized for its viewer.** The card holds
-   times, never ages (the page ages a T3 read from the frame's `now`), so equal
-   data gives an equal `v`, and an unchanged card is never sent again.
+2. **`v` is a hash of the card as serialized for its viewer**, but for the
+   time of its last T3 read. The card holds times, never ages (the page ages a
+   T3 read from the frame's `now`), so equal data gives an equal `v`, and an
+   unchanged card is never sent again. The `t3-attention` tick reads every Box
+   every 15 s, which changed the read time, and with it the `v`, of every card
+   at every tick: an idle Dashboard of 13 running Boxes was sent each card
+   whole four times a minute. The read time is therefore left out of `v` and
+   sent alone (`reads` in `update`), and the page ages the T3 part from it. A
+   read that grows old still changes the card, since its `stale` is in `v`.
 3. **The stream asks GitHub nothing about a Box.** What GitHub says on a card,
    the pull request status and what a relaunch changes (`changes`), comes from
    `/boxes/{m}/status` alone. Neither the page's props nor the stream's frames
@@ -96,8 +102,8 @@ poll of its card.
 9. **The first event of every connection is a complete frame.** There is no
    resume token: the page replaces its cards, order and panels with it in one
    state update, so lost events, a new order and cards that changed back all
-   converge. Later events are `update` (changed cards, `order` when it changed,
-   changed panels), `ping {version, authorized_at}` every 15 s and
+   converge. Later events are `update` (changed cards, `reads` for cards that
+   were only read again, `order` when it changed, changed panels), `ping {version, authorized_at}` every 15 s and
    `end {reason}`. The panels are the counts and `counts_as_of`, the running
    jobs (the navigation's badge, and the person's own), attention, the warnings
    count, the archives and the banners.

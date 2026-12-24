@@ -9,7 +9,8 @@ const { dispatched, render } = await import('react');
 const { answer, answerAll, applied, navigate, reloads, resetRouter } = await import('@inertiajs/react');
 const { default: useDashboardStream, useStatesFollowUp } =
     await import('../../resources/js/hooks/useDashboardStream.ts');
-const { AUTHORIZED_FOR_MS } = await import('../../resources/js/hooks/dashboardState.ts');
+const { AUTHORIZED_FOR_MS, initial, reduce } = await import('../../resources/js/hooks/dashboardState.ts');
+const { unavailable } = await import('../../resources/js/components/useT3.ts');
 
 /** The streams the page opened, which send nothing unless a test makes them. */
 const opened = [];
@@ -238,4 +239,63 @@ test('a follow-up never applies after a change of view', () => {
     answerAll();
     assert.ok(reloads.length >= 2, `the page followed up ${reloads.length} times`);
     assert.equal(applied.length, 0, `${applied.length} of ${reloads.length} follow-ups applied`);
+});
+
+/** A running Box's card whose T3 the Kitchen read at `at`. */
+function readCard(at) {
+    return {
+        machine: 'lena-kitchen-7',
+        v: 'same',
+        t3: {
+            state: 'read',
+            devices: [],
+            threads: [],
+            unused_link: false,
+            expires_at: null,
+            observed_at: at,
+            stale: false,
+        },
+        status: { usage: null, activity: null, threads: { observed_at: at, stale: false, threads: [], t3: null } },
+    };
+}
+
+// The tick reads every Box's T3 every 15 seconds; a card that did not change is not sent again, its read's time
+// comes alone (#567). The page must age the T3 part from that time, or it would call a healthy Box's T3
+// unavailable two minutes after the card last came.
+test('a read time renews the T3 part of a card that is not sent again', () => {
+    const loaded = frame();
+    loaded.cards = [readCard(loaded.now)];
+    loaded.order = ['lena-kitchen-7'];
+    const unmount = render(() => useDashboardStream('active', loaded));
+    const stream = opened.at(-1);
+    stream.send('frame', loaded);
+
+    // The page's state as React would hold it: every action applied as it comes.
+    let state = initial(loaded);
+    const apply = () => {
+        for (const action of dispatched.splice(0)) state = reduce(state, action);
+    };
+    apply();
+    for (let i = 0; i < 12; i += 1) {
+        seconds(15);
+        const now = new Date().toISOString();
+        stream.send('update', {
+            now,
+            authorized_at: now,
+            cards: [],
+            reads: { 'lena-kitchen-7': now },
+            order: null,
+            panels: {},
+        });
+        apply();
+    }
+
+    const card = state.cards['lena-kitchen-7'];
+    assert.equal(card.t3.observed_at, new Date().toISOString(), 'the T3 part says when it was read last');
+    assert.equal(card.status.threads.observed_at, new Date().toISOString(), 'so do its threads');
+    const t3 = { age_seconds: card.t3_age_seconds, received_at: card.received_at };
+    assert.equal(unavailable(t3, Date.now()), false, 'three minutes on, the T3 part still shows');
+    assert.equal(state.expired, false);
+    assert.equal(fallbackReloads().length, 0);
+    unmount();
 });

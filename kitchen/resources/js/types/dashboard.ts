@@ -34,7 +34,7 @@ export type T3Part =
 
 /** One Box's card, as the Kitchen built it for this person: its row, status and T3 part. */
 export interface CardData extends ListedBox {
-    /** A hash of the card: the same `v` is the same card. */
+    /** A hash of the card but for when T3 was read: the same `v` is the same card, read at another time maybe. */
     v: string;
     /** The samples and the threads (`actions::cards::CardStatus`): what GitHub says comes from `/status` alone. */
     status: Pick<BoxStatus, 'usage' | 'activity' | 'threads'>;
@@ -86,11 +86,16 @@ export interface Frame {
     panels: Panels;
 }
 
-/** What changed since the last event: changed cards, the order when it changed, changed panels. */
+/**
+ * What changed since the last event: changed cards, the order when it changed, changed panels, and when T3 was read
+ * again for cards that did not change otherwise.
+ */
 export interface Update {
     now: string;
     authorized_at: string;
     cards: CardData[];
+    /** The new time of the last T3 read, by machine, of each card not in `cards` (#567). */
+    reads: Record<string, string>;
     order: string[] | null;
     panels: Partial<Panels>;
 }

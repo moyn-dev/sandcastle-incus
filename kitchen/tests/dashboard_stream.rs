@@ -194,6 +194,8 @@ struct EventReader {
     reader: BufReader<TcpStream>,
     headers: String,
     text: String,
+    /// The bytes of every event read so far, as they came over the wire (chunk sizes aside).
+    bytes: usize,
 }
 
 impl Served {
@@ -219,6 +221,7 @@ impl Served {
             reader,
             headers,
             text: String::new(),
+            bytes: 0,
         }
     }
 }
@@ -230,6 +233,7 @@ impl EventReader {
         loop {
             if let Some(end) = self.text.find("\n\n") {
                 let block: String = self.text.drain(..end + 2).collect();
+                self.bytes += block.len();
                 let mut name = None;
                 let mut data = String::new();
                 for line in block.lines() {
@@ -917,6 +921,233 @@ async fn first_response_cost(app: Application) -> laravel::Result<()> {
         median(fresh),
         median(warm),
         median(serialize)
+    );
+
+    Ok(())
+}
+
+/// What T3 answers on a Box whose threads do not change: one waits for an answer, one works, one
+/// is settled.
+fn steady_t3() -> String {
+    let threads = json!({ "threads": [
+        { "id": "ask", "title": "Deploy the docs of the Dashboard's stream", "status": "running",
+          "since": "2026-12-24T09:00:00Z", "pendingRuntimeRequest": { "kind": "user_input" },
+          "request": "Deploy the docs to production now, or wait for the review of #567?" },
+        { "id": "plan", "title": "Plan the follow-up for the Others view", "status": "completed",
+          "pendingBackgroundTasks": [{ "kind": "subagent" }] },
+        { "id": "done", "title": "Review the pull request of #567", "status": "idle" },
+    ]});
+    format!("Pairings: []\nDevices: []\nThreads: {threads}")
+}
+
+/// `sc` as the `t3-attention` tick asks it: `running` listed, and each Box's T3 answering
+/// [`steady_t3`].
+fn steady_sandcastle(running: &[&str]) -> process::ProcessFake {
+    process::fake()
+        .with("sc ls --json *", listing(running))
+        .with("sc connect -q * -- *bash -s*", steady_t3())
+        .prevent_stray_processes()
+}
+
+/// A card that does not change is not sent again while the tick reads its Box every 15 seconds
+/// (#567): each read's time comes alone, in `reads`, so the page renews the T3 part's age and
+/// keeps it. A read that grows old still changes the card: its `stale` is part of `v`.
+#[laravel::test(app = ticking_app)]
+async fn an_unchanged_card_is_not_sent_again_while_the_tick_reads_it(app: Application) -> laravel::Result<()> {
+    let browser = sign_in(&app, &Person::new("lena").writes("moyn-dev/kitchen")).await;
+    let lena = cookies_of(&browser);
+    launched_box("lena", "kitchen", 7).await?;
+    app.freeze_second();
+    let _sandcastle = steady_sandcastle(&["lena-kitchen-7"]);
+    app.tick("t3-attention").await?;
+    let kitchen = serve(&app).await;
+
+    let mut stream = kitchen.stream("", &lena).await;
+    let frame = stream.next_named("frame", Duration::from_secs(2)).await;
+    let t3 = &frame["cards"][0]["t3"];
+    assert_eq!(t3["state"], "read", "{frame}");
+    assert_eq!(t3["stale"], false, "{frame}");
+    assert_eq!(t3["threads"].as_array().map(Vec::len), Some(3), "{frame}");
+    let v = frame["cards"][0]["v"].clone();
+
+    // Three minutes of ticks, each a new read of the same threads.
+    for _ in 0..12 {
+        app.travel(15.seconds());
+        app.tick("t3-attention").await?;
+        let read_at = Timestamp::from(laravel::now()).to_string();
+        let update = stream.next_named("update", Duration::from_secs(2)).await;
+        assert_eq!(update["cards"], json!([]), "no card again: {update}");
+        assert_eq!(update["reads"], json!({ "lena-kitchen-7": read_at }), "{update}");
+    }
+    let page = app.get("/").with_cookies_from(&browser).await;
+    let page = page.assert_inertia();
+    page.equals("boxes.0.v", v.clone())
+        .equals("boxes.0.t3.stale", false)
+        .equals("boxes.0.t3.observed_at", Timestamp::from(laravel::now()).to_string())
+        .equals("boxes.0.status.threads.stale", false)
+        .etc();
+
+    // No read for longer than `attention::STALE_AFTER`: the card goes stale, and is sent.
+    app.travel(46.seconds());
+    let update = stream.next_card_update(Duration::from_secs(2)).await;
+    assert_eq!(machines(&update["cards"]), ["lena-kitchen-7"], "{update}");
+    assert_eq!(update["cards"][0]["t3"]["stale"], true, "{update}");
+    assert_eq!(update["cards"][0]["status"]["threads"]["stale"], true, "{update}");
+    assert_ne!(update["cards"][0]["v"], v, "{update}");
+
+    Ok(())
+}
+
+/// Thirteen running Boxes as a busy Kitchen has them: an hour of usage and activity samples, a
+/// last prompt and tool, and three T3 threads each, with their activity. Their machines and ids,
+/// and when their agents went idle.
+async fn thirteen_running_boxes(app: &Application) -> laravel::Result<(Vec<(String, u64)>, Timestamp)> {
+    sign_in(app, &Person::new("lena").writes("moyn-dev/kitchen")).await;
+    let now = Timestamp::from(laravel::now());
+    let idle_since = now - SignedDuration::from_mins(20);
+    let mut running = Vec::new();
+    for number in 1..=13 {
+        let (record, _) = launched_box("lena", "kitchen", number).await?;
+        for minute in 0..60 {
+            let at = now - SignedDuration::from_mins(60 - minute);
+            sample(&record.machine, record.id, at, minute, idle_since).await?;
+        }
+        running.push((record.machine, record.id));
+    }
+    Ok((running, idle_since))
+}
+
+/// One minute's usage and activity sample of a Box at its `minute`: a CPU that moves a little,
+/// and agents that went idle at the 40th minute, `idle_since`. The first sample holds the threads'
+/// activity.
+async fn sample(machine: &str, id: u64, at: Timestamp, minute: i64, idle_since: Timestamp) -> laravel::Result<()> {
+    let with_threads = minute == 0;
+    let busy = 1_000_000_000 + (minute * 7_919 % 13) * 10_000_000;
+    BoxUsageSample::insert(vec![row!(BoxUsageSample {
+        machine: machine,
+        box_id: Some(id),
+        sampled_at: at,
+        cpu_ns: minute * busy * 60,
+        cpu_allowance_ns: 4_000_000_000_i64,
+        memory_bytes: (3_i64 << 30) + minute * 1_048_576,
+        memory_limit_bytes: 16_i64 << 30,
+        memory_min_bytes: None::<i64>,
+        memory_max_bytes: None::<i64>,
+        memory_peak_bytes: None::<i64>,
+        processes: Some(140),
+        disk_read_bytes: None::<i64>,
+        disk_write_bytes: None::<i64>,
+        net_rx_bytes: None::<i64>,
+        net_tx_bytes: None::<i64>,
+    })])
+    .await?;
+    let counted = minute.min(40);
+    let last = idle_since.to_string();
+    let threads = with_threads.then(|| {
+        json!({
+            "ask": { "title": "Deploy the docs", "agent": "claudeAgent", "tool_calls": 212, "tool_errors": 3,
+                "prompts": 9, "last_at": last,
+                "last_tool": { "at": last, "name": "Bash", "failed": false,
+                    "text": "cargo test --locked --test dashboard_stream an_unchanged_card -- --nocapture" } },
+            "plan": { "title": "Plan the follow-up", "agent": "codex", "tool_calls": 48, "tool_errors": 0,
+                "prompts": 2, "last_at": last,
+                "last_tool": { "at": last, "name": "Read", "failed": false,
+                    "text": "kitchen/src/http/handlers/dashboard_streams.rs" } },
+            "done": { "title": "Review", "agent": "claudeAgent", "tool_calls": 17, "tool_errors": 1,
+                "prompts": 1, "last_at": last, "last_tool": { "at": last, "name": "Grep", "failed": true } },
+        })
+        .to_string()
+    });
+    let prompt = format!(
+        "{}Then run the stream's tests again and open the pull request.",
+        "Keep the read times out of what changes a card's v, and send them in a small event of their own. ".repeat(3)
+    );
+    BoxActivitySample::insert(vec![row!(BoxActivitySample {
+        machine: machine,
+        box_id: Some(id),
+        sampled_at: at,
+        input_tokens: counted * 41_000,
+        output_tokens: counted * 3_100,
+        tool_calls: counted * 7,
+        tool_errors: counted / 13,
+        prompts: counted / 5,
+        agents: json!({ "claude": { "input": counted * 30_000, "output": counted * 2_000 },
+            "codex": { "input": counted * 11_000, "output": counted * 1_100 } })
+        .to_string(),
+        last_prompt_at: Some(idle_since),
+        last_prompt: Some(prompt),
+        last_tool_at: Some(idle_since),
+        last_tool_kind: Some("Bash".to_owned()),
+        last_tool: Some("cargo test --locked --test dashboard_stream".to_owned()),
+        last_tool_failed: false,
+        models: json!({ "claude": { "claude-opus-5-5":
+            { "input": counted * 30_000, "output": counted * 2_000, "cached": counted * 90_000 } } })
+        .to_string(),
+        threads: threads,
+        tools: with_threads.then(|| {
+            json!({ "Bash": { "calls": 120, "errors": 2 }, "Read": { "calls": 140, "errors": 0 } }).to_string()
+        }),
+        errors: with_threads.then(|| "[]".to_owned()),
+    })])
+    .await?;
+    Ok(())
+}
+
+/// The bytes an idle stream sends with 13 running Boxes: the first frame, then five minutes of
+/// ticks every 15 seconds and samples every minute, as the Kitchen's clock runs. `cargo test
+/// --test dashboard_stream idle_stream_cost -- --ignored --nocapture` prints the numbers in
+/// `implementation-notes.md`.
+#[laravel::test(app = ticking_app)]
+#[ignore = "a measurement, not a check"]
+async fn idle_stream_cost(app: Application) -> laravel::Result<()> {
+    let browser = sign_in(&app, &Person::new("lena").writes("moyn-dev/kitchen")).await;
+    let lena = cookies_of(&browser);
+    app.freeze_second();
+    let (running, idle_since) = thirteen_running_boxes(&app).await?;
+    let names: Vec<&str> = running.iter().map(|(machine, _)| machine.as_str()).collect();
+    let _sandcastle = steady_sandcastle(&names);
+    app.tick("t3-attention").await?;
+    let kitchen = serve(&app).await;
+
+    let mut stream = kitchen.stream("", &lena).await;
+    let frame = stream.next_named("frame", Duration::from_secs(5)).await;
+    assert_eq!(frame["cards"].as_array().map(Vec::len), Some(13));
+    let first = stream.bytes;
+    let minutes = 5;
+    let (mut updates, mut cards_sent, mut card_bytes) = (0, 0, 0);
+    for minute in 0..minutes {
+        for quarter in 0..4 {
+            app.travel(15.seconds());
+            if quarter == 0 {
+                let now = Timestamp::from(laravel::now());
+                for (machine, id) in &running {
+                    sample(machine, *id, now, 60 + minute, idle_since).await?;
+                }
+            }
+            app.tick("t3-attention").await?;
+            // Each tick reads every Box again, so an update follows; then whatever else comes.
+            let mut events = vec![(
+                "update".to_owned(),
+                stream.next_named("update", Duration::from_secs(10)).await,
+            )];
+            events.extend(stream.quiet_for(Duration::from_millis(500)).await);
+            for (_, data) in events.into_iter().filter(|(name, _)| name == "update") {
+                updates += 1;
+                for card in data["cards"].as_array().into_iter().flatten() {
+                    cards_sent += 1;
+                    card_bytes += card.to_string().len();
+                }
+            }
+        }
+    }
+    let per_minute = |count: usize| count / minutes as usize;
+    println!(
+        "idle_stream_cost: 13 running Boxes, first frame {first} bytes; then {} bytes a minute in {} updates, \
+         of which {} cards in full ({} bytes)",
+        per_minute(stream.bytes - first),
+        per_minute(updates),
+        per_minute(cards_sent),
+        per_minute(card_bytes),
     );
 
     Ok(())

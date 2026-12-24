@@ -76,6 +76,8 @@ function updateOf(value: unknown): Update | null {
         typeof value.now === 'string' &&
         typeof value.authorized_at === 'string' &&
         Array.isArray(value.cards) &&
+        record(value.reads) &&
+        Object.values(value.reads).every((at) => typeof at === 'string') &&
         (value.order === null || Array.isArray(value.order)) &&
         record(value.panels)
         ? (value as unknown as Update)
