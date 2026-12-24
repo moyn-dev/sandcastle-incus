@@ -722,27 +722,39 @@ async fn the_image_history_names_what_moved_between_builds_with_its_releases(app
 }
 
 /// Part 5: a tool a Launch tried to move and that stayed, named from the Launch's own `!!` lines,
-/// also for a Launch whose start noted nothing and one that failed.
+/// of its last attempt alone, for a Launch that failed; a job's two attempts are one row.
 #[laravel::test(app = simulated_app)]
 async fn a_launch_s_failed_updates_are_named_with_why_and_what_the_box_kept(app: Application) -> laravel::Result<()> {
     let browser = sign_in(&app, &Person::new("ada")).await;
     refresh_upstream().await?;
     let (record, job) = launched_box("ada", "kitchen", 1).await?;
     state::keep(&record, &box_state("0.174.0", T3, vec![])).await?;
+    let line = |text: &'static str| {
+        let job_id = job.id;
+        async move {
+            laravel::model::create!(JobLine {
+                job_id: job_id,
+                job_phase_id: None::<u64>,
+                text: text,
+            })
+            .await
+        }
+    };
+    // A first attempt that failed: its line is not the second attempt's, which installed gh.
+    let first = history::launch_begins(&job, false).await;
+    line("!! gh: 2.84.0 did not install: error: download failed; keeps 2.83.0").await?;
+    history::launch_ended(&job, first, LaunchOutcome::Failed).await;
+
+    let second = history::launch_begins(&job, true).await;
     for text in [
         "== 4. box",
         "!! codex: 0.180.0 did not install: error: download failed; keeps 0.174.0",
         "!! the tool bundle 2026.12.20 did not install (above): mise installs the tools",
         "!! aqua:herdrdev/herdr: 0.5.1 does not answer --version; keeps none, it is not on this Box",
     ] {
-        laravel::model::create!(JobLine {
-            job_id: job.id,
-            job_phase_id: None::<u64>,
-            text: text,
-        })
-        .await?;
+        line(text).await?;
     }
-    history::launch_ended(&job, None, LaunchOutcome::Failed).await;
+    history::launch_ended(&job, second, LaunchOutcome::Failed).await;
     keep_listing(&["ada-kitchen-1"], &[]).await;
     let _processes = process::fake().prevent_stray_processes();
 
@@ -765,7 +777,13 @@ async fn a_launch_s_failed_updates_are_named_with_why_and_what_the_box_kept(app:
         .await
         .assert_ok()
         .json();
+    assert_eq!(
+        history["launches"].as_array().unwrap().len(),
+        1,
+        "one Launch, one row: {history}"
+    );
     assert_eq!(history["launches"][0]["outcome"], "failed");
+    assert_eq!(history["launches"][0]["update_t3"], true);
     assert_eq!(history["launches"][0]["failed_updates"][1]["keeps"], Value::Null);
     Ok(())
 }

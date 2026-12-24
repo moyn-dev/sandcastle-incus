@@ -233,29 +233,54 @@ pub struct Difference {
     pub got: Option<String>,
 }
 
-/// What a Launch noted at its start, to count its changes from.
+/// What an attempt of a Launch noted at its start, to count its changes from.
 pub struct Begun {
+    /// The job's last log line before this attempt: an earlier attempt's lines are not this one's.
+    after_line: u64,
+    update_t3: bool,
+    started_at: Timestamp,
+    /// `None` when the state before could not be read.
+    noted: Option<Noted>,
+}
+
+struct Noted {
     record: BoxRecord,
     before: Option<Observed>,
     expected: Vec<PartChange>,
-    started_at: Timestamp,
-    update_t3: bool,
 }
 
 /// The state before a Launch: the last one kept, which the T3 tick reads at most `READ_EVERY` ago
 /// of a running Box. It runs no `sc`, so a Launch's commands stay as they were. Never fails the
 /// Launch: any error is a line in the Kitchen's own log.
-pub async fn launch_begins(job: &Job, update_t3: bool) -> Option<Begun> {
-    match begins(job, update_t3).await {
-        Ok(begun) => begun,
+pub async fn launch_begins(job: &Job, update_t3: bool) -> Begun {
+    let after_line = match JobLine::query()
+        .filter(JobLine::job_id.eq(job.id))
+        .order_by(JobLine::id.desc())
+        .first()
+        .await
+    {
+        Ok(line) => line.map_or(0, |line| line.id),
+        Err(error) => {
+            tracing::warn!(machine = %job.machine, %error, "the log before a Launch was not read");
+            0
+        }
+    };
+    let noted = match begins(job, update_t3).await {
+        Ok(noted) => noted,
         Err(error) => {
             tracing::warn!(machine = %job.machine, %error, "the state before a Launch was not read");
             None
         }
+    };
+    Begun {
+        after_line,
+        update_t3,
+        started_at: Timestamp::from(laravel::now()),
+        noted,
     }
 }
 
-async fn begins(job: &Job, update_t3: bool) -> laravel::Result<Option<Begun>> {
+async fn begins(job: &Job, update_t3: bool) -> laravel::Result<Option<Noted>> {
     let Some(record) = BoxRecord::query()
         .filter(BoxRecord::machine.eq(&job.machine))
         .first()
@@ -277,24 +302,29 @@ async fn begins(job: &Job, update_t3: bool) -> laravel::Result<Option<Begun>> {
         .into_iter()
         .filter(|want| update_t3 || want.name != sources::T3_LABEL)
         .collect();
-    Ok(Some(Begun {
+    Ok(Some(Noted {
         record,
         expected,
         before,
-        started_at: Timestamp::from(laravel::now()),
-        update_t3,
     }))
 }
 
 /// After a Launch ended: the Box's state now, kept, and one history row with what changed. Only a
 /// Launch that is done asks the Box, which then runs; a failed one's row has no changes.
-pub async fn launch_ended(job: &Job, begun: Option<Begun>, outcome: LaunchOutcome) {
-    let begun = match begun {
-        Some(begun) => Ok(Some(begun)),
+pub async fn launch_ended(job: &Job, begun: Begun, outcome: LaunchOutcome) {
+    let noted = match begun.noted {
+        Some(noted) => Ok(Some(noted)),
         None => unbegun(job).await,
     };
-    let result = match begun {
-        Ok(Some(begun)) => ended(job, begun, outcome).await,
+    let result = match noted {
+        Ok(Some(noted)) => {
+            let attempt = Attempt {
+                after_line: begun.after_line,
+                update_t3: begun.update_t3,
+                started_at: begun.started_at,
+            };
+            ended(job, attempt, noted, outcome).await
+        }
         Ok(None) => Ok(()),
         Err(error) => Err(error),
     };
@@ -305,7 +335,7 @@ pub async fn launch_ended(job: &Job, begun: Option<Begun>, outcome: LaunchOutcom
 
 /// A Launch whose start noted nothing (the state before could not be read): its row still says
 /// what failed, counted from no expectation.
-async fn unbegun(job: &Job) -> laravel::Result<Option<Begun>> {
+async fn unbegun(job: &Job) -> laravel::Result<Option<Noted>> {
     let Some(record) = BoxRecord::query()
         .filter(BoxRecord::machine.eq(&job.machine))
         .first()
@@ -314,33 +344,42 @@ async fn unbegun(job: &Job) -> laravel::Result<Option<Begun>> {
         return Ok(None);
     };
     let before = state::last(&record).await?;
-    Ok(Some(Begun {
+    Ok(Some(Noted {
         record,
         before,
         expected: Vec::new(),
-        started_at: job.started_at.unwrap_or_else(|| Timestamp::from(laravel::now())),
-        update_t3: false,
     }))
 }
 
-/// The failed updates the Launch's own stored log lines name.
-async fn failed_updates(job: &Job) -> laravel::Result<Vec<FailedUpdate>> {
+/// What `ended` needs of an attempt besides what it noted.
+struct Attempt {
+    after_line: u64,
+    update_t3: bool,
+    started_at: Timestamp,
+}
+
+/// The failed updates this attempt's own stored log lines name: an earlier attempt that failed
+/// prints a line this one, which installed the tool, never prints again.
+async fn failed_updates(job: &Job, after_line: u64) -> laravel::Result<Vec<FailedUpdate>> {
     let lines = JobLine::query()
-        .filter(JobLine::job_id.eq(job.id))
+        .filter(JobLine::job_id.eq(job.id) & JobLine::id.gt(after_line))
         .order_by(JobLine::id.asc())
         .get()
         .await?;
     Ok(failed::of_lines(lines.iter().map(|line| line.text.as_str())))
 }
 
-async fn ended(job: &Job, begun: Begun, outcome: LaunchOutcome) -> laravel::Result<()> {
-    let Begun {
+async fn ended(job: &Job, attempt: Attempt, noted: Noted, outcome: LaunchOutcome) -> laravel::Result<()> {
+    let Noted {
         record,
         before,
         expected,
-        started_at,
+    } = noted;
+    let Attempt {
+        after_line,
         update_t3,
-    } = begun;
+        started_at,
+    } = attempt;
     let after = match outcome {
         LaunchOutcome::Done => state::read(&record.machine).await?,
         LaunchOutcome::Failed => None,
@@ -356,6 +395,11 @@ async fn ended(job: &Job, begun: Begun, outcome: LaunchOutcome) -> laravel::Resu
         }
         None => (Vec::new(), Vec::new()),
     };
+    // A job's second attempt replaces the row of its first: one Launch, one row.
+    LaunchChange::query()
+        .filter(LaunchChange::job_id.eq(job.id))
+        .delete()
+        .await?;
     create!(LaunchChange {
         box_id: record.id,
         job_id: job.id,
@@ -369,7 +413,7 @@ async fn ended(job: &Job, begun: Begun, outcome: LaunchOutcome) -> laravel::Resu
         changes: serde_json::to_string(&changes)?,
         expected: serde_json::to_string(&expected)?,
         differences: serde_json::to_string(&differences)?,
-        failed_updates: serde_json::to_string(&failed_updates(job).await?)?,
+        failed_updates: serde_json::to_string(&failed_updates(job, after_line).await?)?,
     })
     .await?;
     prune(record.id).await

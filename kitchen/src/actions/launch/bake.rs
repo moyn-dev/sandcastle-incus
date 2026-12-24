@@ -46,8 +46,6 @@ const READY_LEAST: Duration = Duration::from_secs(60);
 /// `generalize` removes it, so no Box from the image commits under it.
 const GIT_NAME: &str = "Kitchen";
 
-/// Runs one attempt of a bake and records how it ended. Returns an error only for a failure worth
-/// a second attempt.
 /// What the bake's last line starts with: the tool versions the bake Machine has (#576), as
 /// `<mise>@<version>,…`, which the image's description keeps.
 const TOOLS_PREFIX: &str = "kitchen-image-tools=";
@@ -56,6 +54,8 @@ const TOOLS_PREFIX: &str = "kitchen-image-tools=";
 /// failure prints nothing, and the image records no versions.
 const TOOLS_LINE: &str = r#"(cd && mise ls --current --json) 2>/dev/null | jq -r '[to_entries[] | select(.value[0].installed == true and (.value[0].version | type) == "string") | "\(.key)@\(.value[0].version)"] | "kitchen-image-tools=" + join(",")'"#;
 
+/// Runs one attempt of a bake and records how it ended. Returns an error only for a failure worth
+/// a second attempt.
 pub async fn bake(job: Job) -> laravel::Result<()> {
     let Some(begun) = jobs::begin(&job).await? else {
         return Ok(());

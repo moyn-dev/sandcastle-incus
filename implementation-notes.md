@@ -15627,3 +15627,7 @@ a token, which loses the notes of older releases on such a Kitchen.
 - Only repositories of the Boxes shown are named, by `boxes.github_repository_id`, so the page names no repository the person cannot see. Alternative: every Repository image to everyone, which leaks repository names.
 - Moves compare a build with the one before it of the same image, and only when both recorded versions. Builds from before #576 say "versions not recorded for this build" until the next build; there is nothing to compare them with.
 - Release notes: at most 5 releases per move and 1,500 characters each, from the release cache alone. Untrusted text, rendered as text.
+
+## 2026-12-24: a Launch's failed updates are its last attempt's (#576, review)
+
+A Launch job can run twice (`tries = 2`, or after an interruption), and both attempts log to one job. A tool that failed in the first attempt and installed in the second printed a `!!` line only in the first, so reading every line of the job named a failure that was gone. `launch_begins` now notes the job's last line, and the failed updates are read from the lines after it. Since `Failure::Error` also writes a history row and the queue then retries, the second attempt deletes the job's earlier row before it writes its own: one Launch, one row. Alternative: a unique index on `job_id` with an upsert, which needs a migration for the same effect.

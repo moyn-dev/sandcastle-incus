@@ -376,7 +376,7 @@ function FailedUpdates({ failed }: { failed: FailedUpdate[] }) {
 
 function Moves({ build }: { build: ImageBuild }) {
     if (!build.recorded) return <Muted>versions not recorded for this build</Muted>;
-    if (!build.since) return <Muted>the oldest recorded build shown</Muted>;
+    if (!build.since) return <Muted>the build before has no versions recorded</Muted>;
     if (build.moves.length === 0) return <Muted>no tool moved</Muted>;
     return (
         <ul className="m-0 list-none space-y-1 p-0">

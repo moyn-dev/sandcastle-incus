@@ -54,6 +54,7 @@ type kitchenToolRow struct {
 		NotInstalled       int `json:"not_installed"`
 		LastKnownMissing   int `json:"last_known_not_installed"`
 		Unknown            int `json:"unknown"`
+		Off                int `json:"off"`
 	} `json:"counts"`
 }
 
@@ -123,7 +124,7 @@ func imageBuildsText(b *strings.Builder, title string, builds []kitchenImageBuil
 		case !build.Recorded:
 			b.WriteString(": versions not recorded for this build\n")
 		case build.Since == nil:
-			b.WriteString(": the oldest recorded build shown\n")
+			b.WriteString(": the build before has no versions recorded\n")
 		case len(build.Moves) == 0:
 			b.WriteString(": no tool moved\n")
 		default:
@@ -279,10 +280,13 @@ func toolsText(tools kitchenTools, now time.Time) string {
 		if row.Image.Version == nil && row.Image.Note != nil {
 			image = "- (" + *row.Image.Note + ")"
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%d behind / %d last known / %d not installed / %d restart T3 / %d unknown\n",
-			cellSafe(row.Label), cellSafe(newestText(row)), cellSafe(image),
+		boxes := fmt.Sprintf("%d behind / %d last known / %d not installed / %d restart T3 / %d unknown",
 			row.Counts.Behind, row.Counts.LastKnownBehind, row.Counts.NotInstalled+row.Counts.LastKnownMissing,
 			row.Counts.RestartT3+row.Counts.LastKnownRestartT3, row.Counts.Unknown)
+		if row.Counts.Off > 0 {
+			boxes += fmt.Sprintf(" / %d off", row.Counts.Off)
+		}
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", cellSafe(row.Label), cellSafe(newestText(row)), cellSafe(image), boxes)
 	}
 	_ = table.Flush()
 
