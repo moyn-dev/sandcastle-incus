@@ -41,6 +41,18 @@ def builds():
     return [(new, new_at, catalog.FP_NEW, catalog.IMAGE_NEW_TOOLS), (old, old_at, catalog.FP_OLD, catalog.IMAGE_OLD_TOOLS)]
 
 
+def repository_bakes():
+    """The bakes the Launch Project holds now: the older alone, then both (<dir>/repo-phase)."""
+    at = now()
+    try:
+        with open(os.path.join(DIR, "repo-phase")) as f:
+            phase = int(f.read())
+    except FileNotFoundError:
+        phase = 1
+    return [(f"{catalog.REPOSITORY_ALIAS}-" + time.strftime("%Y%m%d-%H%M%S", time.gmtime(at - hours * 3600)),
+             at - hours * 3600, fp, tools) for hours, fp, tools in catalog.REPO_BAKES[:phase]]
+
+
 def iso(epoch):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
 
@@ -59,12 +71,21 @@ def main():
         log("image-aliases")
         listed = [{"name": "kitchen-box-latest", "fingerprint": catalog.FP_NEW, "description": "The Box image Launches start from"}]
         listed += [{"name": name, "fingerprint": fp, "description": catalog.described(tools)} for name, _, fp, tools in builds()]
+        oldest, _ = catalog.build_alias(catalog.IMAGE_OLDEST_HOURS, now())
+        listed.append({"name": oldest, "fingerprint": catalog.FP_OLDEST, "description": ""})
+        bakes = repository_bakes()
+        newest, _, fp, tools = bakes[-1]
+        listed.append({"name": catalog.REPOSITORY_ALIAS, "fingerprint": fp, "description": catalog.repository_described(newest, tools)})
+        listed += [{"name": name, "fingerprint": fp, "description": ""} for name, _, fp, _ in bakes]
         print(json.dumps(listed))
         return 0
     if is_image("image", "list", "--all"):
         log("images")
+        _, oldest_at = catalog.build_alias(catalog.IMAGE_OLDEST_HOURS, now())
+        listed = [(name, at, fp) for name, at, fp, _ in builds() + repository_bakes()]
+        listed.append(("", oldest_at, catalog.FP_OLDEST))
         print(json.dumps([{"name": name, "fingerprint": fp, "createdAt": iso(at), "description": ""}
-                          for name, at, fp, _ in builds()]))
+                          for name, at, fp in listed]))
         return 0
     sys.argv = [os.path.join(HERE, "..", "kitchen-dashboard-bench", "sc.py"), DIR, *ARGS]
     runpy.run_path(sys.argv[0], run_name="__main__")

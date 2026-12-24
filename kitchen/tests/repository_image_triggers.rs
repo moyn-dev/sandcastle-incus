@@ -58,6 +58,7 @@ fn current() -> RepositoryImage {
         setup: repository_image::setup_hash(None, None),
         secrets: repository_image::secrets_hash([]),
         siblings: Vec::new(),
+        tools: None,
     }
 }
 

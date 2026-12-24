@@ -84,6 +84,32 @@ async function shot(page, name) {
             }
         }
 
+        // Part 2 of #576, each part alone: the grouped waiting models, a failed update, the image
+        // history with its first move's releases open, and a Box missing herdr and a pack.
+        for (const scheme of ['light', 'dark']) {
+            for (const viewport of VIEWPORTS) {
+                const { context, page } = await open(browser, viewport, scheme, '/tools');
+                for (const [title, name] of [
+                    ['Models waiting for an update', 'waiting'],
+                    ['Failed updates', 'failed-updates'],
+                    ['Image history', 'image-history'],
+                ]) {
+                    const section = page.locator(`section[aria-label="${title}"]`);
+                    if ((await section.count()) === 0) throw new Error(`/tools: no section "${title}"`);
+                    if (name === 'image-history') {
+                        for (const summary of await section.locator('details > summary').all()) await summary.click();
+                    }
+                    await section.screenshot({ path: path.join(config.out, `tools-${name}-${viewport.name}-${scheme}.png`) });
+                    process.stderr.write(`  tools-${name}-${viewport.name}-${scheme}.png\n`);
+                }
+                const card = page.locator('li', { hasText: 'ada-kitchen-103' }).filter({ has: page.locator('.font-mono') }).last();
+                await card.scrollIntoViewIfNeeded();
+                await card.screenshot({ path: path.join(config.out, `tools-not-installed-${viewport.name}-${scheme}.png`) });
+                process.stderr.write(`  tools-not-installed-${viewport.name}-${scheme}.png\n`);
+                await context.close();
+            }
+        }
+
         // A running Box of ada's has the Dashboard's relaunch button (RelaunchButton in
         // components/BoxButtons.tsx); its sheet is a dialog, shot as the screen shows it.
         for (const scheme of ['light', 'dark']) {

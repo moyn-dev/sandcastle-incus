@@ -192,6 +192,7 @@ async fn attempt(job: Job, carried: Carried<'_>, waited: Option<Waiting>) -> lar
         Err(Failure::Error(error)) => {
             log.say(format!("error: {error}")).await?;
             log.end(PhaseOutcome::Failed).await?;
+            box_changes::history::launch_ended(&job, begun, LaunchOutcome::Failed).await;
             Err(error)
         }
     }

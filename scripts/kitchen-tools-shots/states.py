@@ -34,6 +34,19 @@ def main(path):
             "insert into box_states (box_id, state, observed_at) values (?, ?, ?)",
             (ids[machine], json.dumps(catalog.state(profile, now)), stamp(now - hours * 3600)),
         )
+    # The Repository image's Boxes: GitHub's id of bench-org/kitchen, as a Launch notes it.
+    db.execute("update boxes set github_repository_id = ? where repo = 'kitchen'", (catalog.REPOSITORY_ID,))
+    # Failed updates: one history row of the Box's newest Launch job.
+    for machine, tool, wanted, why, keeps in catalog.FAILED_UPDATES:
+        job = db.execute("select id from box_jobs where machine = ? order by id desc limit 1", (machine,)).fetchone()
+        if not job:
+            sys.exit(f"states: no job for {machine}")
+        db.execute(
+            "insert into box_launch_changes (box_id, job_id, machine, update_t3, outcome, read_after, started_at,"
+            " ended_at, changes, expected, differences, failed_updates) values (?, ?, ?, 0, 'done', 0, ?, ?, '[]', '[]', '[]', ?)",
+            (ids[machine], job[0], machine, stamp(now - 2 * 3600 - 300), stamp(now - 2 * 3600),
+             json.dumps([{"tool": tool, "wanted": wanted, "why": why, "keeps": keeps}])),
+        )
     db.commit()
     silent = sorted(ids.keys() - catalog.PROFILES.keys())
     print(f"states: {len(catalog.PROFILES)} Boxes reported; never reported: {', '.join(silent)}")

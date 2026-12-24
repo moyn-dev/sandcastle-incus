@@ -6,10 +6,10 @@ mod support;
 
 use app::actions::attention::State as T3State;
 use app::actions::box_changes::state::{BoxState, WaitingModel, WaitingProvider};
-use app::actions::box_changes::{state, upstream};
+use app::actions::box_changes::{history, state, upstream};
 use app::actions::launch::Siblings;
 use app::actions::{box_github, box_images, jobs};
-use app::models::{BoxRecord, ImageBuild};
+use app::models::{BoxRecord, ImageBuild, JobLine, LaunchOutcome};
 use laravel::cache;
 use laravel::http::client;
 use laravel::process::{self, Invocation};
@@ -171,7 +171,9 @@ fn props(page: &TestResponse) -> Value {
         "tools",
         "boxes",
         "waiting",
+        "failed_updates",
         "image",
+        "image_history",
         "upstream",
         "failures",
         "states_as_of",
@@ -214,6 +216,9 @@ async fn the_page_shows_each_box_s_versions_against_the_newest_and_asks_no_box_a
             "last_known_behind": 1,
             "restart_t3": 0,
             "last_known_restart_t3": 0,
+            "not_installed": 0,
+            "last_known_not_installed": 0,
+            "off": 0,
             "unknown": 1,
             "absent": 0
         })
@@ -227,6 +232,18 @@ async fn the_page_shows_each_box_s_versions_against_the_newest_and_asks_no_box_a
     assert_eq!(t3["lookup"]["source"], "npm registry (t3)");
 
     assert_eq!(cell(&overview, "ada-kitchen-1", "codex")["status"], "up_to_date");
+    // A Box launched before herdr was in the Box image: a relaunch installs it, so it is no "up to date".
+    let herdr = cell(&overview, "ada-kitchen-2", "aqua:herdrdev/herdr");
+    assert_eq!(herdr["status"], "not_installed", "{herdr:#}");
+    assert_eq!(herdr["version"], Value::Null);
+    assert!(shown(&overview, "ada-kitchen-2")["not_installed"].as_u64().unwrap() >= 1);
+    assert!(
+        tool(&overview, "aqua:herdrdev/herdr")["counts"]["not_installed"]
+            .as_u64()
+            .unwrap()
+            >= 1
+    );
+    assert_eq!(tool(&overview, "aqua:herdrdev/herdr")["counts"]["up_to_date"], 0);
     assert_eq!(cell(&overview, "ada-kitchen-2", "codex")["status"], "behind");
     assert_eq!(cell(&overview, "ada-kitchen-2", "codex")["version"], "0.174.0");
     let outdated_t3 = cell(&overview, "ada-kitchen-2", "npm:t3");
@@ -489,7 +506,17 @@ async fn the_page_sc_and_mcp_answer_the_same(app: Application) -> laravel::Resul
     .assert_ok()
     .json();
     let mcp = &mcp["result"]["structuredContent"];
-    for key in ["scope", "tools", "boxes", "waiting", "image", "upstream", "failures"] {
+    for key in [
+        "scope",
+        "tools",
+        "boxes",
+        "waiting",
+        "failed_updates",
+        "image",
+        "image_history",
+        "upstream",
+        "failures",
+    ] {
         assert_eq!(cli[key], web[key], "{key}");
         assert_eq!(mcp[key], web[key], "{key}");
     }
@@ -580,4 +607,187 @@ async fn the_box_image_s_versions_are_read_from_its_build_alias_by_fingerprint(
     assert!(overview["image"]["error"].as_str().unwrap().contains("image aliases"));
     assert_eq!(overview["image"]["build"], "kitchen-box-20261201-100000");
     Ok(())
+}
+
+/// Part 4: each build of the Box image and of the Repository images of the Boxes shown, newest
+/// first, with what moved since the build before and the releases between; a build from before
+/// versions were recorded says so, and another repository's image is not named.
+#[laravel::test(app = simulated_app)]
+async fn the_image_history_names_what_moved_between_builds_with_its_releases(app: Application) -> laravel::Result<()> {
+    refresh_upstream().await?;
+    let browser = sign_in(&app, &Person::new("ada")).await;
+    let (mut record, _) = launched_box("ada", "kitchen", 1).await?;
+    laravel::model::update!(record {
+        github_repository_id: Some(77_u64)
+    })
+    .await?;
+    keep_listing(&["ada-kitchen-1"], &[]).await;
+
+    let (old_box, new_box) = ("b".repeat(64), "a".repeat(64));
+    let (old_repo, new_repo, other) = ("d".repeat(64), "e".repeat(64), "f".repeat(64));
+    let stable = format!("kitchen-repo-{ORG}-kitchen");
+    let bake = |build: &str, codex: &str| {
+        format!(
+            "kitchen-repo-image repository=77 build={build} base={new_box} setup={} secrets={} siblings=- tools=codex@{codex},npm:t3@{T3}",
+            "1".repeat(64),
+            "2".repeat(64)
+        )
+    };
+    let (old_build, new_build) = (format!("{stable}-20261220-100000"), format!("{stable}-20261224-100000"));
+    let images = json!([
+        {"name": "", "fingerprint": old_box, "createdAt": "2026-12-01T10:05:00Z", "description": ""},
+        {"name": "", "fingerprint": new_box, "createdAt": "2026-12-24T10:05:00Z", "description": ""},
+        {"name": "", "fingerprint": old_repo, "createdAt": "2026-12-20T10:05:00Z", "description": ""},
+        {"name": "", "fingerprint": new_repo, "createdAt": "2026-12-24T11:05:00Z", "description": ""},
+        {"name": "", "fingerprint": other, "createdAt": "2026-12-24T11:05:00Z", "description": ""}
+    ]);
+    let others = json!({"name": "kitchen-repo-acme-secret", "fingerprint": other,
+        "description": format!("kitchen-repo-image repository=88 build=kitchen-repo-acme-secret-20261224-100000 base={new_box} setup={} secrets={} siblings=- tools=codex@0.1.0", "1".repeat(64), "2".repeat(64))});
+    {
+        let _sc = images_sc(
+            json!([
+                {"name": "kitchen-box-latest", "fingerprint": new_box, "description": ""},
+                {"name": "kitchen-box-20261224-100000", "fingerprint": new_box, "description": "kitchen-box-image tools=codex@0.174.0"},
+                {"name": "kitchen-box-20261201-100000", "fingerprint": old_box, "description": ""},
+                {"name": stable, "fingerprint": old_repo, "description": bake(&old_build, "0.174.0")},
+                {"name": old_build, "fingerprint": old_repo, "description": ""},
+                others
+            ]),
+            images.clone(),
+        );
+        box_images::refresh().await?;
+    }
+    // The next bake moves the stable alias; the older build keeps the versions read while it was the newest.
+    {
+        let _sc = images_sc(
+            json!([
+                {"name": "kitchen-box-latest", "fingerprint": new_box, "description": ""},
+                {"name": "kitchen-box-20261224-100000", "fingerprint": new_box, "description": "kitchen-box-image tools=codex@0.174.0"},
+                {"name": "kitchen-box-20261201-100000", "fingerprint": old_box, "description": ""},
+                {"name": stable, "fingerprint": new_repo, "description": bake(&new_build, CODEX)},
+                {"name": old_build, "fingerprint": old_repo, "description": ""},
+                {"name": new_build, "fingerprint": new_repo, "description": ""},
+                others
+            ]),
+            images,
+        );
+        box_images::refresh().await?;
+    }
+
+    let processes = process::fake().prevent_stray_processes();
+    let overview = props(&app.get("/tools").with_cookies_from(&browser).await);
+    processes.assert_nothing_ran();
+    let history = &overview["image_history"];
+
+    let box_image = history["box_image"].as_array().unwrap();
+    assert_eq!(box_image.len(), 2);
+    assert_eq!(box_image[0]["alias"], "kitchen-box-20261224-100000");
+    assert_eq!(box_image[0]["in_use"], true);
+    assert_eq!(box_image[0]["recorded"], true);
+    assert_eq!(
+        box_image[0]["since"],
+        Value::Null,
+        "the build before it recorded nothing"
+    );
+    assert_eq!(box_image[1]["recorded"], false);
+    assert_eq!(box_image[1]["in_use"], false);
+
+    let repositories = history["repositories"].as_array().unwrap();
+    assert_eq!(
+        repositories.len(),
+        1,
+        "another repository's image is not named: {repositories:?}"
+    );
+    assert_eq!(repositories[0]["repository"], format!("{ORG}/kitchen"));
+    let builds = repositories[0]["builds"].as_array().unwrap();
+    assert_eq!(builds.len(), 2);
+    assert_eq!(builds[0]["alias"], new_build);
+    assert_eq!(builds[0]["in_use"], true);
+    assert_eq!(builds[0]["since"], old_build);
+    let moves = builds[0]["moves"].as_array().unwrap();
+    assert_eq!(moves.len(), 1, "only Codex moved: {moves:?}");
+    assert_eq!(moves[0]["label"], "Codex");
+    assert_eq!(moves[0]["from"], "0.174.0");
+    assert_eq!(moves[0]["to"], CODEX);
+    assert_eq!(moves[0]["releases"][0]["version"], CODEX);
+    assert_eq!(
+        moves[0]["releases"][0]["notes"], "<script>alert(1)</script>",
+        "text, which React escapes"
+    );
+    assert_eq!(builds[1]["alias"], old_build);
+    assert_eq!(builds[1]["in_use"], false);
+    assert_eq!(builds[1]["recorded"], true, "kept from when it was the newest");
+    assert!(!overview.to_string().contains("acme-secret"));
+    Ok(())
+}
+
+/// Part 5: a tool a Launch tried to move and that stayed, named from the Launch's own `!!` lines,
+/// of its last attempt alone, for a Launch that failed; a job's two attempts are one row.
+#[laravel::test(app = simulated_app)]
+async fn a_launch_s_failed_updates_are_named_with_why_and_what_the_box_kept(app: Application) -> laravel::Result<()> {
+    let browser = sign_in(&app, &Person::new("ada")).await;
+    refresh_upstream().await?;
+    let (record, job) = launched_box("ada", "kitchen", 1).await?;
+    state::keep(&record, &box_state("0.174.0", T3, vec![])).await?;
+    let line = |text: &'static str| {
+        let job_id = job.id;
+        async move {
+            laravel::model::create!(JobLine {
+                job_id: job_id,
+                job_phase_id: None::<u64>,
+                text: text,
+            })
+            .await
+        }
+    };
+    // A first attempt that failed: its line is not the second attempt's, which installed gh.
+    let first = history::launch_begins(&job, false).await;
+    line("!! gh: 2.84.0 did not install: error: download failed; keeps 2.83.0").await?;
+    history::launch_ended(&job, first, LaunchOutcome::Failed).await;
+
+    let second = history::launch_begins(&job, true).await;
+    for text in [
+        "== 4. box",
+        "!! codex: 0.180.0 did not install: error: download failed; keeps 0.174.0",
+        "!! the tool bundle 2026.12.20 did not install (above): mise installs the tools",
+        "!! aqua:herdrdev/herdr: 0.5.1 does not answer --version; keeps none, it is not on this Box",
+    ] {
+        line(text).await?;
+    }
+    history::launch_ended(&job, second, LaunchOutcome::Failed).await;
+    keep_listing(&["ada-kitchen-1"], &[]).await;
+    let _processes = process::fake().prevent_stray_processes();
+
+    let overview = props(&app.get("/tools").with_cookies_from(&browser).await);
+
+    assert_eq!(
+        overview["failed_updates"],
+        json!([
+            {"box_id": record_id(&record), "machine": "ada-kitchen-1", "label": "Codex", "tool": "codex",
+             "wanted": "0.180.0", "why": "did not install: error: download failed", "keeps": "0.174.0",
+             "job": job.id, "ended_at": overview["failed_updates"][0]["ended_at"]},
+            {"box_id": record_id(&record), "machine": "ada-kitchen-1", "label": "herdr", "tool": "aqua:herdrdev/herdr",
+             "wanted": "0.5.1", "why": "does not answer --version", "keeps": null,
+             "job": job.id, "ended_at": overview["failed_updates"][1]["ended_at"]},
+        ])
+    );
+    let history = app
+        .get(format!("/boxes/{}/history", record.machine))
+        .with_cookies_from(&browser)
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(
+        history["launches"].as_array().unwrap().len(),
+        1,
+        "one Launch, one row: {history}"
+    );
+    assert_eq!(history["launches"][0]["outcome"], "failed");
+    assert_eq!(history["launches"][0]["update_t3"], true);
+    assert_eq!(history["launches"][0]["failed_updates"][1]["keeps"], Value::Null);
+    Ok(())
+}
+
+fn record_id(record: &BoxRecord) -> String {
+    format!("B-{}", record.id)
 }

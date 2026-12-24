@@ -78,6 +78,9 @@ IMAGE_OLD_HOURS = 4 * 24 + 3
 IMAGE_NEW_TOOLS = dict(NEWEST, claude="2.1.340", codex="0.179.0", **{"npm:t3": "0.1.16"})
 IMAGE_OLD_TOOLS = dict(NEWEST, claude="2.1.336", codex="0.177.3", gh="2.83.1", **{"npm:t3": "0.1.15",
                        "github:moyn-dev/sandcastle-incus": "0.94.0"})
+# The oldest build, from before a build recorded its versions: an alias without a description.
+IMAGE_OLDEST_HOURS = 9 * 24
+FP_OLDEST = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 FP_NEW = "4e1c0a7d9b2f8e3a6c5d4b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f10"
 FP_OLD = "a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8"
 
@@ -91,6 +94,26 @@ def described(tools):
     return "kitchen-box-image tools=" + ",".join(f"{mise}@{v}" for mise, v in sorted(tools.items()))
 
 
+# The Repository image of bench-org/kitchen (#576, part 4): two bakes, each with the versions its
+# bake Machine had; the stand-in `sc` names the older one first, then the newer (<dir>/repo-phase).
+REPOSITORY_ID = 4242
+REPOSITORY_ALIAS = "kitchen-repo-bench-org-kitchen"
+REPO_BAKES = [  # (hours ago, fingerprint, tools)
+    (30, "c" * 64, dict(IMAGE_OLD_TOOLS)),
+    (6, "d" * 64, dict(IMAGE_NEW_TOOLS)),
+]
+
+
+def repository_described(build, tools):
+    return (f"kitchen-repo-image repository={REPOSITORY_ID} build={build} base={FP_NEW} setup={'1' * 64} "
+            f"secrets={'2' * 64} siblings=- tools=" + ",".join(f"{m}@{v}" for m, v in sorted(tools.items())))
+
+
+# A tool a Launch tried to move that stayed (#576, part 5): (machine, mise name, wanted, why, keeps).
+FAILED_UPDATES = [
+    ("ada-kitchen-102", "codex", NEWEST["codex"], "did not install: error: download failed (HTTP 502)", "0.174.0"),
+]
+
 WAITING_MODEL = {"slug": "gpt-6.3-astra", "name": "GPT-6.3 Astra", "min_version": NEWEST["codex"]}
 
 # The state profile of each fleet Box, by machine. A Box not named here has no row: it never reported.
@@ -98,7 +121,7 @@ WAITING_MODEL = {"slug": "gpt-6.3-astra", "name": "GPT-6.3 Astra", "min_version"
 PROFILES = {
     "ada-kitchen-101": ("current", 0.02),
     "ada-kitchen-102": ("codex_behind", 0.03),
-    "ada-kitchen-103": ("current", 0.05),
+    "ada-kitchen-103": ("no_herdr", 0.05),
     "ada-kitchen-104": ("waiting", 0.02),
     "ada-kitchen-105": ("t3_installed_newer", 0.04),
     "ada-kitchen-pr201": ("current", 0.03),
@@ -154,13 +177,18 @@ def state(profile, now=None):
         t3_running = tools["npm:t3"]
         plugin_new["pstack"] = False
         set_commit = SET_OLD
+    elif profile == "no_herdr":
+        # Launched before herdr was in the Box image, and before mattpocock-skills was a pack.
+        del tools["aqua:herdrdev/herdr"]
+        del plugin_new["mattpocock-skills"]
     elif profile != "current":
         raise ValueError(profile)
 
     version = lambda name: PLUGINS[name][2] if plugin_new.get(name) else PLUGINS[name][3]
-    claude_plugins = {PLUGINS[n][0]: version(n) for n in PLUGINS}
-    codex_plugins = {PLUGINS[n][1]: version(n) for n in PLUGINS}
-    records = {f"agy-{n}": version(n) for n in PLUGINS if "agy" in agents}
+    have = [n for n in PLUGINS if n in plugin_new]
+    claude_plugins = {PLUGINS[n][0]: version(n) for n in have}
+    codex_plugins = {PLUGINS[n][1]: version(n) for n in have}
+    records = {f"agy-{n}": version(n) for n in have if "agy" in agents}
     for harness in agents:
         records[f"{harness}-tstack"] = set_commit
     if profile == "waiting_installed":

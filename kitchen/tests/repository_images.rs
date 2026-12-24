@@ -52,6 +52,7 @@ fn image(siblings: &[&str]) -> RepositoryImage {
         setup: repository_image::setup_hash(None, None),
         secrets: repository_image::secrets_hash([]),
         siblings: siblings.iter().map(|sibling| (*sibling).to_owned()).collect(),
+        tools: None,
     }
 }
 

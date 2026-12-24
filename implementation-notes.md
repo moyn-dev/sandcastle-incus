@@ -15716,6 +15716,31 @@ a token, which loses the notes of older releases on such a Kitchen.
   sizes aside). Result: first frame 408,785 bytes plain, 43,630 gzipped; then 903,285 bytes a minute plain, 95,188
   gzipped (9.5 times fewer). The offline gzip of the same events gives the same 43,630 for the frame, so the test counts
   what the stream sends.
+## 2026-12-24: "not installed" and "turned off" on the Tools page (#576, part 2)
+
+- **What was wrong.** Live, herdr showed "up to date" while Boxes launched before v0.92.0 do not have it:
+  a tool missing from a Box's mise list was `absent`, which counted as nothing, and the counts label
+  then said "up to date" from the other Boxes. A pack had a second hole: one agent CLI at the newest
+  made it `up_to_date` while another agent had no copy.
+- **The rule.** What a relaunch would bring is the relaunch preview's rule, so the page asks it:
+  every tool of the Box image's `mise.toml` is installed by a Launch, so a missing one is
+  `not_installed`; a pack is `off` when `preview::wants` says the Launch leaves it out (`sc-skills off`
+  or `[agents] plugins`), `not_installed` when no agent has it, `behind` when any agent lacks the
+  newest, and `unknown` when an agent's plugin list was not read. `absent` is left for a pack for no
+  agent CLI on the Box. Alternative: count a missing tool as `behind`; rejected, because "8 behind"
+  should keep meaning versions to move and the person asked to see "not installed".
+
+## 2026-12-24: the image history reads what the Kitchen already keeps (#576, part 4)
+
+- A bake's tool versions come from one more line of the bake's existing streamed command (`kitchen-image-tools=…`), not a new `sc connect`: the bake tests' strict fakes pin every command, and a second connect would add a call to every bake.
+- Repository image rows are read from the stable alias, the only alias with a description. A build is seen while it is the newest; when a newer bake moves the alias, its row keeps the versions read then. A Repository build is gone when its image is no longer listed, not when no alias names it, since a bake keeps the older build for a rollback.
+- Only repositories of the Boxes shown are named, by `boxes.github_repository_id`, so the page names no repository the person cannot see. Alternative: every Repository image to everyone, which leaks repository names.
+- Moves compare a build with the one before it of the same image, and only when both recorded versions. Builds from before #576 say "versions not recorded for this build" until the next build; there is nothing to compare them with.
+- Release notes: at most 5 releases per move and 1,500 characters each, from the release cache alone. Untrusted text, rendered as text.
+
+## 2026-12-24: a Launch's failed updates are its last attempt's (#576, review)
+
+A Launch job can run twice (`tries = 2`, or after an interruption), and both attempts log to one job. A tool that failed in the first attempt and installed in the second printed a `!!` line only in the first, so reading every line of the job named a failure that was gone. `launch_begins` now notes the job's last line, and the failed updates are read from the lines after it. Since `Failure::Error` also writes a history row and the queue then retries, the second attempt deletes the job's earlier row before it writes its own: one Launch, one row. Alternative: a unique index on `job_id` with an upsert, which needs a migration for the same effect.
 ## 2026-12-24: the Dashboard bench measures the stream's bytes (#567)
 
 **Decision.** `scripts/kitchen-dashboard-bench.sh` gets a stream phase: curl reads `/dashboard/stream` for `BENCH_STREAM_S` seconds, idle and then with one Box's agent working, while `schedule:run` runs every minute as a Kitchen's scheduler would. The stand-in `sc` reads `<dir>/activity` (`idle`, `working`, absent) so that idle agents answer the same read twice; absent keeps the bench's earlier behaviour, in which every read finds more.

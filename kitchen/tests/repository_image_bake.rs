@@ -67,6 +67,7 @@ impl Project {
             setup: repository_image::setup_hash(None, None),
             secrets: repository_image::secrets_hash([]),
             siblings: Vec::new(),
+            tools: None,
         };
         project.alias(OLDER, "01d", "");
         project.alias(PREVIOUS, "0ld", "");
@@ -110,7 +111,8 @@ impl Project {
 
 /// The Box's output of a bake that goes well.
 fn baked() -> String {
-    "== 4. box\n-- repo: clone moyn-dev/kitchen\n   done 3s\n== 5. generalize\n-- generalize: forget the launch\n   done 0s\n"
+    "== 4. box\n-- repo: clone moyn-dev/kitchen\n   done 3s\n== 5. generalize\n-- generalize: forget the launch\n   done 0s\n\
+     kitchen-image-tools=codex@0.180.0,npm:t3@0.1.17\n"
         .to_owned()
 }
 
@@ -317,6 +319,16 @@ async fn a_bake_saves_the_repository_image_and_moves_its_alias(_app: Application
     );
     assert_eq!(image.secrets, repository_image::secrets_hash([("API_KEY", API_KEY)]));
     assert!(image.siblings.is_empty());
+    // The versions the bake Machine had (#576), from the line after generalize.
+    assert!(on_box.contains("mise ls --current --json"), "{on_box}");
+    assert_eq!(
+        image.tools,
+        Some(
+            [("codex", "0.180.0"), ("npm:t3", "0.1.17")]
+                .map(|(mise, version)| (mise.to_owned(), version.to_owned()))
+                .into()
+        )
+    );
 
     // The previous build stays for a rollback; the one before it goes.
     assert_eq!(

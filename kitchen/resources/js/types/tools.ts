@@ -10,7 +10,11 @@ export interface ToolsOverview {
     boxes: BoxTools[];
     /** Every model a shown Box's T3 says waits for a newer agent CLI. */
     waiting: WaitingModel[];
+    /** The tools each shown Box's newest Launch tried to move and that stayed at their old version. */
+    failed_updates: FailedUpdate[];
     image: BoxImage;
+    /** Each build of the Box image and of the shown Boxes' Repository images, newest first. */
+    image_history: ImageHistory;
     /** As the relaunch preview says it. */
     upstream: ChangePreview['upstream'];
     /** Every lookup whose last ask failed, each named by its source. */
@@ -64,7 +68,13 @@ export interface Counts {
     restart_t3: number;
     /** The same in the state a stopped, silent or unread Box last said. */
     last_known_restart_t3: number;
+    /** Not on the Box, and a relaunch would install it. */
+    not_installed: number;
+    last_known_not_installed: number;
+    /** A pack the Box or its repository turned off. */
+    off: number;
     unknown: number;
+    /** A pack for no agent CLI the Box has. */
     absent: number;
 }
 
@@ -81,12 +91,17 @@ export interface BoxTools extends ListedBox {
     behind: number;
     /** How many tools are installed at the newest, but the running T3 still uses an older one. */
     restart_t3: number;
+    /** How many tools and packs are missing that a relaunch would install. */
+    not_installed: number;
     /** `null`: the Box's state is from before the Kitchen asked. */
     waiting_models: WaitingProvider[] | null;
 }
 
-/** `behind`: a relaunch installs the newest; `restart_t3`: it is installed, the running T3 still uses an older one. */
-export type CellStatus = 'up_to_date' | 'behind' | 'restart_t3' | 'unknown' | 'absent';
+/**
+ * `behind`: a relaunch installs the newest; `restart_t3`: it is installed, the running T3 still uses an older one;
+ * `not_installed`: missing, and a relaunch installs it; `off`: a pack turned off; `absent`: a pack for no agent CLI here.
+ */
+export type CellStatus = 'up_to_date' | 'behind' | 'restart_t3' | 'not_installed' | 'off' | 'unknown' | 'absent';
 
 export interface Cell {
     key: string;
@@ -121,6 +136,23 @@ export interface WaitingModel {
     installed_suffices: boolean;
 }
 
+/** A tool a Box's newest Launch tried to move that stayed where it was, from the Launch's `!!` lines (#576). */
+export interface FailedUpdate {
+    box_id: string;
+    machine: string;
+    label: string;
+    /** mise's name. */
+    tool: string;
+    /** `null`: no release was known. */
+    wanted: string | null;
+    /** `box.sh`'s words. */
+    why: string;
+    /** `null`: the tool is not on the Box. */
+    keeps: string | null;
+    job: number;
+    ended_at: string;
+}
+
 export interface BoxImage {
     /** `KITCHEN_BOX_IMAGE`, such as `kitchen-box-latest`. */
     alias: string;
@@ -143,4 +175,35 @@ export interface LookupState {
     /** `null` when it never answered, or last answered before the Kitchen noted it. */
     answered_at: string | null;
     error: string | null;
+}
+
+/** The image history (#576, part 4). */
+export interface ImageHistory {
+    box_image: ImageBuild[];
+    repositories: { repository: string; builds: ImageBuild[] }[];
+    read_at: string | null;
+}
+
+export interface ImageBuild {
+    alias: string;
+    fingerprint: string;
+    built_at: string;
+    /** A Launch creates a new Box from this build now. */
+    in_use: boolean;
+    gone_at: string | null;
+    /** Whether its tool versions were recorded: a build from before #576 has none. */
+    recorded: boolean;
+    /** What moved since `since`, old to new; empty when either build is unrecorded. */
+    moves: ImageMove[];
+    since: string | null;
+}
+
+export interface ImageMove {
+    key: string;
+    label: string;
+    from: string | null;
+    to: string | null;
+    /** Newest first, at most five. */
+    releases: { version: string; url: string; published_at: string | null; notes: string }[];
+    releases_total: number;
 }

@@ -8,17 +8,19 @@
 use laravel::time::Timestamp;
 use serde::Serialize;
 
+use super::failed::FailedUpdate;
 use super::latest::{self, Newest};
 use super::preview;
 use super::sources::{self, Lookup, Plugin, SkillSet, Tool};
-use super::state::{self, BoxState, WaitingProvider};
-use super::upstream::{DateKind, Health, Known};
+use super::state::{self, BoxState, Harness, WaitingProvider};
+use super::upstream::{self, DateKind, Health, Known};
 use super::{Knowledge, knowledge};
 use crate::actions::box_images::{self, BoxImage};
 use crate::actions::box_list::{self, BoxRow, States, View};
 use crate::actions::sc;
 use crate::actions::t3_version::{self, Version, Versions};
 use crate::actions::visibility::Viewer;
+use crate::models::LaunchChange;
 
 /// Whose Boxes are shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -49,8 +51,12 @@ pub struct Overview {
     pub boxes: Vec<BoxTools>,
     /// Every model a shown Box's T3 says waits for a newer agent CLI.
     pub waiting: Vec<Waiting>,
+    /// The tools each shown Box's newest Launch tried to move and that stayed at their old version.
+    pub failed_updates: Vec<Failed>,
     /// The Box image a new Box is created from.
     pub image: BoxImage,
+    /// Each build of the Box image and of the shown Boxes' Repository images, with what moved (#576, part 4).
+    pub image_history: super::images::ImageHistory,
     /// When the release lookups last ran, as the relaunch preview says it.
     pub upstream: Health,
     /// Every lookup whose last ask failed, each named by its source.
@@ -118,9 +124,15 @@ pub struct Counts {
     pub restart_t3: usize,
     /// The same in the state a stopped, silent or unread Box last said.
     pub last_known_restart_t3: usize,
+    /// Not on the Box, and a relaunch would install it.
+    pub not_installed: usize,
+    /// The same in the state a stopped, silent or unread Box last said.
+    pub last_known_not_installed: usize,
+    /// A pack the Box or its repository turned off.
+    pub off: usize,
     /// The Box never said, or no release or version is known to compare.
     pub unknown: usize,
-    /// Not on the Box.
+    /// A pack for no agent CLI the Box has.
     pub absent: usize,
 }
 
@@ -143,6 +155,8 @@ pub struct BoxTools {
     pub behind: usize,
     /// How many tools are installed at the newest but older in the running T3: a T3 restart moves them.
     pub restart_t3: usize,
+    /// How many tools and packs are missing that a relaunch would install.
+    pub not_installed: usize,
     /// What T3's caches say waits for a newer agent CLI. `None`: the Box's state is from before
     /// the Kitchen asked, or it never said.
     pub waiting_models: Option<Vec<WaitingProvider>>,
@@ -156,7 +170,13 @@ pub enum Status {
     Behind,
     /// Installed at the newest (or no newest is known), but the running T3 still uses an older one.
     RestartT3,
+    /// Not on the Box, though a relaunch would install it (a tool of the Box image, a pack the Box wants).
+    NotInstalled,
+    /// A pack the Box (`sc-skills off`) or its repository's `kitchen-setup.toml` turned off.
+    Off,
+    /// The Box's state does not say, or no release is known to compare it with.
     Unknown,
+    /// A pack for none of the agent CLIs the Box has.
     Absent,
 }
 
@@ -168,6 +188,20 @@ pub struct Cell {
     pub status: Status,
     /// The older version the running T3 still uses: T3 itself, or the agent CLI it keeps.
     pub runs: Option<String>,
+}
+
+/// A tool a shown Box's newest Launch tried to move that stayed at its old version (#576, part 5).
+#[derive(Debug, Clone, Serialize)]
+pub struct Failed {
+    pub box_id: String,
+    pub machine: String,
+    /// The tool's label, such as `Codex`; its mise name when the page lists no such tool.
+    pub label: String,
+    #[serde(flatten)]
+    pub update: FailedUpdate,
+    /// The Launch's job, whose log has the whole line.
+    pub job: u64,
+    pub ended_at: Timestamp,
 }
 
 /// A model a Box's T3 says waits for a newer agent CLI.
@@ -203,7 +237,29 @@ pub async fn overview(viewer: &mut Viewer<'_>, scope: Scope) -> laravel::Result<
     let parts = Part::all();
 
     let mut boxes = Vec::new();
+    let mut failed_updates = Vec::new();
     for ((record, _), row) in seen.iter().zip(rows) {
+        if let Some(launch) = LaunchChange::query()
+            .filter(LaunchChange::box_id.eq(record.id))
+            .order_by(LaunchChange::id.desc())
+            .first()
+            .await?
+        {
+            let updates: Vec<FailedUpdate> = serde_json::from_str(&launch.failed_updates).unwrap_or_default();
+            failed_updates.extend(updates.into_iter().map(|update| {
+                Failed {
+                    box_id: row.id.to_string(),
+                    machine: record.machine.clone(),
+                    label: sources::tools()
+                        .iter()
+                        .find(|tool| tool.mise == update.tool)
+                        .map_or_else(|| update.tool.clone(), |tool| tool.label.clone()),
+                    update,
+                    job: launch.job_id,
+                    ended_at: launch.ended_at,
+                }
+            }));
+        }
         let last = state::last(record).await?;
         let known_state = knowledge(record, last.as_ref()).await?;
         let box_state = last.as_ref().map(|observed| &observed.state);
@@ -214,12 +270,23 @@ pub async fn overview(viewer: &mut Viewer<'_>, scope: Scope) -> laravel::Result<
             t3: box_state.map(|state| t3_of(state, newest_t3)),
             behind: cells.iter().filter(|cell| cell.status == Status::Behind).count(),
             restart_t3: cells.iter().filter(|cell| cell.status == Status::RestartT3).count(),
+            not_installed: cells.iter().filter(|cell| cell.status == Status::NotInstalled).count(),
             waiting_models: box_state.and_then(|state| state.waiting_models.clone()),
             known: known_state,
             cells,
             row,
         });
     }
+
+    let repositories: Vec<(u64, String)> = seen
+        .iter()
+        .filter_map(|(record, _)| {
+            record
+                .github_repository_id
+                .map(|id| (id, format!("{}/{}", record.owner, record.repo)))
+        })
+        .collect();
+    let image_history = super::images::history(&repositories).await?;
 
     let tools = parts
         .iter()
@@ -232,6 +299,9 @@ pub async fn overview(viewer: &mut Viewer<'_>, scope: Scope) -> laravel::Result<
                 match (shown.cells[at].status, &shown.known) {
                     (_, Knowledge::Unknown { .. }) | (Status::Unknown, _) => counts.unknown += 1,
                     (Status::Absent, _) => counts.absent += 1,
+                    (Status::Off, _) => counts.off += 1,
+                    (Status::NotInstalled, _) if last_known => counts.last_known_not_installed += 1,
+                    (Status::NotInstalled, _) => counts.not_installed += 1,
                     (Status::UpToDate, _) => counts.up_to_date += 1,
                     (Status::Behind, _) if last_known => counts.last_known_behind += 1,
                     (Status::Behind, _) => counts.behind += 1,
@@ -247,8 +317,10 @@ pub async fn overview(viewer: &mut Viewer<'_>, scope: Scope) -> laravel::Result<
         scope,
         tools,
         waiting: boxes.iter().flat_map(waiting_of).collect(),
+        failed_updates,
         boxes,
         image,
+        image_history,
         upstream: known.health(),
         failures: failures(&known),
         states_as_of: kept.observed_at,
@@ -357,53 +429,75 @@ impl Part {
             Self::Tool(tool) => tool_cell(key.clone(), tool, state, known),
             Self::Plugin(plugin) => {
                 let versions = preview::plugin_versions(state, plugin);
-                let installed: Vec<&str> = versions.iter().filter_map(|(_, v)| v.as_deref()).collect();
                 let version = preview::versions_phrase(&versions);
-                if installed.is_empty() {
-                    return Cell {
-                        status: Status::Absent,
-                        ..unknown(version)
-                    };
-                }
-                let Some(latest) = known.latest(&plugin.repo).map(|release| String::from(release.version)) else {
-                    return unknown(version);
-                };
+                // A harness whose plugin list the Box could not read says nothing of the pack there.
+                let unread = versions.iter().any(|(harness, _)| match harness {
+                    Harness::Claude => state.plugins.claude.is_none(),
+                    Harness::Codex => state.plugins.codex.is_none(),
+                    Harness::Agy => false,
+                });
+                let latest = known.latest(&plugin.repo).map(|release| String::from(release.version));
                 Cell {
-                    status: if installed.iter().all(|have| at_least(have, &latest)) {
-                        Status::UpToDate
-                    } else {
-                        Status::Behind
-                    },
+                    status: pack_status(
+                        state,
+                        &plugin.name,
+                        &versions,
+                        unread,
+                        latest.as_deref().map(|latest| move |have: &str| at_least(have, latest)),
+                    ),
                     ..unknown(version)
                 }
             }
             Self::Set(set) => {
                 let commits = preview::set_commits(state, set);
-                let installed: Vec<&str> = commits.iter().filter_map(|(_, c)| c.as_deref()).collect();
                 let shown: Vec<(_, Option<String>)> = commits
                     .iter()
                     .map(|(harness, commit)| (*harness, commit.as_deref().map(preview::short)))
                     .collect();
-                let version = preview::versions_phrase(&shown);
-                if installed.is_empty() {
-                    return Cell {
-                        status: Status::Absent,
-                        ..unknown(version)
-                    };
-                }
-                let Some(head) = known.head(&set.repo, &set.branch) else {
-                    return unknown(version);
-                };
+                let head = known.head(&set.repo, &set.branch);
                 Cell {
-                    status: if installed.iter().all(|commit| *commit == head) {
-                        Status::UpToDate
-                    } else {
-                        Status::Behind
-                    },
-                    ..unknown(version)
+                    status: pack_status(
+                        state,
+                        &set.name,
+                        &commits,
+                        false,
+                        head.map(|head| move |commit: &str| commit == head),
+                    ),
+                    ..unknown(preview::versions_phrase(&shown))
                 }
             }
         }
+    }
+}
+
+/// A pack's status from what each agent CLI on the Box has, as the relaunch preview decides it: a pack
+/// turned off is `Off`; one the Launch would put where an agent lacks it, or has an older copy, is
+/// `NotInstalled` (no agent has it) or `Behind`; `current` is `None` when the newest is not known.
+fn pack_status(
+    state: &BoxState,
+    name: &str,
+    copies: &[(Harness, Option<String>)],
+    unread: bool,
+    current: Option<impl Fn(&str) -> bool>,
+) -> Status {
+    if copies.is_empty() {
+        return Status::Absent;
+    }
+    if !preview::wants(state, name) {
+        return Status::Off;
+    }
+    if unread {
+        return Status::Unknown;
+    }
+    if copies.iter().all(|(_, copy)| copy.is_none()) {
+        return Status::NotInstalled;
+    }
+    let Some(current) = current else {
+        return Status::Unknown;
+    };
+    match copies.iter().all(|(_, copy)| copy.as_deref().is_some_and(&current)) {
+        true => Status::UpToDate,
+        false => Status::Behind,
     }
 }
 
@@ -432,7 +526,8 @@ fn tool_cell(key: String, tool: &Tool, state: &BoxState, known: &Known) -> Cell 
             .map(|agent| agent.running)
     };
     let status = match (&installed, latest::newest(tool, known)) {
-        (None, _) if runs.is_none() => Status::Absent,
+        // Every tool of the Box image's mise.toml is one a relaunch installs.
+        (None, _) if runs.is_none() => Status::NotInstalled,
         // The running T3 uses an older version than the installed one, whatever is newest.
         (Some(_), Newest::Unknown(_)) if runs.is_some() => Status::RestartT3,
         (_, Newest::Unknown(_)) => Status::Unknown,
@@ -593,7 +688,7 @@ fn releases_lookup(known: &Known, repo: &str) -> LookupState {
     LookupState {
         error: found
             .and_then(|r| r.error.as_deref())
-            .map(|error| releases_error(repo, error)),
+            .map(|error| upstream::releases_reason(repo, error)),
         ..lookup_of(
             format!("GitHub releases of {repo}"),
             found.and_then(|r| r.checked_at),
@@ -601,37 +696,6 @@ fn releases_lookup(known: &Known, repo: &str) -> LookupState {
             None,
         )
     }
-}
-
-/// The refresh stores each failed ask of a repository with its own source, joined by `; `
-/// (`upstream.rs`, which #580 owns). The lookup is already named by its source, so this says each
-/// reason once: `answered HTTP 504`, or `latest release: …; release list: …` when they differ.
-fn releases_error(repo: &str, error: &str) -> String {
-    let asks = [
-        (format!("GitHub's latest release of {repo}: "), "latest release"),
-        (format!("GitHub releases of {repo}: "), "release list"),
-    ];
-    let parts: Vec<(Option<&str>, &str)> = error
-        .split("; ")
-        .map(|part| {
-            asks.iter()
-                .find_map(|(prefix, ask)| part.strip_prefix(prefix.as_str()).map(|why| (Some(*ask), why)))
-                .unwrap_or((None, part))
-        })
-        .collect();
-    let mut reasons: Vec<&str> = parts.iter().map(|(_, why)| *why).collect();
-    reasons.dedup();
-    if reasons.len() == 1 {
-        return reasons[0].to_owned();
-    }
-    parts
-        .iter()
-        .map(|(ask, why)| match ask {
-            Some(ask) => format!("{ask}: {why}"),
-            None => (*why).to_owned(),
-        })
-        .collect::<Vec<_>>()
-        .join("; ")
 }
 
 fn branch_lookup(known: &Known, repo: &str, branch: &str) -> LookupState {
@@ -771,18 +835,124 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_is_behind_up_to_date_absent_or_unknown() {
+    fn a_tool_is_behind_up_to_date_not_installed_or_unknown() {
         let known = known_codex("0.177.3");
         let status = |state: &BoxState, known: &Known| tool_cell("codex".into(), codex(), state, known).status;
         assert_eq!(status(&state(Some("0.174.0")), &known), Status::Behind);
         assert_eq!(status(&state(Some("0.177.3")), &known), Status::UpToDate);
         assert_eq!(status(&state(Some("0.180.0")), &known), Status::UpToDate);
-        assert_eq!(status(&state(None), &known), Status::Absent);
+        assert_eq!(
+            status(&state(None), &known),
+            Status::NotInstalled,
+            "a tool of the Box image a relaunch installs"
+        );
         assert_eq!(status(&state(Some("0.174.0")), &Known::default()), Status::Unknown);
         assert_eq!(
             status(&BoxState::default(), &known),
             Status::Unknown,
             "mise did not say"
+        );
+    }
+
+    fn known_pack(plugin: &Plugin, version: &str) -> Known {
+        let mut known = Known::default();
+        known.releases.insert(
+            plugin.repo.clone(),
+            Releases {
+                items: vec![Release {
+                    tag: format!("v{version}"),
+                    version: version.parse().unwrap(),
+                    name: None,
+                    url: format!("https://github.com/{}/releases/tag/v{version}", plugin.repo),
+                    published_at: None,
+                    notes: String::new(),
+                }],
+                ..Releases::default()
+            },
+        );
+        known
+    }
+
+    /// A Box with Claude Code and Codex, and `claude` and `codex` as each one's copy of the pack.
+    fn with_pack(plugin: &Plugin, claude: Option<&str>, codex: Option<&str>) -> BoxState {
+        BoxState {
+            agents: vec![Harness::Claude, Harness::Codex],
+            plugins: state::Plugins {
+                claude: Some(
+                    claude
+                        .map(|v| (plugin.id.clone(), Some(v.to_owned())))
+                        .into_iter()
+                        .collect(),
+                ),
+                codex: Some(codex.map(|v| (plugin.codex_key(), v.to_owned())).into_iter().collect()),
+            },
+            ..BoxState::default()
+        }
+    }
+
+    #[test]
+    fn a_pack_a_relaunch_would_bring_is_not_installed_or_behind_and_never_up_to_date() {
+        let plugin = &sources::plugins()[0];
+        let known = known_pack(plugin, "1.2.0");
+        let part = Part::Plugin(plugin);
+        let status = |state: &BoxState, known: &Known| part.cell(Some(state), known).status;
+
+        assert_eq!(
+            status(&with_pack(plugin, Some("1.2.0"), Some("1.2.0")), &known),
+            Status::UpToDate
+        );
+        assert_eq!(
+            status(&with_pack(plugin, None, None), &known),
+            Status::NotInstalled,
+            "no agent has it, and the Launch puts it there"
+        );
+        assert_eq!(
+            status(&with_pack(plugin, Some("1.2.0"), None), &known),
+            Status::Behind,
+            "one agent at the newest does not hide another without it"
+        );
+        assert_eq!(
+            status(&with_pack(plugin, Some("1.1.0"), Some("1.2.0")), &known),
+            Status::Behind
+        );
+
+        let mut off = with_pack(plugin, None, None);
+        off.packs.insert(plugin.name.clone(), state::Choice::Off);
+        assert_eq!(
+            status(&off, &known),
+            Status::Off,
+            "turned off on the Box: nothing to update"
+        );
+
+        let mut unread = with_pack(plugin, Some("1.2.0"), None);
+        unread.plugins.codex = None;
+        assert_eq!(
+            status(&unread, &known),
+            Status::Unknown,
+            "Codex's plugin list was not read"
+        );
+        assert_eq!(
+            status(&with_pack(plugin, None, None), &Known::default()),
+            Status::NotInstalled
+        );
+        assert_eq!(status(&BoxState::default(), &known), Status::Absent, "no agent CLI");
+    }
+
+    #[test]
+    fn a_skill_set_no_agent_was_given_is_not_installed() {
+        let set = &sources::skill_sets()[0];
+        let state = BoxState {
+            agents: vec![Harness::Claude],
+            ..BoxState::default()
+        };
+        assert_eq!(
+            Part::Set(set).cell(Some(&state), &Known::default()).status,
+            Status::NotInstalled
+        );
+        assert_eq!(
+            Part::Set(set).cell(None, &Known::default()).status,
+            Status::Unknown,
+            "never said"
         );
     }
 
@@ -808,21 +978,21 @@ mod tests {
     fn a_failed_releases_lookup_says_each_reason_once_without_its_source() {
         let both = "GitHub's latest release of openai/codex: answered HTTP 504; \
                     GitHub releases of openai/codex: answered HTTP 504";
-        assert_eq!(releases_error("openai/codex", both), "answered HTTP 504");
+        assert_eq!(upstream::releases_reason("openai/codex", both), "answered HTTP 504");
         let differ = "GitHub's latest release of openai/codex: did not answer; \
                       GitHub's rate limit was used up";
         assert_eq!(
-            releases_error("openai/codex", differ),
+            upstream::releases_reason("openai/codex", differ),
             "latest release: did not answer; GitHub's rate limit was used up"
         );
         let named = "GitHub's latest release of openai/codex: did not answer; \
                      GitHub releases of openai/codex: answered HTTP 502";
         assert_eq!(
-            releases_error("openai/codex", named),
+            upstream::releases_reason("openai/codex", named),
             "latest release: did not answer; release list: answered HTTP 502"
         );
         assert_eq!(
-            releases_error("cli/cli", "GitHub answered HTTP 502"),
+            upstream::releases_reason("cli/cli", "GitHub answered HTTP 502"),
             "GitHub answered HTTP 502",
             "an entry from before is shown as stored"
         );
