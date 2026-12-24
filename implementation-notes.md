@@ -5,6 +5,24 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-24: The Kitchen's test lock failures: `--no-fail-fast` here, the fix in the framework (#336, #581)
+
+- **The cause is in laravel-rust 0.2.0, and 0.5.0 still has it.** When a test's application drops, its slot's file
+  lock goes at once, while the pinned SQLite connection closes later on its sqlx worker thread. The next test's
+  `claim` reads before it writes, so SQLite fails the write at once instead of waiting out the busy timeout. 0.5.0 has
+  the same `claim`, a close it does not wait for, and a `#[laravel::test]` that does not await the database's
+  shutdown. Measured in scratch copies of the crates, which are not in this repository.
+- **One late close is enough for a streak (measured). That a close a second late caused the 24 of #336 is
+  inferred.** An injected 500 ms delay of one close failed 7 tests in a row, and the first test after the close
+  passed. A test that fails at boot ends in 25 to 60 ms, so a close about a second late would fail some 20. Without
+  load the closes ran 0 to 15 ms after the slot went; no close that late was measured.
+- **Here only `--no-fail-fast` in `make kitchen-test`** (and so CI's). No Kitchen code keeps a connection past its
+  test: each test runs on its own runtime, which drops its tasks and waits for its blocking ones before the next test,
+  the Kitchen starts no threads of its own, and no lease in 15 instrumented binaries found an open connection. A
+  retry, a skip or a longer timeout would hide the race and not end it, so the pull request has none of them.
+- **Where the framework fix lands is thieso2's decision**: a change upstream, a patched 0.2.0, or a test macro of the
+  Kitchen's own that awaits `DatabaseManager::shutdown()` before the application drops. The options are on #336.
+
 ## 2026-12-24: `sc kitchen tools` and the Box image's tool versions (#576, PR A, Go and script)
 
 - **`sc kitchen tools` reads into a small Go struct and prints `--json` raw**, as `sc box changes` does: only the fields

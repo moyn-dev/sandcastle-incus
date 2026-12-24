@@ -27,7 +27,7 @@ The Kitchen is the Sandcastle feature that launches a Box for a GitHub repositor
 - Typecheck frontend: `npm run types:check`
 - Lint/format frontend: `npm run check` (also runs `npm run test:js`) / `npm run check:fix`
 - Build frontend assets: `npm run build` (no SSR: the appliance runs no Node)
-- From the repository root: `mise run kitchen:test`, `mise run kitchen:check`, `mise run kitchen:build`, `mise run kitchen:dev`
+- From the repository root: `mise run kitchen:test`, `mise run kitchen:check`, `mise run kitchen:build`, `mise run kitchen:dev`. `kitchen:test` (`make kitchen-test`, also CI's) runs `cargo test --locked --no-fail-fast`, so a failing binary does not stop the ones after it
 
 ## Conventions
 

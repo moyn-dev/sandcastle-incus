@@ -59,8 +59,10 @@ e2e-safe:
 kitchen-build:
 	scripts/kitchen-build.sh
 
+# --no-fail-fast runs every test binary after one fails, so one run shows every
+# failure. It retries and skips nothing, and the run still fails (#336).
 kitchen-test:
-	cd kitchen && cargo test --locked
+	cd kitchen && cargo test --locked --no-fail-fast
 
 clean:
 	rm -rf $(BIN_DIR)
