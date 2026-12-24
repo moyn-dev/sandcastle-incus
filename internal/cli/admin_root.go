@@ -66,7 +66,20 @@ func ExecuteAdmin(name string, args []string) int {
 		}
 	}
 
-	explicitRemote := strings.TrimSpace(os.Getenv("SANDCASTLE_REMOTE")) != "" || strings.TrimSpace(adminConfig.AdminRemote) != ""
+	// The remote the operator named: SANDCASTLE_ADMIN_REMOTE, then
+	// SANDCASTLE_REMOTE, then admin_remote from config.yml (#317).
+	fileConfig, _ := scconfig.LoadSandcastleConfig(scconfig.DefaultConfigPath())
+	var knownRemote func(string) bool
+	if globalCfg, err := incusx.LoadCLIConfig(""); err == nil {
+		knownRemote = func(name string) bool { _, ok := globalCfg.Remotes[name]; return ok }
+	}
+	namedRemote, err := resolveExplicitAdminRemote(os.Getenv, fileConfig.AdminRemote, knownRemote, os.Stderr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	adminConfig.AdminRemote = namedRemote
+	explicitRemote := namedRemote != ""
 
 	// activeInstall is the Sandcastle install the USER CLI is pointed at —
 	// resolved exactly the way `sc ls` resolves it (scconfig.LoadUser, which
@@ -113,7 +126,7 @@ func ExecuteAdmin(name string, args []string) int {
 		}
 	}
 
-	// Prefer explicit admin_remote; then cert/IP-based auto-detection; then the
+	// Prefer the named remote; then cert/IP-based auto-detection; then the
 	// remote that actually hosts the active install; only then the global Incus
 	// default remote.
 	adminRemote := adminConfig.AdminRemote

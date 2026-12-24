@@ -5,9 +5,11 @@ installs, tenants, users, images, and appliances. It uses the **global**
 `~/.config/incus/` admin certificates, while the tenant CLI uses the per-remote
 restricted certificates — that split must survive any change.
 
-`sc admin update` targets the install `sc ls` is on. `sc-adm` on its own follows
-the ambient Incus default remote unless `SANDCASTLE_REMOTE` or `admin_remote`
-says otherwise. On a host with several sandcastles, name the target explicitly.
+`sc admin update` targets the install `sc ls` is on. `sc-adm` picks its Incus
+remote in this order: `SANDCASTLE_ADMIN_REMOTE`, `SANDCASTLE_REMOTE`,
+`admin_remote` from config.yml, then detection (else the ambient Incus default
+remote, with a warning). A remote named but not in `incus remote list` is an
+error. On a host with several sandcastles, name the target explicitly.
 
 ## Installing a sandcastle
 
