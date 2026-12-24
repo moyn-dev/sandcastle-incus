@@ -79,6 +79,7 @@ run = [
   "cargo clippy --locked --all-targets -- -D warnings",
   "npm run types:check",
   "npm run check",
+  "npm run test:js",
 ]
 
 [tasks."kitchen:dev"]

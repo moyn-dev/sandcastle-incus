@@ -8,6 +8,7 @@
         "dev:vite": "vp dev",
         "build": "vp build",
         "types:check": "tsc --noEmit",
+        "test:js": "node --test tests/js/*.test.mjs",
         "check": "vp check",
         "check:fix": "vp check --fix"
     },

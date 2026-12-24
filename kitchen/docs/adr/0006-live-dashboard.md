@@ -33,57 +33,65 @@ poll of its card.
    (`Samples::of_page`), so a load reads only what was sampled since.
    Writers signal nothing, and deadlines (a stale read, an expired pairing, a
    count older than five minutes) enter through `now`. A stream causes no `sc`
-   and asks GitHub no data: only the page load asks behind its pull request
-   statuses, as step 1 does. One thing is new, and jobs write it, not
+   and asks GitHub no data. It asks GitHub about access (item 5); only a page
+   load starts the count of others' Boxes and the pull request statuses'
+   refresh behind it, as step 1 does. One thing is new, and jobs write it, not
    streams: a stop, a start or a delete that succeeded notes the Machine's new
    state beside the kept listing (`sc::note`, under the listing's lock), and
    `sc::kept()` applies a note newer than the listing, so the card changes
    within the next frame instead of the next `sc ls`. A listing asked for after
    the note replaces it; an older one never writes back the old state.
-4. **A stream is a page that asks again** (`http::handlers::dashboard_streams`).
+4. **A stream serves the person's own Boxes alone.** Only the views `active`
+   and `mine` have one. The Others and Deleted views, with their rows and
+   counts, load and refresh with the page, with its access checks, as before
+   step 2; the stream answers them 404. A frame carries no number of others:
+   the page keeps the counts of others' Boxes and archives, their age and
+   others' share of the running jobs from its last load. Nobody sees more of
+   others than a page load shows them. Live Others and Deleted views are a
+   follow-up.
+5. **A stream is a page that asks again** (`http::handlers::dashboard_streams`).
    At open and every 30 s, the fastest of the polls it replaced, it reads the
    stored session row (with the `database` driver) and the person again, and
-   asks GitHub what a page request asks: what the person may do with each
-   repository the view needs, and the membership (`reach::membership`). The
-   repositories of the person's own Boxes are asked too, because the
-   launcher's GitHub fields follow the answer. A view asks about others'
-   repositories by a page's audience rule: a Box or archive private to its
-   launcher needs no answer, and a stream ends for a missing token only when a
-   page of its view would ask for one. A refusal is stored
+   asks GitHub what the person may do with the repository of each of their own
+   Boxes, whose GitHub fields follow the answer, and the membership
+   (`reach::membership`). With no token in the session it asks with the MCP
+   tools' token, as `pull_status` does. A refusal is stored
    (`visibility::store`), so it hides the repository's Boxes everywhere at
-   once; an allow is never stored.
+   once; an allow is never stored. A refusal that cannot be stored still
+   applies on the stream at once, to the launcher's card too.
    Each repository's ask, and the membership's, is a task of its own with its
    own 10 s deadline and number, so a late answer never replaces a newer one,
    and an ask that hangs delays no other: a refusal for one repository applies
    while another's ask still waits. Each frame is decided from the answers that
    count at that moment (`Viewer::answered`), with `Viewer::lists` and the rest
    of a page's functions: a refusal counts at once, and a live answer counts for
-   the web terminal's 5 minutes, then what it allowed is hidden and the page
-   shows `github_error`. While GitHub does not answer, a stream keeps showing
-   the rows of others it already showed and admits no new one, with
-   `github_error`, as a page would. Just before a frame or a ping is sent, the stream checks
+   the web terminal's 5 minutes, then what it allowed is hidden. Just before a frame or a ping is sent, the stream checks
    again that no newer answer came in and that no answer it used stopped
    counting, and builds the frame again if one did. GitHub saying that the
    person left the organization, or a session row that is gone, ends the stream
    at once with `end {reason}`; a frame that cannot be built while a refusal
    waits to be sent ends it with `error`, so a refusal is never held back. A
    person's streams share their asks: the streams of several tabs ask GitHub
-   about one repository once an interval, in this process. Together they ask at
-   most 600 times an hour: when the repositories need more, the interval
-   stretches past 30 s. GitHub's rate limit pauses the person's asks until its
-   reset, and the live answers hold for their 5 minutes meanwhile.
-5. **The stream is `EventStream::new` over a response-owned `stream::unfold`**,
+   about one repository once an interval, in this process. One budget holds
+   every ask they make, on one schedule: at most 600 in any hour, an ask past
+   it is not made, and the interval stretches past 30 s when the own
+   repositories and the membership need more. The stretch never lengthens an allow:
+   it shows a launcher's cached GitHub fields for 40 s, then the card comes
+   without them until the next allow. GitHub's rate limit pauses the person's
+   asks until the latest reset it gave, and the live answers hold
+   for their 5 minutes meanwhile.
+6. **The stream is `EventStream::new` over a response-owned `stream::unfold`**,
    not a channel. Dropping the response (the browser left, the server stops)
    drops the loop with whatever it waited on. The framework ends the stream on
    shutdown without the end event, so the page reconnects to the new server,
    and a different `version` makes it reload.
-6. **A connection lasts 15 minutes at most**, then ends with
+7. **A connection lasts 15 minutes at most**, then ends with
    `end {reason:"reauth"}` and the page opens a new one. The new request passes
    the auth middleware, whatever the session driver: with a driver other than
    `database` the stream cannot read the session again, so this bounds how long
    a signed-out or expired session keeps a stream. A long response also never
    renews the session cookie, and the new request's response does.
-7. **The first event of every connection is a complete frame.** There is no
+8. **The first event of every connection is a complete frame.** There is no
    resume token: the page replaces its cards, order and panels with it in one
    state update, so lost events, a new order and cards that changed back all
    converge. Later events are `update` (changed cards, `order` when it changed,
@@ -91,18 +99,23 @@ poll of its card.
    `end {reason}`. The panels are the counts and `counts_as_of`, the running
    jobs (the navigation's badge), attention, the warnings count, the archives
    and the banners.
-8. **The page reconnects itself** (`useDashboardStream`), with a backoff of 1,
+9. **The page reconnects itself** (`useDashboardStream`), with a backoff of 1,
    2, 5, 10 and 30 s and a number per connection, and drops events of an older
-   one and a reload that answers after a newer event. A timer opens a new
+   one and a reload that answers after a newer event or ping. A timer opens a new
    connection when a visible tab heard nothing for 40 s. A hidden tab closes
    its stream after a minute, with any retry it had queued, and opens it again
    when it is visible; a tab opened in the background does the same. Without
    a stream (the 30 s retry failed too, or no `EventSource`) it reloads the
    frame every minute and tries the stream again. One reload runs at a time.
-   An end other than `reauth` reloads the page once a minute per reason; the
-   same end again within the minute is retried like a failed connection, so a
-   page that meets it again never reloads in a loop.
-9. **The page keeps an authorization deadline**: `authorized_at`, which every
+   An end other than `reauth`, or a `reauth` whose new connection fails before
+   its frame, first hides every GitHub field and the T3 parts, so nothing
+   decided before the end stays visible past it.
+   Then the page reloads, once a minute per reason (session storage, or the
+   page's memory where the browser refuses it); the same end again within the
+   minute is retried like a failed connection, so a page that meets it again
+   never reloads in a loop. A `reauth` alone hides nothing: its new connection
+   sends a complete frame at once.
+10. **The page keeps an authorization deadline**: `authorized_at`, which every
    frame, update and ping carries, plus 45 s (the 30 s recheck and its 10 s
    asks). The server sets it when its newest recheck settled, so a late event,
    a ping too, never moves it past that. The page reads it by its own clock,
@@ -110,20 +123,20 @@ poll of its card.
    cards, the open T3 sheet and the Deleted view's titles hide what GitHub says
    and the T3 parts until a new frame; after 5 minutes the page reloads its
    frame through Inertia first, which decides access again.
-10. **A launcher's own card has the same gate on the page, the stream and the
+11. **A launcher's own card has the same gate on the page, the stream and the
     fallback** (`pull_status::of` and `pull_status::kept`, step 1's rule): its
     cached GitHub fields show while the status is younger than 20 s, and no
     stored answer stands in for the launcher's own ask. The stream's recheck,
     which asks GitHub live with the launcher's token every 30 s, is their own
-    ask: on that stream alone, its allow shows their cached fields until the
-    next recheck plus the ask's deadline (40 s; an open card on main asked
-    every 45 s). The allow is held in the stream's memory, never stored; its
+    ask: on that stream alone, its allow shows their cached fields for the
+    fastest recheck plus the ask's deadline (40 s; an open card on main asked
+    every 45 s), even when the budget stretched the interval. The allow is held in the stream's memory, never stored; its
     refusals are stored. A stored refusal hides them with the recorded title and issue state
     (`visibility::denied`, in the row too). The gate applies before the card is
     hashed and serialized.
-11. **Unchanged cards keep their object** in the page's state and the card is
+12. **Unchanged cards keep their object** in the page's state and the card is
     `memo`ized, so an update redraws only the cards it carries.
-12. **Stop, relaunch and delete name their job.** A list's button gets the
+13. **Stop, relaunch and delete name their job.** A list's button gets the
     started job's id in the flash (`started_job`); the card is busy from the
     click and follows that job through `/jobs/{id}/state`, which now carries
     the job's redacted failure, so a newer job of the Box cannot hide how it
@@ -145,8 +158,8 @@ pages. The T3 sheet still reads the Box with `?fresh=1` while it is open.
 - An open stream reads the database every second. The cost of one pass with
   20 Boxes is in `implementation-notes.md` (`tests/dashboard_stream.rs`, the
   ignored `projection_cost`). Each tab costs the same again.
-- An open stream asks GitHub about the repositories of its view and of the
-  person's own Boxes every 30 s, shared by the person's tabs and at most 600
+- An open stream asks GitHub about the repositories of the person's own Boxes
+  every 30 s, shared by the person's tabs and at most 600
   asks an hour per person. These asks are about access, not data: they
   are the defined exception to "an idle page asks GitHub nothing".
 - Pull request statuses no longer refresh while a page stays open: only a page
@@ -154,5 +167,5 @@ pages. The T3 sheet still reads the Box with `?fresh=1` while it is open.
   in the background.
 - A Kitchen without the `t3-attention` tick shows no T3 part on the cards, since
   a stream never reads a Box; its T3 sheet still does.
-- A Box someone else launched that appears while a stream is open shows at the
-  next access ask, within 30 s.
+- The Others and Deleted views, and the numbers of others on every view, are
+  as fresh as the page's last load: the stream refreshes none of them.

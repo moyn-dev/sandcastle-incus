@@ -1,8 +1,20 @@
 import { router } from '@inertiajs/react';
 import { useEffect, useReducer, useRef } from 'react';
 
-import type { CardData, Frame, HeldCard, Panels, Update, View } from '@/types/dashboard';
-import { PROTOCOL } from '@/types/dashboard';
+import type { Frame, Update, View } from '@/types/dashboard';
+import { PROTOCOL, STREAMED } from '@/types/dashboard';
+
+import {
+    AUTHORIZED_FOR_MS,
+    type DashboardState,
+    authorizedAt,
+    initial,
+    mayReloadFor,
+    offsetOf,
+    reduce,
+} from './dashboardState';
+
+export type { DashboardState } from './dashboardState';
 
 /** The props of the Dashboard that hold its frame: a partial reload asks for these. */
 export const FRAME_PROPS = [
@@ -14,6 +26,7 @@ export const FRAME_PROPS = [
     'counts_as_of',
     'authorized_at',
     'running_jobs',
+    'own_running_jobs',
     'attention',
     'archives',
     'sandcastle_error',
@@ -32,124 +45,8 @@ const WATCHDOG_MS = 40_000;
 const CHECK_MS = 1_000;
 /** A hidden tab closes its stream after this long. */
 const HIDDEN_CLOSES_AFTER_MS = 60_000;
-/**
- * The Kitchen asks again who may see what every 30 seconds, each ask with 10 seconds to answer: what the page holds
- * counts this long after the Kitchen last decided (`authorized_at`), whatever arrived since.
- */
-const AUTHORIZED_FOR_MS = 45_000;
 /** A page that resumes after this long without a decision reloads its frame before it shows anything. */
 const RELOAD_AFTER_MS = 5 * 60_000;
-/** A stream that ends for the same reason again within this long is retried, not answered with a new page. */
-const SAME_END_MS = 60_000;
-
-/**
- * Whether the page may reload itself for this end of its stream: once a minute per reason, so an end the new page
- * meets again cannot reload it in a loop. Without session storage the page reloads.
- */
-function mayReloadFor(reason: string): boolean {
-    const key = `dashboard-stream-end:${reason}`;
-    try {
-        const last = Number(window.sessionStorage.getItem(key));
-        if (Number.isFinite(last) && Date.now() - last < SAME_END_MS) return false;
-        window.sessionStorage.setItem(key, String(Date.now()));
-    } catch {
-        // Storage refused: nothing remembers the last reload.
-    }
-    return true;
-}
-
-export interface DashboardState {
-    order: string[];
-    cards: Record<string, HeldCard>;
-    panels: Panels;
-    /** How many frames and updates were applied, so a reload that started before one is dropped. */
-    applied: number;
-    /** When the Kitchen last decided what the page may show, by the page's clock. */
-    authorizedAt: number;
-    /** Past the authorization deadline: the page hides what GitHub says and the T3 parts until a frame. */
-    expired: boolean;
-}
-
-type Action =
-    /** `offset` is the page's clock minus the Kitchen's, as the connection's first frame found it. */
-    | { type: 'frame'; frame: Frame; offset: number }
-    | { type: 'update'; update: Update; offset: number }
-    | { type: 'authorized'; at: number }
-    /** A response of the page: a navigation, or a partial reload that started at `applied`. */
-    | { type: 'props'; frame: Frame; startedAt?: number }
-    | { type: 'expire' };
-
-function held(card: CardData, now: string, kept: HeldCard | undefined): HeldCard {
-    if (kept && kept.v === card.v) return kept;
-    const kitchenNow = Date.parse(now);
-    const observed = card.t3?.state === 'read' ? Date.parse(card.t3.observed_at) : kitchenNow;
-    return {
-        ...card,
-        t3_age_seconds: Math.max(0, (kitchenNow - observed) / 1000),
-        received_at: Date.now(),
-    };
-}
-
-/** The page's offset from the Kitchen's clock, from an event's `now` as it arrives. */
-function offsetOf(now: string): number {
-    return Date.now() - Date.parse(now);
-}
-
-/** When the Kitchen decided, by the page's clock. A late event keeps the time it was decided at. */
-function authorizedAt(authorized: string, offset: number): number {
-    return Date.parse(authorized) + offset;
-}
-
-/** Replaces cards, order and panels with a complete frame, keeping each unchanged card's object. */
-function replace(state: DashboardState | null, frame: Frame, offset: number): DashboardState {
-    const cards: Record<string, HeldCard> = {};
-    for (const card of frame.cards) cards[card.machine] = held(card, frame.now, state?.cards[card.machine]);
-    const at = authorizedAt(frame.authorized_at, offset);
-    return {
-        order: frame.order.filter((machine) => machine in cards),
-        cards,
-        panels: frame.panels,
-        applied: (state?.applied ?? 0) + 1,
-        authorizedAt: at,
-        expired: Date.now() - at > AUTHORIZED_FOR_MS,
-    };
-}
-
-function reduce(state: DashboardState, action: Action): DashboardState {
-    switch (action.type) {
-        case 'frame':
-            return replace(state, action.frame, action.offset);
-        case 'props':
-            // A reload answered after a stream event it would undo.
-            if (action.startedAt !== undefined && state.applied > action.startedAt) return state;
-            return replace(state, action.frame, offsetOf(action.frame.now));
-        case 'update': {
-            const { update } = action;
-            const cards = { ...state.cards };
-            for (const card of update.cards) cards[card.machine] = held(card, update.now, state.cards[card.machine]);
-            const order = (update.order ?? state.order).filter((machine) => machine in cards);
-            for (const machine of Object.keys(cards)) if (!order.includes(machine)) delete cards[machine];
-            const at = authorizedAt(update.authorized_at, action.offset);
-            return {
-                order,
-                cards,
-                panels: { ...state.panels, ...update.panels },
-                applied: state.applied + 1,
-                authorizedAt: at,
-                expired: Date.now() - at > AUTHORIZED_FOR_MS,
-            };
-        }
-        case 'authorized':
-            if (action.at <= state.authorizedAt) return state;
-            return { ...state, authorizedAt: action.at, expired: Date.now() - action.at > AUTHORIZED_FOR_MS };
-        case 'expire':
-            return state.expired ? state : { ...state, expired: true };
-    }
-}
-
-function initial(frame: Frame): DashboardState {
-    return replace(null, frame, offsetOf(frame.now));
-}
 
 function record(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null;
@@ -188,12 +85,16 @@ function parsed(event: MessageEvent): unknown {
 }
 
 /**
- * The Dashboard's cards and panels: the page's frame, then what its stream sends (#567). One stream per tab, which the
+ * The Dashboard's cards and panels: the page's frame, then what its stream sends (#567). Only the person's own views
+ * (`STREAMED`) have a stream, which sends nothing of others: Others' Boxes and the Deleted view show what the page
+ * loaded until the next load, and others' numbers stay as the load gave them. One stream per tab, which the
  * page reconnects itself after 1, 2, 5, 10 and 30 seconds, and whose first event is a complete frame. Events of an older
  * connection are dropped. A visible tab whose connection is quiet for 40 seconds opens a new one. Without a stream (the
  * 30-second retry failed too, or no `EventSource`) the page reloads its frame every minute and tries the stream again;
- * one reload runs at a time, and its response is dropped when a stream event arrived after it started. A stream that
- * ends for any reason but `reauth` reloads the page, once a minute per reason. A hidden tab, also one opened in the
+ * one reload runs at a time, and its response is dropped when a stream event or ping arrived after it started. A
+ * stream that ends for any reason but `reauth`, or whose `reauth` connection fails before its frame, first hides what
+ * GitHub decided (`withheld`), then reloads the page, once a minute per reason, or retries
+ * the stream. A hidden tab, also one opened in the
  * background, closes its stream after a minute and tries nothing until it is visible again. What the page holds counts
  * 45 seconds after the Kitchen last decided what the person may see; past that the page hides GitHub's fields and the
  * T3 parts.
@@ -225,6 +126,7 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
     }, [frame]);
 
     useEffect(() => {
+        if (!STREAMED.includes(view)) return;
         let connection = 0;
         let source: EventSource | null = null;
         let failures = 0;
@@ -235,6 +137,8 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
         let closed = false;
         // A hidden tab whose stream closed: nothing is tried until it is visible.
         let asleep = false;
+        // The stream ended for `reauth` and its new connection brought no frame yet.
+        let renewing = false;
 
         const reload = () => {
             if (reloadRunning.current) return;
@@ -260,6 +164,8 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
         };
         const fail = () => {
             close();
+            // A renewed connection that failed is an end like any other: nothing from before it stays.
+            if (renewing) dispatch({ type: 'withhold' });
             if (asleep) return;
             failures += 1;
             if (failures > BACKOFF_MS.length) {
@@ -310,6 +216,7 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
                 if (versionChanged(next.version)) return;
                 offset = offsetOf(next.now);
                 failures = 0;
+                renewing = false;
                 stopFallback();
                 dispatch({ type: 'frame', frame: next, offset });
             });
@@ -335,11 +242,14 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
                 // The connection lasted its time: a new one passes the sign-in check again and renews the cookie.
                 if (record(end) && end.reason === 'reauth') {
                     failures = 0;
+                    renewing = true;
                     open();
                     return;
                 }
-                // The session, the person or what GitHub says changed, or the Kitchen failed to build a frame: the page
-                // asks again as a whole, once a minute per reason, and otherwise retries the stream later.
+                // The session, the person or what GitHub says changed, or the Kitchen failed to build a frame: nothing
+                // GitHub decided stays on the page. It asks again as a whole, once a minute per reason, and otherwise
+                // retries the stream later.
+                dispatch({ type: 'withhold' });
                 const reason = record(end) && typeof end.reason === 'string' ? end.reason : 'unknown';
                 if (!mayReloadFor(reason)) return fail();
                 closed = true;

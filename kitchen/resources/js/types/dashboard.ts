@@ -47,6 +47,9 @@ export interface HeldCard extends CardData {
 
 export type View = 'active' | 'mine' | 'others' | 'deleted';
 
+/** The views a stream serves: the person's own. Others' Boxes and the Deleted view load with the page. */
+export const STREAMED: readonly View[] = ['active', 'mine'];
+
 export interface Panels {
     /** How many Boxes each view holds; `others` and `deleted` are `null` without a GitHub token. */
     counts: Record<View, number | null>;
@@ -54,6 +57,8 @@ export interface Panels {
     counts_as_of: string | null;
     /** How many unfinished jobs the person sees, for the navigation's badge; `null` while others' are not known. */
     running_jobs: number | null;
+    /** How many of those are the person's own: the stream counts these alone. */
+    own_running_jobs: number;
     /** `null` on the Deleted view. */
     attention: DashboardAttention | null;
     /** The person's warnings not dismissed, for the navigation's badge. */

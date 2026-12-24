@@ -69,10 +69,6 @@ pub struct Decision {
     pub others: HashMap<u64, Access>,
     /// The Deleted view's archives, by id.
     pub archives: Vec<(u64, Access)>,
-    /// The repository of each of `others` and of `archives` that has one, by
-    /// `visibility::answer_key`.
-    pub others_repositories: HashMap<u64, String>,
-    pub archive_repositories: HashMap<u64, String>,
     pub t3: T3Allowed,
     /// What is known of the numbers of others' Boxes, archives and jobs (`others_counts`).
     pub others_counts: Others,
@@ -88,20 +84,14 @@ pub async fn decide(
     others_counts: Others,
 ) -> laravel::Result<Decision> {
     let mut others = HashMap::new();
-    let mut others_repositories = HashMap::new();
     if view == View::Others {
         for (record, access) in box_list::seen(viewer, View::Others).await? {
-            others_repositories.insert(record.id, visibility::answer_key(&record.target()?.repository));
             others.insert(record.id, access);
         }
     }
     let mut archives = Vec::new();
-    let mut archive_repositories = HashMap::new();
     if view == View::Deleted {
         for (archive, access) in box_list::deleted(viewer).await? {
-            if let Ok(repository) = archive.repository() {
-                archive_repositories.insert(archive.id, visibility::answer_key(&repository));
-            }
             archives.push((archive.id, access));
         }
     }
@@ -109,8 +99,6 @@ pub async fn decide(
         view,
         others,
         archives,
-        others_repositories,
-        archive_repositories,
         t3,
         others_counts,
         github_error: viewer.github_error(),
@@ -241,6 +229,9 @@ pub struct Panels {
     /// How many unfinished jobs the person sees, for the navigation's badge, as
     /// `job_list::running` counts them.
     pub running_jobs: Option<usize>,
+    /// How many of those are the person's own. The stream counts these alone and sends
+    /// `running_jobs` without others' (`Others::NoToken`): the page adds others' from its load.
+    pub own_running_jobs: usize,
     /// `None` on the Deleted view, which shows no threads.
     pub attention: Option<Attention>,
     /// The person's warnings not dismissed, for the navigation's badge.
@@ -256,6 +247,7 @@ impl Panels {
             ("counts", serde_json::to_value(&self.counts)?),
             ("counts_as_of", serde_json::to_value(self.counts_as_of)?),
             ("running_jobs", serde_json::to_value(self.running_jobs)?),
+            ("own_running_jobs", serde_json::to_value(self.own_running_jobs)?),
             ("attention", serde_json::to_value(&self.attention)?),
             ("warnings", serde_json::to_value(self.warnings)?),
             ("archives", serde_json::to_value(&self.archives)?),
@@ -340,8 +332,13 @@ pub enum Statuses<'v, 'a> {
     AskBehind(&'v mut Viewer<'a>),
     /// The stream: what is cached, and nothing is asked. `allowed` holds, by
     /// `visibility::answer_key`, the repositories the stream's own recheck found the person may
-    /// read, with when: their own cards show GitHub's cached fields for those alone.
-    Kept { allowed: HashMap<String, Timestamp> },
+    /// read, with when: their own cards show GitHub's cached fields for those alone. `refused`
+    /// holds those it found the person may not read, with when: they apply as a stored refusal
+    /// does, stored or not.
+    Kept {
+        allowed: HashMap<String, Timestamp>,
+        refused: HashMap<String, Timestamp>,
+    },
 }
 
 /// The frame of `decision` for `user` now.
@@ -376,7 +373,7 @@ pub async fn frame(
     // Listing rows starts `sc ls` behind the page (`box_list::rows`), the person's own whatever
     // the view; a view without any starts none.
     let mut states_listed = !mine.is_empty();
-    let (rows, sandcastle_error) = match decision.view {
+    let (mut rows, sandcastle_error) = match decision.view {
         View::Active => (mine.into_iter().filter(BoxRow::active).collect(), mine_error),
         View::Mine => (mine, mine_error),
         View::Others => {
@@ -418,9 +415,21 @@ pub async fn frame(
         .await
         .inspect_err(|error| tracing::warn!(%error, "what a relaunch changes was not read"))
         .unwrap_or_default();
+    // A refusal the stream's own recheck brought hides the title and issue state of the person's
+    // own rows as a stored one does (`box_list`), whether it was stored or not.
+    if let Statuses::Kept { refused, .. } = &statuses {
+        for row in &mut rows {
+            let record = &records[&row.machine];
+            if record.user_id == user.id && refused.contains_key(&visibility::answer_key(&record.target()?.repository))
+            {
+                row.title = None;
+                row.issue_state = None;
+            }
+        }
+    }
     let mut statuses = match &mut statuses {
         Statuses::AskBehind(viewer) => pull_status::of_all(viewer, &shown).await?,
-        Statuses::Kept { allowed } => pull_status::kept(user, &shown, allowed).await?,
+        Statuses::Kept { allowed, refused } => pull_status::kept(user, &shown, allowed, refused).await?,
     };
     let mut cards = Vec::with_capacity(rows.len());
     for mut row in rows {
@@ -473,9 +482,10 @@ pub async fn frame(
             counts_as_of,
             running_jobs: match decision.others_counts {
                 Others::Known(others) => Some(own_running + others.running),
-                Others::NoToken | Others::Nobody => Some(own_running),
+                Others::NoToken => Some(own_running),
                 Others::NotKnown => None,
             },
+            own_running_jobs: own_running,
             attention,
             warnings: warnings::count(user).await?,
             archives,
@@ -498,7 +508,6 @@ async fn counts(user: &User, mine: &[BoxRow], others: Others) -> laravel::Result
             Some(own_deleted(user).await? + others.deleted),
             Some(others.at),
         ),
-        Others::Nobody => (Some(0), Some(own_deleted(user).await?), None),
         Others::NoToken | Others::NotKnown => (None, None, None),
     };
     let counts = Counts {

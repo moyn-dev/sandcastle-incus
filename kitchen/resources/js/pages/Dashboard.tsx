@@ -27,6 +27,8 @@ interface Props extends SharedProps {
     counts: Record<View, number | null>;
     /** When others' Boxes and archives were counted; `null` while their counts are the rows shown or not known. */
     counts_as_of: string | null;
+    /** The person's own unfinished jobs, of `running_jobs`. */
+    own_running_jobs: number;
     boxes: CardData[];
     /** The Deleted view: the deleted Boxes whose archives the person may read. */
     archives: ArchiveSummary[];
@@ -53,6 +55,7 @@ function frameOf(props: Props): Frame {
             counts: props.counts,
             counts_as_of: props.counts_as_of,
             running_jobs: props.running_jobs ?? null,
+            own_running_jobs: props.own_running_jobs,
             attention: props.attention,
             warnings: props.warnings_count ?? null,
             archives: props.archives,
@@ -122,9 +125,10 @@ export default function Dashboard(props: Props) {
     const { view, herdr } = props;
     const frame = useMemo(() => frameOf(props), [props]);
     const live = useDashboardStream(view, frame);
-    const { counts, counts_as_of, attention, archives, banners } = live.panels;
+    const boxes = useMemo(() => live.order.map((machine) => live.cards[machine]), [live]);
+    const { panels } = live;
+    const { counts, counts_as_of, attention, banners, archives } = panels;
     const now = useNow();
-    const boxes = useMemo(() => live.order.map((machine) => live.cards[machine]), [live.order, live.cards]);
     const current = VIEWS.find((entry) => entry.view === view) ?? VIEWS[0];
     // Stored counts of others' Boxes age in a tab left open: past five minutes they are not shown.
     const expired = !!counts_as_of && now - new Date(counts_as_of).getTime() >= COUNTS_USABLE_MS;
@@ -156,7 +160,7 @@ export default function Dashboard(props: Props) {
     );
 
     return (
-        <AppLayout wide warnings={live.panels.warnings} running={live.panels.running_jobs}>
+        <AppLayout wide warnings={panels.warnings} running={panels.running_jobs}>
             {view !== 'deleted' && attention && <DashboardAttention attention={attention} />}
             <BoxList
                 boxes={view === 'deleted' ? [] : boxes}

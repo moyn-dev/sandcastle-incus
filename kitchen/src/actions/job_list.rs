@@ -91,7 +91,7 @@ pub async fn running(source: GitHubSource<'_>, user: &User) -> laravel::Result<O
         .await? as usize;
 
     Ok(match others_counts::of(source, user).await? {
-        Others::NoToken | Others::Nobody => Some(own),
+        Others::NoToken => Some(own),
         Others::NotKnown => None,
         Others::Known(others) => Some(own + others.running),
     })

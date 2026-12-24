@@ -88,6 +88,7 @@ pub async fn show(
         counts,
         counts_as_of,
         running_jobs,
+        own_running_jobs,
         attention,
         archives,
         banners,
@@ -121,6 +122,8 @@ pub async fn show(
             attention => attention,
             // The shared prop's count, as the frame has it, so the stream keeps it current.
             running_jobs => running_jobs,
+            // The stream follows the person's own jobs alone: the page keeps others' from here.
+            own_running_jobs => own_running_jobs,
         },
     ))
 }
