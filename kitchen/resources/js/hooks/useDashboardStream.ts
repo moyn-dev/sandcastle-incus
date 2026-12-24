@@ -35,10 +35,16 @@ export const FRAME_PROPS = [
     'warnings_count',
 ];
 
-/** Waits before each new connection after one failed: 1, 2, 5, 10, then 30 seconds. */
+/** Waits before each new connection after one failed: 1, 2, 5, 10, then every 30 seconds. */
 const BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
-/** When the 30-second retry fails too, the page reloads its frame this often and tries the stream again. */
-const FALLBACK_MS = 60_000;
+/**
+ * From a stream's first failure until its next frame, the page reloads its frame at once and then this often, while the
+ * stream retries on its backoff: with the membership's 10 seconds to answer, sooner than the T3 parts expire
+ * (`AUTHORIZED_FOR_MS`).
+ */
+const FALLBACK_MS = 30_000;
+/** The header of the fallback's reload: no stream brings that page the T3 part, so the Kitchen decides it itself. */
+const FALLBACK_HEADERS = { 'X-Dashboard-Fallback': '1' };
 /** The Kitchen pings every 15 seconds: a visible tab whose connection is quiet for longer than this opens a new one. */
 const WATCHDOG_MS = 40_000;
 /** How often the page checks its deadlines. */
@@ -84,16 +90,97 @@ function parsed(event: MessageEvent): unknown {
     }
 }
 
+type ReloadOptions = NonNullable<Parameters<typeof router.reload>[0]>;
+
+/**
+ * The reloads of one of the page's effects, which never apply after a change of view. Inertia accepts a late reload of
+ * the same component and path, so one that answers after the person chose another view would put the old view's Boxes
+ * and URL back. A navigation cancels the reload that runs and starts none until it finishes; `stop`, the effect's
+ * cleanup, cancels what still runs, also on back and forward, which fire no navigation. `reload` returns whether it
+ * started one.
+ */
+function ownReloads() {
+    let cancel: (() => void) | undefined;
+    let navigating = false;
+    const offStart = router.on('start', ({ detail: { visit } }) => {
+        if (visit.async) return;
+        navigating = true;
+        cancel?.();
+    });
+    const offFinish = router.on('finish', ({ detail: { visit } }) => {
+        if (!visit.async) navigating = false;
+    });
+    return {
+        reload(options: ReloadOptions) {
+            if (navigating) return false;
+            router.reload({ ...options, onCancelToken: (token) => (cancel = token.cancel) });
+            return true;
+        },
+        stop() {
+            offStart();
+            offFinish();
+            cancel?.();
+        },
+    };
+}
+
+/** The props a follow-up reloads: the frame, and whether `sc ls` still runs behind the page. */
+const FOLLOWED_PROPS = [...FRAME_PROPS, 'states_refreshing'];
+/** A follow-up reloads every 3 seconds, 12 times at most: 36 seconds, past `sc ls`'s 30-second timeout. */
+const FOLLOW_UP_MS = 3_000;
+const FOLLOW_UPS = 12;
+
+/**
+ * While the Kitchen asks `sc ls` behind a view without a stream (`states_refreshing`), the page reloads its frame every
+ * 3 seconds, 12 times at most, until the answer is in. A view with a stream has the answer from its stream.
+ */
+export function useStatesFollowUp(view: View, refreshing: boolean) {
+    const follows = refreshing && !STREAMED.includes(view);
+    useEffect(() => {
+        if (!follows) return;
+        const reloads = ownReloads();
+        let left = FOLLOW_UPS;
+        let timer: number | undefined;
+        // Each try counts, also one that a navigation cancelled or held back: a navigation that keeps the view, such
+        // as a card's action, does not run this effect again.
+        const next = (more: boolean) => {
+            left -= 1;
+            if (more && left > 0) follow();
+        };
+        const follow = () => {
+            timer = window.setTimeout(() => {
+                let more = true;
+                const started = reloads.reload({
+                    only: FOLLOWED_PROPS,
+                    onSuccess: (page) => {
+                        more = Boolean(page.props.states_refreshing);
+                    },
+                    onFinish: () => next(more),
+                });
+                if (!started) next(true);
+            }, FOLLOW_UP_MS);
+        };
+        follow();
+        return () => {
+            // The cancelled reload's `onFinish` sets a new timer, which the next line clears.
+            reloads.stop();
+            window.clearTimeout(timer);
+        };
+    }, [follows, view]);
+}
+
 /**
  * The Dashboard's cards and panels: the page's frame, then what its stream sends (#567). Only the person's own views
  * (`STREAMED`) have a stream, which sends nothing of others: Others' Boxes and the Deleted view show what the page
- * loaded until the next load, and others' numbers stay as the load gave them. One stream per tab, which the
- * page reconnects itself after 1, 2, 5, 10 and 30 seconds, and whose first event is a complete frame. Events of an older
- * connection are dropped. A visible tab whose connection is quiet for 40 seconds opens a new one. Without a stream (the
- * 30-second retry failed too, or no `EventSource`) the page reloads its frame every minute and tries the stream again;
- * one reload runs at a time, and its response is dropped when a stream event or ping arrived after it started. A
- * stream that ends for any reason but `reauth`, or whose `reauth` connection fails before its frame, first hides the T3
- * parts (`withheld`), then reloads the page, once a minute per reason, or retries the stream; where the browser refuses session storage it
+ * loaded until the next load (`useStatesFollowUp` brings `sc ls`'s answer), and others' numbers stay as the load gave them. One stream per tab, which the
+ * page reconnects itself after 1, 2, 5, 10 and then every 30 seconds, and whose first event is a complete frame. Events of an
+ * older connection are dropped. A visible tab whose connection is quiet for 40 seconds opens a new one, which counts as
+ * a failed connection, so a stream that a proxy holds back ends in the fallback. From the first failure until a frame
+ * arrives (or without `EventSource`, from the start) the page reloads its frame, at once on a failure and then every
+ * 30 seconds, while the stream retries; one reload runs at a time, none applies after a change of view (`ownReloads`), and its response is dropped when a
+ * stream event or ping arrived after it started. A
+ * stream that ends for any reason but `reauth`, or whose `reauth` connection fails before its frame (once per renewal), first
+ * hides the T3 parts (`withheld`), then reloads the page, once a minute per reason, or retries the stream; where the browser refuses session storage it
  * never reloads itself and offers a Reload button. A hidden tab, also one
  * opened in the background, closes its stream after a minute and tries nothing until it is visible again. The T3 parts
  * count 45 seconds after the Kitchen last checked the session and the membership; past that the page hides them. The
@@ -139,14 +226,16 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
         let asleep = false;
         // The stream ended for `reauth` and its new connection brought no frame yet.
         let renewing = false;
+        const reloads = ownReloads();
 
-        const reload = () => {
+        const reload = (fallback = false) => {
             if (reloadRunning.current) return;
             reloadRunning.current = true;
             reloading.current = applied.current;
             let answered = false;
-            router.reload({
+            const started = reloads.reload({
                 only: FRAME_PROPS,
+                headers: fallback ? FALLBACK_HEADERS : {},
                 onSuccess: () => {
                     answered = true;
                 },
@@ -156,6 +245,9 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
                     if (!answered) reloading.current = undefined;
                 },
             });
+            if (started) return;
+            reloadRunning.current = false;
+            reloading.current = undefined;
         };
         const close = () => {
             connection += 1;
@@ -164,23 +256,25 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
         };
         const fail = () => {
             close();
-            // A renewed connection that failed is an end like any other: nothing from before it stays.
-            if (renewing) dispatch({ type: 'withhold' });
+            // A renewed connection that failed is an end like any other: nothing from before it stays. Once, so that a
+            // fallback reload that brings the T3 parts back keeps them.
+            if (renewing) {
+                renewing = false;
+                dispatch({ type: 'withhold' });
+            }
             if (asleep) return;
             failures += 1;
-            if (failures > BACKOFF_MS.length) {
-                startFallback();
-                return;
-            }
+            // The T3 parts expire 45 seconds after the last check: the page asks for its frame now, not after the retries.
+            if (fallback === undefined && document.visibilityState === 'visible') reload(true);
+            startFallback();
             window.clearTimeout(reconnect);
-            reconnect = window.setTimeout(open, BACKOFF_MS[failures - 1]);
+            reconnect = window.setTimeout(open, BACKOFF_MS[Math.min(failures, BACKOFF_MS.length) - 1]);
         };
         const startFallback = () => {
             if (fallback !== undefined) return;
             fallback = window.setInterval(() => {
                 if (document.visibilityState !== 'visible') return;
-                reload();
-                if (!source) open();
+                reload(true);
             }, FALLBACK_MS);
         };
         const stopFallback = () => {
@@ -241,7 +335,6 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
                 const end = parsed(event as MessageEvent);
                 // The connection lasted its time: a new one passes the sign-in check again and renews the cookie.
                 if (record(end) && end.reason === 'reauth') {
-                    failures = 0;
                     renewing = true;
                     open();
                     return;
@@ -265,11 +358,8 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
         /** Hides what the page may no longer show, and opens a new connection for a visible tab whose stream is quiet. */
         const check = () => {
             if (Date.now() - authorized.current > AUTHORIZED_FOR_MS && !expired.current) dispatch({ type: 'expire' });
-            if (document.visibilityState !== 'visible' || asleep || fallback !== undefined) return;
-            if (source && Date.now() - lastEvent > WATCHDOG_MS) {
-                failures = 0;
-                open();
-            }
+            if (document.visibilityState !== 'visible' || asleep) return;
+            if (source && Date.now() - lastEvent > WATCHDOG_MS) fail();
         };
         /** On a resume: reload an old frame, and reopen a closed or quiet stream. */
         const resume = () => {
@@ -278,11 +368,8 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
             asleep = false;
             check();
             if (Date.now() - authorized.current > RELOAD_AFTER_MS) reload();
-            if (!source || Date.now() - lastEvent > WATCHDOG_MS) {
-                failures = 0;
-                stopFallback();
-                open();
-            }
+            // Only a frame resets the failures: a stream that a resume reopens has delivered nothing yet.
+            if (!source || Date.now() - lastEvent > WATCHDOG_MS) open();
         };
         const visibility = () => {
             if (document.visibilityState === 'visible') return resume();
@@ -305,6 +392,7 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
         return () => {
             closed = true;
             close();
+            reloads.stop();
             window.clearTimeout(reconnect);
             window.clearTimeout(hidden);
             window.clearInterval(checking);

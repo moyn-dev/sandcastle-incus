@@ -29,11 +29,29 @@ function answer(value: unknown): JobAnswer | null {
 }
 
 /**
+ * What a card's visit came to: the job the Kitchen started for the card's Box (`started_job`), or why it started none.
+ * Two tabs share the session, so a tab can be answered with the other tab's job: a job of another Box is not this
+ * card's to follow, and the card stops waiting, as after a cancelled visit; its next frame shows its own job if one
+ * started.
+ */
+export function visited(props: Record<string, unknown>, machine: string): Pending | null {
+    const started = props.started_job;
+    if (typeof started === 'object' && started !== null) {
+        const { job, machine: of } = started as Record<string, unknown>;
+        if (typeof job === 'number') return of === machine ? { phase: 'following', job } : null;
+    }
+    return {
+        phase: 'failed',
+        message: typeof props.status === 'string' ? props.status : 'The Kitchen did not start it.',
+    };
+}
+
+/**
  * A card's action: busy from the click until the job the Kitchen started for it ends, which it follows by its id through
  * `/jobs/{id}/state`, so a newer job of the Box cannot hide how this one ended. A refusal, a failed job and a request that
  * did not arrive each leave a line on the card; a cancelled one clears the busy state.
  */
-export default function useCardAction() {
+export default function useCardAction(machine: string) {
     const [pending, setPending] = useState<Pending | null>(null);
     const followed = pending?.phase === 'following' ? pending.job : null;
 
@@ -67,16 +85,7 @@ export default function useCardAction() {
         setPending({ phase: 'sending' });
         visit({
             preserveScroll: true,
-            onSuccess: (page) => {
-                const job = page.props.started_job;
-                if (typeof job === 'number') setPending({ phase: 'following', job });
-                else
-                    setPending({
-                        phase: 'failed',
-                        message:
-                            typeof page.props.status === 'string' ? page.props.status : 'The Kitchen did not start it.',
-                    });
-            },
+            onSuccess: (page) => setPending(visited(page.props, machine)),
             // A visit that another one cancelled may or may not have reached the Kitchen: the card stops waiting, and the
             // next frame shows the job if one started.
             onCancel: () => setPending((now) => (now?.phase === 'sending' ? null : now)),
