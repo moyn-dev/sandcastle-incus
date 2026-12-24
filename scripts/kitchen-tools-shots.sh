@@ -11,7 +11,8 @@
 # other outbound request. Writes to the out dir (default a new directory under /tmp):
 #   tools-{desktop,phone}-{light,dark}.png                  /tools, full page, 1280x900 and 390x844
 #   tools-others-{desktop,phone}-{light,dark}.png           /tools?boxes=others (20 Boxes)
-#   tools-others-behind-codex-{desktop,phone}-{light,dark}.png  after "Show the Boxes behind on Codex"
+#   tools-others-behind-codex-{desktop,phone}-{light,dark}.png  after a click on Codex's count
+#   tools-relaunch-{button,sheet}-{desktop,phone}-{light,dark}.png  a running Box's relaunch button, and its sheet
 #   tools.json, tools-others.json                           the page props (an Inertia visit)
 #   server.log, upstream.log, sc-calls.log, refresh-*.log, images.log
 #
@@ -143,6 +144,25 @@ grep -q $'\t504\t/github/repos/openai/codex/' "$dir/upstream.log" ||
 
 kitchen images:read >"$out/images.log" 2>&1
 cat "$out/images.log" >&2
+
+# The Tools page reads only the kept `sc ls` listing and never starts one, so without it every Box is
+# `unknown` and none has a relaunch button. The Dashboard starts one behind the page (sc::refresh_behind),
+# which the stand-in answers with 17 of the 20 Machines running.
+curl -fsS -o /dev/null -b "$dir/ada.jar" "$base/"
+python3 -I - "$dir/database.sqlite" <<'PY' || { echo "shots: no sc listing was kept" >&2; exit 1; }
+import sqlite3, sys, time
+db = sqlite3.connect(sys.argv[1], timeout=10)
+tables = [t for (t,) in db.execute("select name from sqlite_master where type = 'table'")
+          if any(c[1] == "key" for c in db.execute(f'pragma table_info("{t}")'))]
+for _ in range(100):
+    for table in tables:
+        if db.execute(f'select 1 from "{table}" where key like ? and key not like ?',
+                      ("%sc-listing:%", "%sc-listing:%:%")).fetchone():
+            print(f"shots: the sc listing is kept in {table}", file=sys.stderr)
+            sys.exit(0)
+    time.sleep(0.2)
+sys.exit(1)
+PY
 
 # The page props: an Inertia visit answers its page object as JSON. A stale X-Inertia-Version would
 # answer 409, so it is read from the first page's data-page first.
