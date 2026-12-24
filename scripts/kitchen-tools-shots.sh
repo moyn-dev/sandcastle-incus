@@ -37,7 +37,7 @@ mkdir -p "$out"
 out="$(realpath "$out")"
 
 for p in "$port" "$upstream_port"; do
-  if ss -ltn "sport = :$p" | grep -q LISTEN; then
+  if ss -ltn "sport = :$p" | grep -c LISTEN >/dev/null; then
     echo "shots: port $p is in use; set SHOTS_PORT or SHOTS_UPSTREAM_PORT" >&2
     exit 1
   fi
@@ -186,6 +186,6 @@ node "$helpers/browser.js" "$dir/browser.json"
 stop "$server"; server=""
 stop "$fake"; fake=""
 for p in "$port" "$upstream_port"; do
-  ! ss -ltn "sport = :$p" | grep -q LISTEN || echo "shots: something still listens on $p" >&2
+  ! ss -ltn "sport = :$p" | grep -c LISTEN >/dev/null || echo "shots: something still listens on $p" >&2
 done
 echo "$out"
