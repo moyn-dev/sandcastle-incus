@@ -41,6 +41,9 @@ fn environment() -> ApplicationBuilder {
         ("KITCHEN_REPOSITORY_IMAGES", "false"),
         // A test runs the tick itself (`app.tick("t3-attention")`), never a served Kitchen.
         ("KITCHEN_T3_ATTENTION", "false"),
+        // Nor does a served Kitchen ask GitHub for pull requests behind a test
+        // (`app.tick("pull-refresh")`, `tests/pull_refresh.rs`).
+        ("KITCHEN_PULL_REFRESH", "false"),
         ("MAIL_MAILER", "log"),
         ("OTEL_SDK_DISABLED", "true"),
         ("QUEUE_CONNECTION", "sync"),

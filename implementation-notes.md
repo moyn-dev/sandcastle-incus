@@ -5,6 +5,46 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-24: pull request status in the background, the choices the brief left open (#554)
+
+- **Answers are shared within one launcher's pass, never across launchers.** The brief asks one GitHub ask per
+  repository and pass across Boxes; across launchers that would put an answer one person's token got onto another
+  person's Box, which R2 rules out. So the memo is per launcher, and with two Boxes of one launcher a pass that is
+  where the saving is. Alternative: a pass-wide memo keyed by token; equal in effect, more state.
+- **A Box asked about is noted for 2 minutes (`pull-refresh:tried:<id>:<launched_at>`).** A refused or failing Box
+  writes no status, so "older than 2 minutes" alone would pick it every 10 seconds and spend the launcher's 50 in five
+  minutes on one repository check. The note keeps a pass from asking the same Box within the staleness window.
+- **No Box starts after 8 s, and a started one keeps its 10 s.** Ticks never overlap (laravel-rust's `Ticks::every`
+  counts from the end of the last), so a pass can run up to about 18 s without a second pass beside it. Cutting the
+  in-flight asks at 8 s would make the 10 s timeout, and the timeout backoff, unreachable.
+- **A launcher's Boxes are asked one after another; launchers run 4 at once.** "4 asks in flight" then holds with no
+  shared lock on the memo, and a failure ends the launcher's pass before their next Box spends more of the budget.
+- **Every failure that is not a rate limit, a `401` or a spent budget doubles the wait**, not only `5xx` and
+  timeouts: a body that does not parse or a connection that fails says as little about the next ask.
+- **The 5-minute cap is sliding (a list of at most 50 times), the hour fixed.** "50 in any 5 min" in the brief; a
+  fixed 5-minute window would let 100 through across a boundary. Fifty in any five minutes is already at most 600 an hour, so the
+  hourly window binds only when it started inside a burst; both are kept because the brief names both.
+- **Refused comes from the repository check alone.** A pull request's `404` is `NoPull`, per final decision 3 ("never
+  by a pull request's `404`"), which the brief's "403/404 on the repository or pull" would otherwise contradict.
+- **Two sources without a migration.** "Closes only when every source readable at opening reads passing" is kept by
+  carrying a refused source's last read of the same pull request and commit (`pull_status::carried`): a source that
+  failed at opening and is refused now still reads failing, and a new commit is a new occurrence anyway. A column on
+  `warnings` with the sources at opening was the alternative.
+- **A pull request no source could be read of is "not listed"** for the sweep: its row is neither closed nor seen, so
+  it leaves the count after 2 minutes and keeps its dismissal, as a Box that does not answer does. Keeping it counted
+  would need a time for checks nobody read.
+- **The tick skips the shared `pull-checks:` cache.** It keeps `(Checks, Review)` across people without sources; the
+  tick reads both sources each time, which costs three requests a pull request inside the budget.
+- **The tick does not write over a newer status**, and clears `<key>:failed` when it keeps one: a card's failure
+  would otherwise mark the tick's fresh answer stale.
+- **The status key changed shape**, so statuses from before the deploy are not read: each card asks once and the
+  tick refills running Boxes within its first passes. `agent_sessions::index` read the key by hand and now reads
+  `pull_status::cached`.
+- **`KITCHEN_PULL_REFRESH` defaults on** and tests default it off (`src/testing.rs`), as `KITCHEN_T3_ATTENTION`.
+- **The bench needs no change**: the tick's asks go through simulated GitHub's `Source::of`, which logs
+  `simulated GitHub answers`, and with no page open in the idle phase they are the only ones, so `github_answers`
+  over `seconds` is the background asks per minute.
+
 ## 2026-12-24: The Kitchen's test lock failures: `--no-fail-fast` here, the fix in the framework (#336, #581)
 
 - **The cause is in laravel-rust 0.2.0, and 0.5.0 still has it.** When a test's application drops, its slot's file

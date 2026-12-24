@@ -16,8 +16,8 @@ use laravel::task;
 use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
-use crate::actions::github::pulls::{self, CheckAnswer, PullAnswer, ReviewAnswer};
-use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, IssueState, Repository, RepositoryAccess};
+use crate::actions::github::pulls::{self, CheckAnswer, CheckRun, PullAnswer, ReviewAnswer};
+use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, Issue, IssueState, Repository, RepositoryAccess};
 use crate::actions::launch::TargetKind;
 use crate::actions::task_outcomes::{self, Learned};
 use crate::actions::visibility::{self, Viewer};
@@ -88,6 +88,77 @@ pub struct PullStatus {
     pub mergeable: Mergeable,
     pub head_sha: String,
     pub updated_at: String,
+    /// What each source of the checks read, when the `pull-refresh` tick asked for them (#554).
+    /// `None` in a status the card's ask behind it wrote, whose `checks` count a source GitHub
+    /// refused as no check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sources: Option<CheckSources>,
+}
+
+impl PullStatus {
+    /// When GitHub last read this pull request's checks, in a status checked at `checked_at`: the
+    /// oldest read its `checks` rest on. `None` when no source of them was read, which says
+    /// nothing of them: no warning opens or closes on it.
+    pub fn checks_read_at(&self, checked_at: Timestamp) -> Option<Timestamp> {
+        match &self.sources {
+            None => Some(checked_at),
+            Some(sources) => [sources.statuses, sources.runs]
+                .into_iter()
+                .flatten()
+                .map(|read| read.at)
+                .min(),
+        }
+    }
+}
+
+/// The two sources of a pull request's checks, each read or not (#554, decision 4): the commit
+/// statuses and the check runs. A source GitHub refused keeps what it read last of the same pull
+/// request and commit, with that read's time ([`carried`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckSources {
+    pub statuses: Option<SourceRead>,
+    pub runs: Option<SourceRead>,
+}
+
+/// What one source of the checks said, and when GitHub said it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceRead {
+    pub checks: Checks,
+    pub at: Timestamp,
+}
+
+impl CheckSources {
+    /// The sources of `answer` as GitHub read them at `at`.
+    pub fn read(answer: &CheckAnswer, at: Timestamp) -> Self {
+        Self {
+            statuses: answer.statuses.as_ref().map(|statuses| SourceRead {
+                checks: checks_in(statuses, &[]),
+                at,
+            }),
+            runs: answer.runs.as_ref().map(|runs| SourceRead {
+                checks: checks_in(&[], runs),
+                at,
+            }),
+        }
+    }
+
+    /// The checks of the sources read: one that fails fails them, as [`checks_of`] counts.
+    /// `None` when neither was read.
+    pub fn checks(&self) -> Option<Checks> {
+        let read: Vec<Checks> = [self.statuses, self.runs]
+            .into_iter()
+            .flatten()
+            .map(|read| read.checks)
+            .collect();
+        [Checks::Failing, Checks::Pending, Checks::Passing, Checks::None]
+            .into_iter()
+            .find(|checks| read.contains(checks))
+    }
+
+    /// Whether GitHub refused a source in this read.
+    pub fn unreadable(&self) -> bool {
+        self.statuses.is_none() || self.runs.is_none()
+    }
 }
 
 /// What the Box list shows of a Box's issue and pull request.
@@ -236,11 +307,19 @@ fn refresh_behind(token: Option<Token>, person: User, record: BoxRecord, key: St
                 if access < RepositoryAccess::Read {
                     return Ok(());
                 }
-                let status = asked(&token, person.id, &record).await?;
+                let (status, learned) = asked(
+                    &mut Behind {
+                        token: &token,
+                        person: person.id,
+                    },
+                    &record,
+                )
+                .await?;
                 if lock.refresh().await? {
                     store.put(&key, &status, 7.days()).await?;
                     store.forget(&failed_key(&key)).await?;
                 }
+                record_learned(&record, &learned).await;
                 Ok(())
             });
             if let Err(error) = asked.await.and_then(|asked| asked) {
@@ -256,7 +335,7 @@ fn refresh_behind(token: Option<Token>, person: User, record: BoxRecord, key: St
     })
 }
 
-fn failed_key(key: &str) -> String {
+pub fn failed_key(key: &str) -> String {
     format!("{key}:failed")
 }
 
@@ -265,8 +344,15 @@ pub async fn cached(record: &BoxRecord) -> laravel::Result<Option<BoxStatus>> {
     Ok(cache::store(STORE)?.get(&key(record)?).await.unwrap_or(None))
 }
 
-fn key(record: &BoxRecord) -> laravel::Result<String> {
-    Ok(format!("box-status:{}:{}", record.machine, record.target()?))
+/// One status per Launch of the Box: a relaunch starts from none, and a status asked for the Launch
+/// before it is never kept for this one (#554).
+pub fn key(record: &BoxRecord) -> laravel::Result<String> {
+    Ok(format!(
+        "box-status:{}:{}:{}",
+        record.machine,
+        record.launched_at.as_millisecond(),
+        record.target()?
+    ))
 }
 
 fn stale(last: Option<BoxStatus>, record: &BoxRecord) -> BoxStatus {
@@ -293,29 +379,95 @@ fn stale(last: Option<BoxStatus>, record: &BoxRecord) -> BoxStatus {
     }
 }
 
-async fn asked(token: &Token, person: u64, record: &BoxRecord) -> laravel::Result<BoxStatus> {
+/// How a status asks GitHub: the card's ask behind its answer ([`Behind`]), or the
+/// `pull-refresh` tick's, which spends a launcher's budget and asks each question once a pass
+/// (#554).
+pub(crate) trait Asks {
+    async fn pull(&mut self, repository: &Repository, number: u64) -> laravel::Result<Option<PullAnswer>>;
+    async fn pulls_from_branch(&mut self, repository: &Repository, branch: &str) -> laravel::Result<Vec<PullAnswer>>;
+    async fn recent_pulls(&mut self, repository: &Repository) -> laravel::Result<Vec<PullAnswer>>;
+    async fn issue(&mut self, repository: &Repository, number: u64) -> laravel::Result<Option<Issue>>;
+    /// The pull request's checks and review, with the sources the checks were read from when
+    /// the asker tells them apart.
+    async fn checks_and_review(
+        &mut self,
+        repository: &Repository,
+        answer: &PullAnswer,
+    ) -> laravel::Result<(Checks, Option<CheckSources>, Review)>;
+}
+
+/// The card's ask behind its answer, with the viewer's token, as before #554.
+struct Behind<'a> {
+    token: &'a Token,
+    person: u64,
+}
+
+impl Asks for Behind<'_> {
+    async fn pull(&mut self, repository: &Repository, number: u64) -> laravel::Result<Option<PullAnswer>> {
+        pulls::pull(self.token, repository, number).await
+    }
+
+    async fn pulls_from_branch(&mut self, repository: &Repository, branch: &str) -> laravel::Result<Vec<PullAnswer>> {
+        pulls::pulls_from_branch(self.token, repository, branch).await
+    }
+
+    async fn recent_pulls(&mut self, repository: &Repository) -> laravel::Result<Vec<PullAnswer>> {
+        recent_pulls(self.token, self.person, repository).await
+    }
+
+    async fn issue(&mut self, repository: &Repository, number: u64) -> laravel::Result<Option<Issue>> {
+        github::issue(self.token, repository, number).await
+    }
+
+    async fn checks_and_review(
+        &mut self,
+        repository: &Repository,
+        answer: &PullAnswer,
+    ) -> laravel::Result<(Checks, Option<CheckSources>, Review)> {
+        let (checks, review) = checks_and_review(self.token, repository, answer).await?;
+
+        Ok((checks, None, review))
+    }
+}
+
+/// Keeps what a status learned of the task's pull requests for the statistics.
+pub(crate) async fn record_learned(record: &BoxRecord, learned: &[Learned]) {
+    let Ok(target) = record.target() else {
+        return;
+    };
+    for learned in learned {
+        // The Box list is worth more than the statistics.
+        if let Err(error) = task_outcomes::record(&target.repository, learned).await {
+            tracing::warn!(repository = %target.repository, number = learned.number, %error, "a pull request's outcome was not kept");
+        }
+    }
+}
+
+/// The Box's status as GitHub answers `asks` now, and what it learned of the task's pull
+/// requests. Nothing is written.
+pub(crate) async fn asked(asks: &mut impl Asks, record: &BoxRecord) -> laravel::Result<(BoxStatus, Vec<Learned>)> {
     let target = record.target()?;
     let repository = &target.repository;
     let own = match target.kind {
-        TargetKind::PullRequest(number) => pulls::pull(token, repository, number).await?.into_iter().collect(),
-        _ => pulls::pulls_from_branch(token, repository, &record.branch).await?,
+        TargetKind::PullRequest(number) => asks.pull(repository, number).await?.into_iter().collect(),
+        _ => asks.pulls_from_branch(repository, &record.branch).await?,
     };
     let main = own.first().map(|answer| answer.number);
     let (answers, issue) = match target.kind {
         TargetKind::Issue(number) => {
-            let recent = recent_pulls(token, person, repository).await?;
+            let recent = asks.recent_pulls(repository).await?;
             let follow_ups = recent
                 .into_iter()
                 .filter(|answer| follows_up(answer, repository, &record.branch));
             (
                 newest_first(own.into_iter().chain(follow_ups)),
-                github::issue(token, repository, number).await?,
+                asks.issue(repository, number).await?,
             )
         }
         // Another Box of a pull request (#547) works on a branch of its own, and its pull requests
         // from there are its own too, after the one it is for.
         TargetKind::PullRequest(_) if record.instance.is_some() => {
-            let from_branch = pulls::pulls_from_branch(token, repository, &record.branch).await?;
+            let from_branch = asks.pulls_from_branch(repository, &record.branch).await?;
             (
                 own.into_iter().chain(newest_first(from_branch.into_iter())).collect(),
                 None,
@@ -336,21 +488,22 @@ async fn asked(token: &Token, person: u64, record: &BoxRecord) -> laravel::Resul
             // A list leaves out `mergeable`, so the pull request is asked for itself...
             let answer = match target.kind {
                 TargetKind::PullRequest(number) if answer.number == number => answer,
-                _ => pulls::pull(token, repository, answer.number).await?.unwrap_or(answer),
+                _ => asks.pull(repository, answer.number).await?.unwrap_or(answer),
             };
-            let (checks, review) = checks_and_review(token, repository, &answer).await?;
-            learned.push(Learned::of(repository, &answer, Some(checks)));
-            status_of(answer, checks, review)
+            let (checks, sources, review) = asks.checks_and_review(repository, &answer).await?;
+            // A source GitHub refused says nothing of the outcome.
+            let known = sources.map_or(Some(checks), |sources| {
+                sources.checks().filter(|_| !sources.unreadable())
+            });
+            learned.push(Learned::of(repository, &answer, known));
+            PullStatus {
+                sources,
+                ..status_of(answer, checks, review)
+            }
         } else {
             learned.push(Learned::of(repository, &answer, None));
             status_of(answer, Checks::None, Review::Required)
         });
-    }
-    for learned in &learned {
-        // The Box list is worth more than the statistics.
-        if let Err(error) = task_outcomes::record(repository, learned).await {
-            tracing::warn!(%repository, number = learned.number, %error, "a pull request's outcome was not kept");
-        }
     }
     let pull = statuses.iter().find(|status| main == Some(status.number)).cloned();
 
@@ -360,17 +513,47 @@ async fn asked(token: &Token, person: u64, record: &BoxRecord) -> laravel::Resul
         _ => (stale(None, record).issue_state, record.title.clone()),
     };
 
-    Ok(BoxStatus {
-        pull,
-        pulls: statuses,
-        issue_state,
-        title,
-        stale: false,
-        checked_at: Some(now()),
-        refreshing: false,
-        github_hidden: false,
-        github_refused: false,
-    })
+    Ok((
+        BoxStatus {
+            pull,
+            pulls: statuses,
+            issue_state,
+            title,
+            stale: false,
+            checked_at: Some(now()),
+            refreshing: false,
+            github_hidden: false,
+            github_refused: false,
+        },
+        learned,
+    ))
+}
+
+/// `status` with each source of a pull request's checks that GitHub refused now taken from
+/// `previous`, the Box's last status, when it read that source for the same pull request and
+/// commit, with that read's time (#554). Its `checks` are those of the sources then; with neither
+/// read they are `none`, and [`PullStatus::checks_read_at`] says they were not read.
+pub fn carried(mut status: BoxStatus, previous: Option<&BoxStatus>) -> BoxStatus {
+    for pull in &mut status.pulls {
+        let Some(sources) = &mut pull.sources else {
+            continue;
+        };
+        let before = previous
+            .into_iter()
+            .flat_map(|previous| &previous.pulls)
+            .find(|before| before.number == pull.number && before.head_sha == pull.head_sha)
+            .and_then(|before| before.sources);
+        if let Some(before) = before {
+            sources.statuses = sources.statuses.or(before.statuses);
+            sources.runs = sources.runs.or(before.runs);
+        }
+        pull.checks = sources.checks().unwrap_or(Checks::None);
+    }
+    if let Some(main) = &status.pull {
+        status.pull = status.pulls.iter().find(|pull| pull.number == main.number).cloned();
+    }
+
+    status
 }
 
 /// The repository's newest pull requests, asked once for all of a person's Boxes of it.
@@ -450,6 +633,7 @@ fn status_of(answer: PullAnswer, checks: Checks, review: Review) -> PullStatus {
         title: answer.title,
         head_sha: answer.head.sha,
         updated_at: answer.updated_at,
+        sources: None,
     }
 }
 
@@ -466,13 +650,20 @@ pub fn state_of(answer: &PullAnswer) -> PullState {
     }
 }
 
-/// A failure anywhere fails the checks; otherwise one still running keeps them pending.
+/// A failure anywhere fails the checks; otherwise one still running keeps them pending. A source
+/// GitHub refused counts as no check.
 pub fn checks_of(answer: &CheckAnswer) -> Checks {
-    let failed_status = answer
-        .statuses
+    checks_in(
+        answer.statuses.as_deref().unwrap_or_default(),
+        answer.runs.as_deref().unwrap_or_default(),
+    )
+}
+
+fn checks_in(statuses: &[String], runs: &[CheckRun]) -> Checks {
+    let failed_status = statuses
         .iter()
         .any(|state| matches!(state.as_str(), "failure" | "error"));
-    let failed_run = answer.runs.iter().any(|run| {
+    let failed_run = runs.iter().any(|run| {
         matches!(
             run.conclusion.as_deref(),
             Some("failure" | "timed_out" | "cancelled" | "action_required" | "startup_failure")
@@ -481,16 +672,12 @@ pub fn checks_of(answer: &CheckAnswer) -> Checks {
     if failed_status || failed_run {
         return Checks::Failing;
     }
-    let running = answer.statuses.iter().any(|state| state == "pending")
-        || answer.runs.iter().any(|run| run.status != "completed");
+    let running = statuses.iter().any(|state| state == "pending") || runs.iter().any(|run| run.status != "completed");
     if running {
         return Checks::Pending;
     }
-    let passed = answer.statuses.iter().any(|state| state == "success")
-        || answer
-            .runs
-            .iter()
-            .any(|run| run.conclusion.as_deref() == Some("success"));
+    let passed = statuses.iter().any(|state| state == "success")
+        || runs.iter().any(|run| run.conclusion.as_deref() == Some("success"));
 
     if passed { Checks::Passing } else { Checks::None }
 }
@@ -538,8 +725,8 @@ mod tests {
 
     fn checks(statuses: &[&str], runs: Vec<CheckRun>) -> Checks {
         checks_of(&CheckAnswer {
-            statuses: statuses.iter().map(|state| (*state).to_owned()).collect(),
-            runs,
+            statuses: Some(statuses.iter().map(|state| (*state).to_owned()).collect()),
+            runs: Some(runs),
         })
     }
 

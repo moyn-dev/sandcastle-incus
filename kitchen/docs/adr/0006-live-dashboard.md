@@ -49,7 +49,9 @@ poll of its card.
    request.
    The row's `title` and `issue_state` are the record's, which the webhook keeps
    current, unless a refusal is stored (`visibility::denied`), as before step 2.
-   Server-side freshness of the statuses is step 3's (#554).
+   Server-side freshness of the statuses is step 3's (#554, ADR-0007): the
+   `pull-refresh` tick asks with each launcher's own token, and `/status` finds
+   its newer status.
 4. **Nothing new is stored.** Each stream builds its frame every second from
    stored state: the records, the kept `sc ls` listing, the caches of the ticks
    and samplers, the jobs. A stream keeps the samples of the last hour that it

@@ -10,7 +10,6 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read};
 
-use laravel::cache;
 use laravel::db;
 use laravel::model::{create, update};
 use laravel::prelude::*;
@@ -21,7 +20,7 @@ use super::insights::{self, Facts, Insight};
 use super::native::{Native, Store};
 use super::{Event, Parsed, TITLE_CHARS, What, agy, claude, codex, metrics, stored_text, t3};
 use crate::actions::archives;
-use crate::actions::pull_status::{BoxStatus, PullState};
+use crate::actions::pull_status::{self, BoxStatus, PullState};
 use crate::actions::redact::Redactor;
 use crate::actions::session_store;
 use crate::models::{
@@ -423,16 +422,7 @@ async fn known_merged(record: Option<&BoxRecord>) -> bool {
     if record.target_state == Some(TargetState::Merged) {
         return true;
     }
-    let Ok(target) = record.target() else {
-        return false;
-    };
-    let Ok(store) = cache::store("database") else {
-        return false;
-    };
-    let status: Option<BoxStatus> = store
-        .get(&format!("box-status:{}:{target}", record.machine))
-        .await
-        .unwrap_or(None);
+    let status: Option<BoxStatus> = pull_status::cached(record).await.unwrap_or(None);
 
     status
         .and_then(|status| status.pull)

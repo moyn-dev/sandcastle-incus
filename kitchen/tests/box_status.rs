@@ -4,7 +4,7 @@ mod support;
 
 use std::time::Duration;
 
-use app::actions::{github, github_grant, visibility};
+use app::actions::{github, github_grant, pull_status, visibility};
 use app::models::{BoxRecord, TargetState, User};
 use laravel::auth::social::Token;
 use laravel::cache;
@@ -424,7 +424,7 @@ async fn a_coworkers_failed_ask_shows_a_refused_launcher_nothing(app: Applicatio
     let record = BoxRecord::first_where(BoxRecord::machine.eq(&machine))
         .await?
         .expect("a Box");
-    let failed = format!("box-status:{}:{}:failed", record.machine, record.target()?);
+    let failed = pull_status::failed_key(&pull_status::key(&record)?);
     cache::store("database")?
         .put(&failed, Timestamp::from(laravel::now()), 60.seconds())
         .await?;

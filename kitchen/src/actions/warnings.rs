@@ -21,8 +21,10 @@
 //!   freshest status that lists it says its checks do not fail or it is merged or closed, or when
 //!   no Box of its repository is left ([`PullsSeen::observes`]). A status lists ten pull requests
 //!   at most, so one that lists it not is no observation: the row is not seen and leaves the count.
-//!   The statuses are the ones the Box cards ask for with the person's own token
-//!   (`pull_status::of`), so a pull request's warning is as fresh as the last card poll.
+//!   The statuses are the ones the `pull-refresh` tick asks for with the launcher's own token
+//!   (#554), or a Box card with the person's (`pull_status::of`), whichever is newer. A pull
+//!   request whose checks no source could be read of counts as not listed, and one whose checks
+//!   rest on a source read earlier (`PullStatus::checks_read_at`) counts as seen then.
 //! - A row not seen for [`SHOWN_FOR`] is neither counted nor listed, without being closed: a Box
 //!   that answers again brings it back with its dismissal.
 
@@ -679,6 +681,11 @@ async fn observe_pulls(records: &[&BoxRecord]) -> laravel::Result<PullsSeen> {
             continue;
         };
         for pull in status.pulls {
+            // Checks GitHub let no source of be read say nothing of the pull request (#554): it
+            // is as if this status did not list it.
+            let Some(at) = pull.checks_read_at(at) else {
+                continue;
+            };
             let url = pull.url.to_ascii_lowercase();
             if freshest.get(&url).is_none_or(|(known, _)| *known < at) {
                 freshest.insert(url, (at, pull));

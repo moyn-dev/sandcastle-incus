@@ -30,7 +30,7 @@ pub use self::simulated::{
     reach as simulated_reach, remember as remember_simulated, remembered as remembered_simulated,
     set_access as set_simulated_access, set_member as set_simulated_member, set_trouble as set_simulated_trouble,
 };
-pub use self::source::GitHubSource;
+pub use self::source::{GitHubSource, own_token_now};
 pub use self::target_state::target_state;
 pub use self::targets::{PullRequest, default_branch, pull_request};
 pub use self::token::{

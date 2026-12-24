@@ -573,6 +573,7 @@ async fn what_github_said_of_the_pull_request_is_shown_and_sent(app: Application
         mergeable: Mergeable::Unknown,
         head_sha: "abc".into(),
         updated_at: "2026-12-16T11:00:00Z".into(),
+        sources: None,
     };
     let status = BoxStatus {
         pull: Some(pull.clone()),
@@ -585,7 +586,7 @@ async fn what_github_said_of_the_pull_request_is_shown_and_sent(app: Application
         github_hidden: false,
         github_refused: false,
     };
-    let key = format!("box-status:{}:{}", record.machine, record.target()?);
+    let key = app::actions::pull_status::key(&record)?;
     cache::store("database")?.put(&key, &status, 1.hours()).await?;
 
     let opened = session("s-1").await?.id;

@@ -49,12 +49,14 @@ pub struct CheckRun {
     pub conclusion: Option<String>,
 }
 
-/// What GitHub says of the checks on a commit: each commit status's state (`error`, `failure`,
-/// `pending`, `success`) and the check runs.
+/// What GitHub says of the checks on a commit, from two sources: each commit status's state
+/// (`error`, `failure`, `pending`, `success`) and the check runs. A source is `None` when GitHub
+/// refused it (`403` or `404`), as it does a GitHub App's user token without the `statuses` or
+/// `checks` permission: it was not read, which is not the same as no check (#554).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CheckAnswer {
-    pub statuses: Vec<String>,
-    pub runs: Vec<CheckRun>,
+    pub statuses: Option<Vec<String>>,
+    pub runs: Option<Vec<CheckRun>>,
 }
 
 /// One submitted review, oldest first as GitHub lists them.
@@ -146,8 +148,8 @@ fn statuses(response: &Response) -> laravel::Result<Vec<String>> {
         .collect())
 }
 
-/// The commit statuses and check runs on a commit. A token that may not read them (a GitHub
-/// App's user token without `checks` or `statuses`) gets none, not an error.
+/// The commit statuses and check runs on a commit. A source the token may not read (a GitHub
+/// App's user token without `checks` or `statuses`) is `None`, not an error.
 pub async fn checks(token: &Token, repository: &Repository, sha: &str) -> laravel::Result<CheckAnswer> {
     let api = match Source::of(token).await? {
         Source::Simulated(person) => {
@@ -163,13 +165,13 @@ pub async fn checks(token: &Token, repository: &Repository, sha: &str) -> larave
         .query([("per_page", "100")])
         .await?;
     if !hidden(&response)? {
-        answer.statuses = statuses(&response)?;
+        answer.statuses = Some(statuses(&response)?);
     }
     let response = get(&api, token, &format!("/repos/{repository}/commits/{sha}/check-runs"))
         .query([("per_page", "100")])
         .await?;
     if !hidden(&response)? {
-        answer.runs = response.json::<Runs>()?.check_runs;
+        answer.runs = Some(response.json::<Runs>()?.check_runs);
     }
 
     Ok(answer)
@@ -310,8 +312,8 @@ impl<'a> AppReader<'a> {
         }
 
         Ok(Some(CheckAnswer {
-            statuses: statuses(&response)?,
-            runs,
+            statuses: Some(statuses(&response)?),
+            runs: Some(runs),
         }))
     }
 
