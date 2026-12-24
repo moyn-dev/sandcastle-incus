@@ -1301,3 +1301,37 @@ async fn a_changed_first_page_that_reaches_a_kept_release_ends_the_list_there(
     assert_eq!(table_line("codex").await?, "codex\t0.181.0");
     Ok(())
 }
+
+#[laravel::test(app = simulated_app)]
+async fn a_release_pulled_from_the_pages_read_is_not_kept(_app: Application) -> laravel::Result<()> {
+    let codex_list = |list: Value| {
+        publishers(client::fake())
+            .with("api.github.com/repos/openai/codex/releases/latest", 404)
+            .with("api.github.com/repos/openai/codex/releases?*", list)
+            .with("api.github.com/repos/*/releases/latest", 404)
+            .with("api.github.com/repos/*/releases?*", json!([]))
+            .with("api.github.com/*", 404)
+    };
+    {
+        let _before = codex_list(json!([
+            codex_release("0.181.0", false),
+            codex_release("0.180.0", false),
+            codex_release("0.179.0", false)
+        ]));
+        upstream::refresh().await?;
+    }
+    {
+        // 0.181.0 was pulled; the page reaches the kept 0.180.0.
+        let _after = codex_list(json!([codex_release("0.180.0", false)]));
+        upstream::refresh().await?;
+    }
+    let known = upstream::Known::of_tools().await?;
+    let tags: Vec<&str> = known.releases["openai/codex"]
+        .items
+        .iter()
+        .map(|release| release.tag.as_str())
+        .collect();
+    assert_eq!(tags, ["rust-v0.180.0", "rust-v0.179.0"]);
+    assert_eq!(table_line("codex").await?, "codex\t0.180.0");
+    Ok(())
+}

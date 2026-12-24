@@ -483,7 +483,16 @@ async fn releases(github: &GitHub, repo: &str, old: Releases) -> (Releases, Outc
             etag,
             items,
             reached_known,
-        } if reached_known => (etag, items.into_iter().chain(old.items).collect()),
+        } if reached_known => {
+            // The pages read are the truth down to their oldest release: a release pulled or turned
+            // into a prerelease there is gone, and only the kept ones below it fill in the rest.
+            let oldest = items.iter().map(|release| release.version).min();
+            let below = old
+                .items
+                .into_iter()
+                .filter(|kept| oldest.is_some_and(|oldest| kept.version < oldest));
+            (etag, items.into_iter().chain(below).collect())
+        }
         Listing::Read { etag, items, .. } => (etag, items),
         Listing::Stopped {
             read,
