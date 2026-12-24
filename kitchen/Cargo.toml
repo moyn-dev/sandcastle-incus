@@ -39,6 +39,9 @@ serde_json = "1"
 sha2 = "0.11"
 subtle = "2.6"
 tar = { version = "0.4", default-features = false }
+# The Dashboard's stream, gzipped with one window per connection (`http/gzip_events.rs`).
+# Already in the tree through tower-http, with its default backend.
+flate2 = "1"
 # The sibling repositories of a Box are asked about a few at a time (`github_app/box_token.rs`).
 # Already in the tree through the framework.
 futures-util = "0.3"

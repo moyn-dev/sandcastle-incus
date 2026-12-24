@@ -4,6 +4,7 @@
 
 mod support;
 
+use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
@@ -16,6 +17,7 @@ use app::actions::sc::{self, MachineState};
 use app::actions::visibility::Viewer;
 use app::http::handlers::dashboard_streams::{self, Pace};
 use app::models::{BoxActivitySample, BoxUsageSample, Job, JobKind, JobState, User};
+use flate2::write::GzDecoder;
 use laravel::http::client;
 use laravel::model::row;
 use laravel::model::{create, update};
@@ -189,21 +191,37 @@ async fn serve(app: &Application) -> Served {
 /// One event of the stream: its name and its data.
 type Received = (String, Value);
 
-/// The stream as a browser reads it, over HTTP/1.1 with a chunked body.
+/// The stream as a browser reads it, over HTTP/1.1 with a chunked body, gzipped when it says so.
 struct EventReader {
     reader: BufReader<TcpStream>,
     headers: String,
     text: String,
-    /// The bytes of every event read so far, as they came over the wire (chunk sizes aside).
+    /// The bytes of every event read so far, decoded (chunk sizes aside).
     bytes: usize,
+    /// The bytes of the body read so far, as they came over the wire (chunk sizes aside).
+    wire: usize,
+    /// Decodes each chunk as it arrives, when the stream is gzipped.
+    gzip: Option<GzDecoder<Vec<u8>>>,
+    /// Every event read so far, as it was sent, comments too.
+    blocks: Vec<String>,
 }
 
 impl Served {
+    /// The stream as a browser asks for it, which takes gzip and brotli.
     async fn stream(&self, query: &str, cookies: &str) -> EventReader {
+        self.stream_taking(query, cookies, &["gzip, br"]).await
+    }
+
+    /// The stream asked for with one `Accept-Encoding` field for each of `accept_encoding`.
+    async fn stream_taking(&self, query: &str, cookies: &str, accept_encoding: &[&str]) -> EventReader {
         let mut socket = TcpStream::connect(("127.0.0.1", self.port)).await.unwrap();
+        let accept_encoding: String = accept_encoding
+            .iter()
+            .map(|value| format!("Accept-Encoding: {value}\r\n"))
+            .collect();
         let request = format!(
             "GET /dashboard/stream{query} HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\n\
-             Accept-Encoding: gzip, br\r\nCookie: {cookies}\r\n\r\n"
+             {accept_encoding}Cookie: {cookies}\r\n\r\n"
         );
         socket.write_all(request.as_bytes()).await.unwrap();
         let mut reader = BufReader::new(socket);
@@ -217,11 +235,17 @@ impl Served {
             headers.push_str(&line.to_ascii_lowercase());
         }
 
+        let gzip = headers
+            .contains("content-encoding: gzip")
+            .then(|| GzDecoder::new(Vec::new()));
         EventReader {
             reader,
             headers,
             text: String::new(),
             bytes: 0,
+            wire: 0,
+            gzip,
+            blocks: Vec::new(),
         }
     }
 }
@@ -234,6 +258,7 @@ impl EventReader {
             if let Some(end) = self.text.find("\n\n") {
                 let block: String = self.text.drain(..end + 2).collect();
                 self.bytes += block.len();
+                self.blocks.push(block.clone());
                 let mut name = None;
                 let mut data = String::new();
                 for line in block.lines() {
@@ -329,18 +354,41 @@ impl EventReader {
         }
     }
 
+    /// The next chunk's text, decoded; `None` once the body ended, which for a gzipped stream
+    /// must end with a gzip trailer that matches what came before it.
     async fn chunk(&mut self) -> Option<String> {
         let mut size = String::new();
-        if self.reader.read_line(&mut size).await.ok()? == 0 {
-            return None;
-        }
-        let size = usize::from_str_radix(size.trim(), 16).ok()?;
+        let size = match self.reader.read_line(&mut size).await {
+            Ok(0) | Err(_) => 0,
+            Ok(_) => usize::from_str_radix(size.trim(), 16).unwrap_or(0),
+        };
         if size == 0 {
+            if let Some(mut gzip) = self.gzip.take() {
+                gzip.try_finish()
+                    .expect("a gzipped stream ends with its trailer, whose checksum and length match");
+                assert!(
+                    gzip.get_ref().is_empty(),
+                    "nothing after the last event: {:?}",
+                    gzip.get_ref()
+                );
+            }
             return None;
         }
         let mut bytes = vec![0; size + 2];
         self.reader.read_exact(&mut bytes).await.ok()?;
         bytes.truncate(size);
+        self.wire += size;
+        if let Some(gzip) = &mut self.gzip {
+            // Each chunk decodes alone into whole events, so the browser shows each as it arrives.
+            gzip.write_all(&bytes).unwrap();
+            gzip.flush().unwrap();
+            bytes = std::mem::take(gzip.get_mut());
+            let text = String::from_utf8(bytes.clone()).expect("UTF-8 once decoded");
+            assert!(
+                text.is_empty() || text.ends_with("\n\n"),
+                "a chunk that is not whole events: {text:?}"
+            );
+        }
         Some(String::from_utf8_lossy(&bytes).into_owned())
     }
 }
@@ -392,8 +440,10 @@ async fn the_first_response_holds_every_card_complete(app: Application) -> larav
     Ok(())
 }
 
-/// The stream's first event is the complete frame, uncompressed and at once; a changed store
-/// reaches it within two seconds, and only the card that changed is sent again.
+/// The stream's first event is the complete frame, at once; a changed store reaches it within two
+/// seconds, and only the card that changed is sent again. A browser that takes gzip gets the
+/// stream gzipped, and each event decodes as it arrives, without the bytes of the next (the
+/// reader decodes chunk by chunk and checks that each is whole events).
 #[laravel::test(app = quick_app)]
 async fn a_change_reaches_the_stream_at_once_with_that_card_alone(app: Application) -> laravel::Result<()> {
     let lena = cookies_of(&sign_in(&app, &Person::new("lena").writes("moyn-dev/kitchen")).await);
@@ -409,11 +459,20 @@ async fn a_change_reaches_the_stream_at_once_with_that_card_alone(app: Applicati
         stream.headers
     );
     assert!(
-        !stream.headers.contains("content-encoding"),
-        "an event stream is not compressed: {}",
+        stream.headers.contains("content-encoding: gzip")
+            && stream.headers.contains("vary: accept-encoding")
+            && stream.headers.contains("cache-control: no-cache, no-transform"),
+        "the stream is gzipped for a browser that takes it: {}",
         stream.headers
     );
     let frame = stream.next_named("frame", Duration::from_secs(2)).await;
+    assert!(stream.text.is_empty(), "the frame came whole, alone: {:?}", stream.text);
+    assert!(
+        stream.wire < stream.bytes,
+        "{} bytes sent for {}",
+        stream.wire,
+        stream.bytes
+    );
     assert_eq!(machines(&frame["cards"]), ["lena-kitchen-8", "lena-kitchen-7"]);
     assert_eq!(frame["order"], json!(["lena-kitchen-8", "lena-kitchen-7"]));
     assert!(
@@ -446,6 +505,33 @@ async fn a_change_reaches_the_stream_at_once_with_that_card_alone(app: Applicati
     assert!(update["authorized_at"].is_string(), "{update}");
     assert_eq!(update["order"], Value::Null);
     processes.assert_nothing_ran();
+
+    Ok(())
+}
+
+/// A client that takes no gzip gets the stream as plain text, as before (#567). Every
+/// `Accept-Encoding` field counts, so a later field's refusal holds against an earlier `*`.
+#[laravel::test(app = quick_app)]
+async fn a_client_without_gzip_gets_the_stream_plain(app: Application) -> laravel::Result<()> {
+    let lena = cookies_of(&sign_in(&app, &Person::new("lena").writes("moyn-dev/kitchen")).await);
+    launched_box("lena", "kitchen", 7).await?;
+    let _processes = keep_listing(&["lena-kitchen-7"]).await;
+    let kitchen = serve(&app).await;
+
+    let refusals: [&[&str]; 4] = [&[], &["br"], &["gzip;q=0, br"], &["*", "gzip;q=0"]];
+    for accept_encoding in refusals {
+        let mut stream = kitchen.stream_taking("", &lena, accept_encoding).await;
+        assert!(
+            stream.headers.contains("content-type: text/event-stream")
+                && !stream.headers.contains("content-encoding")
+                && stream.headers.contains("cache-control: no-cache, no-transform"),
+            "{accept_encoding:?}: {}",
+            stream.headers
+        );
+        let frame = stream.next_named("frame", Duration::from_secs(2)).await;
+        assert_eq!(machines(&frame["cards"]), ["lena-kitchen-7"]);
+        assert_eq!(stream.wire, stream.bytes, "{accept_encoding:?}");
+    }
 
     Ok(())
 }
@@ -1000,9 +1086,19 @@ async fn an_unchanged_card_is_not_sent_again_while_the_tick_reads_it(app: Applic
         app.travel(15.seconds());
         app.tick("t3-attention").await?;
         let read_at = Timestamp::from(laravel::now()).to_string();
-        let updates = stream
+        // The tick writes the two reads apart, so a pass between them sends the `t3` read's time
+        // first and the threads' in the next update; the read is in once both came.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut updates = stream
             .read_at(&["lena-kitchen-7"], &read_at, Duration::from_secs(5))
             .await;
+        while updates
+            .last()
+            .is_none_or(|update| update["reads"]["lena-kitchen-7"]["threads"] != read_at)
+        {
+            let left = deadline.saturating_duration_since(Instant::now());
+            updates.push(stream.next_named("update", left).await);
+        }
         for update in &updates {
             assert_eq!(update["cards"], json!([]), "no card again: {update}");
         }
@@ -1021,15 +1117,62 @@ async fn an_unchanged_card_is_not_sent_again_while_the_tick_reads_it(app: Applic
         .equals("boxes.0.status.threads.stale", false)
         .etc();
 
-    // No read for longer than `attention::STALE_AFTER`: the card goes stale, and is sent.
+    // No read for longer than `attention::STALE_AFTER`: the card goes stale, and is sent. Each
+    // part reads the clock on its own, so a pass that the clock's jump lands in sends the card
+    // with one part stale and the next pass sends it with both.
     app.travel(46.seconds());
-    let update = stream.next_card_update(Duration::from_secs(2)).await;
-    assert_eq!(machines(&update["cards"]), ["lena-kitchen-7"], "{update}");
-    assert_eq!(update["cards"][0]["t3"]["stale"], true, "{update}");
-    assert_eq!(update["cards"][0]["status"]["threads"]["stale"], true, "{update}");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let update = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let update = stream.next_card_update(left).await;
+        assert_eq!(machines(&update["cards"]), ["lena-kitchen-7"], "{update}");
+        if update["cards"][0]["t3"]["stale"] == true && update["cards"][0]["status"]["threads"]["stale"] == true {
+            break update;
+        }
+    };
     assert_ne!(update["cards"][0]["v"], v, "{update}");
 
     Ok(())
+}
+
+/// Words for the titles of threads, so that they compress as a person's text does and not as one
+/// string repeated.
+const WORDS: &str = "deploy the docs stream review pull request fix flaky test of card dashboard kitchen box launch relaunch archive session capture index warning badge github membership token sidecar route caddy proxy tailnet image build release cask migrate schema sample usage activity thread t3 pairing device follow-up others view compress";
+
+/// A number that looks random but is the same on every run: splitmix64.
+fn mixed(seed: u64) -> u64 {
+    let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+fn title(seed: u64) -> String {
+    let words: Vec<&str> = WORDS.split(' ').collect();
+    (0..5 + mixed(seed) % 6)
+        .map(|word| words[(mixed(seed * 31 + word) % words.len() as u64) as usize])
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// What T3 answers on a Box with `count` threads, whose titles and states change with `round`
+/// for the first `changing` of them.
+fn t3_with(seed: u64, count: u64, changing: u64, round: u64) -> String {
+    let threads: Vec<Value> = (0..count)
+        .map(|thread| {
+            let turn = if thread < changing { round } else { 0 };
+            let key = seed * 1_000 + thread * 7 + turn;
+            match mixed(key) % 12 {
+                0 => json!({ "id": format!("t-{seed}-{thread}"), "title": title(key), "status": "running",
+                    "since": "2026-12-24T09:00:00Z", "pendingRuntimeRequest": { "kind": "user_input" },
+                    "request": title(key + 1) }),
+                1..4 => json!({ "id": format!("t-{seed}-{thread}"), "title": title(key), "status": "completed",
+                    "pendingBackgroundTasks": [{ "kind": "subagent" }] }),
+                _ => json!({ "id": format!("t-{seed}-{thread}"), "title": title(key), "status": "idle" }),
+            }
+        })
+        .collect();
+    format!("Pairings: []\nDevices: []\nThreads: {}", json!({ "threads": threads }))
 }
 
 /// Thirteen running Boxes as a busy Kitchen has them: an hour of usage and activity samples, a
@@ -1044,26 +1187,26 @@ async fn thirteen_running_boxes(app: &Application) -> laravel::Result<(Vec<(Stri
         let (record, _) = launched_box("lena", "kitchen", number).await?;
         for minute in 0..60 {
             let at = now - SignedDuration::from_mins(60 - minute);
-            sample(&record.machine, record.id, at, minute, idle_since).await?;
+            usage_sample(&record.machine, record.id, at, minute).await?;
+            activity_sample(&record.machine, record.id, at, minute, idle_since).await?;
         }
         running.push((record.machine, record.id));
     }
     Ok((running, idle_since))
 }
 
-/// One minute's usage and activity sample of a Box at its `minute`: a CPU that moves a little,
-/// and agents that went idle at the 40th minute, `idle_since`. The first sample holds the threads'
-/// activity.
-async fn sample(machine: &str, id: u64, at: Timestamp, minute: i64, idle_since: Timestamp) -> laravel::Result<()> {
-    let with_threads = minute == 0;
-    let busy = 1_000_000_000 + (minute * 7_919 % 13) * 10_000_000;
+/// One minute's usage sample of a Box at its `minute`: a CPU and a memory that move as a busy
+/// Box's do.
+async fn usage_sample(machine: &str, id: u64, at: Timestamp, minute: i64) -> laravel::Result<()> {
+    let noise = mixed(id * 10_000 + minute as u64) as i64;
+    let busy = 1_000_000_000 + (noise % 997) * 1_000_000;
     BoxUsageSample::insert(vec![row!(BoxUsageSample {
         machine: machine,
         box_id: Some(id),
         sampled_at: at,
         cpu_ns: minute * busy * 60,
         cpu_allowance_ns: 4_000_000_000_i64,
-        memory_bytes: (3_i64 << 30) + minute * 1_048_576,
+        memory_bytes: (3_i64 << 30) + (noise >> 8) % (512 << 20),
         memory_limit_bytes: 16_i64 << 30,
         memory_min_bytes: None::<i64>,
         memory_max_bytes: None::<i64>,
@@ -1075,7 +1218,20 @@ async fn sample(machine: &str, id: u64, at: Timestamp, minute: i64, idle_since: 
         net_tx_bytes: None::<i64>,
     })])
     .await?;
-    let counted = minute.min(40);
+    Ok(())
+}
+
+/// One minute's activity sample of a Box at its `minute`: agents that went idle at the 40th
+/// minute, `idle_since`. The first sample holds the threads' activity.
+async fn activity_sample(
+    machine: &str,
+    id: u64,
+    at: Timestamp,
+    minute: i64,
+    idle_since: Timestamp,
+) -> laravel::Result<()> {
+    let with_threads = minute == 0;
+    let counted = minute.min(40) * 1_000 + (mixed(id * 20_000 + minute as u64) % 997) as i64;
     let last = idle_since.to_string();
     let threads = with_threads.then(|| {
         json!({
@@ -1100,13 +1256,13 @@ async fn sample(machine: &str, id: u64, at: Timestamp, minute: i64, idle_since: 
         machine: machine,
         box_id: Some(id),
         sampled_at: at,
-        input_tokens: counted * 41_000,
-        output_tokens: counted * 3_100,
-        tool_calls: counted * 7,
-        tool_errors: counted / 13,
-        prompts: counted / 5,
-        agents: json!({ "claude": { "input": counted * 30_000, "output": counted * 2_000 },
-            "codex": { "input": counted * 11_000, "output": counted * 1_100 } })
+        input_tokens: counted * 41,
+        output_tokens: counted * 3,
+        tool_calls: counted / 140,
+        tool_errors: counted / 13_000,
+        prompts: counted / 5_000,
+        agents: json!({ "claude": { "input": counted * 30, "output": counted * 2 },
+            "codex": { "input": counted * 11, "output": counted } })
         .to_string(),
         last_prompt_at: Some(idle_since),
         last_prompt: Some(prompt),
@@ -1115,7 +1271,7 @@ async fn sample(machine: &str, id: u64, at: Timestamp, minute: i64, idle_since: 
         last_tool: Some("cargo test --locked --test dashboard_stream".to_owned()),
         last_tool_failed: false,
         models: json!({ "claude": { "claude-opus-5-5":
-            { "input": counted * 30_000, "output": counted * 2_000, "cached": counted * 90_000 } } })
+            { "input": counted * 30, "output": counted * 2, "cached": counted * 90 } } })
         .to_string(),
         threads: threads,
         tools: with_threads.then(|| {
@@ -1127,59 +1283,106 @@ async fn sample(machine: &str, id: u64, at: Timestamp, minute: i64, idle_since: 
     Ok(())
 }
 
-/// The bytes an idle stream sends with 13 running Boxes: the first frame, then five minutes of
-/// ticks every 15 seconds and samples every minute, as the Kitchen's clock runs. `cargo test
-/// --test dashboard_stream idle_stream_cost -- --ignored --nocapture` prints the numbers in
-/// `implementation-notes.md`.
+/// The bytes the stream sends a tab with 13 running Boxes, as on a busy Kitchen (#567): every
+/// card of ~27 KB, and one Box with a long thread list (a card of ~76 KB) that changes once a
+/// minute. Each minute the usage samples and, a tick later, the activity samples change every
+/// card, and the `t3-attention` tick reads every Box every 15 seconds. Two tabs read it at once,
+/// one taking gzip and one not, and each counts the body's bytes as they came over the wire.
+/// `cargo test --test dashboard_stream stream_cost -- --ignored --nocapture` prints the numbers
+/// in `implementation-notes.md`; with `STREAM_COST_EVENTS=<file>` it also writes the plain
+/// stream's events, one a line, for a compressor to be tried on.
 #[laravel::test(app = ticking_app)]
 #[ignore = "a measurement, not a check"]
-async fn idle_stream_cost(app: Application) -> laravel::Result<()> {
+async fn stream_cost(app: Application) -> laravel::Result<()> {
     let browser = sign_in(&app, &Person::new("lena").writes("moyn-dev/kitchen")).await;
     let lena = cookies_of(&browser);
     app.freeze_second();
     let (running, idle_since) = thirteen_running_boxes(&app).await?;
     let names: Vec<&str> = running.iter().map(|(machine, _)| machine.as_str()).collect();
-    let _sandcastle = steady_sandcastle(&names);
+    let (long, threads, long_threads) = ("lena-kitchen-1", 36, 140);
+    let round = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let rounds = round.clone();
+    let _sandcastle = process::fake()
+        .with("sc ls --json *", listing(&names))
+        .with("sc connect -q * -- *bash -s*", move |process: &process::Invocation| {
+            let path = process.command().split_whitespace().nth(3).unwrap_or_default();
+            let machine = path.rsplit('/').next().unwrap_or_default();
+            let seed = machine.rsplit('-').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            if machine == long {
+                t3_with(seed, long_threads, 3, rounds.load(Ordering::SeqCst))
+            } else {
+                t3_with(seed, threads, 0, 0)
+            }
+        })
+        .prevent_stray_processes();
     app.tick("t3-attention").await?;
     let kitchen = serve(&app).await;
 
-    let mut stream = kitchen.stream("", &lena).await;
-    let frame = stream.next_named("frame", Duration::from_secs(5)).await;
-    assert_eq!(frame["cards"].as_array().map(Vec::len), Some(13));
-    let first = stream.bytes;
+    // One after the other, so that each first frame is timed alone.
+    let opened = Instant::now();
+    let mut plain = kitchen.stream_taking("", &lena, &[]).await;
+    plain.next_named("frame", Duration::from_secs(5)).await;
+    let plain_after = opened.elapsed();
+    let opened = Instant::now();
+    let mut gzipped = kitchen.stream("", &lena).await;
+    assert!(
+        gzipped.headers.contains("content-encoding: gzip"),
+        "{}",
+        gzipped.headers
+    );
+    let frame = gzipped.next_named("frame", Duration::from_secs(5)).await;
+    let gzip_after = opened.elapsed();
+    let cards = frame["cards"].as_array().expect("cards");
+    assert_eq!(cards.len(), 13);
+    let size = |machine: &str| {
+        cards
+            .iter()
+            .find(|card| card["machine"] == machine)
+            .map_or(0, |card| card.to_string().len())
+    };
+    let (first_gzip, first_plain) = (gzipped.wire, plain.wire);
     let minutes = 5;
-    let (mut updates, mut cards_sent, mut card_bytes) = (0, 0, 0);
     for minute in 0..minutes {
         for quarter in 0..4 {
             app.travel(15.seconds());
-            if quarter == 0 {
-                let now = Timestamp::from(laravel::now());
-                for (machine, id) in &running {
-                    sample(machine, *id, now, 60 + minute, idle_since).await?;
+            let now = Timestamp::from(laravel::now());
+            for (machine, id) in &running {
+                match quarter {
+                    0 => usage_sample(machine, *id, now, 60 + minute).await?,
+                    1 => activity_sample(machine, *id, now, 60 + minute, idle_since).await?,
+                    _ => {}
                 }
+            }
+            if quarter == 2 {
+                round.fetch_add(1, Ordering::SeqCst);
             }
             app.tick("t3-attention").await?;
-            // Every Box's read of this tick arrives before the next tick, so each minute counts its
-            // own reads; whatever comes after them counts in the next.
+            // Every Box's read of this tick arrives before the next tick, so each minute counts
+            // its own; whatever comes after them counts in the next.
             let at = Timestamp::from(laravel::now()).to_string();
-            for data in stream.read_at(&names, &at, Duration::from_secs(10)).await {
-                updates += 1;
-                for card in data["cards"].as_array().into_iter().flatten() {
-                    cards_sent += 1;
-                    card_bytes += card.to_string().len();
-                }
-            }
+            plain.read_at(&names, &at, Duration::from_secs(10)).await;
+            gzipped.read_at(&names, &at, Duration::from_secs(10)).await;
         }
     }
-    let per_minute = |count: usize| count / minutes as usize;
+    let per_minute = |bytes: usize| bytes / minutes as usize;
     println!(
-        "idle_stream_cost: 13 running Boxes, first frame {first} bytes; then {} bytes a minute in {} updates, \
-         of which {} cards in full ({} bytes)",
-        per_minute(stream.bytes - first),
-        per_minute(updates),
-        per_minute(cards_sent),
-        per_minute(card_bytes),
+        "stream_cost: 13 running Boxes, a card {} bytes, the long one {} bytes; first frame after {plain_after:?} \
+         plain, {gzip_after:?} gzipped (a debug build, whose dependencies are not optimized)",
+        size("lena-kitchen-2"),
+        size(long),
     );
+    println!(
+        "stream_cost: plain: first frame {first_plain} bytes, then {} bytes a minute",
+        per_minute(plain.wire - first_plain)
+    );
+    println!(
+        "stream_cost: gzip:  first frame {first_gzip} bytes, then {} bytes a minute",
+        per_minute(gzipped.wire - first_gzip)
+    );
+    if let Ok(path) = std::env::var("STREAM_COST_EVENTS") {
+        let lines: Vec<String> = plain.blocks.iter().map(|block| block.replace('\n', "\\n")).collect();
+        std::fs::write(path, lines.join("\n")).expect("the events written");
+    }
 
     Ok(())
 }

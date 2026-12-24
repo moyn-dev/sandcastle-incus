@@ -24,6 +24,9 @@
 //! for at most 45 seconds after. A connection lasts [`Pace::lifetime`] at most, so the session is
 //! checked by the auth middleware and its cookie renewed at least that often, whatever the
 //! session driver. A server that stops ends the stream without `end`, and the page reconnects.
+//!
+//! A browser that takes gzip, in any of its `Accept-Encoding` fields, gets the stream gzipped, one
+//! compressor per connection flushed after each event ([`gzip_events`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -50,6 +53,7 @@ use crate::actions::others_counts::Others;
 use crate::actions::reach::{self, Reach, TokenFrom};
 use crate::actions::visibility::Viewer;
 use crate::config::herdr::Herdr;
+use crate::http::gzip_events;
 use crate::http::handlers::home::DashboardQuery;
 use crate::models::User;
 
@@ -239,6 +243,7 @@ pub async fn show(
     session: Session,
     herdr: Section<Herdr>,
     Query(query): Query<DashboardQuery>,
+    request: Request,
 ) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
         return Ok((StatusCode::UNAUTHORIZED, "Sign in first.\n").into_response());
@@ -281,7 +286,11 @@ pub async fn show(
         Some((event, watch))
     });
 
-    Ok(EventStream::new(events).without_end_event().into_response())
+    let gzip = gzip_events::accepts_gzip(request.headers());
+    Ok(gzip_events::encode(
+        EventStream::new(events).without_end_event().into_response(),
+        gzip,
+    ))
 }
 
 impl Watch {

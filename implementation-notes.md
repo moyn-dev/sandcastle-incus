@@ -15661,6 +15661,79 @@ a token, which loses the notes of older releases on such a Kitchen.
   does not carry the prefixes (an entry from before #580) is shown as stored. The relaunch preview's
   `Health` keeps #580's text.
 
+## 2026-12-24: The Dashboard's stream is gzipped, one window per connection (#567)
+
+- **What.** `GET /dashboard/stream` answers `Content-Encoding: gzip` when `Accept-Encoding` takes gzip
+  (`kitchen/src/http/gzip_events.rs`). The handler wraps the framework's `EventStream` response: each body chunk, which
+  axum's `Sse` makes one per event or keep-alive comment, goes through one `flate2::write::GzEncoder` per connection and
+  out with a sync flush, and the stream's end writes the gzip trailer. Both forms carry `Vary: accept-encoding`.
+- **Not `CompressionLayer`.** Its default predicate leaves `text/event-stream` out, and through it an event would wait
+  in the encoder's buffer. The laravel-rust 0.2.0 `EventStream` has no compression of its own (`http/sse.rs`), and
+  its `into_response` gives an `http::Response<Body>` whose data stream can be mapped. The layer leaves a response that
+  has `Content-Encoding` alone (tower-http 0.7.1 `compression/future.rs`), so nothing is compressed twice; the test
+  reader would fail to decode a stream compressed twice.
+- **Route proof, before building.** The harness of /tmp/sse-exp, rerun from this branch: the real
+  `sidecarroute.Proxy` (`internal/sidecarroute`, `DisableCompression: true`, `FlushInterval: -1`) in front of Caddy
+  2.11.9 with the forwarder's Caddyfile as `internal/tenant/forwarder.go` renders it, in front of an origin. `DisableCompression`
+  only stops Go's transport from adding its own `Accept-Encoding` and decoding the answer: the browser's header goes
+  through and a gzipped body comes back as it was sent. First an origin that sends gzip with a sync flush per event, five
+  events of 18,453 bytes a second apart: over HTTP/1.1 and HTTP/2 each event decoded within a millisecond of its bytes,
+  1 s apart (0.12, 1.11, 2.11, 3.11, 4.11 s), `Content-Encoding: gzip` and `Vary` kept, and the bytes on the wire the
+  origin's own (3,536 then 518, 509, 515, 514), so nothing re-compressed or buffered. Then the Kitchen of this branch
+  (the test app with 13 running Boxes, ticks every 2 s of real time) through the same chain: over both protocols every
+  `update` decoded in the millisecond its last bytes came, and the first frame, 38 KB gzipped, arrived at 1.66 s
+  (HTTP/1.1) and 1.16 s (HTTP/2) in a debug build.
+- **gzip, not brotli.** The plain stream of `stream_cost` (below) compressed offline, flushed per event, five minutes
+  after the first frame: gzip level 6, 476,145 bytes (level 9: 464,437; level 1: 730,089); brotli quality 5 with a
+  256 KiB window, 652,416; with 1 MiB, 128,298; with 4 MiB, 11,848. Deflate's window is 32 KiB at most, so gzip only
+  finds what the cards before it in the same event share; a brotli window that holds the previous round of cards
+  (about 400 KB) sends nearly nothing for a card whose samples moved by a point. But that window is memory held for the
+  whole connection: 4.7 MiB at 1 MiB, 10.7 MiB at 4 MiB, against gzip's 344 KiB. gzip meets the target (under
+  200 KB a minute) with room; #590 (sending only the new sample points) shrinks what gzip gets, without the memory.
+- **Level 6, the default window.** Level 9 saves 2.5 % for more time; level 1 sends 53 % more. flate2's backend in this
+  build is miniz_oxide (`flate2/zlib-rs` is in the lockfile but not enabled for the Kitchen), whose window is fixed at
+  32 KiB; with zlib-rs a smaller window saves little, since its hash table does not shrink with it (measured:
+  371 KiB at 15 bits, 275 KiB at 13).
+- **Memory per connection.** A counting allocator around a `GzEncoder` fed the recorded events (scratch program, release
+  build): 352,360 bytes held between events, the deflate state and the encoder's 32 KiB buffer, so about 344 KiB a
+  connection: 6.7 MiB for 20 open tabs, 34 MiB for 100. A tab closes its stream after a minute hidden.
+- **Time.** Compressing the 409 KB first frame took 6.7 ms in the release build. In `stream_cost` (debug build, whose
+  dependencies are not optimized) the first frame came after 1.17 s plain and 1.44 s gzipped.
+- **Security (BREACH).** A compressed response leaks a secret only when text a stranger controls is compressed beside it
+  and the stranger can watch the sizes. The events (`frame`, `update`, `ping`, `end`) carry no Kitchen session
+  credential, CSRF value (Inertia's is a cookie), bearer token or pairing URL: pairing is metadata (`unused_link: bool`
+  and `expires_at`), and `herdr_link` is `herdr-add://sc/<project>/<machine>`, a project and Machine path. Agent texts
+  (last prompt, last tool, thread titles) are redacted before they are stored. A T3 device's custom label
+  (`actions/t3.rs`, `device_label`; carried by `actions/attention.rs` into the card) is not: a credential a person pastes
+  into their own label would share the window with text others can edit (issue and thread titles). Accepted, not
+  engineered away: the label is the person's own, the stream goes only to them, an attacker would need to inject text
+  and watch the sizes of that person's TLS connection on the tailnet, and `GET /` already sends the same cards gzipped
+  through `CompressionLayer`. Rejected: sending labels outside the compressed bytes (a second plain channel, or a
+  separate event outside the compressor, which the page would have to merge), much code for a risk the person creates
+  themselves. So the whole stream is compressed; ADR-0006 decision 14 states the residual risk.
+- **`Accept-Encoding`.** Every field of the request counts, joined with commas as HTTP defines (`accepts_gzip` takes the
+  `HeaderMap`): first review found that reading only the first field let `Accept-Encoding: *` then `Accept-Encoding:
+  gzip;q=0` get gzip, where v0.94.1 sent plain SSE. The list is parsed for `gzip` or `x-gzip` with a weight above zero,
+  else `*` with one; `gzip;q=0` gets the plain stream.
+- **`Cache-Control: no-cache, no-transform`** on both forms (axum's `Sse` sets `no-cache`; `encode` replaces it), so an
+  intermediary that honours `no-transform` neither re-encodes nor buffers the stream.
+- **Tests after review.** The stream reader finishes the gzip decoder at the end of the body (`try_finish`), so a stream
+  that ends without its trailer, or with a wrong checksum, fails every test that reads to the end (checked by dropping
+  the trailer and by cutting its 8 bytes). `an_unchanged_card_is_not_sent_again_while_the_tick_reads_it` was
+  intermittent, also on v0.94.1's handler: a frame reads the cached state twice (the threads, then the T3 part), so a
+  tick's write between them sends `reads` with `t3` advanced and `threads` one update later; and a clock jump between
+  them sends the card with one part stale first. The test now waits, bounded, until both read times advanced (and until
+  both parts are stale), and still asserts that no update on the way sends the card in full. Under six parallel runs,
+  the old test failed 3 of 30, the first fix (reads only) 4 of 48 at the stale step, the full fix 0 of 48.
+- **The measurement.** `idle_stream_cost` became `stream_cost`. Its samples had no noise and its cards were about
+  13 KB, so they compressed better than live ones would; now usage and activity move by a mixed seed, each Box has 36
+  T3 threads whose titles are words drawn the same way, and one Box has 140 threads of which three change each minute.
+  That gives cards of 26.5 KB and 71 KB, and 903 KB a minute plain, as thieso2 measured live (v0.94.1, 13 running cards,
+  0.9 to 1.0 MB a minute). Each minute the usage samples, a tick later the activity samples, and a tick later the
+  threads change. Two tabs read at once, one gzipped and one plain, and each counts the body's bytes as they came (chunk
+  sizes aside). Result: first frame 408,785 bytes plain, 43,630 gzipped; then 903,285 bytes a minute plain, 95,188
+  gzipped (9.5 times fewer). The offline gzip of the same events gives the same 43,630 for the frame, so the test counts
+  what the stream sends.
 ## 2026-12-24: "not installed" and "turned off" on the Tools page (#576, part 2)
 
 - **What was wrong.** Live, herdr showed "up to date" while Boxes launched before v0.92.0 do not have it:

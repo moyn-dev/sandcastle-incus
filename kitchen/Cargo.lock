@@ -1792,6 +1792,7 @@ dependencies = [
  "aho-corasick",
  "axum",
  "base64 0.22.1",
+ "flate2",
  "futures-util",
  "kitchen",
  "laravel-rust",
