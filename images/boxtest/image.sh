@@ -30,7 +30,7 @@ cat > "$tmp/bin/sc" <<'SH'
 echo "sc $* SANDCASTLE_PROJECT=${SANDCASTLE_PROJECT:-}" >> "$CALLS"
 case "$1 $2" in
   "project list") if [ "${3:-}" = --json ]; then echo '{"infraProject": "sc-acme", "tenant": "acme"}'; else printf '/big/acme\n* boxes\n  other\n'; fi ;;
-  "incus info") [ -n "${MACHINE_EXISTS:-}" ] ;;
+  "incus info") [ -n "${MACHINE_EXISTS:-}" ] || { [ -n "${MACHINES:-}" ] && grep -qx "$3" "$MACHINES"; } ;;
   "image alias") if [ "$3" = list ]; then
       sep=; printf '['
       for a in $SAVED; do printf '%s{"name":"%s","fingerprint":"%s","description":""}' "$sep" "${a%,*}" "${a#*,}"; sep=,; done
@@ -38,6 +38,12 @@ case "$1 $2" in
     fi ;;
   "incus exec") [ -z "${CLOUD_INIT_RC:-}" ] || [ "$*" = "incus exec $3 -- true" ] || exit "$CLOUD_INIT_RC" ;;
   "connect "*) cat > "$(dirname "$CALLS")/sent.$(ls "$(dirname "$CALLS")" | grep -c '^sent\.')" ;;
+  # The project's machines are the lines of $MACHINES. CREATE_FAILS: a create fails, after it made the machine when
+  # it is "left".
+  "incus list") [ -z "${LIST_FAILS:-}" ] || exit 1; cat "${MACHINES:-/dev/null}" ;;
+  "create "*) [ -z "${MACHINES:-}" ] || [ "${CREATE_FAILS:-}" = 1 ] || echo "$2" >> "$MACHINES"
+    [ -z "${CREATE_FAILS:-}" ] || exit 1 ;;
+  "delete "*) [ -z "${MACHINES:-}" ] || { grep -vx "$2" "$MACHINES" > "$MACHINES.new"; mv "$MACHINES.new" "$MACHINES"; } ;;
 esac
 SH
 chmod +x "$tmp/bin/sc"
@@ -91,7 +97,7 @@ out=$(run $b promote)
 check "promote without a name takes the newest build" "kitchen-box-latest names kitchen-box-20261124-090000, before $old" echo "$out"
 check "promote moves the alias in one update, in the project" \
   'sc image alias set kitchen-box-latest f3 --description The Box image Launches start from --project boxes' cat "$CALLS"
-exact "promote never deletes the alias" "0" grep -c "alias delete\|incus" "$CALLS"
+exact "promote never deletes the alias" "0" grep -c "alias delete\|incus image" "$CALLS"
 : > "$CALLS"
 run $b promote kitchen-box-20261109-090000 >/dev/null
 check "promote of an older build is a rollback" 'sc image alias set kitchen-box-latest f1 ' cat "$CALLS"
@@ -105,6 +111,39 @@ check "promote refuses an image that is not saved" "holds no image kitchen-box-2
 check "promote refuses kitchen-box-latest itself" "kitchen-box-latest is not a build" run $b promote kitchen-box-latest
 check "promote without builds says how to make one" "holds no kitchen-box-<UTC time>. mise run image:box:build-in-project saves one" run env SAVED="kitchen-box,f0" $b promote
 check "promote plans without acting" "kitchen-box-latest names $old, in one change of the alias" run $b promote $old --dry-run
+
+# Promote makes the image ready first (#570): a throwaway machine from it, created and deleted before the alias moves.
+export MACHINES=$tmp/machines
+new=kitchen-box-20261124-090000 ready=readykitchenbox20261124090000
+: > "$CALLS"; : > "$MACHINES"
+out=$(run $b promote $new)
+check "promote creates a machine from the image before the alias moves" "sc create $ready --image $new --bare --no-scratch SANDCASTLE_PROJECT=boxes" cat "$CALLS"
+exact "before it" "1" sh -c "grep -n 'create $ready\|alias set' $CALLS | sed -n 1p | grep -c create"
+check "and deletes it" "sc delete $ready --yes" cat "$CALLS"
+exact "no machine is left" "" cat "$MACHINES"
+check "the log says the image is ready" "$new is ready: a machine from it was created in" echo "$out"
+check "the ready step closes before the promote" "== 1. ready: done" echo "$out"
+: > "$CALLS"; : > "$MACHINES"
+out=$(run env CREATE_FAILS=1 $b promote $new; echo "rc=$?")
+check "a machine that cannot be created is a !! line" "!! $new is not ready: no machine could be created from it" echo "$out"
+check "and the alias moves anyway" "kitchen-box-latest names $new, before $old" echo "$out"
+exact "and promote exits 0" "rc=0" tail -1 <<<"$out"
+: > "$CALLS"; : > "$MACHINES"
+run env CREATE_FAILS=left $b promote $new >/dev/null
+exact "a create that failed after it made the machine leaves none" "" cat "$MACHINES"
+: > "$CALLS"; echo readykitchenbox20261109090000 > "$MACHINES"; echo kitchen-x-box >> "$MACHINES"
+out=$(run $b promote $new)
+check "a machine an interrupted promote left is deleted first" "readykitchenbox20261109090000 is left from a promote that did not finish" echo "$out"
+exact "no other machine is touched" "kitchen-x-box" cat "$MACHINES"
+: > "$CALLS"; : > "$MACHINES"
+out=$(run env LIST_FAILS=1 $b promote $new; echo "rc=$?")
+check "a listing that fails is a !! line" "!! the project's machines could not be listed" echo "$out"
+exact "and the machine is deleted all the same" "" cat "$MACHINES"
+exact "and promote exits 0" "rc=0" tail -1 <<<"$out"
+: > "$CALLS"; : > "$MACHINES"
+run $b promote $old >/dev/null
+exact "promote of the image latest names already creates nothing" "0" grep -c "sc create" "$CALLS"
+unset MACHINES
 
 # Update moves the pins of images/box/plugins.toml to the latest GitHub release, and tstack's to the head of main. gh
 # answers for the repositories. Every update runs in a copy of the checkout, since the script writes the file.

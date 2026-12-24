@@ -5,6 +5,32 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-24: a baked image is made ready before its alias moves (#570)
+
+- **Measured first (thieso2, 2026-12-24, gutemine, load about 70 on 32 cores).** `sc create --bare --no-scratch`
+  from a bake of the night before: 113 s the first time, 8 s the second, 14 s after both Machines were deleted; the
+  base image, last used hours before, 17 s. So the cost is the image's first use and does not come back after a
+  delete. Dockerfile images are left out: their verifier `kv-` is already a first use before the alias moves.
+- **The throwaway Machine has the bake Machine's name.** A new name (`ready…`) would need its own sweep for what an
+  interrupted bake leaves. The bake Machine's name already has both deletes: `bake()` deletes it whenever an attempt
+  ends (done, failed, out of time) and the next bake's `base_image` deletes a leftover first, also after a restart. The
+  one unfinished job per Machine name keeps two bakes of one repository apart. The name has no dash, so no Launch names
+  or adopts it. So the phase deletes the (saved, stopped) bake Machine first and creates the throwaway Machine in its
+  place. A design reviewer suggested this and also that the phase should not delete the throwaway Machine itself:
+  that delete runs outside `DEADLINE`, in the room the deadline already leaves.
+- **`--bare --no-scratch`, no port, no nesting.** Nothing connects to it, and the unpack happens when the volume is
+  created, so the lightest Machine `sc create` makes is enough. `--bare` also skips the cloud-init and sshd waits
+  in `sc create`, which on a busy host are most of a create's time.
+- **Budget.** Each step of the phase gets at most the time left before the deadline less `AFTER_READY` (five minutes:
+  the alias, two and a half at most, and the removal of old builds), and the phase is skipped with less than a minute.
+  A slow warm-up cannot then stop the bake before its alias moves, which the issue rules out.
+- **Every failure is a `!!` line.** A create that fails, a delete that fails, too little time, and an unexpected error
+  of the phase are turned into the same line and the bake goes on. A slow first Launch is better than an old image.
+- **`box-image.sh` does it in `promote`, not `build`.** `build` creates its Machine from Ubuntu, not from the new
+  image, and `promote` also covers rollbacks and builds saved before #570. Its Machine is `ready<build without
+  dashes>`, created with the same flags. An EXIT trap deletes it; bash runs EXIT on Ctrl-C too, and then ends before the
+  alias moves. A leftover of an interrupted promote is deleted first by the next one.
+
 ## 2026-12-23: the Dashboard benchmark (#567)
 
 - **Where the GitHub delay lives.** `KITCHEN_SIMULATE_GITHUB_DELAY_MS` waits in `Source::of`, which every GitHub

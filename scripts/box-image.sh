@@ -10,7 +10,9 @@
 #           the packages and what images/box/mise.toml pins, then a check that every tool answers. It saves the
 #           machine as kitchen-box-<UTC time>, then deletes the machine. Launches go on using kitchen-box-latest.
 # promote   points kitchen-box-latest at <image>, a kitchen-box-<UTC time> in the project; without one, at the
-#           newest. An older one is a rollback.
+#           newest. An older one is a rollback. First it creates a throwaway machine from <image> and deletes it, so
+#           the storage pool unpacks the image now and not at the first Launch from it. When that fails, the alias
+#           moves anyway, after a line that starts with !!.
 # update    moves every exact pin in images/box/mise.toml to its latest release, and images/box/mise.lock with it,
 #           locked for linux-x64, linux-arm64 and macos-arm64, then checks that every pin has all three
 #           (scripts/box-tools.sh lock-check).
@@ -157,6 +159,9 @@ aliases() {
 }
 builds() { aliases | cut -d, -f1 | { grep -E "$build_name" || true; } | sort; }
 fingerprint() { aliases | { grep "^$1," || true; } | cut -d, -f2; }
+# readies   prints the project's throwaway machines of promote, ready<build without dashes>. `sc incus` takes the
+# project from SANDCASTLE_PROJECT, as `sc create` and `sc delete` do.
+readies() { "$SC" incus list --format csv --columns n | { grep -E '^readykitchenbox[0-9]{14}$' || true; }; }
 
 if [ "$command" = build ]; then
   image=kitchen-box-$(date -u +%Y%m%d-%H%M%S)
@@ -217,7 +222,8 @@ fi
 
 cat <<PLAN
 plan for $latest in the project $project
-  1. promote   $latest names ${image:-the newest kitchen-box-<UTC time>}, in one change of the alias
+  1. ready     a throwaway machine ready<the image's name without dashes> from it, created and deleted
+  2. promote   $latest names ${image:-the newest kitchen-box-<UTC time>}, in one change of the alias
 PLAN
 [ -z "$dry" ] || exit 0
 if [ -z "$image" ]; then
@@ -228,8 +234,40 @@ fi
 target=$(fingerprint "$image")
 [ -n "$target" ] || die "$project holds no image $image. Builds in $project: $(builds | xargs)"
 
-step "1. promote"
 before=$(fingerprint "$latest")
+# The storage pool unpacks an image when the first machine is created from it, which took minutes. The machine's name
+# has no dash, so no Box has it; one that an interrupted promote left is deleted first.
+step "1. ready"
+if [ "$before" = "$target" ]; then
+  echo "$latest names $image already"
+  outcome=skipped
+else
+  ready=ready${image//-/}
+  if left=$(readies); then
+    for machine in $left; do
+      echo "$machine is left from a promote that did not finish; it is deleted first"
+      "$SC" delete "$machine" --yes || echo "!! $machine stays: sc delete $machine --yes"
+    done
+  else
+    echo "!! the project's machines could not be listed, so a machine an earlier promote left is not looked for"
+  fi
+  # EXIT also runs on Ctrl-C, which then ends the script before the alias moves.
+  trap '"$SC" incus info "$ready" >/dev/null 2>&1 && "$SC" delete "$ready" --yes' EXIT
+  started=$SECONDS
+  if "$SC" create "$ready" --image "$image" --bare --no-scratch; then
+    echo "$image is ready: a machine from it was created in $((SECONDS - started))s"
+  else
+    echo "!! $image is not ready: no machine could be created from it. The first Launch from it unpacks it"
+    outcome=failed
+  fi
+  trap - EXIT
+  # A create that failed may still have made the machine, so it is deleted whenever Sandcastle knows it.
+  if "$SC" incus info "$ready" >/dev/null 2>&1; then
+    "$SC" delete "$ready" --yes || echo "!! $ready stays; the next promote deletes it first"
+  fi
+fi
+
+step "2. promote"
 if [ "$before" = "$target" ]; then
   echo "$latest names $image already"
   outcome=already
