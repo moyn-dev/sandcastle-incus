@@ -1,10 +1,12 @@
 import type { CardData, Frame, HeldCard, Panels, Update } from '@/types/dashboard';
 
 /**
- * The Kitchen asks again who may see what every 30 seconds, each ask with 10 seconds to answer: what the page holds
- * counts this long after the Kitchen last decided (`authorized_at`), whatever arrived since.
+ * The Kitchen asks again about the session and the membership every 30 seconds, the membership with 10 seconds to
+ * answer: the T3 parts the page holds count this long after the Kitchen last decided (`authorized_at`).
  */
 export const AUTHORIZED_FOR_MS = 45_000;
+/** Counts of others older than this are not shown: `others_counts::USABLE_SECONDS` on the Kitchen. */
+export const COUNTS_USABLE_MS = 5 * 60_000;
 /** A stream that ends for the same reason again within this long is retried, not answered with a new page. */
 const SAME_END_MS = 60_000;
 
@@ -43,9 +45,9 @@ export interface DashboardState {
     applied: number;
     /** When the Kitchen last decided what the page may show, by the page's clock. */
     authorizedAt: number;
-    /** Past the authorization deadline: the page hides what GitHub says and the T3 parts until a frame. */
+    /** Past the authorization deadline: the page hides the T3 parts until a frame. */
     expired: boolean;
-    /** The stream ended: the page hides what GitHub says and the T3 parts until a frame. */
+    /** The stream ended: the page hides the T3 parts until a frame. */
     withheld: boolean;
     /** Others' numbers as the page's last load gave them: the stream sends none, so they stay until the next. */
     loaded: Loaded;
@@ -175,4 +177,20 @@ export function reduce(state: DashboardState, action: Action): DashboardState {
 
 export function initial(frame: Frame): DashboardState {
     return replace(null, frame, offsetOf(frame.now), loadedOf(frame.panels));
+}
+
+/** Whether the stored counts of others, counted at `countsAsOf`, are too old to show. */
+export function othersExpired(countsAsOf: string | null, now: number): boolean {
+    return countsAsOf !== null && now - Date.parse(countsAsOf) >= COUNTS_USABLE_MS;
+}
+
+/**
+ * The navigation's count of running jobs: the person's own as the stream counts them, and others' share from the
+ * page's load while their counts may show. Once those are too old the badge counts the person's own alone, as the
+ * view hides others' counts.
+ */
+export function runningJobs(state: DashboardState, now: number): number | null {
+    const { panels } = state;
+    if (othersExpired(panels.counts_as_of, now)) return panels.own_running_jobs;
+    return panels.running_jobs;
 }

@@ -9,14 +9,7 @@ function size(bytes: number): string {
     return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-/** `expired`: the page is past its authorization deadline (#567), so the titles GitHub gave are left out until a frame. */
-export default function DeletedArchives({
-    archives,
-    expired = false,
-}: {
-    archives: ArchiveSummary[];
-    expired?: boolean;
-}) {
+export default function DeletedArchives({ archives }: { archives: ArchiveSummary[] }) {
     return (
         <section>
             <h2>Deleted Boxes</h2>
@@ -47,9 +40,7 @@ export default function DeletedArchives({
                                     </td>
                                     <td>
                                         <a href={archive.target.github_url}>{archive.target.label}</a>
-                                        {archive.title && !expired && (
-                                            <div className="text-sm text-muted">{archive.title}</div>
-                                        )}
+                                        {archive.title && <div className="text-sm text-muted">{archive.title}</div>}
                                     </td>
                                     <td>{archive.login}</td>
                                     <td>{archive.deleted_at}</td>

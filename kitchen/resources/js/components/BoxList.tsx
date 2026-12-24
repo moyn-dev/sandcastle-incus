@@ -1,15 +1,20 @@
 import { Link } from '@inertiajs/react';
 import { memo, useEffect, useReducer, useState, type ReactNode } from 'react';
 
+import useBoxStatus, {
+    activity as activityOf,
+    parse,
+    threads as threadsOf,
+    usage as usageOf,
+} from '@/hooks/useBoxStatus';
 import useNow from '@/hooks/useNow';
 import type { ListPage } from '@/types/boxes';
 import type { HeldCard } from '@/types/dashboard';
-import type { ActivityPoint, BoxActivity, BoxStatus, BoxUsage } from '@/types/lists';
+import type { ActivityPoint, BoxActivity, BoxUsage } from '@/types/lists';
 import BoxButtons, { RelaunchButton } from './BoxButtons';
 import BoxChanges, { ChangesLine, type Confirm } from './BoxChanges';
 import Age, { duration } from './Age';
 import BoxIcon from './BoxIcon';
-import { parse } from './boxStatus';
 import JobStateTag from './JobStateTag';
 import Sparkline from './Sparkline';
 import T3Sheet from './T3Sheet';
@@ -288,16 +293,21 @@ function t3State(box: HeldCard): T3 | null {
     };
 }
 
-/** The card's status, validated; what GitHub says is left out while the page may no longer show it (#567). */
-function statusOf(box: HeldCard, expired: boolean): BoxStatus | null {
-    const status = parse(box.status);
-    if (!status || !expired) return status;
-    return { ...status, pull: null, pulls: [], title: null, issue_state: null, checked_at: null };
+/** The card's samples and T3 threads, validated: the stream keeps these current (#567). */
+function samplesOf(status: unknown) {
+    const value = typeof status === 'object' && status !== null ? (status as Record<string, unknown>) : {};
+    return {
+        usage: usageOf(value.usage) ? value.usage : null,
+        activity: activityOf(value.activity) ? value.activity : null,
+        threads: threadsOf(value.threads) ? value.threads : null,
+    };
 }
 
 /**
  * One Box as a card (#462): who and what on top, then its T3 and threads, its numbers, and its launch and buttons.
- * Everything comes with the card from the Kitchen (#567); only an open T3 sheet asks for more.
+ * The card comes complete with the page and its stream keeps the Box's state, numbers, T3 and job current (#567).
+ * What GitHub says comes from `/boxes/{machine}/status` alone, as step 1 asked it (`useBoxStatus`), and from the
+ * page's first response until that answers: both follow the same gate. An open T3 sheet reads T3 itself.
  */
 const Card = memo(function Card({ box, from, expired }: { box: HeldCard; from: ListPage; expired: boolean }) {
     const [open, setOpen] = useState(false);
@@ -319,14 +329,19 @@ const Card = memo(function Card({ box, from, expired }: { box: HeldCard; from: L
     const working = live?.threads.filter((t) => t.state === 'working').length ?? 0;
     const countdown = remaining(live, Date.now());
     const old = !!state && state.stale;
-    const status = statusOf(box, expired);
-    const issueState = expired ? null : status ? status.issue_state : box.issue_state;
+    const github = useBoxStatus(box.machine);
+    const [first] = useState(() => parse(box.status));
+    const status = github.status ?? first;
+    const stale = github.failed || !!status?.stale;
+    const sampled = samplesOf(box.status);
+    const issueState = status ? status.issue_state : box.issue_state;
     // A status that withholds GitHub's fields drops the row's title too.
-    const title = expired ? null : status?.github_hidden ? status.title : (status?.title ?? box.title);
+    const title = status?.github_hidden ? status.title : (status?.title ?? box.title);
     const running = box.state === 'running';
-    const usage = running ? status?.usage : null;
-    const activity = running ? status?.activity : null;
-    const threads = running && !expired ? status?.threads : null;
+    const usage = running ? sampled.usage : null;
+    const activity = running ? sampled.activity : null;
+    // The threads are T3's: past the deadline the page hides them with the T3 part.
+    const threads = running && !expired ? sampled.threads : null;
     const { noun } = box.target;
     const pulls = status?.pulls ?? [];
     const targetState =
@@ -377,13 +392,13 @@ const Card = memo(function Card({ box, from, expired }: { box: HeldCard; from: L
                         ) : (
                             <Link href={box.target.path}>{box.target.label}</Link>
                         )}
-                        {status?.stale && (
+                        {stale && (
                             <span
                                 className="ml-2 text-xs text-muted italic"
                                 title="GitHub did not answer, so this is the last status known."
                             >
                                 stale
-                                {status.checked_at && (
+                                {status?.checked_at && (
                                     <>
                                         {' '}
                                         · as of <Age at={status.checked_at} /> ago
@@ -391,8 +406,8 @@ const Card = memo(function Card({ box, from, expired }: { box: HeldCard; from: L
                                 )}
                             </span>
                         )}
-                        {!status?.stale && status?.checked_at && <StatusAge at={status.checked_at} />}
-                        {!status?.stale && status?.refreshing && !status.checked_at && (
+                        {!stale && status?.checked_at && <StatusAge at={status.checked_at} />}
+                        {!stale && status?.refreshing && !status.checked_at && (
                             <span
                                 className="ml-2 text-xs text-muted italic"
                                 title="The Kitchen is asking GitHub for this Box's status."
@@ -544,7 +559,7 @@ export default function BoxList({
 }: {
     boxes: HeldCard[];
     from: ListPage;
-    /** Past the page's authorization deadline: what GitHub says and the T3 parts are hidden until a new frame. */
+    /** Past the page's authorization deadline: the T3 parts are hidden until a new frame. */
     expired: boolean;
     heading: ReactNode;
     children?: ReactNode;

@@ -26,7 +26,7 @@ use crate::actions::boxes::Access;
 use crate::actions::dashboard::{self, Attention, BoxThreads};
 use crate::actions::others_counts::Others;
 use crate::actions::pull_status::{self, BoxStatus};
-use crate::actions::visibility::{self, Viewer};
+use crate::actions::visibility::Viewer;
 use crate::actions::{archives, pairing, sc, t3, warnings};
 use crate::http::handlers::archives::summary;
 use crate::models::{Archive, BoxRecord, Job, JobState, User};
@@ -108,11 +108,12 @@ pub async fn decide(
 /// A card's status: the pull request status, with the Box's CPU and memory and its agents'
 /// activity from the stored samples beside it, and its T3 threads as the `t3-attention` tick
 /// last read them. `GET /boxes/{machine}/status` answers the same. The activity's and the
-/// threads' texts were redacted before they were stored.
+/// threads' texts were redacted before they were stored. A card of the stream holds no pull
+/// request status and no `changes`: what GitHub says comes from `/status` alone.
 #[derive(Debug, Serialize)]
 pub struct RowStatus {
     #[serde(flatten)]
-    pub status: BoxStatus,
+    pub status: Option<BoxStatus>,
     pub usage: Option<BoxUsage>,
     pub activity: Option<BoxActivity>,
     pub threads: Option<BoxThreads>,
@@ -123,7 +124,7 @@ pub struct RowStatus {
 impl RowStatus {
     pub async fn of(
         record: &BoxRecord,
-        status: BoxStatus,
+        status: Option<BoxStatus>,
         usage: Option<BoxUsage>,
         activity: Option<BoxActivity>,
         changes: Option<box_changes::Summary>,
@@ -330,15 +331,10 @@ pub enum Statuses<'v, 'a> {
     /// A page load: GitHub is asked behind a status older than 20 seconds with the person's token
     /// (`pull_status::of`), and `sc ls` behind an old listing.
     AskBehind(&'v mut Viewer<'a>),
-    /// The stream: what is cached, and nothing is asked. `allowed` holds, by
-    /// `visibility::answer_key`, the repositories the stream's own recheck found the person may
-    /// read, with when: their own cards show GitHub's cached fields for those alone. `refused`
-    /// holds those it found the person may not read, with when: they apply as a stored refusal
-    /// does, stored or not.
-    Kept {
-        allowed: HashMap<String, Timestamp>,
-        refused: HashMap<String, Timestamp>,
-    },
+    /// The stream: nothing is asked, and the cards carry no pull request status and no
+    /// `changes`. The page reads those from `/boxes/{machine}/status`, which follows step 1's
+    /// gate, so one source decides what GitHub says on a card.
+    Kept,
 }
 
 /// The frame of `decision` for `user` now.
@@ -352,7 +348,7 @@ pub async fn frame(
     let kept = sc::kept().await?;
     let states = match statuses {
         Statuses::AskBehind(_) => States::Kept(&kept),
-        Statuses::Kept { .. } => States::KeptOnly(&kept),
+        Statuses::Kept => States::KeptOnly(&kept),
     };
     // Rows ask no GitHub, so this viewer never reads a token.
     let mut rows_viewer = Viewer::held(None, user);
@@ -373,7 +369,7 @@ pub async fn frame(
     // Listing rows starts `sc ls` behind the page (`box_list::rows`), the person's own whatever
     // the view; a view without any starts none.
     let mut states_listed = !mine.is_empty();
-    let (mut rows, sandcastle_error) = match decision.view {
+    let (rows, sandcastle_error) = match decision.view {
         View::Active => (mine.into_iter().filter(BoxRow::active).collect(), mine_error),
         View::Mine => (mine, mine_error),
         View::Others => {
@@ -410,31 +406,24 @@ pub async fn frame(
     read.extend(own_ids.iter().filter(|id| !ids.contains(id)));
     let activity = box_activity::of_boxes(&mut samples.activity, &read).await?;
     let shown: Vec<BoxRecord> = rows.iter().map(|row| records[&row.machine].clone()).collect();
-    // What a relaunch changes is a line on the card: an error loses the line, not the cards.
-    let mut changes = box_changes::summaries(&shown)
-        .await
-        .inspect_err(|error| tracing::warn!(%error, "what a relaunch changes was not read"))
-        .unwrap_or_default();
-    // A refusal the stream's own recheck brought hides the title and issue state of the person's
-    // own rows as a stored one does (`box_list`), whether it was stored or not.
-    if let Statuses::Kept { refused, .. } = &statuses {
-        for row in &mut rows {
-            let record = &records[&row.machine];
-            if record.user_id == user.id && refused.contains_key(&visibility::answer_key(&record.target()?.repository))
-            {
-                row.title = None;
-                row.issue_state = None;
-            }
-        }
-    }
-    let mut statuses = match &mut statuses {
-        Statuses::AskBehind(viewer) => pull_status::of_all(viewer, &shown).await?,
-        Statuses::Kept { allowed, refused } => pull_status::kept(user, &shown, allowed, refused).await?,
+    // What a relaunch changes is a line on the card: an error loses the line, not the cards. It
+    // reads GitHub's cached answers, so like the pull request status it is the page's alone.
+    let (mut statuses, mut changes) = match &mut statuses {
+        Statuses::AskBehind(viewer) => (
+            Some(pull_status::of_all(viewer, &shown).await?),
+            box_changes::summaries(&shown)
+                .await
+                .inspect_err(|error| tracing::warn!(%error, "what a relaunch changes was not read"))
+                .unwrap_or_default(),
+        ),
+        Statuses::Kept => (None, HashMap::new()),
     };
     let mut cards = Vec::with_capacity(rows.len());
     for mut row in rows {
         let record = &records[&row.machine];
-        let status = statuses.remove(&record.id).expect("a status for every shown Box");
+        let status = statuses
+            .as_mut()
+            .map(|statuses| statuses.remove(&record.id).expect("a status for every shown Box"));
         let status = RowStatus::of(
             record,
             status,

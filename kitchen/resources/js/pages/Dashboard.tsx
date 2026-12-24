@@ -5,6 +5,7 @@ import Age from '@/components/Age';
 import BoxList from '@/components/BoxList';
 import DashboardAttention from '@/components/DashboardAttention';
 import DeletedArchives from '@/components/DeletedArchives';
+import { othersExpired, runningJobs } from '@/hooks/dashboardState';
 import useDashboardStream from '@/hooks/useDashboardStream';
 import useNow from '@/hooks/useNow';
 import AppLayout from '@/layouts/AppLayout';
@@ -85,8 +86,6 @@ function StatesAge({ at }: { at: string }) {
 
 /** Counts older than this have their age shown: they are counted again behind the page after 30 seconds. */
 const COUNTS_OLD_MS = 60_000;
-/** Counts older than this are not shown: `others_counts::USABLE_SECONDS` on the Kitchen. */
-const COUNTS_USABLE_MS = 5 * 60_000;
 
 /** The age of the counts of others' Boxes once they are old, by the page's clock. */
 function CountsAge({ at }: { at: string }) {
@@ -130,8 +129,9 @@ export default function Dashboard(props: Props) {
     const { counts, counts_as_of, attention, banners, archives } = panels;
     const now = useNow();
     const current = VIEWS.find((entry) => entry.view === view) ?? VIEWS[0];
-    // Stored counts of others' Boxes age in a tab left open: past five minutes they are not shown.
-    const expired = !!counts_as_of && now - new Date(counts_as_of).getTime() >= COUNTS_USABLE_MS;
+    // Stored counts of others' Boxes age in a tab left open: past five minutes they are not shown, nor is others' share
+    // of the running jobs.
+    const expired = othersExpired(counts_as_of, now);
     const count = (entry: View) => (expired && (entry === 'others' || entry === 'deleted') ? null : counts[entry]);
     const from: ListPage = view === 'active' ? '/' : `/?view=${view}`;
 
@@ -160,7 +160,7 @@ export default function Dashboard(props: Props) {
     );
 
     return (
-        <AppLayout wide warnings={panels.warnings} running={panels.running_jobs}>
+        <AppLayout wide warnings={panels.warnings} running={runningJobs(live, now)}>
             {view !== 'deleted' && attention && <DashboardAttention attention={attention} />}
             <BoxList
                 boxes={view === 'deleted' ? [] : boxes}
@@ -177,7 +177,7 @@ export default function Dashboard(props: Props) {
                 {banners.states_as_of && view !== 'deleted' && <StatesAge at={banners.states_as_of} />}
                 {banners.github_error && <p role="alert">{banners.github_error}</p>}
                 {view === 'deleted' ? (
-                    <DeletedArchives archives={archives} expired={live.expired} />
+                    <DeletedArchives archives={archives} />
                 ) : boxes.length === 0 ? (
                     <p className="rounded-xl border border-dashed border-border p-7 text-center text-muted">
                         {current.empty}

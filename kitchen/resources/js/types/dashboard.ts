@@ -34,7 +34,11 @@ export type T3Part =
 export interface CardData extends ListedBox {
     /** A hash of the card: the same `v` is the same card. */
     v: string;
-    status: BoxStatus;
+    /**
+     * What `/boxes/{machine}/status` answers, in the page's first response. A stream's card holds only the samples and
+     * the threads (`usage`, `activity`, `threads`): what GitHub says comes from `/status`.
+     */
+    status: BoxStatus | Pick<BoxStatus, 'usage' | 'activity' | 'threads'>;
     /** `null` for a Box the person does not reach. */
     t3: T3Part | null;
 }

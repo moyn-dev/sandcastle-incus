@@ -15170,15 +15170,12 @@ records the shape; these are the details the design left open.
   relaunch changes, read for all cards at once (`box_changes::summaries`).
 - **A Kitchen with the `t3-attention` tick off shows its cards' T3 part as unavailable**, since a stream never reads
   a Box. Its T3 sheet still reads the Box. Deviation from the old card, which read the Box itself every 30 seconds.
-- **New Boxes of others and new archives appear at the next recheck**, within 30 seconds; archives already listed
-  refresh their summaries every frame.
 - **Actions name their job.** `after_start` flashes `started_job`, shared as a prop; `/jobs/{id}/state` adds
   `failure`, redacted. `useCardAction` follows that job id, so a newer job of the Box cannot hide how this one ended.
 - **The authorization deadline is `authorized_at` plus 45 seconds** (see the review of step 2). Past it the page
   hides the GitHub fields and T3 parts; past 5 minutes it reloads the frame through Inertia first.
 - **A fallback reload carries the number of events applied when it started** and is dropped if a stream event came
   in after it, so a slow reload never undoes a newer card.
-- **`hooks/useBoxStatus.ts` became `components/boxStatus.ts`** with `parse` alone: no card polls any more.
 - **Left to step 1**: who sees the GitHub fields of a launcher's own card and how counts of others are computed. The
   card builder and `decide` call step 1's functions (`others_counts`, `box_list::seen`, `pull_status`,
   `visibility::denied`) and reimplement neither.
@@ -15186,15 +15183,6 @@ records the shape; these are the details the design left open.
 
 ## 2026-12-24: what the review of step 2 found (#567)
 
-- **Each repository is asked on its own** (`dashboard_streams::Watch::recheck`). The repositories are those of the
-  person's own Boxes, whose GitHub fields follow the stored answer (`pull_status::kept`), and those of others' Boxes
-  or archives the view lists. Each ask, and the membership's, is a task with its own 10-second deadline and number;
-  a frame is decided from the answers that count at its time (`Viewer::answered`), so a refusal applies at once while
-  another ask hangs. Alternative: one deadline for the whole decision, as before, rejected because a hanging ask then
-  discarded a refusal that had come in. A repository whose last live answer is older than 5 minutes is hidden with
-  `github_error`, rather than ending the stream: hiding is what a page does when GitHub fails (`Viewer::lists`).
-- **The person's own repositories are asked with the MCP tools' token** when the session holds none, as
-  `pull_status`'s ask behind does, so a launcher's own card does not go to `checking` an hour after the sign-in.
 - **Every connection lasts 15 minutes at most** (`Pace::lifetime`, `end {reason:"reauth"}`), whatever the session
   driver, and the page opens a new one without a reload. One bound for both reasons the review named (a session the
   stream cannot read again, a cookie a long response never renews) instead of two timers.
@@ -15202,13 +15190,6 @@ records the shape; these are the details the design left open.
   that plus 45 seconds (the 30-second recheck plus its 10-second asks), not 30, so a stream whose asks take their
   time does not hide the cards between two rechecks. The page converts it with the offset of its clock from the
   Kitchen's at the connection's first frame, so a late event keeps the time it was decided at.
-- **Simulated GitHub answers what a test sets**: `set_simulated_answer` (what a login may do with a repository,
-  whatever the token says) and `set_simulated_hang` (no answer at all), and `POST /auth/simulate/answers` for the e2e.
-  A simulated token carries its person, so before this a test could not take access away while a stream was open.
-  Alternative: the HTTP fake, rejected for the hang: its handlers answer synchronously and the test runtime is single
-  threaded, so a handler cannot wait without stopping the test.
-- **`Others::Nobody`** says that nobody else has a Box, an archive or an unfinished job. Step 1 gave zeros with `at`
-  set to now, which a stream would have sent as a changed `counts_as_of` every second.
 - **The stream's pace is per thread** in tests (`set_pace`): a test and the Kitchen it serves share the test's
   thread, so a test may set its own pace without racing the others of its binary.
 - **Projection cost** (`tests/dashboard_stream.rs`, ignored `projection_cost`: 20 running Boxes of one person, 60
@@ -15221,44 +15202,21 @@ records the shape; these are the details the design left open.
   upstream caches, where each card read them all): 26 ms (max 62 ms), five at once 104 ms. Of those 26 ms, the
   gate's three cache reads per card took 8.5 ms, the T3 parts 5 ms, the attention panel 5 ms, the rows, the threads
   and the changes 2 to 3 ms each, the rest hashing and serializing. After reading the gate's answers, statuses and
-  failures for all cards at once (`pull_status::kept` over the frame's Boxes, three `many` reads where each card
+  failures for all cards at once (`pull_status::gates` over the frame's Boxes, then the stream's; since step 2 was made smaller only the first response reads them, `of_all`; three `many` reads where each card
   made three reads; a value of another shape is `None` for that key alone, as a read of one key answers): one pass
   median 12 to 25 ms over four runs (max 17 to 42 ms), five at once 92 to 139 ms. The load of the Box (70 to 75)
   moves these numbers more than the change did, so five at once shows no gain that the runs can tell apart.
-- **Step 1's attention poll test became a stream test.** `tests/box_list.rs`'s
+- **Step 1's attention poll test is gone with the poll.** `tests/box_list.rs`'s
   `the_attention_poll_gives_the_stored_counts_and_counts_again_behind_them` reloaded `attention` and the counts
   alone and asserted that no `sc ls` ran. Step 2 removes that poll: a partial reload is a whole page load again, so
-  it lists behind the page. The behaviour it guarded, an idle tab's counts following GitHub without `sc`, is now
-  the stream's, and `tests/dashboard_stream.rs` `the_counts_of_an_open_stream_follow_github` asserts it (it fails
-  when the stream's recheck stops counting behind). The stream's `others_counts::kept` also takes a view's live
-  number over the stored count, as step 1's final review made `of` do.
-- **On the stream the recheck's own allow is the launcher's own ask, held in memory.** Step 1's final rule
-  (`pull_status::of`) is that no stored answer stands in for the launcher's own ask: their cached GitHub fields show
-  only while the status is younger than 20 seconds. The stream refreshes no status, so under that rule alone every
-  own card would lose its pull request 20 seconds after the page loaded. The stream's recheck asks GitHub live with
-  the launcher's own token every 30 seconds, which is their own ask, so its allow shows their cached fields on that
-  stream until the next recheck plus the ask's deadline (40 seconds; an open card on main rechecked every 45). The
-  allow lives in the stream's `Answers` and reaches the gate as `Statuses::Kept { allowed }` (by
-  `visibility::answer_key`, with when GitHub answered); it is never read from or written to the store, so a page
-  never sees it. The recheck stores its refusals, so they hide the card everywhere at once; an allow newer than a
-  stored refusal lifts it on that stream alone. Tests: `a_launchers_card_keeps_its_pull_request_between_two_rechecks`
-  (with a page asked meanwhile, which still hides the fields) and `a_streams_refusal_is_stored_and_its_allow_is_not`
-  (fails when the stream stores its allow). Decided by the coordinator over two alternatives: the stream asking
-  GitHub for the statuses themselves, which breaks "the stream asks no GitHub data", and a stored window, which
-  breaks step 1's rule.
-
+  it lists behind the page, and the stream counts nothing of others, so others' counts follow GitHub at the next
+  load (see "step 2 made smaller" below).
 ## 2026-12-24: the coordinator's second review of step 2 (#567)
 
 - **A ping carries the `authorized_at` of the last frame sent**, not the newest recheck's: a recheck that settled
   after a refusal the stream could not yet build would otherwise move the page's deadline past a frame it never got.
   When a refusal waits and the frame build fails, the stream ends with `error` rather than pinging on. No test: a
   failing frame build needs a database fault the tests cannot induce at that moment.
-- **A person's streams share their GitHub asks in the process, under a budget** (`ASKS`, `PAUSED`, `Pace::interval`).
-  Several tabs reuse one ask per repository for an interval; 600 asks an hour per person, the interval stretching past
-  30 seconds when the repositories need more (21 repositories: 126 seconds). Alternative: a token bucket that drops
-  asks, rejected because a longer interval only delays the next answer. The membership's ask counts in the budget but is not shared. A `RateLimited` answer pauses the
-  person's asks until GitHub's reset; the live answers age meanwhile and close at the tolerance. The maps are keyed by
-  `cards::Scope`, the thread under the `testing` feature, because the tests' Kitchens reuse user ids.
 - **A successful stop, start or delete notes the Machine's new state** (`sc::note`, `{key}:noted`) instead of
   touching the kept listing. Writing the state into the listing would make its `observed_at` lie about when
   Sandcastle answered, and let an older `sc ls` that finishes later write the old state back. A note applies while it
@@ -15276,44 +15234,51 @@ records the shape; these are the details the design left open.
   stream. A tab opened in the background now closes its stream after a minute, and the 30-second retry runs before the
   page falls back to reloading every minute, as the docs said.
 
-## 2026-12-24: the coordinator's third review of step 2, and step 2 made smaller (#567)
+## 2026-12-24: step 2 made smaller: own Boxes only, and a stream that asks GitHub nothing about a Box (#567)
 
 thieso2 decided that the stream sends live updates for the person's own Boxes alone. The Others and Deleted views,
 with their rows and counts, load and refresh with the page, with today's access checks, and get nothing from the
-stream; nobody sees more of others than a page load shows them. Live Others and Deleted views are a follow-up issue.
+stream; nobody sees more of others than a page load shows them. After the next review the coordinator also removed
+the premise that the stream asks GitHub itself: its repository asks, their allow, the 40-second window, the shared
+asks, the budget, the rate-limit pause, the MCP token on the stream and the in-memory refusal had produced four of
+seven blockers. Live Others and Deleted views are a follow-up issue.
 
-- **Removed with live Others and Deleted:** others' rows and counts in stream frames, the outage grace for rows the
-  stream had shown (`Authorized::keep`, `Decision::others_repositories` and `archive_repositories`), "live" as the
-  newest ask's outcome (`RepositoryAnswer::failed`, which only decided whether new rows of others came in), the
-  audience rule for whether the Others or Deleted view needs a token (`Repositories::needs_token`), the end reason
-  `github` and the page reload loop it guarded against, and the count of others' Boxes started behind a recheck
-  (`others_counts::Budget`, `with`, `kept`; `others_counts` is as step 1 left it). `GET /dashboard/stream?view=others`
-  and `?view=deleted` answer 404, and the page opens no stream on those views. Without a session token the own asks
-  use the MCP tools' token, as `pull_status` does, so no end is needed for a missing token.
-- **Others' numbers stay as the page loaded them** (`dashboardState.ts`, `withLoaded`). A frame of the stream decides
-  with `Others::NoToken`, so it carries no count of others' Boxes or archives, no `counts_as_of` and only the
-  person's own running jobs. The page keeps the loaded counts, their age and others' share of the running-jobs badge
-  (`running_jobs` minus `own_running_jobs`, a new panel) and adds the stream's own count. Alternative: drop
-  `running_jobs` from the stream, rejected because the badge would then not follow the person's own jobs, which
-  `the_running_jobs_count_follows_the_stream` checks. Before step 2 the own views also reloaded others' counts every
-  15 seconds, and the Others view followed `sc ls` for 36 seconds after a load; now they wait for the next load.
-- **One budget per person, a sliding log of ask times** (`SPENT`, `spend`), across the repository asks of the own
-  Boxes and the membership, on one schedule (`Pace::interval` of the own repositories plus one). Alternative: a token
-  bucket, rejected because it lets a full bucket and its refill both pass within an hour, while the log holds "600 in
-  any hour" exactly. An ask past the budget answers `None` at once. `Pace::budget_window` exists so a test can make
-  the hour two seconds. A pause keeps the latest reset any answer gave.
-- **An allow shows a launcher's cached fields for 40 seconds, whatever the interval** (`Pace::allow_for`). With 20
-  repositories the interval stretched to 126 s and the allow with it. Now a stretched interval leaves the card
-  without GitHub's fields between the 40 s and the next allow: the budget costs freshness, never authorization.
-- **A refusal applies in memory before and whether or not it is stored.** A failed `visibility::store` used to fail
-  the ask, so the refusal was lost. The stream now hands its live refusals to the gate as a stored refusal
-  (`Statuses::Kept { refused }`, `pull_status::kept`) and blanks the person's own rows' titles and issue states. The
-  test makes the store fail with SQLite triggers on the cache keys.
-- **The page withholds at an end before it waits** (`dashboardState.ts`, `withhold`). Every end but `reauth`, and a
-  `reauth` whose new connection fails before its frame, hides GitHub's fields and the T3 parts of the own cards until
-  a frame, before the page reloads or retries. A plain `reauth` hides nothing, because its new connection sends a
-  complete frame at once. The page's state moved to a module without React so Node's own test runner checks it
-  (`npm run test:js`): no browser test harness exists, and Node 24 strips the types itself. A ping counts as an
-  applied event, so a reload that started before it is dropped, and the reload throttle falls back to the page's
-  memory where session storage throws.
-- **Finding 2, the count's allow over a refusal, is moot:** the stream no longer starts any count of others.
+- **What GitHub says on a card comes from `/boxes/{machine}/status` alone.** The first response carries it
+  (`pull_status::of_all`, step 1's gate), and each card then asks `/status` with step 1's `hooks/useBoxStatus.ts`,
+  restored from 30273055. The only edit is `export` on `parse` and three validators, which the card uses for the
+  stream's samples. The stream's cards carry no pull request status and no `changes` (`RowStatus::status` is
+  `None`), because `changes` reads GitHub's cached answers too. Alternative: let stream frames carry statuses from
+  the same gate, rejected because a frame and a `/status` answer read at different moments can still disagree, and
+  the card would need a rule for which one wins.
+- **The stream checks the session and the membership every 30 seconds, fixed.** The membership is asked as before,
+  a task with a 10-second deadline and a number; nothing stretches the interval, and no budget or pause is left.
+  `authorized_at` and the page's 45-second deadline now hide only the T3 parts, which follow the membership.
+- **The Others view settles the T3 part in its first response** (`home::show`). Without a stream its cards said
+  `T3: checking…` until a reload. When no stored yes serves the membership, the Others view's response asks it, at
+  most 10 seconds; anything but a yes leaves the T3 part out. Alternative: let each card ask `/t3` again, as before
+  step 2, rejected because it brings back one request per card for one answer about the person.
+- **The badge drops others' share once their counts are too old** (`dashboardState.ts`, `runningJobs`). The page
+  hid others' counts after five minutes but still added others' running jobs from the same old count. Now the badge
+  is computed from the one panel snapshot: past five minutes after `counts_as_of` it is the person's own jobs.
+- **Others' numbers stay as the page loaded them** (`withLoaded`). A frame of the stream decides with
+  `Others::NoToken`, so it carries no count of others' Boxes or archives, no `counts_as_of` and only the person's own
+  running jobs (`own_running_jobs`, a new panel). The page keeps the loaded counts, their age and others' share of
+  the badge. Before step 2 the own views reloaded others' counts every 15 seconds, and the Others view followed
+  `sc ls` for 36 seconds after a load; now they wait for the next load.
+- **Removed:** others' rows and counts in stream frames, the outage grace (`Authorized::keep`), the token audience
+  rule and the `github` end, the count started behind a recheck (`others_counts::Budget`), the stream's repository
+  asks (`shared_ask`, `ASKS`, `SPENT`, `PAUSED`, `Pace::interval`, `allow_for`, `ask_budget`, `budget_window`), the
+  stream's allow and refusal in `pull_status` (`kept`, `Statuses::Kept { allowed, refused }`), `Viewer::answered`,
+  and simulated GitHub's per-test answers and hangs (`POST /auth/simulate/answers`, `set_simulated_answer`,
+  `set_simulated_hang`), which only the stream's tests and e2e 20u used. The page withholds the T3 parts at every
+  end but a plain `reauth`, and no longer anything GitHub said. The Deleted view lost its deadline state.
+- **Pushed back, no change: the record's title and target state beside `github_hidden` (finding 1).** v0.91.0 shows
+  the launcher's own row title and issue state from the Kitchen's record, which the webhook keeps current, whatever
+  GitHub says, unless a refusal is stored, and step 1 kept that rule. A status that hides GitHub's fields for age
+  alone does not hide the record's. Decided by the coordinator.
+- **The page's state is a module without React** (`hooks/dashboardState.ts`), so Node's own test runner checks it
+  (`npm run test:js`, run by `npm run check`): no browser test harness exists, and Node 24 strips the types itself.
+  A ping counts as an applied event, so a reload that started before it is dropped, and the reload throttle falls
+  back to the page's memory where session storage throws.
+- **Findings about the count's allow (finding 2 of the third review) and the stream's budget are moot:** the stream
+  starts no count of others and asks GitHub about no repository.

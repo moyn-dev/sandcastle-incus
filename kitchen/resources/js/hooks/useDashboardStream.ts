@@ -92,12 +92,11 @@ function parsed(event: MessageEvent): unknown {
  * connection are dropped. A visible tab whose connection is quiet for 40 seconds opens a new one. Without a stream (the
  * 30-second retry failed too, or no `EventSource`) the page reloads its frame every minute and tries the stream again;
  * one reload runs at a time, and its response is dropped when a stream event or ping arrived after it started. A
- * stream that ends for any reason but `reauth`, or whose `reauth` connection fails before its frame, first hides what
- * GitHub decided (`withheld`), then reloads the page, once a minute per reason, or retries
- * the stream. A hidden tab, also one opened in the
- * background, closes its stream after a minute and tries nothing until it is visible again. What the page holds counts
- * 45 seconds after the Kitchen last decided what the person may see; past that the page hides GitHub's fields and the
- * T3 parts.
+ * stream that ends for any reason but `reauth`, or whose `reauth` connection fails before its frame, first hides the T3
+ * parts (`withheld`), then reloads the page, once a minute per reason, or retries the stream. A hidden tab, also one
+ * opened in the background, closes its stream after a minute and tries nothing until it is visible again. The T3 parts
+ * count 45 seconds after the Kitchen last checked the session and the membership; past that the page hides them. The
+ * stream carries nothing GitHub says about a Box: each card asks `/boxes/{machine}/status` for that (`useBoxStatus`).
  */
 export default function useDashboardStream(view: View, frame: Frame): DashboardState {
     const [state, dispatch] = useReducer(reduce, frame, initial);
@@ -246,8 +245,8 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
                     open();
                     return;
                 }
-                // The session, the person or what GitHub says changed, or the Kitchen failed to build a frame: nothing
-                // GitHub decided stays on the page. It asks again as a whole, once a minute per reason, and otherwise
+                // The session, the person or the membership changed, or the Kitchen failed to build a frame: no T3
+                // part stays on the page. It asks again as a whole, once a minute per reason, and otherwise
                 // retries the stream later.
                 dispatch({ type: 'withhold' });
                 const reason = record(end) && typeof end.reason === 'string' ? end.reason : 'unknown';

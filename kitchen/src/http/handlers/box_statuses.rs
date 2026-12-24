@@ -23,7 +23,7 @@ pub async fn show(
     Ok(Json(
         RowStatus::of(
             &record,
-            status,
+            Some(status),
             box_usage::of(record.id).await?,
             box_activity::of(record.id).await?,
             // What a relaunch changes is a line on the card: an error loses the line, not the status.

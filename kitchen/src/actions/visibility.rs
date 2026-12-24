@@ -22,9 +22,6 @@ use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, Repository, 
 use crate::models::{BoxRecord, User};
 
 const STORE: &str = "database";
-/// The line a list shows when it hid rows because GitHub did not answer about their repository.
-pub const GITHUB_DID_NOT_ANSWER: &str =
-    "GitHub did not answer, so what other people launched in some repositories is not shown.";
 /// How long an answer is stored: a refusal holds until a newer answer, so it outlives any idle
 /// stretch of a launcher's Dashboard.
 const STORED_DAYS: i64 = 7;
@@ -52,15 +49,8 @@ pub struct Viewer<'a> {
     /// The token is the one given, or none: the source is never read.
     held: bool,
     answers: HashMap<String, RepositoryAccess>,
-    /// GitHub is never asked: a repository without an answer is [`NotAnswered`].
-    answered_only: bool,
     unanswered: Vec<String>,
 }
-
-/// GitHub gave the Dashboard's stream no answer for the repository that still counts (#567).
-#[derive(Debug, thiserror::Error)]
-#[error("GitHub has not answered lately what the person may do with the repository")]
-pub struct NotAnswered;
 
 impl<'a> Viewer<'a> {
     pub fn new(source: GitHubSource<'a>, user: &'a User) -> Self {
@@ -70,7 +60,6 @@ impl<'a> Viewer<'a> {
             token: None,
             held: false,
             answers: HashMap::new(),
-            answered_only: false,
             unanswered: Vec::new(),
         }
     }
@@ -87,17 +76,6 @@ impl<'a> Viewer<'a> {
             token,
             held: true,
             ..Self::new(GitHubSource::Mcp, user)
-        }
-    }
-
-    /// A viewer that knows GitHub's answers already and asks nothing: the Dashboard's stream asks
-    /// each repository on its own and decides with the answers that still count (#567). A
-    /// repository it has none for is GitHub not answering, which [`Self::lists`] hides.
-    pub fn answered(token: Option<Token>, user: &'a User, answers: HashMap<String, RepositoryAccess>) -> Self {
-        Self {
-            answers,
-            answered_only: true,
-            ..Self::held(token, user)
         }
     }
 
@@ -127,7 +105,8 @@ impl<'a> Viewer<'a> {
 
     /// The line a list shows when [`Self::lists`] hid rows because GitHub failed to answer.
     pub fn github_error(&self) -> Option<&'static str> {
-        (!self.unanswered.is_empty()).then_some(GITHUB_DID_NOT_ANSWER)
+        (!self.unanswered.is_empty())
+            .then_some("GitHub did not answer, so what other people launched in some repositories is not shown.")
     }
 
     /// What the person may do with what `launcher` launched or started in `repository`, which
@@ -173,9 +152,6 @@ impl<'a> Viewer<'a> {
         let key = answer_key(repository);
         if let Some(known) = self.answers.get(&key) {
             return Ok(*known);
-        }
-        if self.answered_only {
-            return Err(NotAnswered.into());
         }
         let answer = github::repository_access(self.token().await?, repository).await?;
         if let Err(error) = store(self.user.id, repository, answer).await {

@@ -9,11 +9,16 @@ use crate::actions::cards::{self, Panels, Samples, Statuses, T3Allowed};
 use crate::actions::github::GitHubSource;
 use crate::actions::membership;
 use crate::actions::others_counts::{self, Listed, Others};
+use crate::actions::reach::{self, Reach, TokenFrom};
 use crate::actions::sc::{Machine, MachineState};
 use crate::actions::visibility::Viewer;
 use crate::config::github::GitHub;
 use crate::config::herdr::Herdr;
 use crate::models::User;
+
+/// How long the Others view's first response waits for GitHub's answer about the membership:
+/// the stream's ask limit.
+const MEMBERSHIP_LIMIT_SECONDS: i64 = 10;
 
 #[laravel::query]
 pub struct DashboardQuery {
@@ -44,10 +49,18 @@ pub async fn show(
 
     let view = query.view.as_deref().map_or(View::Active, |word| View::of(Some(word)));
     let mut viewer = Viewer::new(GitHubSource::Session(&session), &user);
-    // The T3 part waits for no GitHub: it is in the first response when the membership settles
-    // from what is stored, else the stream's first frame brings it.
+    // On the person's own views the T3 part waits for no GitHub: it is in the first response
+    // when the membership settles from what is stored, else the stream's first frame brings it.
+    // The Others view has no stream, so its first response asks the membership as each card's
+    // `/t3` did before (#567); the Deleted view shows no T3 part.
     let t3 = if membership::served_from_store(&user) {
         T3Allowed::Yes
+    } else if view == View::Others {
+        let asked = reach::membership(&user, TokenFrom::Request(GitHubSource::Session(&session)));
+        match laravel::task::timeout(MEMBERSHIP_LIMIT_SECONDS.seconds(), asked).await {
+            Ok(Reach::Yes) => T3Allowed::Yes,
+            _ => T3Allowed::No,
+        }
     } else {
         T3Allowed::Unsettled
     };

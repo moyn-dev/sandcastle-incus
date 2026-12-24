@@ -1,35 +1,32 @@
 //! The Dashboard's stream (#567): one server-sent event stream per tab, which sends the cards
 //! and panels whose `v` changed. Nothing new is stored: every [`Pace::frame_every`] the stream
 //! builds its viewer's frame from stored state (`actions::cards`) and compares it with what it
-//! sent. It runs no `sc` and asks GitHub no data.
+//! sent. It runs no `sc`, and its cards carry nothing GitHub says about a Box: no pull request
+//! status and no `changes`. Each card asks `/boxes/{machine}/status` for those, as before.
 //!
 //! The stream serves the person's own views, `active` and `mine`, alone: Others' Boxes and the
 //! Deleted view load and refresh with the page, with its access checks, and a stream sends
 //! nothing of others, neither rows nor counts. Live Others and Deleted are a follow-up.
 //!
-//! A stream is a page that asks again. At open and every [`Pace::recheck_after`] it reads the
-//! stored session and the person again, and asks GitHub what a request of the page asks: what
-//! the person may do with the repository of each of their own Boxes, whose GitHub fields follow
-//! the answer, and the membership for the T3 part (`actions::reach`). Each ask is
-//! a task of its own with its own deadline and number, so a late answer never replaces a newer
-//! one and an ask that hangs holds up no other. Each frame is decided from the answers that count
-//! at that moment, right before it is sent: a live answer counts for the terminal's
-//! [`Pace::github_tolerance`], then what it allowed is hidden. A refusal counts at once; a
-//! departure from the organization or a session that is gone ends the stream.
+//! At open and every [`Pace::recheck_after`] the stream reads the stored session and the person
+//! again and asks GitHub about the membership for the T3 part (`actions::reach`), a task of its
+//! own with its own deadline and number, so a late answer never replaces a newer one. Its yes
+//! counts for the terminal's [`Pace::github_tolerance`], then the T3 part is hidden; a membership
+//! that cannot be confirmed hides it at once, and a departure from the organization or a session
+//! that is gone ends the stream.
 //!
 //! Events: `frame` (complete, the first of every connection), `update` (changed cards, `order`
 //! when it changed, changed panels), `ping {version, authorized_at}` and `end {reason}`, after
 //! which the page reloads, or for `reauth` opens a new connection. Each frame, update and ping
-//! carries `authorized_at`, when the newest recheck settled, which the page holds what it shows
+//! carries `authorized_at`, when the newest recheck settled, which the page holds the T3 parts
 //! for at most 45 seconds after. A connection lasts [`Pace::lifetime`] at most, so the session is
 //! checked by the auth middleware and its cookie renewed at least that often, whatever the
 //! session driver. A server that stops ends the stream without `end`, and the page reconnects.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use futures_util::future::{BoxFuture, FutureExt, Shared};
 use futures_util::stream;
 use laravel::auth::Auth;
 use laravel::auth::social::Token;
@@ -45,36 +42,29 @@ use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
 use crate::actions::box_list::View;
-use crate::actions::cards::{self, Frame, Samples, Scope, Statuses, T3Allowed, scope};
-use crate::actions::github::{self, GitHubSource, RateLimited, Repository, RepositoryAccess};
+use crate::actions::cards::{self, Frame, Samples, Statuses, T3Allowed};
+use crate::actions::github;
 use crate::actions::others_counts::Others;
 use crate::actions::reach::{self, Reach, TokenFrom};
-use crate::actions::visibility::{self, Viewer};
+use crate::actions::visibility::Viewer;
 use crate::config::herdr::Herdr;
 use crate::http::handlers::home::DashboardQuery;
-use crate::models::{BoxRecord, User};
+use crate::models::User;
 
 /// The times of a stream, as it reads them when it opens.
 #[derive(Debug, Clone, Copy)]
 pub struct Pace {
     /// How often a frame is built and compared.
     pub frame_every: Duration,
-    /// How long after one access ask the next one starts: the fastest of the polls it replaced.
+    /// How long after one recheck the next one starts: the fastest of the polls it replaced.
     pub recheck_after: Duration,
-    /// How long one access ask may take.
+    /// How long the membership's ask may take.
     pub ask_limit: Duration,
-    /// How long the last live decision holds while GitHub does not answer: the web terminal's.
+    /// How long the membership's last yes holds while GitHub does not answer: the web terminal's.
     pub github_tolerance: Duration,
     pub ping_every: Duration,
     /// How long one connection lasts before it ends with `end {reason:"reauth"}`.
     pub lifetime: Duration,
-    /// How many GitHub asks a person's streams may make together in any
-    /// [`Pace::budget_window`] together: the recheck interval stretches past
-    /// [`Pace::recheck_after`] when the repositories need more, and an ask past the budget is not
-    /// made.
-    pub ask_budget: u32,
-    /// The window of [`Pace::ask_budget`]: an hour.
-    pub budget_window: Duration,
 }
 
 impl Pace {
@@ -85,25 +75,7 @@ impl Pace {
         github_tolerance: super::terminal_socket::GITHUB_TOLERANCE,
         ping_every: Duration::from_secs(15),
         lifetime: Duration::from_secs(15 * 60),
-        ask_budget: 600,
-        budget_window: Duration::from_secs(3600),
     };
-
-    /// How long one recheck lasts for `asks` asks: [`Pace::recheck_after`], or longer, so that a
-    /// recheck every interval stays within [`Pace::ask_budget`].
-    pub fn interval(&self, asks: usize) -> Duration {
-        let budget = self
-            .budget_window
-            .mul_f64(asks as f64 / f64::from(self.ask_budget.max(1)));
-        self.recheck_after.max(budget)
-    }
-
-    /// How long an allow of the stream's own ask shows a launcher's cached GitHub fields: the
-    /// next recheck at its fastest plus the ask's deadline (40 seconds), however long the interval
-    /// stretched for the budget.
-    pub fn allow_for(&self) -> Duration {
-        self.recheck_after + self.ask_limit
-    }
 }
 
 #[cfg(feature = "testing")]
@@ -140,195 +112,32 @@ enum Ending {
     /// The connection lasted [`Pace::lifetime`]. A new one passes the auth middleware again, and
     /// its response renews the session cookie, which a long response never does.
     Reauth,
-    /// A refusal came in and the frame that applies it could not be built: the page reloads,
-    /// which decides again, rather than show what the refusal took away.
+    /// The membership could not be confirmed and the frame that hides the T3 part could not be
+    /// built: the page reloads, which decides again, rather than show the T3 part.
     Error,
 }
 
-/// GitHub's newest answer for one repository, by the number of the ask that brought it.
-#[derive(Default)]
-struct RepositoryAnswer {
-    answered: u64,
-    /// The access, and when GitHub gave it. An ask that failed or did not end in time leaves it.
-    access: Option<(RepositoryAccess, Instant)>,
-    /// When GitHub gave it by the Kitchen's clock, which a stored refusal's time is on.
-    answered_at: Option<Timestamp>,
-}
-
-/// What the asks of a stream brought back. The asks write it from their own tasks; the stream
-/// reads it before every frame.
+/// What the membership's asks of a stream brought back. The asks write it from their own tasks;
+/// the stream reads it before every frame.
 #[derive(Default)]
 struct Answers {
-    repositories: HashMap<String, RepositoryAnswer>,
     /// The number of the newest membership answer, and when it last said yes.
     member_answered: u64,
     member_at: Option<Instant>,
     /// The membership could not be confirmed: no T3 part until a yes.
     unconfirmed: bool,
     left: bool,
-    /// The newest recheck, how many of its asks are still out, and when the last one settled.
+    /// The newest recheck, whether its ask is still out, and when the last one settled.
     round: u64,
-    pending: usize,
+    pending: bool,
     settled_at: Option<Timestamp>,
     /// Counts every answer applied, so the stream knows a frame was built with older ones.
     changes: u64,
-    /// `changes` when the newest refusal was applied.
+    /// `changes` when the membership was last found unconfirmed, which takes the T3 part away.
     refused_at: u64,
 }
 
-/// One live answer of GitHub for one person and repository: when, by the stream's clock and by
-/// the Kitchen's, which a stored refusal's time is on.
-#[derive(Debug, Clone, Copy)]
-struct Live {
-    access: RepositoryAccess,
-    at: Instant,
-    answered_at: Timestamp,
-}
-
-/// An ask of GitHub for one person and repository that all of that person's streams in this
-/// process share for one recheck interval (#567): in memory only, never stored. `None` when it
-/// failed or did not end in time.
-type SharedAsk = Shared<BoxFuture<'static, Option<Live>>>;
-
-/// The asks under way or answered, by person and [`visibility::answer_key`], each with when it
-/// began.
-static ASKS: LazyLock<Mutex<HashMap<AskKey, (Instant, SharedAsk)>>> = LazyLock::new(Mutex::default);
-
-/// A person's ask about one repository: whose Kitchen, the person, and [`visibility::answer_key`].
-type AskKey = (Scope, u64, String);
-
-/// Until when GitHub's rate limit stops each person's streams from asking.
-static PAUSED: LazyLock<Mutex<HashMap<(Scope, u64), Instant>>> = LazyLock::new(Mutex::default);
-
-/// When each person's streams asked GitHub within the last [`Pace::budget_window`]: one budget
-/// across every ask of all their streams.
-static SPENT: LazyLock<Mutex<HashMap<(Scope, u64), Spent>>> = LazyLock::new(Mutex::default);
-
-/// The times of a person's asks, oldest first.
-type Spent = VecDeque<Instant>;
-
-fn paused(scope: Scope, user_id: u64) -> bool {
-    let paused = PAUSED.lock().unwrap_or_else(PoisonError::into_inner);
-    paused
-        .get(&(scope, user_id))
-        .is_some_and(|until| *until > Instant::now())
-}
-
-/// Pauses the person's asks until `until`, or later when a pause already reaches further: a
-/// later answer with a nearer reset never shortens it.
-fn pause(scope: Scope, user_id: u64, until: Instant) {
-    let mut paused = PAUSED.lock().unwrap_or_else(PoisonError::into_inner);
-    let entry = paused.entry((scope, user_id)).or_insert(until);
-    *entry = (*entry).max(until);
-}
-
-/// Takes `asks` from the person's budget, or nothing and `false` when they do not fit in it or
-/// GitHub's rate limit holds.
-fn spend(pace: &Pace, scope: Scope, user_id: u64, asks: usize) -> bool {
-    if paused(scope, user_id) {
-        return false;
-    }
-    let now = Instant::now();
-    let mut spent = SPENT.lock().unwrap_or_else(PoisonError::into_inner);
-    let times = spent.entry((scope, user_id)).or_default();
-    while times
-        .front()
-        .is_some_and(|at| now.duration_since(*at) >= pace.budget_window)
-    {
-        times.pop_front();
-    }
-    if times.len() + asks > pace.ask_budget as usize {
-        return false;
-    }
-    times.extend(std::iter::repeat_n(now, asks));
-    true
-}
-
-/// The person's ask about `repository` that began less than `interval` ago, or a new one, which
-/// takes one ask from their budget: past it, or while GitHub's rate limit holds, an ask that
-/// answers `None` at once. It asks with `token`, or theirs from the MCP tools, as `pull_status`
-/// does, and stores a refusal, never an allow: a refusal hides the repository's Boxes everywhere
-/// at once, while an allow is the stream's own, and no stored answer stands in for a launcher's
-/// own ask (`pull_status::of`). A refusal that cannot be stored still applies on the stream. A
-/// rate limit pauses the person's asks until GitHub's reset.
-fn shared_ask(
-    pace: &Pace,
-    user: &User,
-    token: Option<Token>,
-    repository: &Repository,
-    interval: Duration,
-) -> SharedAsk {
-    let limit = pace.ask_limit;
-    let scope = scope();
-    let key = (scope, user.id, visibility::answer_key(repository));
-    let mut asks = ASKS.lock().unwrap_or_else(PoisonError::into_inner);
-    let now = Instant::now();
-    if let Some((began, ask)) = asks.get(&key)
-        && now.duration_since(*began) < interval
-    {
-        return ask.clone();
-    }
-    asks.retain(|_, (began, _)| now.duration_since(*began) < interval.max(Duration::from_secs(600)));
-    if !spend(pace, scope, user.id, 1) {
-        return futures_util::future::ready(None).boxed().shared();
-    }
-    let (user, repository) = (user.clone(), repository.clone());
-    let ask = async move {
-        let asked: Result<laravel::Result<RepositoryAccess>, _> = tokio::time::timeout(limit, async {
-            let token = match token {
-                Some(token) => token,
-                None => GitHubSource::Mcp.token(&user).await?,
-            };
-            let access = github::repository_access(&token, &repository).await?;
-            if access < RepositoryAccess::Read
-                && let Err(error) = visibility::store(user.id, &repository, access).await
-            {
-                tracing::warn!(%repository, %error, "a refusal of GitHub was not stored; the stream applies it");
-            }
-            Ok(access)
-        })
-        .await;
-        match asked {
-            Ok(Ok(access)) => Some(Live {
-                access,
-                at: Instant::now(),
-                answered_at: Timestamp::from(laravel::now()),
-            }),
-            Ok(Err(error)) => {
-                if let Some(limited) = error.downcast_ref::<RateLimited>() {
-                    let wait = limited.seconds_left().unwrap_or(60).max(1);
-                    let until = Instant::now() + Duration::from_secs(u64::try_from(wait).unwrap_or(60));
-                    pause(scope, user.id, until);
-                }
-                tracing::info!(%repository, %error, "an open Dashboard could not ask about a repository");
-                None
-            }
-            Err(_) => None,
-        }
-    }
-    .boxed()
-    .shared();
-    asks.insert(key, (now, ask.clone()));
-    ask
-}
-
 impl Answers {
-    fn repository(&mut self, key: &str, number: u64, answer: Option<Live>) {
-        let repository = self.repositories.entry(key.to_owned()).or_default();
-        if number <= repository.answered {
-            return;
-        }
-        repository.answered = number;
-        if let Some(live) = answer {
-            repository.access = Some((live.access, live.at));
-            repository.answered_at = Some(live.answered_at);
-            self.changes += 1;
-            if live.access < RepositoryAccess::Read {
-                self.refused_at = self.changes;
-            }
-        }
-    }
-
     fn membership(&mut self, number: u64, reach: Reach) {
         if number <= self.member_answered {
             return;
@@ -350,14 +159,12 @@ impl Answers {
     }
 
     fn settled(&mut self, round: u64) {
-        if round != self.round {
+        if round != self.round || !self.pending {
             return;
         }
-        self.pending = self.pending.saturating_sub(1);
-        if self.pending == 0 {
-            self.settled_at = Some(Timestamp::now());
-            self.changes += 1;
-        }
+        self.pending = false;
+        self.settled_at = Some(Timestamp::now());
+        self.changes += 1;
     }
 }
 
@@ -380,9 +187,8 @@ struct Watch {
     herdr: bool,
     pace: Pace,
     answers: Arc<Mutex<Answers>>,
-    /// The person and the session's token as the newest recheck read them.
+    /// The person as the newest recheck read them.
     user: Option<User>,
-    token: Option<Token>,
     asked: u64,
     next_ask: Instant,
     next_frame: Instant,
@@ -395,8 +201,6 @@ struct Watch {
     /// When the access of the newest frame that was built and is on the page was decided: what a
     /// ping says.
     sent_authorized_at: Option<Timestamp>,
-    /// How long the current recheck lasts ([`Pace::interval`]).
-    interval: Duration,
     ended: bool,
 }
 
@@ -438,7 +242,6 @@ pub async fn show(
         pace,
         answers: Arc::default(),
         user: None,
-        token: None,
         asked: 0,
         next_ask: now,
         next_frame: now,
@@ -447,7 +250,6 @@ pub async fn show(
         samples: Samples::default(),
         sent: None,
         sent_authorized_at: None,
-        interval: pace.recheck_after,
         ended: false,
     };
     // The response owns the stream: when the browser goes, or the server stops, it is dropped
@@ -497,7 +299,7 @@ impl Watch {
                     Ok(None) => {}
                     Err(error) => {
                         tracing::warn!(%error, "a Dashboard frame was not built");
-                        // A refusal the page does not have yet must not wait for a frame that
+                        // A lost T3 part the page does not have yet must not wait for a frame that
                         // cannot be built.
                         let refused_at = self.lock().refused_at;
                         if refused_at > 0 && self.built.is_none_or(|(built, _)| built < refused_at) {
@@ -532,58 +334,23 @@ impl Watch {
         Event::new("end", Json(json!({ "reason": ending })))
     }
 
-    /// Reads the session again and starts the asks of the next recheck, each a task of its own
-    /// with its own deadline and number: one per repository of the person's own Boxes, whose
-    /// GitHub fields follow the answer, and the membership. A late answer never replaces a newer one, and an ask that hangs holds up no
-    /// other.
+    /// Reads the session and the person again and starts the membership's ask, a task of its own
+    /// with its own deadline and number, so a late answer never replaces a newer one. The stream
+    /// asks GitHub nothing else: the cards' GitHub fields come from `/boxes/{machine}/status`.
     async fn recheck(&mut self) -> laravel::Result<Option<Ending>> {
-        self.next_ask = Instant::now() + self.interval;
+        self.next_ask = Instant::now() + self.pace.recheck_after;
         let Some(token) = session_now(&self.opened).await? else {
             return Ok(Some(Ending::SignedOut));
         };
         let Some(user) = User::find(self.opened.user_id).await? else {
             return Ok(Some(Ending::SignedOut));
         };
-        let mut asks = Vec::new();
-        for record in BoxRecord::query().filter(BoxRecord::user_id.eq(user.id)).get().await? {
-            asks.push(record.target()?.repository);
-        }
-        asks.sort_by_key(visibility::answer_key);
-        asks.dedup_by_key(|repository| visibility::answer_key(repository));
-        // A person's streams share each live answer for one interval, which stretches so that
-        // they ask GitHub at most `ask_budget` times a budget window together; every ask takes
-        // from that one budget, and one past it is not made.
-        self.interval = self.pace.interval(asks.len() + 1);
-        self.next_ask = Instant::now() + self.interval;
-        // While GitHub's rate limit holds, nothing is asked: the answers age, and what they
-        // allowed closes at the tolerance.
-        let scope = scope();
-        let paused = paused(scope, user.id);
         let round = {
             let mut answers = self.lock();
             answers.round += 1;
-            answers.pending = if paused { 0 } else { asks.len() + 1 };
-            if paused {
-                answers.settled_at.get_or_insert_with(Timestamp::now);
-            }
+            answers.pending = true;
             answers.round
         };
-        if paused {
-            self.user = Some(user);
-            self.token = token;
-            return Ok(None);
-        }
-        for repository in asks {
-            self.asked += 1;
-            let (number, answers, limit) = (self.asked, self.answers.clone(), self.pace.ask_limit);
-            let ask = shared_ask(&self.pace, &user, token.clone(), &repository, self.interval);
-            laravel::task::spawn(async move {
-                let answer = tokio::time::timeout(limit, ask).await.ok().flatten();
-                let mut answers = answers.lock().unwrap_or_else(PoisonError::into_inner);
-                answers.repository(&visibility::answer_key(&repository), number, answer);
-                answers.settled(round);
-            });
-        }
         self.asked += 1;
         let (number, answers, member, held, limit) = (
             self.asked,
@@ -592,21 +359,15 @@ impl Watch {
             token.clone(),
             self.pace.ask_limit,
         );
-        let budgeted = spend(&self.pace, scope, user.id, 1);
         laravel::task::spawn(async move {
-            // Past the budget the membership is not asked: its last answer ages.
-            let reach = match budgeted {
-                true => tokio::time::timeout(limit, reach::membership(&member, TokenFrom::Held(held.as_ref())))
-                    .await
-                    .unwrap_or(Reach::Unknown),
-                false => Reach::Unknown,
-            };
+            let reach = tokio::time::timeout(limit, reach::membership(&member, TokenFrom::Held(held.as_ref())))
+                .await
+                .unwrap_or(Reach::Unknown);
             let mut answers = answers.lock().unwrap_or_else(PoisonError::into_inner);
             answers.membership(number, reach);
             answers.settled(round);
         });
         self.user = Some(user);
-        self.token = token;
 
         Ok(None)
     }
@@ -620,84 +381,21 @@ impl Watch {
         loop {
             let now = Instant::now();
             let tolerance = self.pace.github_tolerance;
-            let (changes, counted, allowed, refused, until, t3, authorized_at) = {
+            let (changes, until, t3, authorized_at) = {
                 let answers = self.lock();
-                let counts = |at: Instant| now.duration_since(at) <= tolerance;
-                let counted: HashMap<String, RepositoryAccess> = answers
-                    .repositories
-                    .iter()
-                    .filter_map(|(key, repository)| {
-                        let (access, at) = repository.access?;
-                        counts(at).then(|| (key.clone(), access))
-                    })
-                    .collect();
-                // The launcher's own cards show GitHub's cached fields for 40 seconds after this
-                // stream's own ask allowed the repository, however long the interval stretched.
-                let allow_for = self.pace.allow_for();
-                let allowed: HashMap<String, Timestamp> = answers
-                    .repositories
-                    .iter()
-                    .filter_map(|(key, repository)| {
-                        let (access, at) = repository.access?;
-                        (access >= RepositoryAccess::Read && now.duration_since(at) < allow_for)
-                            .then_some((key.clone(), repository.answered_at?))
-                    })
-                    .collect();
-                // The refusals this stream's asks brought, which apply whether they were stored or
-                // not.
-                let refused: HashMap<String, Timestamp> = answers
-                    .repositories
-                    .iter()
-                    .filter_map(|(key, repository)| {
-                        let (access, at) = repository.access?;
-                        (access < RepositoryAccess::Read && counts(at))
-                            .then_some((key.clone(), repository.answered_at?))
-                    })
-                    .collect();
-                let member = answers.member_at.filter(|at| counts(*at));
+                let member = answers.member_at.filter(|at| now.duration_since(*at) <= tolerance);
                 let t3 = match member {
                     Some(_) if !answers.unconfirmed => T3Allowed::Yes,
                     _ => T3Allowed::No,
                 };
-                // The first moment an answer this frame uses stops counting.
-                let until = answers
-                    .repositories
-                    .values()
-                    .filter_map(|repository| repository.access.map(|(_, at)| at + tolerance))
-                    .chain(
-                        answers
-                            .repositories
-                            .values()
-                            .filter_map(|repository| match repository.access {
-                                Some((access, at)) if access >= RepositoryAccess::Read => Some(at + allow_for),
-                                _ => None,
-                            }),
-                    )
-                    .chain(member.map(|at| at + tolerance))
-                    .filter(|until| *until > now)
-                    .min()
-                    .unwrap_or(now + tolerance);
-                (
-                    answers.changes,
-                    counted,
-                    allowed,
-                    refused,
-                    until,
-                    t3,
-                    answers.settled_at,
-                )
+                // The moment the membership's yes this frame uses stops counting.
+                let until = member.map_or(now + tolerance, |at| at + tolerance);
+                (answers.changes, until, t3, answers.settled_at)
             };
             // The stream sends nothing of others: the page keeps their numbers from its load.
-            let mut viewer = Viewer::answered(self.token.clone(), &user, counted);
+            let mut viewer = Viewer::held(None, &user);
             let decision = cards::decide(&mut viewer, self.view, t3, Others::NoToken).await?;
-            let mut frame = cards::frame(
-                &user,
-                &decision,
-                self.herdr,
-                Statuses::Kept { allowed, refused },
-                &mut self.samples,
-            )
-            .await?;
+            let mut frame = cards::frame(&user, &decision, self.herdr, Statuses::Kept, &mut self.samples).await?;
             // Sent only when no answer came in meanwhile and none it used stopped counting.
             if self.lock().changes != changes || Instant::now() >= until {
                 continue;

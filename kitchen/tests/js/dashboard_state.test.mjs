@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { initial, mayReloadFor, reduce } from '../../resources/js/hooks/dashboardState.ts';
+import { initial, mayReloadFor, reduce, runningJobs } from '../../resources/js/hooks/dashboardState.ts';
 
 const now = new Date().toISOString();
 
@@ -33,12 +33,12 @@ function frame(cards, panels = {}) {
     };
 }
 
-test('an ended stream hides what GitHub decided until a new frame', () => {
+test('an ended stream hides the T3 parts until a new frame', () => {
     const state = initial(frame([card('ada-kitchen-1', true)]));
     assert.equal(state.expired, false);
 
     const ended = reduce(state, { type: 'withhold' });
-    assert.equal(ended.expired, true, 'GitHub’s fields and the T3 parts are hidden');
+    assert.equal(ended.expired, true, 'the T3 parts are hidden');
     const ping = reduce(ended, { type: 'authorized', at: Date.now() + 1000 });
     assert.equal(ping.expired, true, 'a late ping brings nothing back');
     const update = reduce(ended, {
@@ -79,6 +79,25 @@ test('others’ numbers stay as the page loaded them while the stream counts the
     assert.equal(reloaded.panels.running_jobs, null);
 });
 
+test('the badge drops others’ share of the running jobs once their counts are too old to show', () => {
+    const counted = Date.now();
+    const state = initial(
+        frame([card('ada-kitchen-1', true)], {
+            counts_as_of: new Date(counted).toISOString(),
+            running_jobs: 3,
+            own_running_jobs: 1,
+        }),
+    );
+    assert.equal(runningJobs(state, counted + 60_000), 3, 'others’ two jobs show with their counts');
+    assert.equal(runningJobs(state, counted + 5 * 60_000), 1, 'past five minutes only the person’s own job');
+    const own = reduce(state, {
+        type: 'update',
+        update: { now, authorized_at: now, cards: [], order: null, panels: { own_running_jobs: 0, running_jobs: 0 } },
+        offset: 0,
+    });
+    assert.equal(runningJobs(own, counted + 6 * 60_000), 0);
+});
+
 test('a ping that arrives after a reload started drops the reload’s late answer', () => {
     const state = initial(frame([card('ada-kitchen-1', true)]));
     const started = state.applied;
@@ -93,10 +112,10 @@ test('the page reloads once a minute for one reason, also without session storag
         getItem: (key) => storage.get(key) ?? null,
         setItem: (key, value) => storage.set(key, value),
     };
-    assert.equal(mayReloadFor('github', 1_000_000), true);
-    assert.equal(mayReloadFor('github', 1_030_000), false);
+    assert.equal(mayReloadFor('signed_out', 1_000_000), true);
+    assert.equal(mayReloadFor('signed_out', 1_030_000), false);
     assert.equal(mayReloadFor('error', 1_030_000), true, 'another reason is its own');
-    assert.equal(mayReloadFor('github', 1_061_000), true);
+    assert.equal(mayReloadFor('signed_out', 1_061_000), true);
 
     const refusing = () => {
         throw new Error('storage refused');
