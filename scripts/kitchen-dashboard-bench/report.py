@@ -35,8 +35,9 @@ def main(raw, path):
         idle = next((r for r in rows if r["mode"] == mode and r["phase"] == "idle"), None)
         server = next((r for r in rows if r["mode"] == mode and r["phase"] == "server"), None)
         loads = [r for r in rows if r["mode"] == mode and r["phase"] == "browser"]
+        streams = [r for r in rows if r["mode"] == mode and r["phase"] == "stream"]
         table = []
-        summary = {"idle": idle, "server": server, "loads": loads, "browser": {}}
+        summary = {"idle": idle, "server": server, "loads": loads, "browser": {}, "streams": streams}
 
         def add(name, text, value=None, key=None):
             table.append((name, text))
@@ -84,6 +85,16 @@ def main(raw, path):
                     key=f"sc_calls_{kind}")
             add("browser: GitHub answers in window", *spread([r["github_answers"] for r in loads]),
                 key="github_answers")
+        for stream in streams:
+            label = f"stream, {stream['activity']}, {stream['seconds']:.0f} s"
+            if not stream["streamed"]:
+                table.append((label, f"no stream (HTTP {stream['status']})"))
+                continue
+            events = ", ".join(f"{name} {n}" for name, n in sorted(stream["events"].items()))
+            table.append((f"{label}: first frame bytes", f"{stream['first_frame_bytes'] or 0:,}"))
+            table.append((f"{label}: bytes a minute after the first frame",
+                          f"{stream['bytes_per_minute_after_first']:,}"))
+            table.append((f"{label}: events", events))
         results[mode] = summary
         print(f"\n### Mode `{mode}`\n")
         print("| Measure | Value |")

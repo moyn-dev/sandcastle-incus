@@ -15642,3 +15642,12 @@ a token, which loses the notes of older releases on such a Kitchen.
   reason alone when every ask failed alike, else `latest release: …; release list: …`. A string that
   does not carry the prefixes (an entry from before #580) is shown as stored. The relaunch preview's
   `Health` keeps #580's text.
+
+## 2026-12-24: the Dashboard bench measures the stream's bytes (#567)
+
+**Decision.** `scripts/kitchen-dashboard-bench.sh` gets a stream phase: curl reads `/dashboard/stream` for `BENCH_STREAM_S` seconds, idle and then with one Box's agent working, while `schedule:run` runs every minute as a Kitchen's scheduler would. The stand-in `sc` reads `<dir>/activity` (`idle`, `working`, absent) so that idle agents answer the same read twice; absent keeps the bench's earlier behaviour, in which every read finds more.
+
+**Alternatives.** The browser's resource timing, which the bench already reads, counts a response only when it ends, so an open EventSource is never in it. A browser-side counter of message sizes would count decoded text, not bytes on the wire.
+
+**Why.** curl counts the bytes as sent, and it is the same for a Kitchen with or without the stream (a 404 is reported as "no stream"). The 30-second settle before each phase lets two `t3-attention` ticks read the Boxes after the stand-in's answers change, so the change itself is not counted as idle traffic.
+

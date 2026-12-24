@@ -15,6 +15,10 @@
 #   idle      the sc calls and GitHub answers of BENCH_WINDOW_S seconds with no page open
 #   server    BENCH_SERVER_RUNS GET / with curl and the session cookie: time to first byte, bytes
 #   browser   BENCH_LOADS loads of / in Chromium (scripts/kitchen-dashboard-bench/browser.js)
+#   stream    in BENCH_STREAM_MODES, the bytes /dashboard/stream sends over BENCH_STREAM_S seconds,
+#             first while no agent works (idle) and then while one Box's agent works (working), with
+#             the usage sampler (`schedule:run`) every minute as on a Kitchen; a Kitchen without the
+#             stream (before #567 step 2) is recorded as such
 # and writes a Markdown table per mode to stdout, the raw results and results.json to the output
 # directory, and screenshots at 1280x800 and 390x844 per mode.
 #
@@ -25,6 +29,8 @@
 #   BENCH_LOADS        default 5
 #   BENCH_WINDOW_S     seconds observed after each load, and of the idle count (default 60)
 #   BENCH_SLOW_S       a slow call's wait (default 5); BENCH_SILENT_S a silent one's (default 120)
+#   BENCH_STREAM_MODES modes with the stream phase (default "fast"; empty for none)
+#   BENCH_STREAM_S     seconds of each stream phase (default 180)
 #   BENCH_PLAYWRIGHT_DIR  a directory with node_modules/playwright (default ~/bench-tools)
 #   BENCH_KEEP=1       keep the scratch directory
 set -euo pipefail
@@ -47,6 +53,8 @@ loads="${BENCH_LOADS:-5}"
 window_s="${BENCH_WINDOW_S:-60}"
 slow_s="${BENCH_SLOW_S:-5}"
 silent_s="${BENCH_SILENT_S:-120}"
+stream_modes="${BENCH_STREAM_MODES-fast}"
+stream_s="${BENCH_STREAM_S:-180}"
 out="${BENCH_OUT:-$(mktemp -d /tmp/kitchen-dashboard-bench.XXXXXX)}"
 mkdir -p "$out"
 out="$(realpath "$out")"
@@ -165,6 +173,44 @@ done
 echo "bench: $(snapshots) T3 snapshots, $(sqlite3 "$dir/database.sqlite" 'select count(*) from box_usage_samples') usage and $(sqlite3 "$dir/database.sqlite" 'select count(*) from box_activity_samples') activity samples" >&2
 stop_server
 
+stream_phase() { # <mode> <activity: idle | working>
+  echo "$2" >"$dir/activity"
+  # The reads before the change answered otherwise: let two ticks (15 s each) read the Boxes anew.
+  sleep 30 & wait $!
+  # A Kitchen's scheduler runs the usage sampler every minute; the bench runs no scheduler.
+  (while :; do "${clean[@]}" "$bin" schedule:run >>"$dir/schedule.log" 2>&1; sleep 60; done) &
+  local sampler=$! file="$dir/stream-$1-$2.txt" head
+  # curl ends at its --max-time with exit 28, which is the phase's end, not a failure.
+  head="$(curl -sS -N -b "$dir/ada.jar" --max-time "$stream_s" -o "$file" \
+    -w '%{http_code} %{content_type}' "$base/dashboard/stream" 2>/dev/null || true)"
+  kill "$sampler" 2>/dev/null || true
+  wait "$sampler" 2>/dev/null || true
+  rm -f "$dir/activity"
+  python3 -I - "$file" "$1" "$2" "$stream_s" "$head" >>"$out/raw.jsonl" <<'PY'
+import json, sys
+path, mode, activity, seconds, head = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4]), sys.argv[5].split()
+status = head[0] if head else "000"
+streamed = len(head) > 1 and head[1].startswith("text/event-stream")
+row = {"mode": mode, "phase": "stream", "activity": activity, "seconds": seconds, "status": status,
+       "streamed": streamed}
+if streamed:
+    data = open(path, "rb").read()
+    events, sizes, first = {}, {}, None
+    for block in data.split(b"\n\n"):
+        if not block.strip():
+            continue
+        name = next((l[6:].strip().decode() for l in block.split(b"\n") if l.startswith(b"event:")), "message")
+        events[name] = events.get(name, 0) + 1
+        sizes[name] = sizes.get(name, 0) + len(block) + 2
+        if first is None and name == "frame":
+            first = len(block) + 2
+    after = len(data) - (first or 0)
+    row.update(bytes=len(data), first_frame_bytes=first, events=events, bytes_by_event=sizes,
+               bytes_per_minute_after_first=round(after * 60 / seconds))
+print(json.dumps(row))
+PY
+}
+
 count_github() { grep -c 'simulated GitHub answers' "$dir/server.log" || true; }
 count_sc() { [ -f "$dir/sc-calls.log" ] && wc -l <"$dir/sc-calls.log" || echo 0; }
 
@@ -237,6 +283,14 @@ PY
   : >"$dir/browser-$mode.jsonl"
   node "$helpers/browser.js" "$dir/browser.json"
   sed 's/^{/{"phase":"browser",/' "$dir/browser-$mode.jsonl" >>"$out/raw.jsonl"
+
+  case " $stream_modes " in
+    *" $mode "*)
+      echo "bench: stream, $stream_s s idle and $stream_s s with one Box working" >&2
+      stream_phase "$mode" idle
+      stream_phase "$mode" working
+      ;;
+  esac
 
   stop_server
 done
