@@ -5,6 +5,21 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-24: a workstation for each context (`scripts/workstation.sh`)
+
+- **Two contexts are two machines, not two folders.** Memory, session history, MCP servers and logins of the agents
+  are per user, so one machine would mix private and business. Rejected: a config directory per context on one machine,
+  which T3, Codex and plain shells each need told about, and which leaves every token readable from either side.
+- **The Home Repo is any repo**, read by convention (`global/`, `skills/`, `claude/managed-settings.json`), so a
+  personal one and a team's `agentic-home` both work. Claude Code installs its plugins at a
+  start; for one of the two repos tried the first start had none, so the script waits for a start and adds what is
+  missing. Installing first left every plugin there twice.
+- **The machine gets an SSH key of its own**, authorized over this computer's verified connection, which also reads the
+  host key to pin. Before, ssh from the machine worked only while a laptop forwarded its agent.
+- **The Kitchen's MCP server uses the machine's jot token** through `${JOT_TOKEN}`, so no second token is copied.
+- **A project named like an `sc` remote is refused.** `sc connect /gutemine/thies/moyn/workstation` was read as remote
+  `moyn`, machine `workstation`, in another tenant. The script works around it; `sc` itself is not changed here.
+
 ## 2026-12-23: the Dashboard benchmark (#567)
 
 - **Where the GitHub delay lives.** `KITCHEN_SIMULATE_GITHUB_DELAY_MS` waits in `Source::of`, which every GitHub
