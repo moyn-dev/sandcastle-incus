@@ -15,6 +15,10 @@
 #   idle      the sc calls and GitHub answers of BENCH_WINDOW_S seconds with no page open
 #   server    BENCH_SERVER_RUNS GET / with curl and the session cookie: time to first byte, bytes
 #   browser   BENCH_LOADS loads of / in Chromium (scripts/kitchen-dashboard-bench/browser.js)
+#   stream    in BENCH_STREAM_MODES, the bytes /dashboard/stream sends over BENCH_STREAM_S seconds,
+#             first while no agent works (idle) and then while one Box's agent works (working), with
+#             the usage sampler (`schedule:run`) every minute as on a Kitchen; a Kitchen without the
+#             stream (before #567 step 2) is recorded as such
 # and writes a Markdown table per mode to stdout, the raw results and results.json to the output
 # directory, and screenshots at 1280x800 and 390x844 per mode.
 #
@@ -25,6 +29,8 @@
 #   BENCH_LOADS        default 5
 #   BENCH_WINDOW_S     seconds observed after each load, and of the idle count (default 60)
 #   BENCH_SLOW_S       a slow call's wait (default 5); BENCH_SILENT_S a silent one's (default 120)
+#   BENCH_STREAM_MODES modes with the stream phase (default "fast"; empty for none)
+#   BENCH_STREAM_S     seconds of each stream phase (default 180)
 #   BENCH_PLAYWRIGHT_DIR  a directory with node_modules/playwright (default ~/bench-tools)
 #   BENCH_KEEP=1       keep the scratch directory
 set -euo pipefail
@@ -47,6 +53,12 @@ loads="${BENCH_LOADS:-5}"
 window_s="${BENCH_WINDOW_S:-60}"
 slow_s="${BENCH_SLOW_S:-5}"
 silent_s="${BENCH_SILENT_S:-120}"
+# Stream phases run only in modes the bench runs at all.
+stream_modes=""
+for m in ${BENCH_STREAM_MODES-fast}; do
+  for n in $modes; do [ "$m" = "$n" ] && stream_modes="$stream_modes $m"; done
+done
+stream_s="${BENCH_STREAM_S:-180}"
 out="${BENCH_OUT:-$(mktemp -d /tmp/kitchen-dashboard-bench.XXXXXX)}"
 mkdir -p "$out"
 out="$(realpath "$out")"
@@ -59,7 +71,21 @@ fi
 
 dir="$(mktemp -d /tmp/kitchen-dashboard-bench-run.XXXXXX)"
 server=""
+sampler=""
+curl_pid=""
+settle_pid=""
+kill_sampler() { # at the bench's exit: at once, whatever it is doing
+  [ -n "$sampler" ] || return 0
+  # The loop leads its own process group once setsid ran; before that it is one process.
+  kill -- "-$sampler" 2>/dev/null || kill "$sampler" 2>/dev/null || true
+  wait "$sampler" 2>/dev/null || true
+  sampler=""
+}
+
 cleanup() {
+  [ -z "$curl_pid" ] || kill "$curl_pid" 2>/dev/null || true
+  [ -z "$settle_pid" ] || kill "$settle_pid" 2>/dev/null || true
+  kill_sampler
   [ -z "$server" ] || kill "$server" 2>/dev/null || true
   # A silent stand-in sleeps on after the Kitchen gave up on it.
   pkill -f "$helpers/sc.py $dir" 2>/dev/null || true
@@ -165,6 +191,65 @@ done
 echo "bench: $(snapshots) T3 snapshots, $(sqlite3 "$dir/database.sqlite" 'select count(*) from box_usage_samples') usage and $(sqlite3 "$dir/database.sqlite" 'select count(*) from box_activity_samples') activity samples" >&2
 stop_server
 
+# A Kitchen's scheduler runs the usage and activity samplers every minute; the bench runs none.
+# The loop starts schedule:run every 60 s and checks <dir>/sampler.stop before each run and every
+# second between runs, so a stop waits for one run at most.
+start_sampler() {
+  rm -f "$dir/sampler.stop"
+  setsid bash -c 'while :; do
+      [ -e "'"$dir"'/sampler.stop" ] && exit 0
+      started=$(date +%s)
+      "$@" schedule:run >>"'"$dir"'/schedule.log" 2>&1 || echo "bench: schedule:run failed" >>"'"$dir"'/schedule.log"
+      while [ $(($(date +%s) - started)) -lt 60 ]; do
+        [ -e "'"$dir"'/sampler.stop" ] && exit 0
+        sleep 1
+      done
+    done' sampler "${clean[@]}" "$bin" &
+  sampler=$!
+}
+
+# Lets a sample under way end, so none of it lands in the next phase.
+stop_sampler() {
+  [ -n "$sampler" ] || return 0
+  : >"$dir/sampler.stop"
+  wait "$sampler" 2>/dev/null || true
+  sampler=""
+}
+
+activity_samples() { sqlite3 "$dir/database.sqlite" 'select count(*) from box_activity_samples'; }
+
+stream_phase() { # <mode> <activity: idle | working>
+  echo "$2" >"$dir/activity"
+  # The answers before the change were otherwise: one sample with the new answers, then two
+  # t3-attention ticks (15 s each), before anything is counted. A sample that stored no activity
+  # leaves the phase unsettled, and the report says so.
+  local before settled=true
+  before="$(activity_samples)"
+  "${clean[@]}" "$bin" schedule:run >>"$dir/schedule.log" 2>&1 &
+  settle_pid=$!
+  wait "$settle_pid" || settled=false
+  # Every running Box needs its sample with the new answers, the working one included.
+  [ "$(activity_samples)" -ge $((before + running)) ] || settled=false
+  sleep 30 &
+  settle_pid=$!
+  wait "$settle_pid"
+  settle_pid=""
+  start_sampler
+  local file="$dir/stream-$1-$2.txt" code=0
+  # In the background with a wait, which a signal interrupts at once. curl ends at its --max-time
+  # with exit 28, which is the phase's end; its exit and time are recorded, so a stream that ended
+  # early is not counted as a whole window.
+  curl -sS -N -b "$dir/ada.jar" --max-time "$stream_s" -o "$file" \
+    -w '%{http_code} %{time_total} %{content_type}' "$base/dashboard/stream" >"$file.head" 2>/dev/null &
+  curl_pid=$!
+  wait "$curl_pid" || code=$?
+  curl_pid=""
+  stop_sampler
+  rm -f "$dir/activity"
+  python3 -I "$helpers/stream.py" "$file" "$1" "$2" "$stream_s" "$(cat "$file.head") exit=$code settled=$settled" \
+    >>"$out/raw.jsonl"
+}
+
 count_github() { grep -c 'simulated GitHub answers' "$dir/server.log" || true; }
 count_sc() { [ -f "$dir/sc-calls.log" ] && wc -l <"$dir/sc-calls.log" || echo 0; }
 
@@ -238,6 +323,24 @@ PY
   node "$helpers/browser.js" "$dir/browser.json"
   sed 's/^{/{"phase":"browser",/' "$dir/browser-$mode.jsonl" >>"$out/raw.jsonl"
 
+
+  stop_server
+done
+
+# The stream phases come after every mode's other phases: their samples stay in the database, so
+# no later mode's pages see more history than they would without them.
+for mode in $stream_modes; do
+  case "$mode" in
+    fast) delay_ms=0 ;;
+    slow) delay_ms=$((slow_s * 1000)) ;;
+    silent) delay_ms=$((silent_s * 1000)) ;;
+    *) echo "bench: unknown stream mode $mode" >&2; exit 1 ;;
+  esac
+  echo "$mode" >"$dir/mode"
+  echo "bench: stream in mode $mode, $stream_s s idle and $stream_s s with one Box working" >&2
+  start_server "$delay_ms"
+  stream_phase "$mode" idle
+  stream_phase "$mode" working
   stop_server
 done
 
