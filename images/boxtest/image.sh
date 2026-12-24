@@ -118,7 +118,7 @@ new=kitchen-box-20261124-090000 ready=readykitchenbox20261124090000
 : > "$CALLS"; : > "$MACHINES"
 out=$(run $b promote $new)
 check "promote creates a machine from the image before the alias moves" "sc create $ready --image $new --bare --no-scratch SANDCASTLE_PROJECT=boxes" cat "$CALLS"
-exact "before it" "1" sh -c "grep -n 'create $ready\|alias set' $CALLS | head -1 | grep -c create"
+exact "before it" "1" sh -c "grep -n 'create $ready\|alias set' $CALLS | sed -n 1p | grep -c create"
 check "and deletes it" "sc delete $ready --yes" cat "$CALLS"
 exact "no machine is left" "" cat "$MACHINES"
 check "the log says the image is ready" "$new is ready: a machine from it was created in" echo "$out"
