@@ -174,7 +174,7 @@
   <div class="step">
     <h3>Build and test the Kitchen</h3>
     <p>The Kitchen is a separate Rust service in <code>kitchen/</code>. It needs cargo (Rust 1.99 or later) and Node, and is not part of <code>mise run build</code> or <code>go test ./...</code>. <code>kitchen:build</code> builds the page assets and writes <code>bin/kitchen</code>, one binary with the assets built in.</p>
-    <pre><code><span class="cmd">mise run kitchen:test</span>     <span class="comment"># cargo test in kitchen/</span>
+    <pre><code><span class="cmd">mise run kitchen:test</span>     <span class="comment"># cargo test --no-fail-fast in kitchen/: every test binary runs, so one run shows every failure</span>
 <span class="cmd">mise run kitchen:check</span>    <span class="comment"># rustfmt, clippy, frontend types and lint</span>
 <span class="cmd">mise run kitchen:build</span>    <span class="comment"># bin/kitchen</span>
 <span class="cmd">mise run kitchen:dev</span>      <span class="comment"># server, queue worker and Vite with reload</span>
