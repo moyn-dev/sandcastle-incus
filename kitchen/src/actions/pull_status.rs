@@ -113,10 +113,14 @@ pub struct BoxStatus {
     #[serde(default)]
     pub refreshing: bool,
     /// GitHub's fields are withheld from this viewer: their stored answer is a refusal, or the
-    /// launcher's status is older than 20 seconds and their own ask behind has not answered. The card then shows what this status holds and nothing of
+    /// launcher's status is older than 20 seconds. The card then shows what this status holds and nothing of
     /// its row's. Always `false` in a stored status.
     #[serde(default)]
     pub github_hidden: bool,
+    /// GitHub's fields are withheld because GitHub refused this viewer the repository: a card
+    /// shows none of those it already has. Always `false` in a stored status.
+    #[serde(default)]
+    pub github_refused: bool,
 }
 
 /// The Box's status for a person who sees the Box, at once: the last answer GitHub gave, and
@@ -125,15 +129,16 @@ pub struct BoxStatus {
 /// answer known, marked stale.
 ///
 /// `find_box` admits a launcher without GitHub, so a launcher whose access to the repository is
-/// gone would see the cached answer. Theirs is shown only while it is younger than 20 seconds, or
-/// marked stale when their own last ask behind failed, as before #567, when an older status waited
-/// for the launcher's own ask. Otherwise the status leaves GitHub's fields out until the ask behind
-/// it, which asks the repository first, answers. After a refusal the repository is asked again 30
-/// seconds later. While the launcher's newest answer ([`visibility::stored`]) is a refusal, of any
-/// age, no status is shown however fresh, since another viewer may have just asked for it, and
+/// gone would see the cached answer. Theirs is shown only while it is younger than 20 seconds;
+/// otherwise the status leaves GitHub's fields out until the ask behind it, which asks the
+/// repository first, answers, also when GitHub fails. A launcher never sees more than before #567,
+/// when an older status waited for their own ask. After a refusal the repository is asked again
+/// 30 seconds later. While the launcher's newest answer ([`visibility::stored`]) is a refusal, of
+/// any age, no status is shown however fresh, since another viewer may have just asked for it, and
 /// neither the title nor the issue state the Kitchen recorded, which a webhook keeps current. Only
 /// a newer allow, from an ask behind with the launcher's token, lifts it. A status that leaves
-/// GitHub's fields out says so (`github_hidden`).
+/// GitHub's fields out says so (`github_hidden`), and one that leaves them out for a refusal says
+/// that too (`github_refused`).
 pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<BoxStatus> {
     let store = cache::store(STORE)?;
     let key = key(record)?;
@@ -152,16 +157,10 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
     {
         return Ok(last.clone());
     }
-    let launcher = record.user_id == viewer.user.id;
     let failed_at: Option<Timestamp> = store.get(&failed_key(&key)).await.unwrap_or(None);
-    // The launcher sees an older answer only when their own last ask behind failed: it is then
-    // shown marked stale, as one was when their ask before the answer failed. Nobody else's ask
-    // and no stored allow stand in for theirs.
-    let own_failure: Option<Timestamp> = match launcher {
-        true => store.get(&launcher_failed_key(&key)).await.unwrap_or(None),
-        false => None,
-    };
-    let shown = !denied && (!launcher || own_failure.is_some());
+    // An older answer is never shown to the launcher, failed or not: only their own ask, which is
+    // behind it, may say they still read the repository.
+    let shown = record.user_id != viewer.user.id;
     let denied_lately =
         denied && answer.is_some_and(|answer| now().duration_since(answer.at).as_secs() < RETRY_SECONDS);
     let shown_last = if shown { last.clone() } else { None };
@@ -199,6 +198,7 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
 fn hidden_if(denied: bool, withheld: bool, status: BoxStatus) -> BoxStatus {
     let status = BoxStatus {
         github_hidden: withheld,
+        github_refused: denied,
         ..status
     };
     match denied {
@@ -221,7 +221,6 @@ fn hidden_if(denied: bool, withheld: bool, status: BoxStatus) -> BoxStatus {
 /// Kitchen's processes, and what it learned is kept only within its deadline and while it still
 /// holds the lock.
 fn refresh_behind(token: Option<Token>, person: User, record: BoxRecord, key: String) -> laravel::Result<()> {
-    let launcher = person.id == record.user_id;
     task::background(async move {
         let store = cache::store(STORE)?;
         let lock = store.lock(&format!("{key}:refreshing"), REFRESH_LEASE_SECONDS.seconds());
@@ -235,16 +234,12 @@ fn refresh_behind(token: Option<Token>, person: User, record: BoxRecord, key: St
                 let access = github::repository_access(&token, repository).await?;
                 visibility::store(person.id, repository, access).await?;
                 if access < RepositoryAccess::Read {
-                    if launcher {
-                        store.forget(&launcher_failed_key(&key)).await?;
-                    }
                     return Ok(());
                 }
                 let status = asked(&token, person.id, &record).await?;
                 if lock.refresh().await? {
                     store.put(&key, &status, 7.days()).await?;
                     store.forget(&failed_key(&key)).await?;
-                    store.forget(&launcher_failed_key(&key)).await?;
                 }
                 Ok(())
             });
@@ -252,9 +247,6 @@ fn refresh_behind(token: Option<Token>, person: User, record: BoxRecord, key: St
                 tracing::info!(machine = %record.machine, %error, "a Box's pull request status is stale");
                 if lock.is_owned().await? {
                     store.put(&failed_key(&key), now(), 7.days()).await?;
-                    if launcher {
-                        store.put(&launcher_failed_key(&key), now(), 7.days()).await?;
-                    }
                 }
             }
             Ok(())
@@ -262,12 +254,6 @@ fn refresh_behind(token: Option<Token>, person: User, record: BoxRecord, key: St
         .await?;
         Ok(())
     })
-}
-
-/// When the launcher's own last ask behind failed, forgotten when one of theirs or anyone's
-/// answers, or GitHub refuses them.
-fn launcher_failed_key(key: &str) -> String {
-    format!("{key}:failed:launcher")
 }
 
 fn failed_key(key: &str) -> String {
@@ -297,6 +283,7 @@ fn stale(last: Option<BoxStatus>, record: &BoxRecord) -> BoxStatus {
         checked_at: None,
         refreshing: false,
         github_hidden: false,
+        github_refused: false,
     });
 
     BoxStatus {
@@ -382,6 +369,7 @@ async fn asked(token: &Token, person: u64, record: &BoxRecord) -> laravel::Resul
         checked_at: Some(now()),
         refreshing: false,
         github_hidden: false,
+        github_refused: false,
     })
 }
 

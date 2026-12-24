@@ -264,7 +264,8 @@ function parse(value: unknown): BoxStatus | null {
         !(value.title === null || typeof value.title === 'string') ||
         typeof value.stale !== 'boolean' ||
         !(value.refreshing === undefined || typeof value.refreshing === 'boolean') ||
-        !(value.github_hidden === undefined || typeof value.github_hidden === 'boolean')
+        !(value.github_hidden === undefined || typeof value.github_hidden === 'boolean') ||
+        !(value.github_refused === undefined || typeof value.github_refused === 'boolean')
     )
         return null;
     return {
@@ -275,6 +276,7 @@ function parse(value: unknown): BoxStatus | null {
         // Absent from a Kitchen before #567.
         refreshing: value.refreshing === true,
         github_hidden: value.github_hidden === true,
+        github_refused: value.github_refused === true,
         // Absent from a Kitchen before #548; a line the card cannot read is left out, not the whole status.
         changes: changes(value.changes) ? value.changes : null,
     };
@@ -283,10 +285,10 @@ function parse(value: unknown): BoxStatus | null {
 /**
  * The answer to show while the Kitchen asks GitHub for the launcher's own Box behind it: the
  * card keeps the GitHub fields it already shows until the one ask three seconds later, as long as
- * a poll waited for GitHub before #567. A refusal is not `refreshing`, so it clears them at once.
+ * a poll waited for GitHub before #567. Never after a refusal (`github_refused`).
  */
 function held(last: BoxStatus | null, next: BoxStatus): BoxStatus {
-    if (!next.github_hidden || !last || last.github_hidden) return next;
+    if (!next.github_hidden || next.github_refused || !next.refreshing || !last || last.github_hidden) return next;
     return {
         ...next,
         pull: last.pull,
@@ -314,6 +316,7 @@ export default function useBoxStatus(machine: string) {
         let timer: number | undefined;
         let asking = false;
         let followed = false;
+        let withheld: BoxStatus | null = null;
 
         async function ask() {
             if (asking) return;
@@ -335,6 +338,9 @@ export default function useBoxStatus(machine: string) {
             if (controller.signal.aborted) return;
             const follow = !!next?.refreshing && !followed;
             if (next) setStatus((last) => (follow ? held(last, next) : next));
+            // A follow-up that failed keeps no field it held: the answer that withheld them stands.
+            else if (withheld) setStatus(withheld);
+            withheld = follow && next?.github_hidden ? next : null;
             setFailed(!next);
             followed = follow;
             if (document.visibilityState === 'visible')

@@ -135,6 +135,8 @@ async fn an_issue_box_shows_the_pull_request_opened_from_its_branch(app: Applica
     Ok(())
 }
 
+/// With GitHub failing, the launcher's status says it is stale, and an older one shows none of
+/// GitHub's fields: only the launcher's own ask may say they still read the repository (#567).
 #[laravel::test(app = simulated_app)]
 async fn when_github_fails_the_last_status_known_comes_back_marked_stale(app: Application) -> laravel::Result<()> {
     let bob = sign_in(&app, "bob").await;
@@ -157,7 +159,7 @@ async fn when_github_fails_the_last_status_known_comes_back_marked_stale(app: Ap
     answered(&app, &bob, &format!("/boxes/{known}/status"))
         .await
         .assert_ok()
-        .assert_json(json!({ "pull": { "number": 12, "checks": "failing", "review": "approved" }, "stale": true }));
+        .assert_json(json!({ "pull": null, "checked_at": null, "stale": true, "github_hidden": true }));
     answered(&app, &bob, &format!("/boxes/{never}/status"))
         .await
         .assert_ok()
@@ -691,7 +693,7 @@ async fn a_status_waits_for_no_renewal_of_a_grant(app: Application) -> laravel::
 }
 
 /// After an ask behind a status failed, GitHub is not asked again for 30 seconds: the status is
-/// the last one known, stale and not `refreshing`. Then it is asked again, and its answer ends
+/// stale and not `refreshing`. Then it is asked again, and its answer ends
 /// the stale status.
 #[laravel::test(app = simulated_app)]
 async fn a_failed_ask_waits_30_seconds_before_github_is_asked_again(app: Application) -> laravel::Result<()> {
@@ -707,7 +709,7 @@ async fn a_failed_ask_waits_30_seconds_before_github_is_asked_again(app: Applica
     app.get(&path)
         .with_cookies_from(&bob)
         .await
-        .assert_json(json!({ "pull": { "number": 12 }, "stale": true, "refreshing": false }));
+        .assert_json(json!({ "pull": null, "stale": true, "refreshing": false }));
 
     github::set_simulated_trouble(&"moyn-dev/kitchen".parse()?, false).await?;
     app.travel(2.seconds());
