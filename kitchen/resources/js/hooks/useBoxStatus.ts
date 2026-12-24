@@ -328,11 +328,12 @@ export default function useBoxStatus(machine: string) {
             const follow = (next ? next.refreshing : running) && follows < FOLLOW_UPS;
             if (next) setStatus(next);
             setFailed(!next);
-            follows = follow ? follows + 1 : 0;
             // One timer at a time: a tab shown while this ask ran may have set one.
             window.clearTimeout(timer);
-            if (document.visibilityState === 'visible')
-                timer = window.setTimeout(ask, follow ? REFRESHING_MS : EVERY_MS);
+            // A tab hidden while this ask ran ends the run; shown again, it asks anew.
+            const visible = document.visibilityState === 'visible';
+            follows = follow && visible ? follows + 1 : 0;
+            if (visible) timer = window.setTimeout(ask, follow ? REFRESHING_MS : EVERY_MS);
         }
         function shown() {
             window.clearTimeout(timer);
@@ -345,7 +346,8 @@ export default function useBoxStatus(machine: string) {
             timer = window.setTimeout(ask, Math.max(0, askedAt + REFRESHING_MS - Date.now()));
         }
 
-        void ask();
+        // A tab opened in the background asks once it is shown.
+        if (document.visibilityState === 'visible') void ask();
         document.addEventListener('visibilitychange', shown);
         return () => {
             controller.abort();
