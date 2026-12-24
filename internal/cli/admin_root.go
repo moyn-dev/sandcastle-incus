@@ -69,15 +69,7 @@ func ExecuteAdmin(name string, args []string) int {
 	// The remote the operator named: SANDCASTLE_ADMIN_REMOTE, then
 	// SANDCASTLE_REMOTE, then admin_remote from config.yml (#317).
 	fileConfig, _ := scconfig.LoadSandcastleConfig(scconfig.DefaultConfigPath())
-	var knownRemote func(string) bool
-	if globalCfg, err := incusx.LoadCLIConfig(""); err == nil {
-		knownRemote = func(name string) bool { _, ok := globalCfg.Remotes[name]; return ok }
-	}
-	namedRemote, err := resolveExplicitAdminRemote(os.Getenv, fileConfig.AdminRemote, knownRemote, os.Stderr)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
+	namedRemote := resolveExplicitAdminRemote(scconfig.AdminEnvValue, os.Getenv, fileConfig.AdminRemote, os.Stderr)
 	adminConfig.AdminRemote = namedRemote
 	explicitRemote := namedRemote != ""
 

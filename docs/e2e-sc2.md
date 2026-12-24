@@ -3113,9 +3113,8 @@ SANDCASTLE_REMOTE=<host-b> sc-adm update --check
 # expect: stderr 'sc-adm: using Incus remote "<host-b>" from SANDCASTLE_REMOTE
 # (admin_remote in config.yml names "<host-a>")', and the rows are host B's.
 SANDCASTLE_REMOTE=no-such-remote sc-adm update --check
-# expect: exit 1, 'Incus remote "no-such-remote" (from SANDCASTLE_REMOTE) is not
-# configured', nothing contacted. Go tests: TestAdminRemoteOrder,
-# TestAdminRemoteOverrideNoticeGoesToStderr, TestUnknownAdminRemoteIsAnError.
+# expect: it fails connecting to "no-such-remote"; host A is never contacted.
+# Go tests: TestAdminRemoteOrder, TestAdminRemoteOverrideNoticeGoesToStderr.
 
 # 10b — global update (admin)
 sc-adm update --yes                     # or --version v<X.Y.Z> to pin/rollback

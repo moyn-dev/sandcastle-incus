@@ -8,8 +8,7 @@ restricted certificates — that split must survive any change.
 `sc admin update` targets the install `sc ls` is on. `sc-adm` picks its Incus
 remote in this order: `SANDCASTLE_ADMIN_REMOTE`, `SANDCASTLE_REMOTE`,
 `admin_remote` from config.yml, then detection (else the ambient Incus default
-remote, with a warning). A remote named but not in `incus remote list` is an
-error. On a host with several sandcastles, name the target explicitly.
+remote, with a warning). A named remote is never replaced by another host. On a host with several sandcastles, name the target explicitly.
 
 ## Installing a sandcastle
 

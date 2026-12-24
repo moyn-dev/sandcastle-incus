@@ -871,7 +871,7 @@ remote: sc-alice</code></pre>
     <pre><code><span class="cmd">sc-adm config set</span> <span class="arg">admin_remote big</span>
 <span class="comment"># or</span>
 <span class="env">export SANDCASTLE_ADMIN_REMOTE</span>=big</code></pre>
-    <p><code>sc-adm</code> picks the admin remote in this order: <code>SANDCASTLE_ADMIN_REMOTE</code>, then <code>SANDCASTLE_REMOTE</code>, then <code>admin_remote</code> from <code>config.yml</code>, then detection. When <code>SANDCASTLE_REMOTE</code> overrides a different <code>admin_remote</code>, one line on stderr names the remote in use. A named remote that <code>~/.config/incus/config.yml</code> does not list (other than <code>local</code>) is an error before anything is created; <code>sc-adm</code> never falls back to another host.
+    <p><code>sc-adm</code> picks the admin remote in this order: <code>SANDCASTLE_ADMIN_REMOTE</code>, then <code>SANDCASTLE_REMOTE</code>, then <code>admin_remote</code> from <code>config.yml</code>, then detection. When <code>SANDCASTLE_REMOTE</code> overrides a different <code>admin_remote</code>, one line on stderr names the remote in use. A named remote is used as it is and never replaced by another host: a name the global Incus config (<code>incus remote list</code>) does not know fails at the first connection. <code>SANDCASTLE_ADMIN_REMOTE</code> may also come from a local <code>.env</code>.
     When none is named, <code>sc-adm</code> auto-detects the admin remote by comparing server TLS certificates
     between the global and per-remote Incus configs.</p>
   </div>
