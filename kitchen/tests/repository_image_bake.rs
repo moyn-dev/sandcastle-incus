@@ -43,6 +43,8 @@ fn live_app() -> Application {
 struct Project {
     machines: Arc<Mutex<Vec<String>>>,
     aliases: Arc<Mutex<Vec<(String, String, String)>>>,
+    /// The throwaway create fails after it made the Machine, as a create whose start fails can.
+    throwaway_fails_after_making: Arc<Mutex<bool>>,
 }
 
 impl Project {
@@ -135,8 +137,12 @@ fn sc(project: &Project, on_box: impl Into<process::FakeHandler>, failing: &[&st
     .with("sc image alias list *", move |_: &Invocation| {
         process::result().output(aliased.listed())
     })
-    .with("sc create *", move |_: &Invocation| {
+    .with("sc create *", move |process: &Invocation| {
         created.machines.lock().unwrap().push(BAKE.to_owned());
+        if process.command().ends_with(" --bare --no-scratch") && *created.throwaway_fails_after_making.lock().unwrap()
+        {
+            return process::result().error_output("Error: it did not start\n").exit_code(1);
+        }
         process::result().output("Machine created.\n")
     })
     .with(format!("sc connect -q {PROJECT}/{BAKE} -- true").as_str(), "")
@@ -214,7 +220,8 @@ async fn stored_log() -> laravel::Result<String> {
 #[laravel::test(app = live_app)]
 async fn a_bake_saves_the_repository_image_and_moves_its_alias(_app: Application) -> laravel::Result<()> {
     let _http = github();
-    let processes = sc(&Project::with_an_image(), baked(), &[]);
+    let project = Project::with_an_image();
+    let processes = sc(&project, baked(), &[]);
 
     let job = bake().await?;
 
@@ -231,9 +238,15 @@ async fn a_bake_saves_the_repository_image_and_moves_its_alias(_app: Application
     assert!(at("sc create") < at("box.sh secrets"));
     assert!(at("box.sh secrets") < at("sc stop"));
     assert!(at("sc stop") < at("sc image save"));
-    assert!(at("sc image save") < at("sc image alias set"));
+    assert!(at("sc image save") < at(&format!("sc delete {PROJECT}/{BAKE}")));
+    assert!(at(&format!("sc delete {PROJECT}/{BAKE}")) < at("--bare"));
+    assert!(at("--bare") < at("sc image alias set"));
     assert!(at("sc image alias set") < at("sc image rm"));
-    assert!(at("sc image rm") < at(&format!("sc delete {PROJECT}/{BAKE}")));
+    let last_delete = ran
+        .iter()
+        .rposition(|command| command == &format!("sc delete {PROJECT}/{BAKE} --yes"))
+        .unwrap();
+    assert!(at("sc image rm") < last_delete, "{ran:#?}");
     assert_eq!(
         ran[at("sc create")],
         format!("sc create {PROJECT}/{BAKE} --image kitchen-box-latest --port 3773 --nesting --kvm")
@@ -263,6 +276,12 @@ async fn a_bake_saves_the_repository_image_and_moves_its_alias(_app: Application
     let build = save.rsplit(' ').next().unwrap().to_owned();
     assert!(repository_image::is_build_of(&build, ALIAS), "{save}");
     assert_eq!(save, &format!("sc image save {PROJECT}/{BAKE} {build}"));
+
+    // The build is unpacked before the alias moves, by a throwaway Machine of the bake Machine's name.
+    assert_eq!(
+        ran[at("--bare")],
+        format!("sc create {PROJECT}/{BAKE} --image {build} --bare --no-scratch")
+    );
     let set = processes
         .ran()
         .iter()
@@ -311,7 +330,12 @@ async fn a_bake_saves_the_repository_image_and_moves_its_alias(_app: Application
         log.contains(&format!("{ALIAS} names {build}, before {PREVIOUS}")),
         "{log}"
     );
+    assert!(
+        log.contains(&format!("{build} is ready: a Machine from it was created in ")),
+        "{log}"
+    );
     assert!(!log.contains(API_KEY), "{log}");
+    assert!(project.machines.lock().unwrap().is_empty());
 
     Ok(())
 }
@@ -374,9 +398,20 @@ async fn a_bake_machine_that_cannot_be_deleted_is_a_line_in_the_log(_app: Applic
 
     assert_eq!(job.state, JobState::Done, "{:?}", job.failure);
     processes.assert_ran(&format!("sc delete {PROJECT}/{BAKE} --yes"));
+    processes.assert_ran_where(|process| process.command().starts_with(&format!("sc image alias set {ALIAS} ")));
+    assert!(
+        !commands(&processes)
+            .iter()
+            .any(|command| command.ends_with(" --bare --no-scratch")),
+        "no throwaway Machine while the bake Machine stays"
+    );
     let log = stored_log().await?;
     assert!(
         log.contains(&format!("!! {BAKE} stays; the next bake deletes it first")),
+        "{log}"
+    );
+    assert!(
+        log.contains("could not be deleted first. The first Launch from it unpacks it"),
         "{log}"
     );
 
@@ -434,6 +469,66 @@ async fn a_bake_deletes_the_machine_an_earlier_bake_left_first(_app: Application
         .expect("the leftover is deleted");
     let created = ran.iter().position(|command| command.starts_with("sc create")).unwrap();
     assert!(deleted < created, "{ran:#?}");
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn a_build_that_cannot_be_made_ready_still_moves_the_alias_and_leaves_no_machine(
+    _app: Application,
+) -> laravel::Result<()> {
+    let _http = github();
+    let project = Project::with_an_image();
+    let processes = sc(&project, baked(), &["sc create * --image * --bare --no-scratch"]);
+
+    let job = bake().await?;
+
+    assert_eq!(job.state, JobState::Done, "{:?}", job.failure);
+    processes.assert_ran_where(|process| process.command().ends_with(" --bare --no-scratch"));
+    processes.assert_ran_where(|process| {
+        process
+            .command()
+            .starts_with(&format!("sc image alias set {ALIAS} 0new "))
+    });
+    assert!(project.machines.lock().unwrap().is_empty());
+    let log = stored_log().await?;
+    assert!(
+        log.contains("is not ready: no Machine could be created from it. The first Launch from it unpacks it"),
+        "{log}"
+    );
+
+    Ok(())
+}
+
+/// A create that fails after Incus made the Machine (a timeout, a failed start) leaves it in
+/// the project; the delete at the end of the bake removes it.
+#[laravel::test(app = live_app)]
+async fn a_throwaway_machine_a_failed_create_left_is_deleted_at_the_end(_app: Application) -> laravel::Result<()> {
+    let _http = github();
+    let project = Project::with_an_image();
+    *project.throwaway_fails_after_making.lock().unwrap() = true;
+    let processes = sc(&project, baked(), &[]);
+
+    let job = bake().await?;
+
+    assert_eq!(job.state, JobState::Done, "{:?}", job.failure);
+    assert!(project.machines.lock().unwrap().is_empty());
+    let ran = commands(&processes);
+    let alias = ran
+        .iter()
+        .position(|command| command.starts_with("sc image alias set"))
+        .unwrap();
+    let last_delete = ran
+        .iter()
+        .rposition(|command| command == &format!("sc delete {PROJECT}/{BAKE} --yes"))
+        .unwrap();
+    assert!(alias < last_delete, "{ran:#?}");
+    let log = stored_log().await?;
+    assert!(log.contains(&format!("{BAKE} deleted")), "{log}");
+    assert!(
+        log.contains("is not ready: no Machine could be created from it"),
+        "{log}"
+    );
 
     Ok(())
 }
