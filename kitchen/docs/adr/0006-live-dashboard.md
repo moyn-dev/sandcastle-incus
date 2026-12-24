@@ -170,6 +170,20 @@ poll of its card.
     and the next frame shows the job if one started. A dismissal on the Warnings
     page, one warning or all, takes them away at once and puts them back with an
     error line when it fails.
+14. **The stream is gzipped for a browser that takes it** (`http::gzip_events`).
+    tower-http's `CompressionLayer` leaves `text/event-stream` out, since it
+    would hold events back until its buffer fills. The stream has its own
+    compressor instead, one per connection, whose 32 KiB window lasts from
+    event to event and which a sync flush empties after each event, so the
+    browser decodes every event as it arrives. Without gzip in
+    `Accept-Encoding` the stream is plain, as before. The layer leaves a
+    response that has `Content-Encoding` alone, so nothing is compressed
+    twice. The tenant sidecar and the Machine's forwarder pass it as it is
+    (`implementation-notes.md`, 2026-12-24). The events carry no secret (no
+    token, CSRF token, session or pairing link), so text a stranger can put
+    beside them gives nothing away (BREACH). brotli with a window of a whole
+    round of cards would send about a quarter of gzip's bytes, but holds about
+    4.7 MiB a connection; gzip meets the target.
 
 ## What went away on the Dashboard
 
@@ -185,6 +199,10 @@ The T3 sheet still reads the Box with `?fresh=1` while it is open.
 - An open stream reads the database every second. The cost of one pass with
   20 Boxes is in `implementation-notes.md` (`tests/dashboard_stream.rs`, the
   ignored `projection_cost`). Each tab costs the same again.
+- An open gzipped stream holds its compressor, about 344 KiB: 7 MiB for 20 open
+  tabs, 34 MiB for 100. With 13 running Boxes of 27 KB cards it sends about
+  95 KB a minute instead of about 900 KB (`tests/dashboard_stream.rs`, the
+  ignored `stream_cost`).
 - An open stream asks GitHub about the membership every 30 s, and nothing else.
   Each card still asks `/status` every 45 s, which asks GitHub behind an answer
   older than 20 s, as step 1 does.
