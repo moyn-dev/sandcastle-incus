@@ -247,6 +247,56 @@ def packs():
     return {str(pack): choice for pack, choice in choices.items() if choice in ("on", "off")}
 
 
+# T3's provider caches (~/.t3/caches/<provider>.json): only these fields are kept, never `auth` or the rest.
+MAX_PROVIDERS = 16
+MAX_WAITING = 64
+MAX_TEXT = 200
+
+
+def text(value):
+    """A string cut to MAX_TEXT characters, or None for anything else."""
+    return value[:MAX_TEXT] if isinstance(value, str) else None
+
+
+def waiting_models():
+    """The models T3 says wait for a newer agent CLI, per provider: `updateRequiredModels` of each cache file.
+
+    A file without the key has none waiting. A file or an entry that cannot be read is left out alone.
+    """
+    folder = HOME / ".t3" / "caches"
+    try:
+        files = sorted(path for path in folder.iterdir() if path.suffix == ".json" and path.is_file())
+    except OSError:
+        return []
+    found = []
+    models_left = MAX_WAITING
+    for path in files:
+        if len(found) >= MAX_PROVIDERS:
+            break
+        cache = guarded(lambda: json.loads(path.read_text()))
+        if not isinstance(cache, dict):
+            continue
+        models = []
+        listed = cache.get("updateRequiredModels")
+        for entry in listed if isinstance(listed, list) else []:
+            if models_left <= 0:
+                break
+            if not isinstance(entry, dict):
+                continue
+            slug, name, needs = text(entry.get("slug")), text(entry.get("name")), text(entry.get("minVersion"))
+            if slug is None or needs is None:
+                continue
+            models.append({"slug": slug, "name": name or slug, "min_version": needs})
+            models_left -= 1
+        found.append({
+            "provider": path.stem[:MAX_TEXT],
+            "version": text(cache.get("version")),
+            "checked_at": text(cache.get("checkedAt")),
+            "models": models,
+        })
+    return found
+
+
 def main():
     sent = guarded(lambda: hashes(KITCHEN / "box")) or {}
     names = set(os.environ.get("kitchen_skills", "").split())
@@ -266,6 +316,7 @@ def main():
         "changed": guarded(changed_skill_sets) or {},
         "t3_running": guarded(t3_running),
         "t3_agents": guarded(t3_agents),
+        "waiting_models": guarded(waiting_models) or [],
     }
     choices = guarded(packs)
     if choices is not None:

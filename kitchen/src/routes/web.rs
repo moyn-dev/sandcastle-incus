@@ -8,7 +8,7 @@ use crate::http::handlers::{
     cleanup_mode, cleanup_runs, fallback, github_app, github_app_setup, github_sign_in, go, herdr_add, home,
     image_rebuilds, job_list, job_states, jobs, jot, launch, launches, pull_launch, repository_launch,
     repository_secrets, sc_connect, settings, sign_out, simulated_sign_in, stats, stats_session_evaluations,
-    stats_session_exports, stats_session_ratings, stats_sessions, t3_hub_all_links, t3_hub_links, t3_hubs,
+    stats_session_exports, stats_session_ratings, stats_sessions, t3_hub_all_links, t3_hub_links, t3_hubs, tools,
     warning_counts, warning_dismissals, warnings,
 };
 use crate::http::handlers::{terminal, terminal_socket};
@@ -46,6 +46,7 @@ pub fn routes(route: &mut Router) {
     route.get("/boxes/{machine}/history", box_launch_history::index);
     route.get("/boxes/{machine}/stats", box_stats::show);
     route.get("/stats", stats::index);
+    route.get("/tools", tools::index);
     // The sessions explorer (#436). The fixed first segment keeps them from `/{owner}/{repo}`, and
     // the fixed `export.*` segments win over `{id}`. An export or a transcript part reads a large
     // archive.

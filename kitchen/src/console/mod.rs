@@ -1,5 +1,6 @@
 mod dockerfile_images;
 mod github_app;
+mod images;
 mod secrets;
 mod sessions;
 mod upstream;
@@ -18,6 +19,8 @@ fn schedule(schedule: &mut Schedule) {
     schedule.call(give_up_stalled_image_waits).every_minute();
     // What GitHub lists of the tools and packs a Launch installs, for every Box's preview (#548).
     schedule.call(refresh_upstream).every_thirty_minutes();
+    // The Box image's builds and their tool versions, for the Tools page (#576).
+    schedule.call(read_box_images).every_thirty_minutes();
     // On the queue `bakes`, behind any build of a Dockerfile image (#472).
     schedule.job(CollectDockerfileImages).hourly();
     // These run on the queue `sessions`, which the bake worker takes, so none holds up the
@@ -42,6 +45,14 @@ async fn give_up_stalled_image_waits() -> laravel::Result<()> {
 async fn refresh_upstream() -> laravel::Result<()> {
     crate::actions::box_changes::remember_files().await?;
     crate::actions::box_changes::upstream::refresh().await
+}
+
+async fn read_box_images() -> laravel::Result<()> {
+    if let Err(error) = crate::actions::box_images::refresh().await {
+        tracing::warn!(%error, "the Box image's builds were not read; the Tools page says so");
+    }
+
+    Ok(())
 }
 
 async fn sample_box_usage() -> laravel::Result<()> {

@@ -77,6 +77,46 @@ pub struct BoxState {
     /// `sc-skills`, which win over `[agents] plugins`. A pack not named follows the default.
     #[serde(default, deserialize_with = "choices")]
     pub packs: BTreeMap<String, Choice>,
+    /// What T3's provider caches (`~/.t3/caches/*.json`) say of the models that wait for a newer
+    /// agent CLI (#576). `None`: a state kept before the Box said it; empty: no cache was read.
+    #[serde(default, deserialize_with = "waiting")]
+    pub waiting_models: Option<Vec<WaitingProvider>>,
+}
+
+/// One provider of T3 and the models it says need a newer version of its CLI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitingProvider {
+    /// The cache file's name, such as `codex`.
+    pub provider: String,
+    /// The CLI's version T3 found when it last checked.
+    #[serde(default)]
+    pub version: Option<String>,
+    /// When T3 last checked, as T3 wrote it: T3 writes the file when it starts or on Refresh.
+    #[serde(default)]
+    pub checked_at: Option<String>,
+    #[serde(default)]
+    pub models: Vec<WaitingModel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitingModel {
+    pub slug: String,
+    pub name: String,
+    pub min_version: String,
+}
+
+/// The providers the Box said, each on its own: a bad one is left out, never the whole state.
+fn waiting<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<WaitingProvider>>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let serde_json::Value::Array(entries) = value else {
+        return Ok(None);
+    };
+    Ok(Some(
+        entries
+            .into_iter()
+            .filter_map(|entry| serde_json::from_value(entry).ok())
+            .collect(),
+    ))
 }
 
 /// A choice made on the Box with `sc-skills on|off <pack>`.
@@ -323,5 +363,17 @@ mod tests {
             assert!(state.has(Harness::Codex) && state.packs.is_empty(), "{packs}");
         }
         assert!(BoxState::parse(r#"Box: {"agents":[]}"#).unwrap().packs.is_empty());
+    }
+
+    #[test]
+    fn a_bad_waiting_provider_is_left_out_and_a_state_from_before_says_none() {
+        let state = BoxState::parse(
+            r#"Box: {"agents":["codex"],"waiting_models":[{"provider":"codex","version":"0.174.0","models":[{"slug":"gpt-6.3-astra","name":"GPT-6.3 Astra","min_version":"0.177.3"}]},{"provider":3},"x"]}"#,
+        )
+        .unwrap();
+        let waiting = state.waiting_models.unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].models[0].min_version, "0.177.3");
+        assert_eq!(BoxState::parse(r#"Box: {"agents":[]}"#).unwrap().waiting_models, None);
     }
 }

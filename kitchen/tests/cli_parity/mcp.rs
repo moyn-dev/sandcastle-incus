@@ -98,6 +98,12 @@ async fn mcp_and_cli_allow_and_refuse_the_same_people(app: Application) -> larav
                 Call::post(format!("{path}/pairing")),
             ),
             ("box_status", json!({"box":machine}), Call::get(&path)),
+            ("tool_versions", json!({}), Call::get("/api/cli/tools")),
+            (
+                "tool_versions",
+                json!({"boxes":"others"}),
+                Call::get("/api/cli/tools?boxes=others"),
+            ),
             (
                 "job_log",
                 json!({"job":job,"after":0}),
@@ -156,7 +162,7 @@ async fn mcp_and_cli_allow_and_refuse_the_same_people(app: Application) -> larav
             allowed.insert(name);
             let result = &response["structuredContent"];
             match name {
-                "list_boxes" => assert_eq!(result["boxes"], api.json()["boxes"]),
+                "list_boxes" | "tool_versions" => assert_eq!(result["boxes"], api.json()["boxes"]),
                 "pair_link" => assert!(result["pairing_url"].as_str().unwrap().contains("token=parity")),
                 "box_status" | "job_log" => assert!(!response.to_string().contains("token=parity")),
                 "whoami" => assert_eq!(result["login"], person.login),
@@ -164,7 +170,7 @@ async fn mcp_and_cli_allow_and_refuse_the_same_people(app: Application) -> larav
             }
         }
     }
-    assert_eq!(allowed.len(), 11, "tools with at least one success: {allowed:?}");
+    assert_eq!(allowed.len(), 12, "tools with at least one success: {allowed:?}");
     Ok(())
 }
 

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use super::sessions::newest_deleted;
 use crate::actions::agent_sessions::context::{self, SessionContext};
 use crate::actions::archives;
-use crate::actions::box_changes;
+use crate::actions::box_changes::{self, tools};
 use crate::actions::box_list::{self, View};
 use crate::actions::box_stats::Range;
 use crate::actions::boxes::launchers_box;
@@ -65,6 +65,10 @@ pub(super) async fn call(user: &User, name: &str, args: &Value) -> laravel::Resu
         "box_history" => {
             let record = Viewer::new(SOURCE, user).find_box(machine).await?;
             Ok(json!(box_changes::history::history(&record).await?))
+        }
+        "tool_versions" => {
+            let scope = tools::Scope::of(args["boxes"].as_str());
+            Ok(json!(tools::overview(&mut Viewer::new(SOURCE, user), scope).await?))
         }
         "launch_box" => launch(user, args).await,
         "job_log" => {

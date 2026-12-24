@@ -4,7 +4,7 @@ use laravel::prelude::*;
 
 use crate::http::guards::CliTokens;
 use crate::http::handlers::{
-    box_changes, box_github_grants, box_github_token, box_launch_history, box_t3, github_webhook,
+    box_changes, box_github_grants, box_github_token, box_launch_history, box_t3, github_webhook, tools,
 };
 use crate::http::handlers::{
     cli_archive_downloads, cli_archive_sessions, cli_archives, cli_box_deletes, cli_box_pairings, cli_box_sessions,
@@ -48,6 +48,7 @@ pub fn routes(route: &mut Router) {
         route.get("/cli/jobs/{job}", cli_jobs::show);
         route.get("/cli/me", cli_me::show);
         route.get("/cli/jot", cli_jot::show);
+        route.get("/cli/tools", tools::cli_index);
         // Allow a 4096-character token even if JSON escapes each character.
         route
             .put("/cli/jot", cli_jot::update)

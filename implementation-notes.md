@@ -5,6 +5,43 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-24: the Tools page's backend (#576, PR A)
+
+- **One reader, `box_changes::tools::overview`, returns one `Overview`** that the page renders as its props and
+  `/api/cli/tools` and MCP return as JSON. Rejected: a page-only shape with a second one for `sc`, which the parity
+  tests would then have to compare field by field.
+- **A Box row is the Dashboard's `BoxRow`, flattened, from the kept `sc ls` (`States::KeptOnly`).** The relaunch sheet's
+  `RelaunchButton` needs `mine`, `state` and `target.path`; building them again would drift from the Dashboard.
+  `KeptOnly`, not `Kept`, so the page never starts a listing behind itself. `box_list::rows` became `pub(crate)`.
+- **`Scope::Others` is the person's own Boxes plus the Others view**, not the Others view alone, so the counts answer
+  "how many Boxes I may see are behind". It asks `box_list::seen(.., View::Others)`, the Dashboard's rule.
+- **A cell has five states: up to date, behind, unknown, absent and, from the Box's knowledge, last-known behind.**
+  The issue named four counts; a tool the Box does not have (agy on a Box without it) is neither behind nor unknown,
+  so `absent` is counted apart. A pack counts only the agents that have it: a pack turned off is not behind.
+- **T3 is behind on its running version, as the preview counts it; an agent CLI is behind when the running T3 keeps
+  an older one** (`runs`), even with the newest installed: until a T3 restart every new session runs the older one.
+- **`Health.error` now names its source** (`GitHub releases of openai/codex: GitHub answered HTTP 502`), and
+  `failures` lists each. Rejected: a new field beside an unchanged `error`, which would leave the relaunch preview
+  and `sc box changes` naming no lookup. The Go `sc box changes` and `ChangeLists.tsx` print `error` as they did; the
+  label `GitHub:` there is for the Go and the frontend parts of this issue.
+- **The source of a lookup is named from its cache key when read**, so entries kept before this change are named
+  too, and `answered_at` is `None` for them (`#[serde(default)]`).
+- **Listed dates: one map `dates` of version to `{date, kind}`**, Node's `index.json` date (`released`, only
+  `YYYY-MM-DD`) or the refresh's time when it first found the version (`found`), carried over while the version
+  stays listed. Node's map holds every stable release (about 700 short entries), which the cache already holds as
+  versions.
+- **The Box image in use is found by the fingerprint `KITCHEN_BOX_IMAGE` named at the last read**, kept with the
+  read's time in the cache key `box-images:read`, because the page runs no `sc`. A build whose description does not
+  parse, or names one bad entry, has `tools` `NULL` ("not recorded"): a half-read list would show wrong versions.
+  `built_at` is the image's `createdAt`, else the time in its alias name.
+- **Waiting models are read per T3 cache file**, the file stem as the provider (`codex`, `claudeAgent`,
+  `antigravity`), and `installed_suffices` says when mise already has the needed version and only T3's restart or
+  Refresh is missing. The mapping of a provider to its mise tool is a three-row table in `tools.rs`.
+- **A minimal `pages/Tools/Index.tsx` is in this commit**, because the framework's Inertia assertion needs a page
+  file; the frontend part of #576 replaces it.
+- **This Box had no Rust**: the toolchain pinned in `kitchen/rust-toolchain.toml` (1.100.1) was installed with rustup
+  under `~/.cargo` to build and test.
+
 ## 2026-12-24: a workstation for each context (`scripts/workstation.sh`)
 
 - **Two contexts are two machines, not two folders.** Memory, session history, MCP servers and logins of the agents

@@ -9,6 +9,7 @@ mod cli_token;
 mod github_app;
 mod github_grant;
 mod given_secret;
+mod image_build;
 mod job;
 mod jot_identity;
 mod jot_token;
@@ -35,6 +36,7 @@ pub use github_app::{
 };
 pub use github_grant::GitHubGrant;
 pub use given_secret::{GivenFrom, GivenSecret};
+pub use image_build::{ImageBuild, ImageKind};
 pub use job::{Job, JobKind, JobLine, JobPhase, JobState, PhaseOutcome};
 pub use jot_identity::JotIdentity;
 pub use jot_token::JotToken;
