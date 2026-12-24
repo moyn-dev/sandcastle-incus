@@ -160,8 +160,7 @@ exact "and nothing of it is kept" "0" sh -c "ls -A '$tools_root/incoming' | wc -
 exact "a Box without a bundle holds none" "tool-bundle:arch$arch" ib probe
 
 # A bundle that fails its own check installs nothing: the Box keeps the tools it had, and box.sh installs them by
-# mise. T3 runs through all of it.
-touch "$h/t3-active"
+# mise. They run before T3 starts, as a first bundle does (a Box whose T3 serves gets none, below).
 b=$(payload v0.9.0 CLAUDE=2.2.0 WRONG=claude)
 send "$b" >/dev/null
 failed=$(install)
@@ -171,7 +170,7 @@ check "and exits 1" "rc=1" echo "$failed"
 exact "and leaves no current bundle" "0" sh -c "ls -A '$tools_root' | grep -c -x current"
 exact "nor any release directory" "0" sh -c "ls -d '$tools_root'/releases/*/ 2>/dev/null | wc -l"
 exact "nor a config the login user's mise reads" "0" sh -c "ls '$h/.config/mise/config.toml' 2>/dev/null | wc -l"
-exact "T3 keeps running: nothing changed under it" "0" sh -c "cat '$h/calls' 2>/dev/null | grep -c stop"
+exact "nothing stopped T3" "0" sh -c "cat '$h/calls' 2>/dev/null | grep -c stop"
 m=$(payload v0.9.1 MISSING=1)
 send "$m" >/dev/null
 check "a bundle in which mise finds a tool missing is refused" "lacks what it pins: claude 2.1.336 (missing)" install
@@ -197,12 +196,15 @@ a=$(payload v1.0.0 EXTRA=1)
 check "the payload that arrives whole is kept" "tool-bundle: received the tool bundle v1.0.0" send "$a"
 exact "as received" "received" ib state "$(sha_of "$a")"
 touch "$h/t3-active" "$h/keeper-active"
+exact "a Box without a bundle whose T3 serves says so in the probe, so the Kitchen sends none" "tool-bundle:arch${arch}tool-bundle:t3serves" ib probe
 serving=$(install)
 check "a first bundle on a Box whose T3 serves is not installed" "tool-bundle: T3 serves on this Box, so the tool bundle v1.0.0 (linux-$arch, sha256 $(sha_of "$a" | cut -c1-12)) is not installed: it would stop T3 and every agent session; the tools move by mise" echo "$serving"
 check "and exits 10" "rc=10" echo "$serving"
 exact "and T3 was not stopped" "0" sh -c "grep -c 'stopped T3' '$h/calls' || true"
 exact "and T3 still serves" "1" sh -c "ls '$h' | grep -c -x t3-active"
+exact "and the payload sent for it is not kept" "absent" ib state "$(sha_of "$a")"
 rm -f "$h/t3-active" "$h/keeper-active"
+send "$a" >/dev/null
 first=$(install)
 check "the first install on a Box without a running T3 installs it for the login user" "the tool bundle v1.0.0 (linux-$arch, sha256 $(sha_of "$a" | cut -c1-12)) for tester: claude 2.1.336, codex $(version_of codex)" echo "$first"
 check "and exits 0" "rc=0" echo "$first"

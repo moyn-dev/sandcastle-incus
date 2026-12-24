@@ -90,6 +90,8 @@ probe() {
   echo "tool-bundle: arch $(linux_arch)"
   cur=$(current_dir)
   if [ -n "$cur" ]; then echo "tool-bundle: current $(digest_of_dir "$cur")"; return 0; fi
+  # A Box whose T3 serves gets no first bundle (install), so the Kitchen sends it none.
+  if t3_serves; then echo "tool-bundle: t3 serves"; return 0; fi
   [ -d "$root/releases" ] || return 0
   for d in "$root"/releases/*.verified; do
     [ -e "$d" ] || continue
@@ -242,6 +244,11 @@ wire() {
 # T3 runs the agents with the tools: before they change it stops, and box.sh's step t3 starts it after the setup.
 # Its keeper (Upholds=) stops in the same job, or systemd would start T3 again at once (#488); the step t3 starts
 # the keeper again too.
+t3_serves() {
+  export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+  systemctl --user -q is-active "$unit" 2>/dev/null
+}
+
 quiesce() {
   export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
   if systemctl --user -q is-active "$unit" 2>/dev/null; then
@@ -287,6 +294,13 @@ install() { # install <manifest>
     echo "tool-bundle: this Box has the tool bundle $(digest_of_dir "$(current_dir)" | cut -c1-12) already; its tools move by mise at every Launch"
     exit 10
   fi
+  # A first bundle on a Box whose T3 serves would stop T3, and every agent session with it, and write older versions
+  # over the ones box.sh chose: it waits for a Box without a running T3 (#574). The tools move by mise meanwhile.
+  if t3_serves; then
+    rm -f "$root/incoming/$m_sha.tar.zst"
+    echo "tool-bundle: T3 serves on this Box, so $m_what is not installed: it would stop T3 and every agent session; the tools move by mise"
+    exit 10
+  fi
   [ "$m_arch" = "$(linux_arch)" ] || die "$m_what is for linux-$m_arch, this Box is linux-$(linux_arch). The installed tools stay"
   s=$(state "$m_sha")
   case $s in
@@ -298,13 +312,6 @@ install() { # install <manifest>
       stage "$m" || exit 1
       dir=$staged ;;
   esac
-  # A first bundle on a Box whose T3 serves would stop T3, and every agent session with it, and write older versions
-  # over the ones box.sh chose: it waits for a Box without a running T3 (#574). The tools move by mise meanwhile.
-  export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
-  if systemctl --user -q is-active "$unit" 2>/dev/null; then
-    echo "tool-bundle: T3 serves on this Box, so $m_what is not installed: it would stop T3 and every agent session; the tools move by mise"
-    exit 10
-  fi
   switch "$dir"
   wire
   collect

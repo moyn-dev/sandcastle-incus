@@ -470,6 +470,8 @@ impl Refused {
 pub struct Holds {
     pub arch: Option<LinuxArch>,
     pub current: Option<String>,
+    /// The Box's T3 serves and it has no bundle: it installs none, so none is sent (#574).
+    pub t3_serves: bool,
     pub digests: Vec<String>,
 }
 
@@ -483,6 +485,8 @@ impl Holds {
                     "arm64" => Some(LinuxArch::Arm64),
                     _ => None,
                 };
+            } else if line.trim_end() == "tool-bundle: t3 serves" {
+                holds.t3_serves = true;
             } else if let Some(digest) = line.strip_prefix("tool-bundle: current ") {
                 holds.current = Some(digest.trim().to_owned());
             } else if let Some(digest) = line.strip_prefix("tool-bundle: holds ") {
@@ -527,6 +531,11 @@ pub(super) async fn deliver(bundles: &ToolBundles, name: &BoxName, log: &mut Job
             current.get(..12).unwrap_or(current)
         ))
         .await?;
+        return Ok(());
+    }
+    if holds.t3_serves {
+        log.say("T3 serves on the Box, which gets its first tool bundle only before T3 starts: no bundle was sent, and its tools move by mise.")
+            .await?;
         return Ok(());
     }
     let bundle = match bundles.bundle(arch).await {

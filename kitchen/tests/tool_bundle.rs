@@ -151,6 +151,8 @@ fn the_probe_says_the_boxs_architecture_and_what_it_holds() {
     let current = Holds::parse("tool-bundle: arch amd64\ntool-bundle: current abc\n");
     assert_eq!(current.current.as_deref(), Some("abc"));
     assert_eq!(Holds::parse("tool-bundle: arch riscv64\n").arch, None);
+    let serving = Holds::parse("tool-bundle: arch amd64\ntool-bundle: t3 serves\n");
+    assert!(serving.t3_serves && serving.current.is_none());
 }
 
 #[laravel::test]

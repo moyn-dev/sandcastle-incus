@@ -224,7 +224,8 @@ then on the second step `tools` moves each tool by mise at every Launch, as on a
   its files, and `current` is made in one rename. On a Box whose `kitchen-t3.service` runs, nothing is switched:
   `tool-bundle: T3 serves on this Box, so <the bundle> is not installed: …` and exit 10, since the switch would stop
   T3 and every agent session, and write older versions over the ones `box.sh` chose. A new Box, whose T3 has not
-  started yet, gets it.
+  started yet, gets it. The probe of a Box without a bundle whose T3 serves prints `tool-bundle: t3 serves`, and the
+  Kitchen sends it no manifest and no payload.
 - The login user's tools come from `current` and from mise's own installs: `~/.local/bin/mise` is a link to the
   bundle's mise, which reads the bundle's installs from `current/data/installs` through mise's `shared_install_dirs`
   (`~/.config/mise/conf.d/sandcastle-tools.toml`). A newer release the step `tools` installs later goes into
