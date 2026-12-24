@@ -8,6 +8,7 @@
 use laravel::time::Timestamp;
 use serde::Serialize;
 
+use super::failed::FailedUpdate;
 use super::latest::{self, Newest};
 use super::preview;
 use super::sources::{self, Lookup, Plugin, SkillSet, Tool};
@@ -19,6 +20,7 @@ use crate::actions::box_list::{self, BoxRow, States, View};
 use crate::actions::sc;
 use crate::actions::t3_version::{self, Version, Versions};
 use crate::actions::visibility::Viewer;
+use crate::models::LaunchChange;
 
 /// Whose Boxes are shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -49,6 +51,8 @@ pub struct Overview {
     pub boxes: Vec<BoxTools>,
     /// Every model a shown Box's T3 says waits for a newer agent CLI.
     pub waiting: Vec<Waiting>,
+    /// The tools each shown Box's newest Launch tried to move and that stayed at their old version.
+    pub failed_updates: Vec<Failed>,
     /// The Box image a new Box is created from.
     pub image: BoxImage,
     /// When the release lookups last ran, as the relaunch preview says it.
@@ -184,6 +188,20 @@ pub struct Cell {
     pub runs: Option<String>,
 }
 
+/// A tool a shown Box's newest Launch tried to move that stayed at its old version (#576, part 5).
+#[derive(Debug, Clone, Serialize)]
+pub struct Failed {
+    pub box_id: String,
+    pub machine: String,
+    /// The tool's label, such as `Codex`; its mise name when the page lists no such tool.
+    pub label: String,
+    #[serde(flatten)]
+    pub update: FailedUpdate,
+    /// The Launch's job, whose log has the whole line.
+    pub job: u64,
+    pub ended_at: Timestamp,
+}
+
 /// A model a Box's T3 says waits for a newer agent CLI.
 #[derive(Debug, Clone, Serialize)]
 pub struct Waiting {
@@ -217,7 +235,29 @@ pub async fn overview(viewer: &mut Viewer<'_>, scope: Scope) -> laravel::Result<
     let parts = Part::all();
 
     let mut boxes = Vec::new();
+    let mut failed_updates = Vec::new();
     for ((record, _), row) in seen.iter().zip(rows) {
+        if let Some(launch) = LaunchChange::query()
+            .filter(LaunchChange::box_id.eq(record.id))
+            .order_by(LaunchChange::id.desc())
+            .first()
+            .await?
+        {
+            let updates: Vec<FailedUpdate> = serde_json::from_str(&launch.failed_updates).unwrap_or_default();
+            failed_updates.extend(updates.into_iter().map(|update| {
+                Failed {
+                    box_id: row.id.to_string(),
+                    machine: record.machine.clone(),
+                    label: sources::tools()
+                        .iter()
+                        .find(|tool| tool.mise == update.tool)
+                        .map_or_else(|| update.tool.clone(), |tool| tool.label.clone()),
+                    update,
+                    job: launch.job_id,
+                    ended_at: launch.ended_at,
+                }
+            }));
+        }
         let last = state::last(record).await?;
         let known_state = knowledge(record, last.as_ref()).await?;
         let box_state = last.as_ref().map(|observed| &observed.state);
@@ -265,6 +305,7 @@ pub async fn overview(viewer: &mut Viewer<'_>, scope: Scope) -> laravel::Result<
         scope,
         tools,
         waiting: boxes.iter().flat_map(waiting_of).collect(),
+        failed_updates,
         boxes,
         image,
         upstream: known.health(),

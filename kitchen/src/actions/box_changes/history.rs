@@ -7,6 +7,7 @@ use laravel::model::create;
 use laravel::time::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
+use super::failed::{self, FailedUpdate};
 use super::preview::{
     self, BOX_SCRIPTS, Blobs, Built, Group, INSTRUCTIONS, is_script, plugin_versions, set_commits, short,
     versions_phrase,
@@ -15,7 +16,7 @@ use super::sources;
 use super::state::{self, BoxState, Choice, Harness, Observed, hex};
 use super::upstream::Known;
 use super::{HISTORY_DAYS, HISTORY_KEPT};
-use crate::models::{BoxId, BoxRecord, Job, KitchenFile, LaunchChange, LaunchOutcome};
+use crate::models::{BoxId, BoxRecord, Job, JobLine, KitchenFile, LaunchChange, LaunchOutcome};
 
 /// The T3 that answers, which only a relaunch that restarts T3 changes.
 pub const T3_RUNNING: &str = "T3 (running)";
@@ -288,12 +289,48 @@ async fn begins(job: &Job, update_t3: bool) -> laravel::Result<Option<Begun>> {
 /// After a Launch ended: the Box's state now, kept, and one history row with what changed. Only a
 /// Launch that is done asks the Box, which then runs; a failed one's row has no changes.
 pub async fn launch_ended(job: &Job, begun: Option<Begun>, outcome: LaunchOutcome) {
-    let Some(begun) = begun else {
-        return;
+    let begun = match begun {
+        Some(begun) => Ok(Some(begun)),
+        None => unbegun(job).await,
     };
-    if let Err(error) = ended(job, begun, outcome).await {
+    let result = match begun {
+        Ok(Some(begun)) => ended(job, begun, outcome).await,
+        Ok(None) => Ok(()),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = result {
         tracing::warn!(machine = %job.machine, %error, "what a Launch changed was not recorded");
     }
+}
+
+/// A Launch whose start noted nothing (the state before could not be read): its row still says
+/// what failed, counted from no expectation.
+async fn unbegun(job: &Job) -> laravel::Result<Option<Begun>> {
+    let Some(record) = BoxRecord::query()
+        .filter(BoxRecord::machine.eq(&job.machine))
+        .first()
+        .await?
+    else {
+        return Ok(None);
+    };
+    let before = state::last(&record).await?;
+    Ok(Some(Begun {
+        record,
+        before,
+        expected: Vec::new(),
+        started_at: job.started_at.unwrap_or_else(|| Timestamp::from(laravel::now())),
+        update_t3: false,
+    }))
+}
+
+/// The failed updates the Launch's own stored log lines name.
+async fn failed_updates(job: &Job) -> laravel::Result<Vec<FailedUpdate>> {
+    let lines = JobLine::query()
+        .filter(JobLine::job_id.eq(job.id))
+        .order_by(JobLine::id.asc())
+        .get()
+        .await?;
+    Ok(failed::of_lines(lines.iter().map(|line| line.text.as_str())))
 }
 
 async fn ended(job: &Job, begun: Begun, outcome: LaunchOutcome) -> laravel::Result<()> {
@@ -332,6 +369,7 @@ async fn ended(job: &Job, begun: Begun, outcome: LaunchOutcome) -> laravel::Resu
         changes: serde_json::to_string(&changes)?,
         expected: serde_json::to_string(&expected)?,
         differences: serde_json::to_string(&differences)?,
+        failed_updates: serde_json::to_string(&failed_updates(job).await?)?,
     })
     .await?;
     prune(record.id).await
@@ -381,6 +419,8 @@ pub struct Launched {
     pub before_at: Option<Timestamp>,
     pub changes: Vec<PartChange>,
     pub differences: Vec<Difference>,
+    /// The tools the Launch tried to move that stayed at their old version, and why.
+    pub failed_updates: Vec<FailedUpdate>,
     /// Whether the Box was read after the Launch: a failed Launch's Box is not, nor one that did
     /// not answer.
     pub read_after: bool,
@@ -415,6 +455,7 @@ pub async fn history(record: &BoxRecord) -> laravel::Result<History> {
                 before_at: row.before_at,
                 changes: serde_json::from_str(&row.changes).unwrap_or_default(),
                 differences: serde_json::from_str(&row.differences).unwrap_or_default(),
+                failed_updates: serde_json::from_str(&row.failed_updates).unwrap_or_default(),
             })
             .collect(),
     })

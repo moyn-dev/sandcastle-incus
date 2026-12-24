@@ -281,6 +281,8 @@ sc kitchen tools --json          # the Kitchen's answer as is: tools, boxes (cel
   relaunch changes nothing there. `not_installed` is a tool or pack the Box
   lacks and a relaunch installs; `off` a pack turned off; `unknown` a state
   that does not say. Counts keep them apart; none of them is up to date.
+- `failed_updates` names each tool a Box's newest Launch tried to move that
+  stayed (`wanted`, `keeps`, `why`, `job`): look at that job's log.
 - `waiting` names each model T3 says needs a newer agent CLI (`needs`, `has`).
   `installed_suffices` means the version is installed: restart T3.
 - Each tool's `lookup` names its source and when it last answered, so one

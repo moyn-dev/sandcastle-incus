@@ -12,6 +12,7 @@
 //!   between the state before and after, what the preview expected, and where they differ.
 
 pub mod diff;
+pub mod failed;
 pub mod history;
 pub mod latest;
 pub mod preview;

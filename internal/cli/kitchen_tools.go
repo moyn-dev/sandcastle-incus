@@ -23,6 +23,7 @@ type kitchenTools struct {
 	Tools           []kitchenToolRow  `json:"tools"`
 	Boxes           []kitchenToolsBox `json:"boxes"`
 	Waiting         []kitchenWaiting  `json:"waiting"`
+	FailedUpdates   []kitchenFailed   `json:"failed_updates"`
 	Image           kitchenBoxImage   `json:"image"`
 	Upstream        kitchenUpstream   `json:"upstream"`
 	Failures        []kitchenLookup   `json:"failures"`
@@ -69,6 +70,17 @@ type kitchenToolsBox struct {
 		Status  string  `json:"status"`
 		Runs    *string `json:"runs"`
 	} `json:"cells"`
+}
+
+type kitchenFailed struct {
+	BoxID   string  `json:"box_id"`
+	Machine string  `json:"machine"`
+	Label   string  `json:"label"`
+	Wanted  *string `json:"wanted"`
+	Why     string  `json:"why"`
+	Keeps   *string `json:"keeps"`
+	Job     uint64  `json:"job"`
+	EndedAt string  `json:"ended_at"`
 }
 
 type kitchenWaiting struct {
@@ -253,6 +265,21 @@ func toolsText(tools kitchenTools, now time.Time) string {
 				line += fmt.Sprintf("; %s installed: restart T3", cellSafe(orDashPointer(model.Installed)))
 			}
 			b.WriteString(line + "\n")
+		}
+	}
+
+	if len(tools.FailedUpdates) > 0 {
+		b.WriteString("\nFailed updates:\n")
+		for _, failed := range tools.FailedUpdates {
+			kept := "not installed"
+			if failed.Keeps != nil {
+				kept = "stayed at " + cellSafe(*failed.Keeps)
+			}
+			line := fmt.Sprintf("  %s (%s): %s %s", failed.Machine, failed.BoxID, cellSafe(failed.Label), kept)
+			if failed.Wanted != nil {
+				line += ", " + cellSafe(*failed.Wanted) + " did not arrive"
+			}
+			fmt.Fprintf(&b, "%s: %s (job %d, %s)\n", line, cellSafe(failed.Why), failed.Job, cellSafe(failed.EndedAt))
 		}
 	}
 

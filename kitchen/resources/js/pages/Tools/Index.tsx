@@ -17,7 +17,16 @@ import useCardAction from '@/components/useCardAction';
 import When from '@/components/When';
 import usePollWhile from '@/hooks/usePollWhile';
 import AppLayout from '@/layouts/AppLayout';
-import type { BoxImage, BoxTools, Cell, LookupState, ToolRow, ToolsOverview, WaitingModel } from '@/types/tools';
+import type {
+    BoxImage,
+    BoxTools,
+    Cell,
+    FailedUpdate,
+    LookupState,
+    ToolRow,
+    ToolsOverview,
+    WaitingModel,
+} from '@/types/tools';
 
 /** T3's mise name (`sources::T3_MISE`). */
 const T3_KEY = 'npm:t3';
@@ -327,6 +336,34 @@ function Waiting({ waiting }: { waiting: WaitingModel[] }) {
     );
 }
 
+function FailedUpdates({ failed }: { failed: FailedUpdate[] }) {
+    if (failed.length === 0) return null;
+    return (
+        <Section title="Failed updates">
+            <ul className="m-0 list-none space-y-1.5 p-0 text-sm">
+                {failed.map((update) => (
+                    <li
+                        key={`${update.job}:${update.tool}`}
+                        className="rounded-lg border border-bad/40 px-3 py-2 wrap-anywhere"
+                    >
+                        <span className="font-mono">
+                            <span className="text-accent">{update.box_id}</span> {update.machine}
+                        </span>
+                        : <b>{update.label}</b> {update.keeps ? `stayed at ${update.keeps}` : 'not installed'}
+                        {update.wanted && `, ${update.wanted} did not arrive`}
+                        <span className="block text-xs text-muted">
+                            {update.why} ·{' '}
+                            <Link href={`/jobs/${update.job}`} className="text-accent">
+                                launch <When at={update.ended_at} />
+                            </Link>
+                        </span>
+                    </li>
+                ))}
+            </ul>
+        </Section>
+    );
+}
+
 const TONE: Record<ToolCell['cell']['status'], string> = {
     behind: 'border-warn/60 bg-warn/10 text-warn',
     restart_t3: 'border-accent/60 bg-accent/10 text-accent',
@@ -492,6 +529,7 @@ export default function ToolsIndex({
     tools,
     boxes,
     waiting,
+    failed_updates,
     image,
     upstream,
     failures,
@@ -503,7 +541,7 @@ export default function ToolsIndex({
     // A job started here or elsewhere ends without a stream on this page: reload while one is unfinished.
     usePollWhile(
         boxes.some((box) => box.job?.state === 'queued' || box.job?.state === 'running'),
-        ['boxes', 'tools', 'waiting', 'states_as_of'],
+        ['boxes', 'tools', 'waiting', 'failed_updates', 'states_as_of'],
     );
     const pick = (key: string) => {
         setFilter(key);
@@ -541,6 +579,7 @@ export default function ToolsIndex({
                 <ToolsTable tools={tools} pick={pick} />
             </Section>
             <Waiting waiting={waiting} />
+            <FailedUpdates failed={failed_updates} />
             <Boxes boxes={boxes} tools={tools} filter={filter} clear={() => setFilter(null)} />
         </AppLayout>
     );

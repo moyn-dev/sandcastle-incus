@@ -6,10 +6,10 @@ mod support;
 
 use app::actions::attention::State as T3State;
 use app::actions::box_changes::state::{BoxState, WaitingModel, WaitingProvider};
-use app::actions::box_changes::{state, upstream};
+use app::actions::box_changes::{history, state, upstream};
 use app::actions::launch::Siblings;
 use app::actions::{box_github, box_images, jobs};
-use app::models::{BoxRecord, ImageBuild};
+use app::models::{BoxRecord, ImageBuild, JobLine, LaunchOutcome};
 use laravel::cache;
 use laravel::http::client;
 use laravel::process::{self, Invocation};
@@ -171,6 +171,7 @@ fn props(page: &TestResponse) -> Value {
         "tools",
         "boxes",
         "waiting",
+        "failed_updates",
         "image",
         "upstream",
         "failures",
@@ -504,7 +505,7 @@ async fn the_page_sc_and_mcp_answer_the_same(app: Application) -> laravel::Resul
     .assert_ok()
     .json();
     let mcp = &mcp["result"]["structuredContent"];
-    for key in ["scope", "tools", "boxes", "waiting", "image", "upstream", "failures"] {
+    for key in ["scope", "tools", "boxes", "waiting", "failed_updates", "image", "upstream", "failures"] {
         assert_eq!(cli[key], web[key], "{key}");
         assert_eq!(mcp[key], web[key], "{key}");
     }
@@ -595,4 +596,57 @@ async fn the_box_image_s_versions_are_read_from_its_build_alias_by_fingerprint(
     assert!(overview["image"]["error"].as_str().unwrap().contains("image aliases"));
     assert_eq!(overview["image"]["build"], "kitchen-box-20261201-100000");
     Ok(())
+}
+
+/// Part 5: a tool a Launch tried to move and that stayed, named from the Launch's own `!!` lines,
+/// also for a Launch whose start noted nothing and one that failed.
+#[laravel::test(app = simulated_app)]
+async fn a_launch_s_failed_updates_are_named_with_why_and_what_the_box_kept(app: Application) -> laravel::Result<()> {
+    let browser = sign_in(&app, &Person::new("ada")).await;
+    refresh_upstream().await?;
+    let (record, job) = launched_box("ada", "kitchen", 1).await?;
+    state::keep(&record, &box_state("0.174.0", T3, vec![])).await?;
+    for text in [
+        "== 4. box",
+        "!! codex: 0.180.0 did not install: error: download failed; keeps 0.174.0",
+        "!! the tool bundle 2026.12.20 did not install (above): mise installs the tools",
+        "!! aqua:herdrdev/herdr: 0.5.1 does not answer --version; keeps none, it is not on this Box",
+    ] {
+        laravel::model::create!(JobLine {
+            job_id: job.id,
+            job_phase_id: None::<u64>,
+            text: text,
+        })
+        .await?;
+    }
+    history::launch_ended(&job, None, LaunchOutcome::Failed).await;
+    keep_listing(&["ada-kitchen-1"], &[]).await;
+    let _processes = process::fake().prevent_stray_processes();
+
+    let overview = props(&app.get("/tools").with_cookies_from(&browser).await);
+
+    assert_eq!(
+        overview["failed_updates"],
+        json!([
+            {"box_id": record_id(&record), "machine": "ada-kitchen-1", "label": "Codex", "tool": "codex",
+             "wanted": "0.180.0", "why": "did not install: error: download failed", "keeps": "0.174.0",
+             "job": job.id, "ended_at": overview["failed_updates"][0]["ended_at"]},
+            {"box_id": record_id(&record), "machine": "ada-kitchen-1", "label": "herdr", "tool": "aqua:herdrdev/herdr",
+             "wanted": "0.5.1", "why": "does not answer --version", "keeps": null,
+             "job": job.id, "ended_at": overview["failed_updates"][1]["ended_at"]},
+        ])
+    );
+    let history = app
+        .get(format!("/boxes/{}/history", record.machine))
+        .with_cookies_from(&browser)
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(history["launches"][0]["outcome"], "failed");
+    assert_eq!(history["launches"][0]["failed_updates"][1]["keeps"], Value::Null);
+    Ok(())
+}
+
+fn record_id(record: &BoxRecord) -> String {
+    format!("B-{}", record.id)
 }

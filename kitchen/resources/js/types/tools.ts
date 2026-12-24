@@ -10,6 +10,8 @@ export interface ToolsOverview {
     boxes: BoxTools[];
     /** Every model a shown Box's T3 says waits for a newer agent CLI. */
     waiting: WaitingModel[];
+    /** The tools each shown Box's newest Launch tried to move and that stayed at their old version. */
+    failed_updates: FailedUpdate[];
     image: BoxImage;
     /** As the relaunch preview says it. */
     upstream: ChangePreview['upstream'];
@@ -130,6 +132,23 @@ export interface WaitingModel {
     checked_at: string | null;
     /** The installed version would do: T3 only has to start again or Refresh. */
     installed_suffices: boolean;
+}
+
+/** A tool a Box's newest Launch tried to move that stayed where it was, from the Launch's `!!` lines (#576). */
+export interface FailedUpdate {
+    box_id: string;
+    machine: string;
+    label: string;
+    /** mise's name. */
+    tool: string;
+    /** `null`: no release was known. */
+    wanted: string | null;
+    /** `box.sh`'s words. */
+    why: string;
+    /** `null`: the tool is not on the Box. */
+    keeps: string | null;
+    job: number;
+    ended_at: string;
 }
 
 export interface BoxImage {
