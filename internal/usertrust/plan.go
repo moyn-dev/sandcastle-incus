@@ -57,6 +57,10 @@ type TokenResult struct {
 	Restricted      bool     `json:"restricted"`
 	Projects        []string `json:"projects"`
 	Token           string   `json:"token"`
+	// Operation is the Incus operation UUID behind Token: the handle by which
+	// the Auth App reuses or removes a pending enrollment token (#133). Not
+	// part of any command's output.
+	Operation string `json:"-"`
 }
 
 type Manager interface {

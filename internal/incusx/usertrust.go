@@ -8,8 +8,10 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	incus "github.com/lxc/incus/v6/client"
 	"github.com/lxc/incus/v6/shared/api"
@@ -409,7 +411,12 @@ func (m TrustManager) CreateToken(ctx context.Context, plan usertrust.UserPlan) 
 		return usertrust.TokenResult{}, err
 	}
 	opAPI := op.Get()
-	token, err := (&opAPI).ToCertificateAddToken()
+	return tokenResult(plan, &opAPI)
+}
+
+// tokenResult reads the enrollment token out of its Incus operation.
+func tokenResult(plan usertrust.UserPlan, op *api.Operation) (usertrust.TokenResult, error) {
+	token, err := op.ToCertificateAddToken()
 	if err != nil {
 		return usertrust.TokenResult{}, err
 	}
@@ -424,7 +431,108 @@ func (m TrustManager) CreateToken(ctx context.Context, plan usertrust.UserPlan) 
 		Restricted:      plan.Restricted,
 		Projects:        plan.Projects,
 		Token:           token.String(),
+		Operation:       op.ID,
 	}, nil
+}
+
+// tokenOperationServer is the part of the Incus API that reads and cancels
+// an enrollment token's operation.
+type tokenOperationServer interface {
+	GetOperation(uuid string) (*api.Operation, string, error)
+	DeleteOperation(uuid string) error
+}
+
+// tokenReuseMargin is how long a reused token must stay valid at least. A
+// token the server-wide core.remote_token_expiry ends sooner is replaced.
+const tokenReuseMargin = 2 * time.Minute
+
+// EnsureToken returns a pending enrollment token for plan. It reuses the
+// token of previousOperation while that one is still pending, matches plan
+// and does not expire soon; otherwise it removes it (when still pending)
+// and creates a new one with CreateToken (#133).
+func (m TrustManager) EnsureToken(ctx context.Context, plan usertrust.UserPlan, previousOperation string) (usertrust.TokenResult, error) {
+	if previousOperation = strings.TrimSpace(previousOperation); previousOperation != "" {
+		server, err := m.server()
+		if err != nil {
+			return usertrust.TokenResult{}, err
+		}
+		if ops, ok := server.(tokenOperationServer); ok {
+			op, _, err := ops.GetOperation(previousOperation)
+			switch {
+			case err != nil && !api.StatusErrorCheck(err, http.StatusNotFound):
+				return usertrust.TokenResult{}, fmt.Errorf("read enrollment token operation %s: %w", previousOperation, err)
+			case err == nil && op.StatusCode == api.Running && op.Class == api.OperationClassToken:
+				if tokenMatches(op, plan, time.Now()) {
+					return tokenResult(plan, op)
+				}
+				if err := m.DeleteToken(ctx, previousOperation); err != nil {
+					return usertrust.TokenResult{}, err
+				}
+			}
+		}
+	}
+	return m.CreateToken(ctx, plan)
+}
+
+// tokenMatches reports whether a pending token operation was made for plan
+// and stays valid for tokenReuseMargin.
+func tokenMatches(op *api.Operation, plan usertrust.UserPlan, now time.Time) bool {
+	if raw, ok := op.Metadata["expiresAt"].(string); ok && raw != "" {
+		expiresAt, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil || expiresAt.Before(now.Add(tokenReuseMargin)) {
+			return false
+		}
+	}
+	request, ok := op.Metadata["request"].(map[string]any)
+	if !ok {
+		return false
+	}
+	if name, _ := request["name"].(string); name != plan.CertificateName {
+		return false
+	}
+	if restricted, _ := request["restricted"].(bool); restricted != plan.Restricted {
+		return false
+	}
+	have := map[string]bool{}
+	if projects, ok := request["projects"].([]any); ok {
+		for _, project := range projects {
+			if name, ok := project.(string); ok && name != "" {
+				have[name] = true
+			}
+		}
+	}
+	want := map[string]bool{}
+	for _, project := range plan.Projects {
+		if project != "" {
+			want[project] = true
+		}
+	}
+	if len(have) != len(want) {
+		return false
+	}
+	for project := range want {
+		if !have[project] {
+			return false
+		}
+	}
+	return true
+}
+
+// DeleteToken removes a pending enrollment token. A token already redeemed
+// or gone is not an error.
+func (m TrustManager) DeleteToken(ctx context.Context, operation string) error {
+	server, err := m.server()
+	if err != nil {
+		return err
+	}
+	ops, ok := server.(tokenOperationServer)
+	if !ok {
+		return fmt.Errorf("this Incus connection cannot remove an enrollment token")
+	}
+	if err := ops.DeleteOperation(operation); err != nil && !api.StatusErrorCheck(err, http.StatusNotFound) {
+		return fmt.Errorf("remove enrollment token %s: %w", operation, err)
+	}
+	return nil
 }
 
 // defaultHostHTTPSAddress is where the host Incus listens for the network API.
