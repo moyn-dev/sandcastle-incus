@@ -15192,3 +15192,17 @@ records the shape; these are the details the design left open.
   the stream's, and `tests/dashboard_stream.rs` `the_counts_of_an_open_stream_follow_github` asserts it (it fails
   when the stream's recheck stops counting behind). The stream's `others_counts::kept` also takes a view's live
   number over the stored count, as step 1's final review made `of` do.
+- **On the stream the recheck's own allow is the launcher's own ask, held in memory.** Step 1's final rule
+  (`pull_status::of`) is that no stored answer stands in for the launcher's own ask: their cached GitHub fields show
+  only while the status is younger than 20 seconds. The stream refreshes no status, so under that rule alone every
+  own card would lose its pull request 20 seconds after the page loaded. The stream's recheck asks GitHub live with
+  the launcher's own token every 30 seconds, which is their own ask, so its allow shows their cached fields on that
+  stream until the next recheck plus the ask's deadline (40 seconds; an open card on main rechecked every 45). The
+  allow lives in the stream's `Answers` and reaches the gate as `Statuses::Kept { allowed }` (by
+  `visibility::answer_key`, with when GitHub answered); it is never read from or written to the store, so a page
+  never sees it. The recheck stores its refusals, so they hide the card everywhere at once; an allow newer than a
+  stored refusal lifts it on that stream alone. Tests: `a_launchers_card_keeps_its_pull_request_between_two_rechecks`
+  (with a page asked meanwhile, which still hides the fields) and `a_streams_refusal_is_stored_and_its_allow_is_not`
+  (fails when the stream stores its allow). Decided by the coordinator over two alternatives: the stream asking
+  GitHub for the statuses themselves, which breaks "the stream asks no GitHub data", and a stored window, which
+  breaks step 1's rule.

@@ -295,8 +295,10 @@ pub enum Statuses<'v, 'a> {
     /// A page load: GitHub is asked behind a status older than 20 seconds with the person's token
     /// (`pull_status::of`), and `sc ls` behind an old listing.
     AskBehind(&'v mut Viewer<'a>),
-    /// The stream: what is cached, and nothing is asked.
-    Kept,
+    /// The stream: what is cached, and nothing is asked. `allowed` holds, by
+    /// `visibility::answer_key`, the repositories the stream's own recheck found the person may
+    /// read, with when: their own cards show GitHub's cached fields for those alone.
+    Kept { allowed: HashMap<String, Timestamp> },
 }
 
 /// The frame of `decision` for `user` now.
@@ -310,7 +312,7 @@ pub async fn frame(
     let kept = sc::kept().await?;
     let states = match statuses {
         Statuses::AskBehind(_) => States::Kept(&kept),
-        Statuses::Kept => States::KeptOnly(&kept),
+        Statuses::Kept { .. } => States::KeptOnly(&kept),
     };
     // Rows ask no GitHub, so this viewer never reads a token.
     let mut rows_viewer = Viewer::held(None, user);
@@ -373,16 +375,16 @@ pub async fn frame(
         .await
         .inspect_err(|error| tracing::warn!(%error, "what a relaunch changes was not read"))
         .unwrap_or_default();
-    let mut kept_statuses = match statuses {
+    let mut kept_statuses = match &statuses {
         Statuses::AskBehind(_) => HashMap::new(),
-        Statuses::Kept => pull_status::kept(user, &shown).await?,
+        Statuses::Kept { allowed } => pull_status::kept(user, &shown, allowed).await?,
     };
     let mut cards = Vec::with_capacity(rows.len());
     for mut row in rows {
         let record = &records[&row.machine];
         let status = match &mut statuses {
             Statuses::AskBehind(viewer) => pull_status::of(viewer, record).await?,
-            Statuses::Kept => kept_statuses.remove(&record.id).expect("a status for every shown Box"),
+            Statuses::Kept { .. } => kept_statuses.remove(&record.id).expect("a status for every shown Box"),
         };
         let status = RowStatus::of(
             record,

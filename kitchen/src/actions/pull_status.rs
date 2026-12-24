@@ -150,7 +150,7 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
     let key = key(record)?;
     let last: Option<BoxStatus> = store.get(&key).await.unwrap_or(None);
     let failed_at = store.get(&failed_key(&key)).await.unwrap_or(None);
-    let gate = match Gate::of(own, answer, last.clone(), failed_at) {
+    let gate = match Gate::of(own, answer, None, last.clone(), failed_at) {
         Gate::Fresh(last) => return Ok(last),
         Gate::Old(gate) => gate,
     };
@@ -179,10 +179,16 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
 }
 
 /// [`of`] without asking GitHub, for each Box of `records`, by its id: for the Dashboard's
-/// stream (#567), with the same gate. A launcher's cached answer shows only while it is younger
-/// than 20 seconds, and nothing of GitHub's shows after a refusal. The cache is read three times
-/// for all of them, not three times per Box.
-pub async fn kept(user: &User, records: &[BoxRecord]) -> laravel::Result<HashMap<u64, BoxStatus>> {
+/// stream (#567), with the same gate. A launcher's cached answer shows while it is younger than
+/// 20 seconds, or while the stream's own ask allowed its repository (`allowed`, by
+/// [`visibility::answer_key`], with when GitHub answered), which is the launcher's own ask; never
+/// a stored allow. A stored refusal hides everything unless the stream's allow is newer. The cache
+/// is read three times for all of them, not three times per Box.
+pub async fn kept(
+    user: &User,
+    records: &[BoxRecord],
+    allowed: &HashMap<String, Timestamp>,
+) -> laravel::Result<HashMap<u64, BoxStatus>> {
     let own: Vec<&BoxRecord> = records.iter().filter(|record| record.user_id == user.id).collect();
     let repositories = own
         .iter()
@@ -206,7 +212,15 @@ pub async fn kept(user: &User, records: &[BoxRecord]) -> laravel::Result<HashMap
         .zip(lasts.into_iter().zip(failed))
         .map(|(record, (last, failed_at))| {
             let answer = answers.get(&record.id).copied();
-            let status = match Gate::of(record.user_id == user.id, answer, last, failed_at) {
+            let own = record.user_id == user.id;
+            let live = match own {
+                true => record
+                    .target()
+                    .ok()
+                    .and_then(|target| allowed.get(&visibility::answer_key(&target.repository)).copied()),
+                false => None,
+            };
+            let status = match Gate::of(own, answer, live, last, failed_at) {
                 Gate::Fresh(last) => last,
                 Gate::Old(gate) => gate.status(record, false),
             };
@@ -225,7 +239,8 @@ enum Gate {
 struct OldAnswer {
     /// The launcher's newest answer for the repository is a refusal, of any age.
     denied: bool,
-    /// GitHub's fields may show: the person is not the launcher.
+    /// GitHub's fields may show: the person is not the launcher, or the launcher's own live ask
+    /// allowed the repository.
     shown: bool,
     /// The refusal is younger than the retry interval, so GitHub is not asked again yet.
     denied_lately: bool,
@@ -234,9 +249,17 @@ struct OldAnswer {
 }
 
 impl Gate {
-    /// `answer` is the launcher's stored answer, `None` for another viewer.
-    fn of(own: bool, answer: Option<Stored>, last: Option<BoxStatus>, failed_at: Option<Timestamp>) -> Gate {
-        let denied = answer.is_some_and(|answer| answer.refuses());
+    /// `answer` is the launcher's stored answer, `None` for another viewer, and `live` when the
+    /// launcher's own live ask allowed the repository, a page's never.
+    fn of(
+        own: bool,
+        answer: Option<Stored>,
+        live: Option<Timestamp>,
+        last: Option<BoxStatus>,
+        failed_at: Option<Timestamp>,
+    ) -> Gate {
+        // Only a newer allow, from the launcher's own ask, lifts a refusal.
+        let denied = answer.is_some_and(|answer| answer.refuses() && live.is_none_or(|live| live < answer.at));
         if !denied
             && let Some(last) = &last
             && last
@@ -245,9 +268,9 @@ impl Gate {
         {
             return Gate::Fresh(last.clone());
         }
-        // An older answer is never shown to the launcher, failed or not: only their own ask,
-        // which is behind it, may say they still read the repository.
-        let shown = !own;
+        // An older answer is never shown to the launcher, failed or not: only their own ask may
+        // say they still read the repository.
+        let shown = !own || (!denied && live.is_some());
         Gate::Old(OldAnswer {
             denied,
             shown,

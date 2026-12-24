@@ -4,6 +4,7 @@
 
 mod support;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
@@ -39,6 +40,13 @@ const QUICK: Pace = Pace {
     ping_every: Duration::from_secs(15),
     lifetime: Duration::from_secs(600),
 };
+
+/// The statuses of a stream whose own ask just allowed `moyn-dev/kitchen`.
+fn kept() -> Statuses<'static, 'static> {
+    Statuses::Kept {
+        allowed: HashMap::from([("moyn-dev/kitchen".to_owned(), Timestamp::now())]),
+    }
+}
 
 fn quick_app() -> Application {
     dashboard_streams::set_pace(QUICK);
@@ -421,8 +429,8 @@ async fn a_lost_access_reaches_the_open_stream_and_asks_github_no_data(app: Appl
 }
 
 /// The launcher's own card goes through the same gate on the stream as on the page (#567): a
-/// cached status older than 20 seconds shows only while GitHub's last allow for the repository is
-/// younger than five minutes, and once GitHub refuses them the repository, the next frame drops
+/// cached status older than 20 seconds shows only while the stream's own last ask allowed the
+/// repository, until its next recheck plus the ask's deadline, and once GitHub refuses them the repository, the next frame drops
 /// the pull request, the title and the issue state.
 #[laravel::test(app = quick_app)]
 async fn the_open_stream_hides_a_launchers_github_fields_once_the_allow_lapses_or_github_refuses(
@@ -442,11 +450,17 @@ async fn the_open_stream_hides_a_launchers_github_fields_once_the_allow_lapses_o
         .await
         .assert_json(json!({ "pull": { "number": 15 } }));
     let kitchen = serve(&app).await;
+    // The stream's own allow counts for the next recheck plus the ask's deadline: 1.3 seconds.
+    dashboard_streams::set_pace(Pace {
+        ask_limit: Duration::from_secs(1),
+        ..QUICK
+    });
     let mut stream = kitchen.stream("", &cookies_of(&browser)).await;
     let frame = stream.next_named("frame", Duration::from_secs(3)).await;
     assert_eq!(frame["cards"][0]["status"]["pull"]["number"], 15, "{frame}");
 
-    // GitHub hangs, so no allow is new: six minutes on, the status and the allow are both old.
+    // GitHub hangs, so no allow is new: the status is six minutes old, and the stream's last
+    // allow lapses within 1.3 seconds.
     let repository = "moyn-dev/kitchen".parse()?;
     github::set_simulated_hang(&repository, true).await?;
     app.travel(6.minutes());
@@ -469,6 +483,97 @@ async fn the_open_stream_hides_a_launchers_github_fields_once_the_allow_lapses_o
     assert_eq!(card["status"]["issue_state"], Value::Null, "{refused}");
     assert_eq!(card["status"]["pull"], Value::Null, "{refused}");
     assert!(!refused.to_string().contains("Recorded title 7"), "{refused}");
+
+    Ok(())
+}
+
+/// The stream's recheck is the launcher's own ask: its allow counts on that stream until the next
+/// recheck could replace it, so their own card keeps its pull request between two rechecks. The
+/// allow is the stream's alone: a page asked meanwhile shows the same old status without GitHub's
+/// fields until its own ask answers.
+#[laravel::test(app = quick_app)]
+async fn a_launchers_card_keeps_its_pull_request_between_two_rechecks(app: Application) -> laravel::Result<()> {
+    let browser = sign_in(
+        &app,
+        &Person::new("lena")
+            .writes("moyn-dev/kitchen")
+            .issues("moyn-dev/kitchen#7")
+            .with("heads", "moyn-dev/kitchen#15=issues/7"),
+    )
+    .await;
+    launched_box("lena", "kitchen", 7).await?;
+    let _processes = keep_listing(&["lena-kitchen-7"]).await;
+    support::answered(&app, &browser, "/boxes/lena-kitchen-7/status")
+        .await
+        .assert_json(json!({ "pull": { "number": 15 } }));
+    let kitchen = serve(&app).await;
+    dashboard_streams::set_pace(Pace {
+        recheck_after: Duration::from_secs(60),
+        ask_limit: Duration::from_secs(10),
+        ..QUICK
+    });
+    let mut stream = kitchen.stream("", &cookies_of(&browser)).await;
+    let frame = stream.next_named("frame", Duration::from_secs(3)).await;
+    assert_eq!(frame["cards"][0]["status"]["pull"]["number"], 15, "{frame}");
+
+    // The status and the allow are 25 seconds old; the next recheck is 35 seconds away.
+    app.travel(25.seconds());
+    let seen = stream.quiet_for(Duration::from_secs(1)).await;
+    assert!(
+        seen.iter().all(|(_, data)| data["cards"]
+            .as_array()
+            .is_none_or(|cards| cards.iter().all(|card| card["status"]["pull"]["number"] == 15))),
+        "the pull request stays: {seen:?}"
+    );
+    let page = app
+        .get("/boxes/lena-kitchen-7/status")
+        .with_cookies_from(&browser)
+        .await;
+    page.assert_json(json!({ "pull": null, "github_hidden": true }));
+
+    Ok(())
+}
+
+/// A refusal from the stream's own recheck hides the launcher's card at once and is stored, so a
+/// page hides it too. A later allow from the stream lifts it on that stream alone: a page keeps the
+/// stored refusal until its own ask answers.
+#[laravel::test(app = quick_app)]
+async fn a_streams_refusal_is_stored_and_its_allow_is_not(app: Application) -> laravel::Result<()> {
+    let browser = sign_in(
+        &app,
+        &Person::new("lena")
+            .writes("moyn-dev/kitchen")
+            .issues("moyn-dev/kitchen#7")
+            .with("heads", "moyn-dev/kitchen#15=issues/7"),
+    )
+    .await;
+    launched_box("lena", "kitchen", 7).await?;
+    let _processes = keep_listing(&["lena-kitchen-7"]).await;
+    support::answered(&app, &browser, "/boxes/lena-kitchen-7/status")
+        .await
+        .assert_json(json!({ "pull": { "number": 15 } }));
+    let kitchen = serve(&app).await;
+    let mut stream = kitchen.stream("", &cookies_of(&browser)).await;
+    stream.next_named("frame", Duration::from_secs(3)).await;
+    app.travel(25.seconds());
+
+    let repository = "moyn-dev/kitchen".parse()?;
+    github::set_simulated_answer("lena", &repository, Some(RepositoryAccess::None)).await?;
+    let refused = stream.next_card_update(Duration::from_secs(3)).await;
+    assert_eq!(refused["cards"][0]["status"]["github_refused"], true, "{refused}");
+    assert_eq!(refused["cards"][0]["title"], Value::Null, "{refused}");
+
+    // GitHub allows again: the stream's next recheck shows the pull request on the stream.
+    github::set_simulated_answer("lena", &repository, None).await?;
+    app.travel(1.seconds());
+    let allowed = stream.next_card_update(Duration::from_secs(3)).await;
+    assert_eq!(allowed["cards"][0]["status"]["pull"]["number"], 15, "{allowed}");
+    // GitHub hangs again, so a page's own ask behind cannot answer: the stored refusal holds there.
+    github::set_simulated_hang(&repository, true).await?;
+    app.get("/boxes/lena-kitchen-7/status")
+        .with_cookies_from(&browser)
+        .await
+        .assert_json(json!({ "pull": null, "github_refused": true }));
 
     Ok(())
 }
@@ -763,7 +868,7 @@ async fn projection_cost(_app: Application) -> laravel::Result<()> {
     // Each tab keeps the samples it read; an idle pass reads them again only after a new one.
     let mut tab = Samples::default();
     assert_eq!(
-        cards::frame(&lena, &decision, false, Statuses::Kept, &mut tab)
+        cards::frame(&lena, &decision, false, kept(), &mut tab)
             .await?
             .cards
             .len(),
@@ -772,7 +877,7 @@ async fn projection_cost(_app: Application) -> laravel::Result<()> {
     let mut one = Vec::new();
     for _ in 0..20 {
         let started = Instant::now();
-        cards::frame(&lena, &decision, false, Statuses::Kept, &mut tab).await?;
+        cards::frame(&lena, &decision, false, kept(), &mut tab).await?;
         one.push(started.elapsed());
     }
     let mut tabs: Vec<Samples> = (0..5).map(|_| Samples::default()).collect();
@@ -781,7 +886,7 @@ async fn projection_cost(_app: Application) -> laravel::Result<()> {
         let started = Instant::now();
         futures_util::future::try_join_all(
             tabs.iter_mut()
-                .map(|tab| cards::frame(&lena, &decision, false, Statuses::Kept, tab)),
+                .map(|tab| cards::frame(&lena, &decision, false, kept(), tab)),
         )
         .await?;
         five.push(started.elapsed());

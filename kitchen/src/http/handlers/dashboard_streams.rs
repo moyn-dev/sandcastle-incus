@@ -123,6 +123,8 @@ struct RepositoryAnswer {
     answered: u64,
     /// The access, and when GitHub gave it. An ask that failed or did not end in time leaves it.
     access: Option<(RepositoryAccess, Instant)>,
+    /// When GitHub gave it by the Kitchen's clock, which a stored refusal's time is on.
+    answered_at: Option<Timestamp>,
 }
 
 /// What the asks of a stream brought back. The asks write it from their own tasks; the stream
@@ -153,6 +155,7 @@ impl Answers {
         repository.answered = number;
         if let Some(access) = access {
             repository.access = Some((access, Instant::now()));
+            repository.answered_at = Some(Timestamp::from(laravel::now()));
             self.changes += 1;
         }
     }
@@ -384,7 +387,12 @@ impl Watch {
                             None => GitHubSource::Mcp.token(&user).await?,
                         };
                         let access = github::repository_access(&token, &repository).await?;
-                        visibility::store(user.id, &repository, access).await?;
+                        // A refusal hides the repository's Boxes everywhere at once. An allow is
+                        // the stream's own, held in its memory alone: no stored answer stands in
+                        // for a launcher's own ask (`pull_status::of`).
+                        if access < RepositoryAccess::Read {
+                            visibility::store(user.id, &repository, access).await?;
+                        }
                         Ok(access)
                     }
                     .await;
@@ -435,7 +443,7 @@ impl Watch {
         loop {
             let now = Instant::now();
             let tolerance = self.pace.github_tolerance;
-            let (changes, counted, until, t3, authorized_at) = {
+            let (changes, counted, allowed, until, t3, authorized_at) = {
                 let answers = self.lock();
                 let counts = |at: Instant| now.duration_since(at) <= tolerance;
                 let counted: HashMap<String, RepositoryAccess> = answers
@@ -444,6 +452,18 @@ impl Watch {
                     .filter_map(|(key, repository)| {
                         let (access, at) = repository.access?;
                         counts(at).then(|| (key.clone(), access))
+                    })
+                    .collect();
+                // The launcher's own cards show GitHub's cached fields while this stream's own ask
+                // allowed the repository, until the next recheck may have answered again.
+                let allow_for = self.pace.recheck_after + self.pace.ask_limit;
+                let allowed: HashMap<String, Timestamp> = answers
+                    .repositories
+                    .iter()
+                    .filter_map(|(key, repository)| {
+                        let (access, at) = repository.access?;
+                        (access >= RepositoryAccess::Read && now.duration_since(at) < allow_for)
+                            .then_some((key.clone(), repository.answered_at?))
                     })
                     .collect();
                 let member = answers.member_at.filter(|at| counts(*at));
@@ -456,11 +476,20 @@ impl Watch {
                     .repositories
                     .values()
                     .filter_map(|repository| repository.access.map(|(_, at)| at + tolerance))
+                    .chain(
+                        answers
+                            .repositories
+                            .values()
+                            .filter_map(|repository| match repository.access {
+                                Some((access, at)) if access >= RepositoryAccess::Read => Some(at + allow_for),
+                                _ => None,
+                            }),
+                    )
                     .chain(member.map(|at| at + tolerance))
                     .filter(|until| *until > now)
                     .min()
                     .unwrap_or(now + tolerance);
-                (answers.changes, counted, until, t3, answers.settled_at)
+                (answers.changes, counted, allowed, until, t3, answers.settled_at)
             };
             let others = match self.token {
                 Some(_) => others_counts::kept(&user).await?,
@@ -468,7 +497,14 @@ impl Watch {
             };
             let mut viewer = Viewer::answered(self.token.clone(), &user, counted);
             let decision = cards::decide(&mut viewer, self.view, t3, others).await?;
-            let mut frame = cards::frame(&user, &decision, self.herdr, Statuses::Kept, &mut self.samples).await?;
+            let mut frame = cards::frame(
+                &user,
+                &decision,
+                self.herdr,
+                Statuses::Kept { allowed },
+                &mut self.samples,
+            )
+            .await?;
             // Sent only when no answer came in meanwhile and none it used stopped counting.
             if self.lock().changes != changes || Instant::now() >= until {
                 continue;

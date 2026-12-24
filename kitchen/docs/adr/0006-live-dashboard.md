@@ -89,9 +89,13 @@ poll of its card.
    frame through Inertia first, which decides access again.
 10. **A launcher's own card has the same gate on the page, the stream and the
     fallback** (`pull_status::of` and `pull_status::kept`, step 1's rule): its
-    cached GitHub fields show while the status is younger than 20 s or the
-    launcher's stored allow for the repository is younger than 5 minutes, and a
-    stored refusal hides them with the recorded title and issue state
+    cached GitHub fields show while the status is younger than 20 s, and no
+    stored answer stands in for the launcher's own ask. The stream's recheck,
+    which asks GitHub live with the launcher's token every 30 s, is their own
+    ask: on that stream alone, its allow shows their cached fields until the
+    next recheck plus the ask's deadline (40 s; an open card on main asked
+    every 45 s). The allow is held in the stream's memory, never stored; its
+    refusals are stored. A stored refusal hides them with the recorded title and issue state
     (`visibility::denied`, in the row too). The gate applies before the card is
     hashed and serialized.
 11. **Unchanged cards keep their object** in the page's state and the card is
