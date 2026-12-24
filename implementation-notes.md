@@ -15682,13 +15682,31 @@ a token, which loses the notes of older releases on such a Kitchen.
 - **Time.** Compressing the 409 KB first frame took 6.7 ms in the release build. In `stream_cost` (debug build, whose
   dependencies are not optimized) the first frame came after 1.17 s plain and 1.44 s gzipped.
 - **Security (BREACH).** A compressed response leaks a secret only when text a stranger controls is compressed beside it
-  and the stranger can watch the sizes. The events (`frame`, `update`, `ping`, `end`) carry no secret: no token, no CSRF
-  token (Inertia's is a cookie), no session id, no pairing link (a card says `unused_link: bool` and `expires_at`), and
-  `herdr_link` is `herdr-add://sc/<project>/<machine>`. Agent texts (last prompt, last tool, thread titles) are redacted
-  before they are stored, and the same cards already go out gzipped in `GET /`'s props through `CompressionLayer`. So the
-  whole stream is compressed.
-- **`Accept-Encoding`.** Parsed for `gzip` or `x-gzip` with a weight above zero, else `*` with one; `gzip;q=0` gets the
-  plain stream.
+  and the stranger can watch the sizes. The events (`frame`, `update`, `ping`, `end`) carry no Kitchen session
+  credential, CSRF value (Inertia's is a cookie), bearer token or pairing URL: pairing is metadata (`unused_link: bool`
+  and `expires_at`), and `herdr_link` is `herdr-add://sc/<project>/<machine>`, a project and Machine path. Agent texts
+  (last prompt, last tool, thread titles) are redacted before they are stored. A T3 device's custom label
+  (`actions/t3.rs`, `device_label`; carried by `actions/attention.rs` into the card) is not: a credential a person pastes
+  into their own label would share the window with text others can edit (issue and thread titles). Accepted, not
+  engineered away: the label is the person's own, the stream goes only to them, an attacker would need to inject text
+  and watch the sizes of that person's TLS connection on the tailnet, and `GET /` already sends the same cards gzipped
+  through `CompressionLayer`. Rejected: sending labels outside the compressed bytes (a second plain channel, or a
+  separate event outside the compressor, which the page would have to merge), much code for a risk the person creates
+  themselves. So the whole stream is compressed; ADR-0006 decision 14 states the residual risk.
+- **`Accept-Encoding`.** Every field of the request counts, joined with commas as HTTP defines (`accepts_gzip` takes the
+  `HeaderMap`): first review found that reading only the first field let `Accept-Encoding: *` then `Accept-Encoding:
+  gzip;q=0` get gzip, where v0.94.1 sent plain SSE. The list is parsed for `gzip` or `x-gzip` with a weight above zero,
+  else `*` with one; `gzip;q=0` gets the plain stream.
+- **`Cache-Control: no-cache, no-transform`** on both forms (axum's `Sse` sets `no-cache`; `encode` replaces it), so an
+  intermediary that honours `no-transform` neither re-encodes nor buffers the stream.
+- **Tests after review.** The stream reader finishes the gzip decoder at the end of the body (`try_finish`), so a stream
+  that ends without its trailer, or with a wrong checksum, fails every test that reads to the end (checked by dropping
+  the trailer and by cutting its 8 bytes). `an_unchanged_card_is_not_sent_again_while_the_tick_reads_it` was
+  intermittent, also on v0.94.1's handler: a frame reads the cached state twice (the threads, then the T3 part), so a
+  tick's write between them sends `reads` with `t3` advanced and `threads` one update later; and a clock jump between
+  them sends the card with one part stale first. The test now waits, bounded, until both read times advanced (and until
+  both parts are stale), and still asserts that no update on the way sends the card in full. Under six parallel runs,
+  the old test failed 3 of 30, the first fix (reads only) 4 of 48 at the stale step, the full fix 0 of 48.
 - **The measurement.** `idle_stream_cost` became `stream_cost`. Its samples had no noise and its cards were about
   13 KB, so they compressed better than live ones would; now usage and activity move by a mixed seed, each Box has 36
   T3 threads whose titles are words drawn the same way, and one Box has 140 threads of which three change each minute.

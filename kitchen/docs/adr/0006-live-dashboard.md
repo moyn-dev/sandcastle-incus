@@ -176,12 +176,29 @@ poll of its card.
     compressor instead, one per connection, whose 32 KiB window lasts from
     event to event and which a sync flush empties after each event, so the
     browser decodes every event as it arrives. Without gzip in
-    `Accept-Encoding` the stream is plain, as before. The layer leaves a
+    `Accept-Encoding` the stream is plain, as before; all the request's
+    `Accept-Encoding` fields count, as one list. The layer leaves a
     response that has `Content-Encoding` alone, so nothing is compressed
-    twice. The tenant sidecar and the Machine's forwarder pass it as it is
-    (`implementation-notes.md`, 2026-12-24). The events carry no secret (no
-    token, CSRF token, session or pairing link), so text a stranger can put
-    beside them gives nothing away (BREACH). brotli with a window of a whole
+    twice. The stream says `Cache-Control: no-cache, no-transform`, so a
+    proxy does not re-encode it, and the tenant sidecar and the Machine's
+    forwarder pass it as it is (`implementation-notes.md`, 2026-12-24).
+    **What is compressed together (BREACH).** Compression leaks a secret
+    when text an attacker controls is compressed beside it and the attacker
+    sees the sizes. The events carry no Kitchen session credential, CSRF
+    value, bearer token or pairing URL. Pairing appears only as metadata
+    (`unused_link` and `expires_at`), and `herdr_link` holds a project and
+    a Machine path. Agent texts (last prompt, last tool, thread titles and
+    questions) are redacted before they are stored. One text is not: a T3
+    device's custom label (`actions::t3`, `actions::attention`), which the
+    person who paired the device chose. A credential pasted into a label
+    would be compressed in the same window as text others can edit, such as
+    issue and thread titles. We accept this: the label is the person's own
+    and shown on their own cards; the stream goes only to that person, so
+    an attacker would have to both put text into it and watch the sizes of
+    its encrypted connection on the tailnet, one guess per change; and
+    `GET /` already sends the same cards gzipped. Leaving labels out of the
+    compressed bytes would need a second, plain channel for one field, for
+    a risk the person creates themselves. brotli with a window of a whole
     round of cards would send about a quarter of gzip's bytes, but holds about
     4.7 MiB a connection; gzip meets the target.
 

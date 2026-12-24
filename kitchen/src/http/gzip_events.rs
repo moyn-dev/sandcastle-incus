@@ -4,10 +4,11 @@
 //! what the cards before it share, and a sync flush after each event lets the browser decode
 //! every event as it arrives. It holds about 344 KiB while the connection is open.
 //!
-//! The Dashboard's events carry no secret (no token, CSRF token, session or pairing link), so
-//! text a stranger controls beside them gives nothing away (BREACH). The measurements, and the
-//! route through the tenant sidecar and the Machine's forwarder: `implementation-notes.md`,
-//! 2026-12-24.
+//! The Dashboard's events carry no Kitchen session credential, CSRF value, bearer token or
+//! pairing URL, so text a stranger controls beside them cannot reveal one by the stream's sizes
+//! (BREACH). What they do carry, and the one residual risk (a T3 device's own label): ADR-0006,
+//! decision 14. The measurements, and the route through the tenant sidecar and the Machine's
+//! forwarder: `implementation-notes.md`, 2026-12-24.
 
 use std::io::Write;
 
@@ -15,17 +16,28 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use futures_util::{StreamExt, stream};
 use laravel::axum::body::{Body, Bytes};
-use laravel::axum::http::{self, HeaderValue, header};
+use laravel::axum::http::{self, HeaderMap, HeaderValue, header};
 use laravel::http::Response;
 
 /// zlib's default level: the next ones cost more time for a few bytes.
 const LEVEL: u32 = 6;
 
-/// Whether an `Accept-Encoding` takes gzip: named (or `x-gzip`) with a weight above zero, or not
-/// named and `*` with one.
-pub fn accepts_gzip(accept_encoding: Option<&str>) -> bool {
+/// Whether a request's `Accept-Encoding` takes gzip. Its fields count as one list, joined by
+/// commas as HTTP defines, so a later field's `gzip;q=0` still refuses a `*` before it.
+pub fn accepts_gzip(headers: &HeaderMap) -> bool {
+    let fields: Vec<&str> = headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .collect();
+    takes_gzip(&fields.join(","))
+}
+
+/// Whether an `Accept-Encoding` list takes gzip: named (or `x-gzip`) with a weight above zero, or
+/// not named and `*` with one.
+fn takes_gzip(accept_encoding: &str) -> bool {
     let mut any = false;
-    for coding in accept_encoding.unwrap_or_default().split(',') {
+    for coding in accept_encoding.split(',') {
         let mut parts = coding.split(';');
         let name = parts.next().unwrap_or_default().trim();
         let weight = parts
@@ -45,12 +57,17 @@ pub fn accepts_gzip(accept_encoding: Option<&str>) -> bool {
 }
 
 /// The event stream `response`, gzipped when `gzip`; either way it says that it depends on
-/// `Accept-Encoding`. Each body chunk (one event, or a keep-alive comment) is flushed on its own.
+/// `Accept-Encoding`, and that no proxy may re-encode it (`no-transform`), which would hold events
+/// back. Each body chunk (one event, or a keep-alive comment) is flushed on its own.
 pub fn encode(response: Response, gzip: bool) -> Response {
     let (mut parts, body) = response.into_http().into_parts();
     parts
         .headers
         .append(header::VARY, HeaderValue::from_static("accept-encoding"));
+    parts.headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-transform"),
+    );
     if !gzip {
         return Response::from_http(http::Response::from_parts(parts, body));
     }
@@ -88,19 +105,37 @@ fn flushed(encoder: &mut GzEncoder<Vec<u8>>, chunk: &[u8]) -> Result<Bytes, lara
 
 #[cfg(test)]
 mod tests {
-    use super::accepts_gzip;
+    use laravel::axum::http::{HeaderMap, HeaderValue, header};
+
+    use super::{accepts_gzip, takes_gzip};
 
     #[test]
     fn gzip_is_taken_when_named_or_by_a_star() {
-        assert!(accepts_gzip(Some("gzip, deflate, br, zstd")));
-        assert!(accepts_gzip(Some("br;q=1.0, GZIP;q=0.5")));
-        assert!(accepts_gzip(Some("x-gzip")));
-        assert!(accepts_gzip(Some("*")));
-        assert!(!accepts_gzip(None));
-        assert!(!accepts_gzip(Some("")));
-        assert!(!accepts_gzip(Some("br, zstd")));
-        assert!(!accepts_gzip(Some("gzip;q=0, *")));
-        assert!(!accepts_gzip(Some("*;q=0")));
-        assert!(!accepts_gzip(Some("identity")));
+        assert!(takes_gzip("gzip, deflate, br, zstd"));
+        assert!(takes_gzip("br;q=1.0, GZIP;q=0.5"));
+        assert!(takes_gzip("x-gzip"));
+        assert!(takes_gzip("*"));
+        assert!(!takes_gzip(""));
+        assert!(!takes_gzip("br, zstd"));
+        assert!(!takes_gzip("gzip;q=0, *"));
+        assert!(!takes_gzip("*;q=0"));
+        assert!(!takes_gzip("identity"));
+    }
+
+    fn fields(values: &[&'static str]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for value in values {
+            headers.append(header::ACCEPT_ENCODING, HeaderValue::from_static(value));
+        }
+        headers
+    }
+
+    #[test]
+    fn every_accept_encoding_field_counts() {
+        assert!(!accepts_gzip(&fields(&[])));
+        assert!(accepts_gzip(&fields(&["br", "gzip"])));
+        assert!(!accepts_gzip(&fields(&["*", "gzip;q=0"])));
+        assert!(!accepts_gzip(&fields(&["gzip;q=0", "*"])));
+        assert!(accepts_gzip(&fields(&["identity", "*"])));
     }
 }

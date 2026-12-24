@@ -209,12 +209,16 @@ struct EventReader {
 impl Served {
     /// The stream as a browser asks for it, which takes gzip and brotli.
     async fn stream(&self, query: &str, cookies: &str) -> EventReader {
-        self.stream_taking(query, cookies, Some("gzip, br")).await
+        self.stream_taking(query, cookies, &["gzip, br"]).await
     }
 
-    async fn stream_taking(&self, query: &str, cookies: &str, accept_encoding: Option<&str>) -> EventReader {
+    /// The stream asked for with one `Accept-Encoding` field for each of `accept_encoding`.
+    async fn stream_taking(&self, query: &str, cookies: &str, accept_encoding: &[&str]) -> EventReader {
         let mut socket = TcpStream::connect(("127.0.0.1", self.port)).await.unwrap();
-        let accept_encoding = accept_encoding.map_or(String::new(), |value| format!("Accept-Encoding: {value}\r\n"));
+        let accept_encoding: String = accept_encoding
+            .iter()
+            .map(|value| format!("Accept-Encoding: {value}\r\n"))
+            .collect();
         let request = format!(
             "GET /dashboard/stream{query} HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\n\
              {accept_encoding}Cookie: {cookies}\r\n\r\n"
@@ -350,13 +354,24 @@ impl EventReader {
         }
     }
 
+    /// The next chunk's text, decoded; `None` once the body ended, which for a gzipped stream
+    /// must end with a gzip trailer that matches what came before it.
     async fn chunk(&mut self) -> Option<String> {
         let mut size = String::new();
-        if self.reader.read_line(&mut size).await.ok()? == 0 {
-            return None;
-        }
-        let size = usize::from_str_radix(size.trim(), 16).ok()?;
+        let size = match self.reader.read_line(&mut size).await {
+            Ok(0) | Err(_) => 0,
+            Ok(_) => usize::from_str_radix(size.trim(), 16).unwrap_or(0),
+        };
         if size == 0 {
+            if let Some(mut gzip) = self.gzip.take() {
+                gzip.try_finish()
+                    .expect("a gzipped stream ends with its trailer, whose checksum and length match");
+                assert!(
+                    gzip.get_ref().is_empty(),
+                    "nothing after the last event: {:?}",
+                    gzip.get_ref()
+                );
+            }
             return None;
         }
         let mut bytes = vec![0; size + 2];
@@ -444,7 +459,9 @@ async fn a_change_reaches_the_stream_at_once_with_that_card_alone(app: Applicati
         stream.headers
     );
     assert!(
-        stream.headers.contains("content-encoding: gzip") && stream.headers.contains("vary: accept-encoding"),
+        stream.headers.contains("content-encoding: gzip")
+            && stream.headers.contains("vary: accept-encoding")
+            && stream.headers.contains("cache-control: no-cache, no-transform"),
         "the stream is gzipped for a browser that takes it: {}",
         stream.headers
     );
@@ -492,7 +509,8 @@ async fn a_change_reaches_the_stream_at_once_with_that_card_alone(app: Applicati
     Ok(())
 }
 
-/// A client that takes no gzip gets the stream as plain text, as before (#567).
+/// A client that takes no gzip gets the stream as plain text, as before (#567). Every
+/// `Accept-Encoding` field counts, so a later field's refusal holds against an earlier `*`.
 #[laravel::test(app = quick_app)]
 async fn a_client_without_gzip_gets_the_stream_plain(app: Application) -> laravel::Result<()> {
     let lena = cookies_of(&sign_in(&app, &Person::new("lena").writes("moyn-dev/kitchen")).await);
@@ -500,10 +518,13 @@ async fn a_client_without_gzip_gets_the_stream_plain(app: Application) -> larave
     let _processes = keep_listing(&["lena-kitchen-7"]).await;
     let kitchen = serve(&app).await;
 
-    for accept_encoding in [None, Some("br"), Some("gzip;q=0, br")] {
+    let refusals: [&[&str]; 4] = [&[], &["br"], &["gzip;q=0, br"], &["*", "gzip;q=0"]];
+    for accept_encoding in refusals {
         let mut stream = kitchen.stream_taking("", &lena, accept_encoding).await;
         assert!(
-            stream.headers.contains("content-type: text/event-stream") && !stream.headers.contains("content-encoding"),
+            stream.headers.contains("content-type: text/event-stream")
+                && !stream.headers.contains("content-encoding")
+                && stream.headers.contains("cache-control: no-cache, no-transform"),
             "{accept_encoding:?}: {}",
             stream.headers
         );
@@ -1065,9 +1086,19 @@ async fn an_unchanged_card_is_not_sent_again_while_the_tick_reads_it(app: Applic
         app.travel(15.seconds());
         app.tick("t3-attention").await?;
         let read_at = Timestamp::from(laravel::now()).to_string();
-        let updates = stream
+        // The tick writes the two reads apart, so a pass between them sends the `t3` read's time
+        // first and the threads' in the next update; the read is in once both came.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut updates = stream
             .read_at(&["lena-kitchen-7"], &read_at, Duration::from_secs(5))
             .await;
+        while updates
+            .last()
+            .is_none_or(|update| update["reads"]["lena-kitchen-7"]["threads"] != read_at)
+        {
+            let left = deadline.saturating_duration_since(Instant::now());
+            updates.push(stream.next_named("update", left).await);
+        }
         for update in &updates {
             assert_eq!(update["cards"], json!([]), "no card again: {update}");
         }
@@ -1086,12 +1117,19 @@ async fn an_unchanged_card_is_not_sent_again_while_the_tick_reads_it(app: Applic
         .equals("boxes.0.status.threads.stale", false)
         .etc();
 
-    // No read for longer than `attention::STALE_AFTER`: the card goes stale, and is sent.
+    // No read for longer than `attention::STALE_AFTER`: the card goes stale, and is sent. Each
+    // part reads the clock on its own, so a pass that the clock's jump lands in sends the card
+    // with one part stale and the next pass sends it with both.
     app.travel(46.seconds());
-    let update = stream.next_card_update(Duration::from_secs(2)).await;
-    assert_eq!(machines(&update["cards"]), ["lena-kitchen-7"], "{update}");
-    assert_eq!(update["cards"][0]["t3"]["stale"], true, "{update}");
-    assert_eq!(update["cards"][0]["status"]["threads"]["stale"], true, "{update}");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let update = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let update = stream.next_card_update(left).await;
+        assert_eq!(machines(&update["cards"]), ["lena-kitchen-7"], "{update}");
+        if update["cards"][0]["t3"]["stale"] == true && update["cards"][0]["status"]["threads"]["stale"] == true {
+            break update;
+        }
+    };
     assert_ne!(update["cards"][0]["v"], v, "{update}");
 
     Ok(())
@@ -1282,7 +1320,7 @@ async fn stream_cost(app: Application) -> laravel::Result<()> {
 
     // One after the other, so that each first frame is timed alone.
     let opened = Instant::now();
-    let mut plain = kitchen.stream_taking("", &lena, None).await;
+    let mut plain = kitchen.stream_taking("", &lena, &[]).await;
     plain.next_named("frame", Duration::from_secs(5)).await;
     let plain_after = opened.elapsed();
     let opened = Instant::now();

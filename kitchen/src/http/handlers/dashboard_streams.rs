@@ -25,8 +25,8 @@
 //! checked by the auth middleware and its cookie renewed at least that often, whatever the
 //! session driver. A server that stops ends the stream without `end`, and the page reconnects.
 //!
-//! A browser that takes gzip gets the stream gzipped, one compressor per connection flushed after
-//! each event ([`gzip_events`]).
+//! A browser that takes gzip, in any of its `Accept-Encoding` fields, gets the stream gzipped, one
+//! compressor per connection flushed after each event ([`gzip_events`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -286,7 +286,7 @@ pub async fn show(
         Some((event, watch))
     });
 
-    let gzip = gzip_events::accepts_gzip(request.header("accept-encoding"));
+    let gzip = gzip_events::accepts_gzip(request.headers());
     Ok(gzip_events::encode(
         EventStream::new(events).without_end_event().into_response(),
         gzip,
