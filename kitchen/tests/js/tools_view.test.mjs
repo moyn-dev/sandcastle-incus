@@ -20,10 +20,12 @@ test('a click on a count shows the Boxes behind on that tool or waiting for a T3
         box('a', { codex: 'behind', node: 'up_to_date' }),
         box('b', { codex: 'up_to_date', node: 'behind' }),
         box('c', { codex: 'restart_t3' }),
+        box('d', { codex: 'not_installed' }),
+        box('e', { codex: 'off' }),
     ];
     assert.deepEqual(
         outdatedOn(boxes, 'codex').map((b) => b.machine),
-        ['a', 'c'],
+        ['a', 'c', 'd'],
     );
     assert.deepEqual(outdatedOn(boxes, 'gone'), []);
 });
@@ -51,6 +53,9 @@ test('counts say behind and restart T3 apart, last known, up to date and unknown
         last_known_behind: 0,
         restart_t3: 0,
         last_known_restart_t3: 0,
+        not_installed: 0,
+        last_known_not_installed: 0,
+        off: 0,
         unknown: 0,
         absent: 0,
         ...c,
@@ -68,6 +73,11 @@ test('counts say behind and restart T3 apart, last known, up to date and unknown
         text: '1 behind · 2 restart T3, last known',
         outdated: true,
     });
+    assert.deepEqual(countsLabel(counts({ not_installed: 2, up_to_date: 5 })), {
+        text: '2 not installed',
+        outdated: true,
+    });
+    assert.deepEqual(countsLabel(counts({ up_to_date: 2, off: 3 })), { text: 'up to date', outdated: false });
     assert.deepEqual(countsLabel(counts({ up_to_date: 3, unknown: 1 })), {
         text: 'up to date · 1 unknown',
         outdated: false,
@@ -85,10 +95,15 @@ test('an installed tool the running T3 keeps older says it is installed and that
         note: 'T3 still uses 0.174.0',
     });
     assert.deepEqual(cellWords({ status: 'behind', version: '0.177.0', runs: null }), { word: 'behind', note: null });
+    assert.deepEqual(cellWords({ status: 'not_installed', version: null, runs: null }), {
+        word: 'not installed',
+        note: 'a relaunch installs it',
+    });
 });
 
 test("a Box's summary names what a relaunch and what a T3 restart would move", () => {
-    assert.equal(boxSummary({ behind: 2, restart_t3: 1 }), '2 behind · 1 restart T3');
-    assert.equal(boxSummary({ behind: 0, restart_t3: 1 }), '1 restart T3');
-    assert.equal(boxSummary({ behind: 0, restart_t3: 0 }), null);
+    assert.equal(boxSummary({ behind: 2, restart_t3: 1, not_installed: 0 }), '2 behind · 1 restart T3');
+    assert.equal(boxSummary({ behind: 0, restart_t3: 1, not_installed: 0 }), '1 restart T3');
+    assert.equal(boxSummary({ behind: 8, restart_t3: 0, not_installed: 1 }), '8 behind · 1 not installed');
+    assert.equal(boxSummary({ behind: 0, restart_t3: 0, not_installed: 0 }), null);
 });

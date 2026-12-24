@@ -15605,3 +15605,17 @@ a token, which loses the notes of older releases on such a Kitchen.
   reason alone when every ask failed alike, else `latest release: …; release list: …`. A string that
   does not carry the prefixes (an entry from before #580) is shown as stored. The relaunch preview's
   `Health` keeps #580's text.
+
+## 2026-12-24: "not installed" and "turned off" on the Tools page (#576, part 2)
+
+- **What was wrong.** Live, herdr showed "up to date" while Boxes launched before v0.92.0 do not have it:
+  a tool missing from a Box's mise list was `absent`, which counted as nothing, and the counts label
+  then said "up to date" from the other Boxes. A pack had a second hole: one agent CLI at the newest
+  made it `up_to_date` while another agent had no copy.
+- **The rule.** What a relaunch would bring is the relaunch preview's rule, so the page asks it:
+  every tool of the Box image's `mise.toml` is installed by a Launch, so a missing one is
+  `not_installed`; a pack is `off` when `preview::wants` says the Launch leaves it out (`sc-skills off`
+  or `[agents] plugins`), `not_installed` when no agent has it, `behind` when any agent lacks the
+  newest, and `unknown` when an agent's plugin list was not read. `absent` is left for a pack for no
+  agent CLI on the Box. Alternative: count a missing tool as `behind`; rejected, because "8 behind"
+  should keep meaning versions to move and the person asked to see "not installed".

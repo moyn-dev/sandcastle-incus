@@ -64,7 +64,13 @@ export interface Counts {
     restart_t3: number;
     /** The same in the state a stopped, silent or unread Box last said. */
     last_known_restart_t3: number;
+    /** Not on the Box, and a relaunch would install it. */
+    not_installed: number;
+    last_known_not_installed: number;
+    /** A pack the Box or its repository turned off. */
+    off: number;
     unknown: number;
+    /** A pack for no agent CLI the Box has. */
     absent: number;
 }
 
@@ -81,12 +87,17 @@ export interface BoxTools extends ListedBox {
     behind: number;
     /** How many tools are installed at the newest, but the running T3 still uses an older one. */
     restart_t3: number;
+    /** How many tools and packs are missing that a relaunch would install. */
+    not_installed: number;
     /** `null`: the Box's state is from before the Kitchen asked. */
     waiting_models: WaitingProvider[] | null;
 }
 
-/** `behind`: a relaunch installs the newest; `restart_t3`: it is installed, the running T3 still uses an older one. */
-export type CellStatus = 'up_to_date' | 'behind' | 'restart_t3' | 'unknown' | 'absent';
+/**
+ * `behind`: a relaunch installs the newest; `restart_t3`: it is installed, the running T3 still uses an older one;
+ * `not_installed`: missing, and a relaunch installs it; `off`: a pack turned off; `absent`: a pack for no agent CLI here.
+ */
+export type CellStatus = 'up_to_date' | 'behind' | 'restart_t3' | 'not_installed' | 'off' | 'unknown' | 'absent';
 
 export interface Cell {
     key: string;

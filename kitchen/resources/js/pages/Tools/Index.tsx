@@ -333,6 +333,8 @@ function Waiting({ waiting }: { waiting: WaitingModel[] }) {
 const TONE: Record<ToolCell['cell']['status'], string> = {
     behind: 'border-warn/60 bg-warn/10 text-warn',
     restart_t3: 'border-accent/60 bg-accent/10 text-accent',
+    not_installed: 'border-warn/60 bg-warn/10 text-warn',
+    off: 'border-border text-muted',
     unknown: 'border-border bg-code text-muted',
     up_to_date: 'border-ok/40 text-ok',
     absent: 'border-border text-muted',

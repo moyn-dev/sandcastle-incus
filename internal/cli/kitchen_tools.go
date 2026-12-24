@@ -49,6 +49,8 @@ type kitchenToolRow struct {
 		LastKnownBehind    int `json:"last_known_behind"`
 		RestartT3          int `json:"restart_t3"`
 		LastKnownRestartT3 int `json:"last_known_restart_t3"`
+		NotInstalled       int `json:"not_installed"`
+		LastKnownMissing   int `json:"last_known_not_installed"`
 		Unknown            int `json:"unknown"`
 	} `json:"counts"`
 }
@@ -60,6 +62,7 @@ type kitchenToolsBox struct {
 	Known      kitchenKnown `json:"known"`
 	Behind     int          `json:"behind"`
 	RestartT3  int          `json:"restart_t3"`
+	Missing    int          `json:"not_installed"`
 	Cells      []struct {
 		Key     string  `json:"key"`
 		Version *string `json:"version"`
@@ -201,10 +204,10 @@ func toolsText(tools kitchenTools, now time.Time) string {
 		if row.Image.Version == nil && row.Image.Note != nil {
 			image = "- (" + *row.Image.Note + ")"
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%d behind / %d last known / %d restart T3 / %d unknown\n",
+		fmt.Fprintf(table, "%s\t%s\t%s\t%d behind / %d last known / %d not installed / %d restart T3 / %d unknown\n",
 			cellSafe(row.Label), cellSafe(newestText(row)), cellSafe(image),
-			row.Counts.Behind, row.Counts.LastKnownBehind, row.Counts.RestartT3+row.Counts.LastKnownRestartT3,
-			row.Counts.Unknown)
+			row.Counts.Behind, row.Counts.LastKnownBehind, row.Counts.NotInstalled+row.Counts.LastKnownMissing,
+			row.Counts.RestartT3+row.Counts.LastKnownRestartT3, row.Counts.Unknown)
 	}
 	_ = table.Flush()
 
@@ -255,11 +258,11 @@ func toolsText(tools kitchenTools, now time.Time) string {
 
 	var behind []kitchenToolsBox
 	for _, box := range tools.Boxes {
-		if box.Behind > 0 || box.RestartT3 > 0 {
+		if box.Behind > 0 || box.RestartT3 > 0 || box.Missing > 0 {
 			behind = append(behind, box)
 		}
 	}
-	fmt.Fprintf(&b, "\nBoxes behind or waiting for a T3 restart: %d of %d\n", len(behind), len(tools.Boxes))
+	fmt.Fprintf(&b, "\nBoxes to relaunch or whose T3 to restart: %d of %d\n", len(behind), len(tools.Boxes))
 	for _, box := range behind {
 		fmt.Fprintf(&b, "  %s (%s) %s", box.Machine, box.ID, cellSafe(box.Repository))
 		if box.Known.State == "last_known" {
@@ -267,12 +270,14 @@ func toolsText(tools kitchenTools, now time.Time) string {
 		}
 		b.WriteString("\n")
 		for _, cell := range box.Cells {
-			if cell.Status != "behind" && cell.Status != "restart_t3" {
+			if cell.Status != "behind" && cell.Status != "restart_t3" && cell.Status != "not_installed" {
 				continue
 			}
 			label := cellSafe(firstNonEmptyString(labels[cell.Key], cell.Key))
 			line := "    " + label + " " + cellSafe(orDashPointer(cell.Version))
-			if cell.Status == "restart_t3" {
+			if cell.Status == "not_installed" {
+				line = "    " + label + " not installed → " + cellSafe(firstNonEmptyString(newest[cell.Key], "the newest"))
+			} else if cell.Status == "restart_t3" {
 				line += " installed"
 			} else if want, ok := newest[cell.Key]; ok && (cell.Version == nil || *cell.Version != want) {
 				line += " → " + cellSafe(want)
