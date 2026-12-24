@@ -312,7 +312,7 @@ const Card = memo(function Card({ box, from, expired }: { box: HeldCard; from: L
     const [changes, setChanges] = useState<{ confirm: Confirm | null } | null>(null);
     const ask = (confirm: Confirm) => setChanges({ confirm });
     const [, tick] = useReducer((n: number) => n + 1, 0);
-    const action = useCardAction();
+    const action = useCardAction(box.machine);
     const busy = action.busy || box.job?.state === 'queued' || box.job?.state === 'running';
     const enabled = box.reach && box.state === 'running' && !busy;
     // The sheet reads T3 itself while it is open, and so does the card when nothing read the Box for it (`ask`); neither

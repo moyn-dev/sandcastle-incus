@@ -20,6 +20,10 @@ use crate::models::User;
 /// the stream's ask limit.
 const MEMBERSHIP_LIMIT_SECONDS: i64 = 10;
 
+/// The header of a reload the page sends while it has no stream (`useDashboardStream`'s
+/// fallback): no stream brings that page the T3 part either.
+pub const FALLBACK_HEADER: &str = "x-dashboard-fallback";
+
 #[laravel::query]
 pub struct DashboardQuery {
     pub view: Option<String>,
@@ -35,6 +39,7 @@ pub async fn show(
     github: Section<GitHub>,
     herdr: Section<Herdr>,
     Query(query): Query<DashboardQuery>,
+    request: Request,
 ) -> laravel::Result<Page> {
     let Some(user) = auth.user().await? else {
         return Ok(inertia::render(
@@ -52,10 +57,11 @@ pub async fn show(
     // On the person's own views the T3 part waits for no GitHub: it is in the first response
     // when the membership settles from what is stored, else the stream's first frame brings it.
     // The Others view has no stream, so its first response asks the membership as each card's
-    // `/t3` did before (#567); the Deleted view shows no T3 part.
+    // `/t3` did before (#567), and so does the fallback's reload of a page whose stream failed;
+    // the Deleted view shows no T3 part.
     let t3 = if membership::served_from_store(&user) {
         T3Allowed::Yes
-    } else if view == View::Others {
+    } else if view == View::Others || request.header(FALLBACK_HEADER).is_some() {
         let asked = reach::membership(&user, TokenFrom::Request(GitHubSource::Session(&session)));
         match laravel::task::timeout(MEMBERSHIP_LIMIT_SECONDS.seconds(), asked).await {
             Ok(Reach::Yes) => T3Allowed::Yes,

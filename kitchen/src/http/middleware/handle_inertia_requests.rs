@@ -20,7 +20,7 @@ impl inertia::Middleware for HandleInertiaRequests {
 
         Ok(props! {
             status => request.session().ok().and_then(|session| session.get::<String>("status")),
-            started_job => request.session().ok().and_then(|session| session.get::<u64>(list_page::STARTED_JOB)),
+            started_job => request.session().ok().and_then(|session| session.get::<list_page::StartedJob>(list_page::STARTED_JOB)),
             user => user.map(|user| json!({
                 "login": user.login,
                 "name": user.name,
