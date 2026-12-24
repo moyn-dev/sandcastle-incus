@@ -45,7 +45,7 @@ pub struct Overview {
     pub scope: Scope,
     /// Every tool of `box/mise.toml`, then every skill pack of `box/plugins.toml`, in that order.
     pub tools: Vec<ToolRow>,
-    /// The Boxes shown, newest launch first, each with a cell per entry of `tools`, in its order.
+    /// The Boxes shown: the person's own, then with `Others` the others', each in the Dashboard's order, each with a cell per entry of `tools`, in its order.
     pub boxes: Vec<BoxTools>,
     /// Every model a shown Box's T3 says waits for a newer agent CLI.
     pub waiting: Vec<Waiting>,
@@ -421,6 +421,8 @@ fn tool_cell(key: String, tool: &Tool, state: &BoxState, known: &Known) -> Cell 
     };
     let status = match (&installed, latest::newest(tool, known)) {
         (None, _) if runs.is_none() => Status::Absent,
+        // The running T3 keeps an older agent CLI than the installed one: behind whatever is newest.
+        (_, Newest::Unknown(_)) if !is_t3 && runs.is_some() => Status::Behind,
         (_, Newest::Unknown(_)) => Status::Unknown,
         (have, Newest::Release(newest)) => {
             let newest = String::from(newest);
@@ -736,6 +738,9 @@ mod tests {
         let cell = tool_cell("codex".into(), codex(), &state, &known);
         assert_eq!(cell.status, Status::Behind);
         assert_eq!(cell.runs.as_deref(), Some("0.174.0"));
+
+        let unlooked = tool_cell("codex".into(), codex(), &state, &Known::default());
+        assert_eq!(unlooked.status, Status::Behind, "behind whatever the newest is");
     }
 
     #[test]

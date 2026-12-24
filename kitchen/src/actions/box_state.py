@@ -249,6 +249,8 @@ def packs():
 
 # T3's provider caches (~/.t3/caches/<provider>.json): only these fields are kept, never `auth` or the rest.
 MAX_PROVIDERS = 16
+# T3's cache of a provider is under 100 kB; a file far past that is not read on every state read.
+MAX_CACHE_BYTES = 4 * 1024 * 1024
 MAX_WAITING = 64
 MAX_TEXT = 200
 
@@ -273,6 +275,9 @@ def waiting_models():
     for path in files:
         if len(found) >= MAX_PROVIDERS:
             break
+        size = guarded(lambda: path.stat().st_size)
+        if size is None or size > MAX_CACHE_BYTES:
+            continue
         cache = guarded(lambda: json.loads(path.read_text()))
         if not isinstance(cache, dict):
             continue

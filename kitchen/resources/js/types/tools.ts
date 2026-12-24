@@ -6,7 +6,7 @@ export interface ToolsOverview {
     scope: 'mine' | 'others';
     /** The tools of the Box image's mise.toml, then the skill packs, in that order. */
     tools: ToolRow[];
-    /** Newest launch first; each Box's `cells` follow the order of `tools`. */
+    /** The person's own, then others' (with `others`), each in the Dashboard's order; each Box's `cells` follow the order of `tools`. */
     boxes: BoxTools[];
     /** Every model a shown Box's T3 says waits for a newer agent CLI. */
     waiting: WaitingModel[];

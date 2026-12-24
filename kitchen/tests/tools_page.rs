@@ -15,7 +15,7 @@ use laravel::http::client;
 use laravel::process::{self, Invocation};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
-use laravel::time::SignedDuration;
+use laravel::time::{SignedDuration, Timestamp, ToSpan};
 use serde_json::{Value, json};
 use support::cli::*;
 
@@ -302,6 +302,76 @@ async fn an_entry_cached_before_answered_at_still_reads(app: Application) -> lar
     assert_eq!(codex["newest"]["date"], Value::Null);
     assert_eq!(codex["lookup"]["checked_at"], "2026-12-23T10:00:00Z");
     assert_eq!(codex["lookup"]["answered_at"], Value::Null);
+    Ok(())
+}
+
+/// The case seen live at 14:30 UTC: one request of a later refresh fails. The page keeps the
+/// newest version it knew, says which lookup failed and how old its last answer is, and the
+/// other tools' lookups say nothing failed.
+#[laravel::test(app = simulated_app)]
+async fn a_github_outage_leaves_the_page_working_with_the_age_of_its_answer(app: Application) -> laravel::Result<()> {
+    let browser = sign_in(&app, &Person::new("ada")).await;
+    let start = Timestamp::from(laravel::now());
+    refresh_upstream().await?;
+    app.travel_to(start + 30.minutes());
+    {
+        let _outage = client::fake()
+            .with("api.github.com/repos/openai/codex/releases*", 504)
+            .with("api.github.com/repos/cli/cli/releases*", 502)
+            .with("api.github.com/repos/*/releases*", json!([]))
+            .with("api.github.com/*", 404)
+            .with("registry.npmjs.org/-/package/t3/dist-tags", json!({"latest": T3}))
+            .with(
+                "nodejs.org/dist/index.json",
+                json!([{"version": "v24.24.0", "date": "2026-12-01"}]),
+            )
+            .with("app-updates.agilebits.com/*", json!({"version": "2.44.0"}));
+        upstream::refresh().await?;
+    }
+    let _processes = process::fake().prevent_stray_processes();
+    let _no_github = client::fake().prevent_stray_requests();
+
+    let overview = props(&app.get("/tools").with_cookies_from(&browser).await);
+
+    let codex = tool(&overview, "codex");
+    assert_eq!(codex["newest"]["version"], CODEX, "the version known before stays");
+    assert!(codex["lookup"]["error"].as_str().unwrap().contains("504"), "{codex:#}");
+    let answered: Timestamp = codex["lookup"]["answered_at"].as_str().unwrap().parse().unwrap();
+    let checked: Timestamp = codex["lookup"]["checked_at"].as_str().unwrap().parse().unwrap();
+    assert!(answered < start + 1.minute(), "the last answer is the first refresh's");
+    assert!(checked >= start + 30.minutes(), "the failed ask is the second's");
+    assert_eq!(tool(&overview, "npm:t3")["lookup"]["error"], Value::Null);
+    let failed: Vec<&str> = overview["failures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|failed| failed["source"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        failed,
+        ["GitHub releases of cli/cli", "GitHub releases of openai/codex"]
+    );
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_model_whose_codex_is_installed_waits_only_for_t3_to_start_again(app: Application) -> laravel::Result<()> {
+    let browser = sign_in(&app, &Person::new("ada")).await;
+    refresh_upstream().await?;
+    let (record, _) = launched_box("ada", "kitchen", 1).await?;
+    let mut state = box_state(CODEX, T3, vec![astra()]);
+    state.waiting_models.as_mut().unwrap()[0].version = Some("0.174.0".into());
+    state::keep(&record, &state).await?;
+    keep_listing(&["ada-kitchen-1"], &[]).await;
+    let _processes = process::fake().prevent_stray_processes();
+
+    let overview = props(&app.get("/tools").with_cookies_from(&browser).await);
+
+    let waiting = &overview["waiting"][0];
+    assert_eq!(waiting["needs"], CODEX);
+    assert_eq!(waiting["has"], "0.174.0", "what T3 found when it last checked");
+    assert_eq!(waiting["installed"], CODEX);
+    assert_eq!(waiting["installed_suffices"], true);
     Ok(())
 }
 

@@ -19,8 +19,8 @@ decisions live in `docs/adr/`. Newest first.
   as the Kitchen sent them.
 - **Every Kitchen string goes through `cellSafe`**, `terminalSafe` plus newlines to spaces, so a release name cannot
   break a table row or reach the terminal as an escape sequence.
-- **`sc box changes` says `Lookups:` instead of `GitHub:`**, since the backend's `Health.error` now names npm,
-  nodejs.org or 1Password too. Main (#580) had not changed it.
+- **`sc box changes` says `Lookups:` instead of `GitHub:`**, since the upstream error can name npm, nodejs.org or
+  1Password too. Main (#580) had not changed it.
 - **`box-image.sh build` reads versions with `mise ls --current --json` and keeps only installed entries**, as
   `box.sh`'s own have-list does (line 479). It filters with the Kitchen parser's exact rules (`box_images.rs`
   `parse_tools`: `[A-Za-z0-9:/._@+-]`, 1 to 200 bytes, at most 64 tools) and stops before 1000 characters, so a pair
@@ -38,7 +38,7 @@ decisions live in `docs/adr/`. Newest first.
   tests would then have to compare field by field.
 - **A Box row is the Dashboard's `BoxRow`, flattened, from the kept `sc ls` (`States::KeptOnly`).** The relaunch sheet's
   `RelaunchButton` needs `mine`, `state` and `target.path`; building them again would drift from the Dashboard.
-  `KeptOnly`, not `Kept`, so the page never starts a listing behind itself. `box_list::rows` became `pub(crate)`.
+  `KeptOnly`, not `Kept`, so the page never starts a listing behind itself. `box_list::rows` is `pub` (main made it so).
 - **`Scope::Others` is the person's own Boxes plus the Others view**, not the Others view alone, so the counts answer
   "how many Boxes I may see are behind". It asks `box_list::seen(.., View::Others)`, the Dashboard's rule.
 - **A cell has five states: up to date, behind, unknown, absent and, from the Box's knowledge, last-known behind.**
@@ -46,10 +46,12 @@ decisions live in `docs/adr/`. Newest first.
   so `absent` is counted apart. A pack counts only the agents that have it: a pack turned off is not behind.
 - **T3 is behind on its running version, as the preview counts it; an agent CLI is behind when the running T3 keeps
   an older one** (`runs`), even with the newest installed: until a T3 restart every new session runs the older one.
-- **`Health.error` now names its source** (`GitHub releases of openai/codex: GitHub answered HTTP 502`), and
-  `failures` lists each. Rejected: a new field beside an unchanged `error`, which would leave the relaunch preview
-  and `sc box changes` naming no lookup. The Go `sc box changes` and `ChangeLists.tsx` print `error` as they did; the
-  label `GitHub:` there is for the Go and the frontend parts of this issue.
+- **`Health` is unchanged; each lookup is named in `LookupState` and `Overview.failures`.** The first plan was to
+  make `Health.error` name its source and add `failures` to it. #580 owns the error wording in `upstream.rs` (the
+  issue's comment), so this branch only adds `answered_at` and `Listed.dates` there, and `tools.rs` names each source
+  from the cache entry it read. `Health.error` keeps #580's words, which name their source since #580.
+- **A partial failure of a repository's releases keeps the old `answered_at`**: when `releases/latest` answers and the
+  list fails, the newest version may be fresh but the row says the last whole answer. Conservative on purpose.
 - **The source of a lookup is named from its cache key when read**, so entries kept before this change are named
   too, and `answered_at` is `None` for them (`#[serde(default)]`).
 - **Listed dates: one map `dates` of version to `{date, kind}`**, Node's `index.json` date (`released`, only
