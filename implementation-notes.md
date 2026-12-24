@@ -7,6 +7,10 @@ decisions live in `docs/adr/`. Newest first.
 
 ## 2026-12-24: a baked image is made ready before its alias moves (#570)
 
+- **Measured first (thieso2, 2026-12-24, gutemine, load about 70 on 32 cores).** `sc create --bare --no-scratch`
+  from a bake of the night before: 113 s the first time, 8 s the second, 14 s after both Machines were deleted; the
+  base image, last used hours before, 17 s. So the cost is the image's first use and does not come back after a
+  delete. Dockerfile images are left out: their verifier `kv-` is already a first use before the alias moves.
 - **The throwaway Machine has the bake Machine's name.** A new name (`ready…`) would need its own sweep for what an
   interrupted bake leaves. The bake Machine's name already has both deletes: `bake()` deletes it whenever an attempt
   ends (done, failed, out of time) and the next bake's `base_image` deletes a leftover first, also after a restart. The
