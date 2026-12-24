@@ -5,6 +5,24 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-24: The Kitchen patches laravel-rust-database 0.2.0 (#336)
+
+- **The copy lives in `kitchen/patches/laravel-rust-database-0.2.0/`**, pulled in by `[patch.crates-io]` with a path.
+  It needs no new repository and no new account. CI, the release workflow, `scripts/release-local.sh` (a clone of
+  the commit) and the kitchen-e2e source tar read the checkout, so they find it. A git dependency on a fork was the
+  alternative; it would need a repository to keep and a network fetch at every cold build.
+- **The crate is added exactly as crates.io serves it** (its checksum is the one `Cargo.lock` had). `PATCH.md` says to
+  diff against the published `.crate`, so the patch can be read whatever way the pull request is merged.
+- **Only change 1, the write-first `claim`.** Change 2, holding the slot until its connections close, is what
+  laravel/rust-framework#1456 merged upstream on 2026-12-23. It changes four files of the database crate, and change 1
+  alone made every test pass under an injected close delay of up to 1.5 s. A busy or locked error now stays an
+  error: in the published crate any database error at the claim's read meant "rebuild the slot", which would have
+  turned a lock held past the busy timeout into a rebuild of the slot.
+- **`UPDATE … SET seeded = seeded`** takes the write lock without changing the claim's later statements.
+  `DELETE … RETURNING` would also work on SQLite. The `UPDATE` keeps the diff to one statement and one error rule.
+- **`vite.config.ts` leaves `patches/**` out of `vp fmt`**, which otherwise reformats the crate's `Cargo.toml` and
+  `.cargo_vcs_info.json` and fails `npm run check`. Upstream's files stay byte for byte as published.
+
 ## 2026-12-24: The Kitchen's test lock failures: `--no-fail-fast` here, the fix in the framework (#336, #581)
 
 - **The cause is in laravel-rust 0.2.0, and 0.5.0 still has it.** When a test's application drops, its slot's file
