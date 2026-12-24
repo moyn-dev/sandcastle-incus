@@ -1,5 +1,5 @@
 # docs/e2e-sc2.md Phase 8f: the Kitchen's Box image (#255), built in the Launch Project by the operator on the
-# client, with the mise tasks. The build downloads the real pinned tools.
+# client, with the mise tasks. The build downloads the latest release of every tool.
 # shellcheck shell=bash
 
 # The mise tasks run `make build` first, so the client needs Go from the repository's mise.toml and nothing else
@@ -13,7 +13,7 @@ box_builds() { client "SANDCASTLE_PROJECT=boxes sc incus image alias list --form
 
 box_build() {
   vmsh "incus project show $KT_BOXES >/dev/null 2>&1" || fail "the Launch Project $KT_BOXES does not exist; run the step 18a first"
-  # An image an earlier run built from the same images/box is kept: the build downloads every pinned tool.
+  # An image an earlier run built from the same images/box is kept: the build downloads every tool.
   local newest tree
   newest="$(box_builds | tail -1)"
   tree="$(git -C "$checkout" rev-parse HEAD:images/box)"
@@ -70,5 +70,5 @@ box_promote() {
 }
 
 step 8f-build "mise run image:box:build-in-project saves a Box image in the Launch Project" box_build
-step 8f-try "a Machine from the Box image has every pinned tool and installs nothing" box_try
+step 8f-try "a Machine from the Box image has every tool and installs nothing" box_try
 step 8f-promote "mise run image:box:promote names it kitchen-box-latest; a second promote changes nothing" box_promote
