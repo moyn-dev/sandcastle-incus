@@ -319,6 +319,10 @@ async fn a_github_outage_leaves_the_page_working_with_the_age_of_its_answer(app:
             .with("api.github.com/repos/openai/codex/releases*", 504)
             .with("api.github.com/repos/cli/cli/releases*", 502)
             .with("api.github.com/repos/*/releases*", json!([]))
+            .with(
+                "api.github.com/repos/t3dotgg/tstack/commits/main",
+                json!({"sha": "1111111111111111111111111111111111111111"}),
+            )
             .with("api.github.com/*", 404)
             .with("registry.npmjs.org/-/package/t3/dist-tags", json!({"latest": T3}))
             .with(
