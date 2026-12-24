@@ -143,7 +143,10 @@ func TestGrantTenantFleetSkipsDeadAndForeignEntries(t *testing.T) {
 		{Fingerprint: "eee", CertificatePut: api.CertificatePut{Name: "sandcastle-octocat", Type: api.CertificateTypeClient, Restricted: true, Projects: []string{"sc2-octocat2-default"}}},
 		// different name: untouched
 		{Fingerprint: "fff", CertificatePut: api.CertificatePut{Name: "sandcastle-other", Type: api.CertificateTypeClient, Restricted: true, Projects: []string{"sc2-octocat-default"}}},
-	}}
+		// similarly named tenant `octocat-team`: its project starts with
+		// `sc2-octocat-`, but its metadata names another tenant (#279)
+		{Fingerprint: "ggg", CertificatePut: api.CertificatePut{Name: "sandcastle-octocat", Type: api.CertificateTypeClient, Restricted: true, Projects: []string{"sc2-octocat-team-default"}}},
+	}, projects: append(append(append(v2TenantProjects("sc2", "octocat", "default"), v2TenantProjects("sc2", "other", "default")...), v2TenantProjects("sc2", "octocat2", "default")...), v2TenantProjects("sc2", "octocat-team", "default")...)}
 	m := TrustManager{Server: server}
 	plan := usertrust.UserPlan{CertificateName: "sandcastle-octocat", Projects: []string{"sc2-octocat-api2"}, Description: "d"}
 	if err := m.GrantTenantFleet(context.Background(), plan, "sc2-octocat"); err != nil {

@@ -487,6 +487,9 @@ func TestAMemberGrantNeverWidensAKitchenCertificate(t *testing.T) {
 		t.Fatalf("the Kitchen's certificate was widened: %v", host.trust[0].Projects)
 	}
 
+	for _, project := range append(v2TenantProjects("sc2", "alice", "default"), v2TenantProjects("sc2", "alice-team", "boxes")...) {
+		host.projects[project.Name] = &project
+	}
 	_, aliceFingerprint := foreignCertificate(t)
 	host.trust = append(host.trust, api.Certificate{Fingerprint: aliceFingerprint, CertificatePut: api.CertificatePut{
 		Name: "sandcastle-other-install-alice", Type: api.CertificateTypeClient, Restricted: true, Projects: []string{"sc2-alice-default"},

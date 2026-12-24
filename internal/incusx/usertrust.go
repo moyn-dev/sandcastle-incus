@@ -13,6 +13,7 @@ import (
 
 	incus "github.com/lxc/incus/v6/client"
 	"github.com/lxc/incus/v6/shared/api"
+	"github.com/moyn-dev/sandcastle-incus/internal/meta"
 	"github.com/moyn-dev/sandcastle-incus/internal/usertrust"
 )
 
@@ -23,8 +24,11 @@ import (
 // projects into that entry by fingerprint instead (EnsureClientCertificate).
 var errRestrictedCertificateNotFound = errors.New("restricted certificate not found")
 
+// TrustServer is the part of the Incus API the trust manager uses. It reads
+// projects to decide which tenant a project belongs to (tenantProjects).
 type TrustServer interface {
 	GetCertificates() ([]api.Certificate, error)
+	GetProjects() ([]api.Project, error)
 	UpdateCertificate(fingerprint string, certificate api.CertificatePut, ETag string) error
 	DeleteCertificate(fingerprint string) error
 	CreateCertificateToken(certificate api.CertificatesPost) (incus.Operation, error)
@@ -101,8 +105,7 @@ func extendCertificateProjects(server TrustServer, cert api.Certificate, plan us
 
 // GrantTenantFleet extends the tenant's OTHER enrolled devices with
 // plan.Projects: trust entries under plan.CertificateName that ALREADY hold a
-// project inside the tenant's namespace (the infra project or anything under
-// `<namespace>-`). Same-named entries with no such project are never touched —
+// project of the tenant (see tenantProjects). Same-named entries with no such project are never touched —
 // a name-bucket Grant re-armed dead keypairs whose project names recurred
 // (#115); an entry emptied by a teardown, or one granting only another
 // tenant's projects, is not part of this tenant's fleet. The CALLER's own
@@ -117,6 +120,10 @@ func (m TrustManager) GrantTenantFleet(ctx context.Context, plan usertrust.UserP
 	if err != nil {
 		return err
 	}
+	owned, err := tenantProjects(server, tenantNamespace)
+	if err != nil {
+		return err
+	}
 	certificates, err := server.GetCertificates()
 	if err != nil {
 		return fmt.Errorf("list Incus certificates: %w", err)
@@ -125,14 +132,7 @@ func (m TrustManager) GrantTenantFleet(ctx context.Context, plan usertrust.UserP
 		if cert.Name != plan.CertificateName || cert.Type != api.CertificateTypeClient || !cert.Restricted {
 			continue
 		}
-		inFleet := false
-		for _, project := range cert.Projects {
-			if project == tenantNamespace || strings.HasPrefix(project, tenantNamespace+"-") {
-				inFleet = true
-				break
-			}
-		}
-		if !inFleet {
+		if !holdsAny(cert.Projects, owned) {
 			continue
 		}
 		if err := extendCertificateProjects(server, cert, plan); err != nil {
@@ -195,6 +195,10 @@ func (m TrustManager) ListTenantUsers(ctx context.Context, plan usertrust.Tenant
 	if err != nil {
 		return usertrust.TenantUsersResult{}, err
 	}
+	owned, err := tenantProjects(server, plan.IncusProject)
+	if err != nil {
+		return usertrust.TenantUsersResult{}, err
+	}
 	certificates, err := server.GetCertificates()
 	if err != nil {
 		return usertrust.TenantUsersResult{}, fmt.Errorf("list Incus certificates: %w", err)
@@ -208,7 +212,7 @@ func (m TrustManager) ListTenantUsers(ctx context.Context, plan usertrust.Tenant
 		// namespace: a Personal Tenant's own login certificate holds the app
 		// projects but not the infra project, so matching the infra project
 		// alone listed "none" for every personal tenant.
-		if !holdsTenantProject(cert.Projects, plan.IncusProject) {
+		if !holdsAny(cert.Projects, owned) {
 			continue
 		}
 		user := strings.TrimPrefix(cert.Name, usertrust.CertificateNamePrefix)
@@ -538,18 +542,23 @@ func containsProject(projects []string, want string) bool {
 	return false
 }
 
+// errNoMemberCertificate marks a member lookup that found no live device
+// certificate. A revoke treats it as nothing to do; every other error fails.
+var errNoMemberCertificate = errors.New("no live restricted certificate")
+
 // memberDeviceCertificates finds a Tenant Member's live device certificates:
 // the entries named plan.CertificateName, else — shared client identity: a
 // keypair's ONE trust entry is named after whichever tenant/install enrolled
 // it first — every restricted client entry that already holds a project of
-// the member's own Personal Tenant (memberNamespace = <prefix>-<member>).
+// the member's own Personal Tenant (memberNamespace = <prefix>-<member>),
+// decided by project metadata (tenantProjects), never by the name alone.
 // Dead entries (no projects) are never returned.
 func memberDeviceCertificates(server TrustServer, plan usertrust.UserPlan, memberNamespace string) ([]api.Certificate, error) {
 	certificates, err := server.GetCertificates()
 	if err != nil {
 		return nil, fmt.Errorf("list Incus certificates: %w", err)
 	}
-	var named, holders []api.Certificate
+	var named, others []api.Certificate
 	for _, cert := range certificates {
 		if cert.Type != api.CertificateTypeClient || !cert.Restricted || len(cert.Projects) == 0 {
 			continue
@@ -558,26 +567,31 @@ func memberDeviceCertificates(server TrustServer, plan usertrust.UserPlan, membe
 			named = append(named, cert)
 			continue
 		}
-		// A Kitchen's certificate is never a person's device. Its Launch
-		// Project in a Shared Tenant `alice-team` reads `<prefix>-alice-team-…`,
-		// which this prefix test alone would take for a project of `alice`.
+		// A Kitchen's certificate is never a person's device.
 		if isKitchenCertificate(cert) {
 			continue
 		}
-		for _, project := range cert.Projects {
-			if memberNamespace != "" && (project == memberNamespace || strings.HasPrefix(project, memberNamespace+"-")) {
-				holders = append(holders, cert)
-				break
-			}
-		}
+		others = append(others, cert)
 	}
 	if len(named) > 0 {
 		return named, nil
 	}
+	var holders []api.Certificate
+	if len(others) > 0 {
+		owned, err := tenantProjects(server, memberNamespace)
+		if err != nil {
+			return nil, err
+		}
+		for _, cert := range others {
+			if holdsAny(cert.Projects, owned) {
+				holders = append(holders, cert)
+			}
+		}
+	}
 	if len(holders) > 0 {
 		return holders, nil
 	}
-	return nil, fmt.Errorf("no live restricted certificate for %s: none named %q and none holding a project of %s (the member must `sc login` on this install first)", plan.User, plan.CertificateName, memberNamespace)
+	return nil, fmt.Errorf("%w for %s: none named %q and none holding a project of %s (the member must `sc login` on this install first)", errNoMemberCertificate, plan.User, plan.CertificateName, memberNamespace)
 }
 
 // GrantTenantMember extends a Tenant Member's device certificates (see
@@ -608,8 +622,11 @@ func (m TrustManager) RevokeTenantMember(ctx context.Context, plan usertrust.Use
 		return err
 	}
 	certs, err := memberDeviceCertificates(server, plan, memberNamespace)
-	if err != nil {
+	if errors.Is(err, errNoMemberCertificate) {
 		return nil
+	}
+	if err != nil {
+		return err
 	}
 	for _, cert := range certs {
 		if err := server.UpdateCertificate(cert.Fingerprint, api.CertificatePut{
@@ -622,11 +639,53 @@ func (m TrustManager) RevokeTenantMember(ctx context.Context, plan usertrust.Use
 	return nil
 }
 
-// holdsTenantProject reports whether the project list touches the tenant's
-// namespace: the infra project itself or any `<infra>-<project>`.
-func holdsTenantProject(projects []string, infraProject string) bool {
+// tenantProjects returns the Incus projects of the tenant whose infra project
+// is infraProject, decided by project metadata. Names alone cannot decide it:
+// tenant and project names may both contain dashes, so the Shared Tenant
+// `alice-team`'s project `<prefix>-alice-team-default` also starts with
+// `<prefix>-alice-` (#279). The infra project must be a managed kind=infra
+// project whose name is its own install prefix and tenant; the app projects
+// are the kind=project projects naming that tenant under `<infraProject>-`.
+// A missing infra project yields no projects; a failed read is an error.
+func tenantProjects(server TrustServer, infraProject string) (map[string]bool, error) {
+	infraProject = strings.TrimSpace(infraProject)
+	if infraProject == "" {
+		return nil, nil
+	}
+	projects, err := server.GetProjects()
+	if err != nil {
+		return nil, fmt.Errorf("list Incus projects: %w", err)
+	}
+	tenantName := ""
 	for _, project := range projects {
-		if project == infraProject || strings.HasPrefix(project, infraProject+"-") {
+		if project.Name != infraProject || !meta.IsManaged(project.Config) || project.Config[meta.KeyKind] != meta.KindInfra {
+			continue
+		}
+		owner := strings.TrimSpace(project.Config[meta.KeyTenant])
+		prefix := firstNonEmpty(strings.TrimSpace(project.Config[meta.KeyV2Prefix]), strings.TrimSuffix(project.Name, "-"+owner))
+		if owner != "" && prefix+"-"+owner == project.Name {
+			tenantName = owner
+		}
+	}
+	if tenantName == "" {
+		return nil, nil
+	}
+	owned := map[string]bool{infraProject: true}
+	for _, project := range projects {
+		if !strings.HasPrefix(project.Name, infraProject+"-") || !meta.IsManaged(project.Config) {
+			continue
+		}
+		if project.Config[meta.KeyKind] == meta.KindV2Project && strings.TrimSpace(project.Config[meta.KeyTenant]) == tenantName {
+			owned[project.Name] = true
+		}
+	}
+	return owned, nil
+}
+
+// holdsAny reports whether projects contains any project of owned.
+func holdsAny(projects []string, owned map[string]bool) bool {
+	for _, project := range projects {
+		if owned[project] {
 			return true
 		}
 	}
