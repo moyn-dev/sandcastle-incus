@@ -46,8 +46,17 @@ pub struct UpstreamConfig {
 
 /// Releases kept per repository, newest first.
 const RELEASES_KEPT: usize = 40;
-/// Pages of 100 releases read per repository at most: T3 publishes many nightlies between two releases.
-const PAGES: usize = 3;
+/// Releases asked for per page. GitHub gives up on a page of 100 of Codex's, which have about 194
+/// assets each (#580): 100 answered `504` after 11 seconds, 20 in about 3.
+const PER_PAGE: usize = 20;
+/// Pages read per repository at most, the 300 releases of before #580: T3 and Codex publish many
+/// nightlies and alphas between two releases.
+///
+/// Requests per repository and refresh: `releases/latest` and the list's first page when both
+/// are unchanged (two `304`, which cost an authorized ask nothing), else `releases/latest` and
+/// one to [`PAGES`] pages, until [`RELEASES_KEPT`] stable ones are read or a page is not full.
+/// `tests/box_changes.rs` counts them.
+const PAGES: usize = 15;
 const NOTES_CHARS: usize = 6_000;
 const COMMITS_KEPT: usize = 100;
 
@@ -57,7 +66,15 @@ pub struct Releases {
     pub checked_at: Option<Timestamp>,
     /// Why the last ask did not give an answer. The releases are the last ones GitHub gave.
     pub error: Option<String>,
+    /// The list's and `latest`'s stable releases, newest first.
     pub items: Vec<Release>,
+    /// The ETag of `releases/latest`, which is asked apart from the list (#580).
+    #[serde(default)]
+    pub latest_etag: Option<String>,
+    /// The release the publisher marks as latest, when it is one mise installs. It is also in
+    /// `items`, and kept here so that an unchanged answer still has it to add.
+    #[serde(default)]
+    pub latest: Option<Release>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -120,7 +137,7 @@ async fn put_releases(store: &cache::Repository, repo: &str, releases: &Releases
     let ttl = 30.days();
     store.put(&releases_key(repo), releases, ttl).await?;
     let mut brief = releases.clone();
-    for release in &mut brief.items {
+    for release in brief.items.iter_mut().chain(&mut brief.latest) {
         release.notes.clear();
     }
     store.put(&brief_key(repo), &brief, ttl).await
@@ -398,7 +415,8 @@ enum Asked {
     Failed(String),
 }
 
-async fn get(github: &GitHub, url: &str, etag: Option<&str>) -> Result<Response, Asked> {
+/// Asks GitHub; a failure is said with `source`, what was asked, so the preview names it (#580).
+async fn send(github: &GitHub, url: &str, etag: Option<&str>, source: &str) -> Result<Response, Asked> {
     let mut request = client::get(url)
         .accept("application/vnd.github+json")
         .header("x-github-api-version", "2022-11-28")
@@ -412,67 +430,211 @@ async fn get(github: &GitHub, url: &str, etag: Option<&str>) -> Result<Response,
     }
     let response = request.await.map_err(|error| {
         tracing::warn!(url, %error, "GitHub did not answer");
-        Asked::Failed("GitHub did not answer".into())
+        Asked::Failed(format!("{source}: did not answer"))
     })?;
     if crate::actions::github::RateLimited::of(&response).is_some() {
         return Err(Asked::RateLimited);
     }
+    Ok(response)
+}
+
+/// [`send`], and any answer but a success or `304` is a failure.
+async fn get(github: &GitHub, url: &str, etag: Option<&str>, source: &str) -> Result<Response, Asked> {
+    let response = send(github, url, etag, source).await?;
     let status = response.status().as_u16();
     if status != 304 && !response.status().is_success() {
-        return Err(Asked::Failed(format!("GitHub answered HTTP {status}")));
+        return Err(Asked::Failed(format!("{source}: answered HTTP {status}")));
     }
     Ok(response)
 }
 
 const RATE_LIMITED: &str = "GitHub's rate limit was used up";
 
-async fn releases(github: &GitHub, repo: &str, mut old: Releases) -> (Releases, Outcome) {
-    old.checked_at = Some(Timestamp::from(laravel::now()));
+/// A repository's releases: the newest from `releases/latest`, which answers fast however many
+/// assets a release has, and the rest from the list, for the notes and for a tool whose rules
+/// pass over the publisher's latest (#580). Each keeps what it knew when it fails.
+async fn releases(github: &GitHub, repo: &str, old: Releases) -> (Releases, Outcome) {
+    let checked_at = Some(Timestamp::from(laravel::now()));
     let matching = sources::matching(repo);
+    let mut errors = Vec::new();
+    let mut outcome = Outcome::Answered;
+    let (latest_etag, latest) = match marked_latest(github, repo, &old, matching).await {
+        Ok(found) => found,
+        Err(Asked::RateLimited) => {
+            let error = Some(RATE_LIMITED.to_owned());
+            return (
+                Releases {
+                    checked_at,
+                    error,
+                    ..old
+                },
+                Outcome::RateLimited,
+            );
+        }
+        Err(Asked::Failed(why)) => {
+            errors.push(why);
+            outcome = Outcome::Failed;
+            (old.latest_etag.clone(), old.latest.clone())
+        }
+    };
+    let (etag, items) = match listed(github, repo, old.etag.as_deref(), matching, &old.items).await {
+        Listing::Unchanged => (old.etag, old.items),
+        Listing::Read {
+            etag,
+            items,
+            reached_known,
+        } if reached_known => {
+            // The pages read are the truth down to their oldest release: a release pulled or turned
+            // into a prerelease there is gone, and only the kept ones below it fill in the rest.
+            let oldest = items.iter().map(|release| release.version).min();
+            let below = old
+                .items
+                .into_iter()
+                .filter(|kept| oldest.is_some_and(|oldest| kept.version < oldest));
+            (etag, items.into_iter().chain(below).collect())
+        }
+        Listing::Read { etag, items, .. } => (etag, items),
+        Listing::Stopped {
+            read,
+            why,
+            rate_limited,
+        } => {
+            errors.push(why);
+            outcome = if rate_limited {
+                Outcome::RateLimited
+            } else {
+                Outcome::Failed
+            };
+            (old.etag, old.items.into_iter().chain(read).collect())
+        }
+    };
+    (
+        Releases {
+            etag,
+            checked_at,
+            error: (!errors.is_empty()).then(|| errors.join("; ")),
+            items: newest_first(items, latest.as_ref()),
+            latest_etag,
+            latest,
+        },
+        outcome,
+    )
+}
+
+/// `releases/latest` with its own ETag: the ETag and the release, when it is one mise installs.
+/// A repository with no such release answers `404`, which is no failure.
+async fn marked_latest(
+    github: &GitHub,
+    repo: &str,
+    old: &Releases,
+    matching: Option<&str>,
+) -> Result<(Option<String>, Option<Release>), Asked> {
+    let source = format!("GitHub's latest release of {repo}");
+    let url = format!("{}/repos/{repo}/releases/latest", github.api);
+    let response = send(github, &url, old.latest_etag.as_deref(), &source).await?;
+    match response.status().as_u16() {
+        304 => Ok((old.latest_etag.clone(), old.latest.clone())),
+        404 => Ok((None, None)),
+        _ if response.status().is_success() => match response.json::<GitHubRelease>() {
+            Ok(release) => Ok((response.header("etag").map(str::to_owned), release.stable(matching))),
+            Err(_) => Err(Asked::Failed(format!("{source}: its answer could not be read"))),
+        },
+        status => Err(Asked::Failed(format!("{source}: answered HTTP {status}"))),
+    }
+}
+
+enum Listing {
+    /// The first page's ETag still holds.
+    Unchanged,
+    Read {
+        etag: Option<String>,
+        items: Vec<Release>,
+        /// The pages reached a release kept from before, so the older ones are those.
+        reached_known: bool,
+    },
+    /// A page failed; `read` is what the pages before it gave.
+    Stopped {
+        read: Vec<Release>,
+        why: String,
+        rate_limited: bool,
+    },
+}
+
+/// The list of releases in pages of [`PER_PAGE`], until [`RELEASES_KEPT`] stable ones are read or a
+/// page reaches a release of `known`, the ones kept from before: Codex and T3 publish prereleases
+/// between two refreshes, and without a token each page counts against GitHub's 60 an hour.
+async fn listed(github: &GitHub, repo: &str, etag: Option<&str>, matching: Option<&str>, known: &[Release]) -> Listing {
+    let source = format!("GitHub releases of {repo}");
     let mut items = Vec::new();
-    let mut etag = None;
+    let mut first_etag = None;
     for page in 1..=PAGES {
-        let url = format!("{}/repos/{repo}/releases?per_page=100&page={page}", github.api);
-        let response = match get(github, &url, (page == 1).then_some(old.etag.as_deref()).flatten()).await {
+        let url = format!("{}/repos/{repo}/releases?per_page={PER_PAGE}&page={page}", github.api);
+        let response = match get(github, &url, etag.filter(|_| page == 1), &source).await {
             Ok(response) => response,
             Err(Asked::RateLimited) => {
-                old.error = Some(RATE_LIMITED.to_owned());
-                return (old, Outcome::RateLimited);
+                let why = RATE_LIMITED.to_owned();
+                return Listing::Stopped {
+                    read: items,
+                    why,
+                    rate_limited: true,
+                };
             }
             Err(Asked::Failed(why)) => {
-                old.error = Some(why);
-                return (old, Outcome::Failed);
+                return Listing::Stopped {
+                    read: items,
+                    why,
+                    rate_limited: false,
+                };
             }
         };
         if response.status().as_u16() == 304 {
-            old.error = None;
-            return (old, Outcome::Answered);
+            return Listing::Unchanged;
         }
         if page == 1 {
-            etag = response.header("etag").map(str::to_owned);
+            first_etag = response.header("etag").map(str::to_owned);
         }
-        let Ok(listed) = response.json::<Vec<GitHubRelease>>() else {
-            old.error = Some("GitHub's answer about the releases could not be read".to_owned());
-            return (old, Outcome::Failed);
+        let Ok(page) = response.json::<Vec<GitHubRelease>>() else {
+            let why = format!("{source}: its answer could not be read");
+            return Listing::Stopped {
+                read: items,
+                why,
+                rate_limited: false,
+            };
         };
-        let last_page = listed.len() < 100;
-        items.extend(listed.into_iter().filter_map(|release| release.stable(matching)));
+        let last_page = page.len() < PER_PAGE;
+        let read: Vec<Release> = page
+            .into_iter()
+            .filter_map(|release| release.stable(matching))
+            .collect();
+        let reached_known = read
+            .iter()
+            .any(|release| known.iter().any(|kept| kept.version == release.version));
+        items.extend(read);
+        if reached_known {
+            return Listing::Read {
+                etag: first_etag,
+                items,
+                reached_known,
+            };
+        }
         if last_page || items.len() >= RELEASES_KEPT {
             break;
         }
     }
+    Listing::Read {
+        etag: first_etag,
+        items,
+        reached_known: false,
+    }
+}
+
+/// The releases with `latest` among them once, newest first, at most [`RELEASES_KEPT`].
+fn newest_first(mut items: Vec<Release>, latest: Option<&Release>) -> Vec<Release> {
+    items.extend(latest.cloned());
     items.sort_by_key(|item| std::cmp::Reverse(item.version));
     items.dedup_by(|a, b| a.version == b.version);
     items.truncate(RELEASES_KEPT);
-    (
-        Releases {
-            etag,
-            checked_at: old.checked_at,
-            error: None,
-            items,
-        },
-        Outcome::Answered,
-    )
+    items
 }
 
 #[derive(Deserialize)]
@@ -533,7 +695,8 @@ fn cut(text: &str, chars: usize) -> String {
 async fn head(github: &GitHub, repo: &str, branch: &str, mut old: Branch) -> (Branch, Outcome) {
     old.checked_at = Some(Timestamp::from(laravel::now()));
     let url = format!("{}/repos/{repo}/commits/{branch}", github.api);
-    let response = match get(github, &url, old.etag.as_deref()).await {
+    let source = format!("GitHub's branch {branch} of {repo}");
+    let response = match get(github, &url, old.etag.as_deref(), &source).await {
         Ok(response) => response,
         Err(Asked::RateLimited) => {
             old.error = Some(RATE_LIMITED.to_owned());
@@ -555,7 +718,7 @@ async fn head(github: &GitHub, repo: &str, branch: &str, mut old: Branch) -> (Br
                 old.etag = response.header("etag").map(str::to_owned);
             }
             _ => {
-                old.error = Some("GitHub's answer about the branch could not be read".to_owned());
+                old.error = Some(format!("{source}: its answer could not be read"));
                 return (old, Outcome::Failed);
             }
         }
@@ -570,7 +733,8 @@ pub fn is_commit(sha: &str) -> bool {
 
 async fn compare(github: &GitHub, repo: &str, from: &str, to: &str) -> Result<Commits, Asked> {
     let url = format!("{}/repos/{repo}/compare/{from}...{to}?per_page=100", github.api);
-    let response = get(github, &url, None).await?;
+    let source = format!("GitHub's comparison of {repo}");
+    let response = get(github, &url, None, &source).await?;
     #[derive(Deserialize)]
     struct Compared {
         total_commits: usize,
@@ -595,7 +759,7 @@ async fn compare(github: &GitHub, repo: &str, from: &str, to: &str) -> Result<Co
     }
     let compared: Compared = response
         .json()
-        .map_err(|_| Asked::Failed("GitHub's comparison could not be read".to_owned()))?;
+        .map_err(|_| Asked::Failed(format!("{source}: its answer could not be read")))?;
     let mut items: Vec<Commit> = compared
         .commits
         .into_iter()

@@ -15475,3 +15475,33 @@ Read in T3 0.1.17's runtime, `~/.t3/runtime/versions/0.1.17/t3` (a Bun binary; t
   and extensionless imports to `.ts` files, and fakes React (one render, effects run, actions kept) and Inertia's
   router. That tests `useDashboardStream` itself on `mock.timers`, without extracting its effect into a module of
   its own only to test it.
+## 2026-12-24: The newest release from `releases/latest`, the list in pages of 20 (#580)
+
+- **What.** `upstream::releases` asks `GET /repos/{repo}/releases/latest` first, with its own ETag (`Releases::latest_etag`),
+  then the list at `per_page=20` for at most 15 pages (the 300 releases of before). The latest release, through the same
+  `stable(matching)` filter, is added to the items once (deduplicated by version) and kept on `Releases::latest`, so a
+  `304` of `latest` still has it to add when the list is read anew. `latest.rs` and the preview read `items` unchanged.
+- **Why both, not `latest` alone.** `latest` is the publisher's mark; mise's `matching` (the sandcastle CLI: a Kitchen-only
+  release is marked latest), a prerelease marked latest, and a line like Node's need the list. Choosing over the union keeps
+  today's choice wherever `latest` is excluded.
+- **Failures.** A failed list keeps the old items plus the pages read before the failure; `latest` keeps its old release.
+  Errors join with `; ` and each names its source, so the preview says which failed. A `404` of `latest` (a repository
+  without a release) is no failure. A rate limit on `latest` ends the round as before.
+- **Requests.** Before: 1 to 3 per repository (`per_page=100`). After: 2 (two `304` when unchanged) to 16. Codex and T3,
+  with many alphas and nightlies, read all 15 pages whenever their first page changed: about 30 requests a refresh more
+  than before. Within the App's installation limit (5,000 an hour) that is nothing; a Kitchen whose upstream is not the
+  App's GitHub asks without a token (60 an hour), and two refreshes an hour can then reach the rate limit, which ends the
+  round and marks the rest, as before. Rejected: fewer pages (the changelog of a Box several Codex releases behind needs
+  them) and stopping at the first release already cached (an edited or removed older release would never be read again).
+- **npm, Node, 1Password** errors already named their host (`app-updates.agilebits.com answered HTTP 503`); left as they are.
+
+## 2026-12-24 — The release list stops at a release it kept (#580)
+
+Pages of 20 in place of 100 mean up to 15 requests per repository when the
+first page changed, and Codex and T3 change it with every alpha or nightly.
+A Kitchen without its App's token asks unauthenticated (60 an hour, and a
+`304` counts there), so one refresh could take most of the hour. The list now
+stops at the first page that holds a stable release it kept from before, and
+the kept ones fill in the rest. A first refresh, or one after the cache was
+lost, still reads up to 40 stable releases. Considered: one page only without
+a token, which loses the notes of older releases on such a Kitchen.
