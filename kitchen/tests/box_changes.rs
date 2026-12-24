@@ -190,6 +190,7 @@ fn current_state() -> BoxState {
         t3_running: Some(t3_pin()),
         t3_agents: Some(BTreeMap::new()),
         packs: BTreeMap::new(),
+        waiting_models: Some(Vec::new()),
     }
 }
 

@@ -13,7 +13,16 @@ export type MachineState = 'running' | 'stopped' | 'absent' | 'unknown';
  * A page a launch, stop or delete returns to (`return`): the Dashboard in each view, and the pages
  * the header's launch field stays on. `/boxes` is the list from before #428, kept for open tabs.
  */
-export type ListPage = '/' | '/?view=mine' | '/?view=others' | '/?view=deleted' | '/jobs' | '/settings' | '/boxes';
+export type ListPage =
+    | '/'
+    | '/?view=mine'
+    | '/?view=others'
+    | '/?view=deleted'
+    | '/jobs'
+    | '/settings'
+    | '/boxes'
+    | '/tools'
+    | '/tools?boxes=others';
 
 /** A Launch Target as the Kitchen shows it. `path` is its launch page, and its path on GitHub. */
 export interface Target {

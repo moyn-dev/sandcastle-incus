@@ -8,7 +8,9 @@
 #
 # build     creates a machine from IMAGE (images:ubuntu/26.04/cloud), sends it images/box, runs `box.sh tools` there:
 #           the packages and the latest release of each tool of images/box/mise.toml, then a check that every tool answers. It saves the
-#           machine as kitchen-box-<UTC time>, then deletes the machine. Launches go on using kitchen-box-latest.
+#           machine as kitchen-box-<UTC time>, describes that alias with the tool versions the machine has
+#           ("kitchen-box-image tools=<mise>@<version>,…", which the Kitchen's Tools page reads), then deletes the machine.
+#           Launches go on using kitchen-box-latest.
 # promote   points kitchen-box-latest at <image>, a kitchen-box-<UTC time> in the project; without one, at the
 #           newest. An older one is a rollback. First it creates a throwaway machine from <image> and deletes it, so
 #           the storage pool unpacks the image now and not at the first Launch from it. When that fails, the alias
@@ -165,7 +167,7 @@ plan for the Box image $image in the project $project
   1. machine   $machine, created from $from with nesting, as a Box has it. It must not exist
   2. files     images/box goes to ~/.kitchen-setup/box on the machine
   3. tools     box.sh tools: the packages and the latest release of each tool of images/box/mise.toml, then a check. No secrets, no repo
-  4. image     sc image save $machine $image
+  4. image     sc image save $machine $image, its alias described with the tool versions: kitchen-box-image tools=<mise>@<version>,…
   5. remove    sc delete $machine${keep:+, skipped: --keep}
 Launches go on using $latest until: mise run image:box:promote -- $image
 PLAN
@@ -193,9 +195,38 @@ PLAN
 
   step "3. tools"
   "$SC" connect "$machine" -- 'bash ~/.kitchen-setup/box/box.sh tools' </dev/null
+  # The versions the build installed, for the description of its alias (#576), as kitchen/src/actions/box_images.rs
+  # parses it: "kitchen-box-image tools=<mise>@<version>,…". A name or version with any other character, or longer
+  # than 200, is left out; at most 64 tools, under 1000 characters in all. A build whose versions cannot be read is
+  # saved without a description.
+  described=''
+  if listed=$("$SC" connect "$machine" -- 'cd && mise ls --current --json' </dev/null) &&
+    described=$(python3 -c 'import json, re, sys
+ok = re.compile(r"[A-Za-z0-9:/._@+-]{1,200}")
+text, pairs = "kitchen-box-image tools=", []
+for name, entries in json.loads(sys.stdin.read()).items():
+    entry = entries[0] if isinstance(entries, list) and entries and isinstance(entries[0], dict) else {}
+    version = entry.get("version")
+    if not entry.get("installed") or not isinstance(version, str) or not ok.fullmatch(name) or not ok.fullmatch(version):
+        continue
+    if len(pairs) == 64 or len(text + ",".join(pairs + [name + "@" + version])) >= 1000:
+        break
+    pairs.append(name + "@" + version)
+if not pairs:
+    sys.exit(1)
+print(text + ",".join(pairs))' <<<"$listed"); then
+    echo "${described#kitchen-box-image }"
+  else
+    described=''
+    echo "!! the build's tool versions could not be read; $image is saved without them"
+  fi
 
   step "4. image"
   "$SC" image save "$machine" "$image"
+  if [ -n "$described" ]; then
+    "$SC" image alias set "$image" "$image" --description "$described" --project "$project" >/dev/null ||
+      echo "!! the tool versions could not be written to $image's description"
+  fi
 
   step "5. remove"
   if [ -n "$keep" ]; then

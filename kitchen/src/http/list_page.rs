@@ -29,6 +29,10 @@ pub enum ListPage {
     Settings,
     #[serde(rename = "/boxes")]
     Boxes,
+    #[serde(rename = "/tools")]
+    Tools,
+    #[serde(rename = "/tools?boxes=others")]
+    ToolsOthers,
 }
 
 impl ListPage {
@@ -41,6 +45,8 @@ impl ListPage {
             Self::Jobs => "/jobs",
             Self::Settings => "/settings",
             Self::Boxes => "/boxes",
+            Self::Tools => "/tools",
+            Self::ToolsOthers => "/tools?boxes=others",
         }
     }
 

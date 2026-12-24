@@ -37,7 +37,9 @@ case "$1 $2" in
       echo ']'
     fi ;;
   "incus exec") [ -z "${CLOUD_INIT_RC:-}" ] || [ "$*" = "incus exec $3 -- true" ] || exit "$CLOUD_INIT_RC" ;;
-  "connect "*) cat > "$(dirname "$CALLS")/sent.$(ls "$(dirname "$CALLS")" | grep -c '^sent\.')" ;;
+  # MISE_JSON is what `mise ls --current --json` prints on the machine; without it the command fails.
+  "connect "*) if [[ $* == *"mise ls --current --json"* ]]; then [ -n "${MISE_JSON:-}" ] || exit 1; echo "$MISE_JSON"; exit 0; fi
+    cat > "$(dirname "$CALLS")/sent.$(ls "$(dirname "$CALLS")" | grep -c '^sent\.')" ;;
   # The project's machines are the lines of $MACHINES. CREATE_FAILS: a create fails, after it made the machine when
   # it is "left".
   "incus list") [ -z "${LIST_FAILS:-}" ] || exit 1; cat "${MACHINES:-/dev/null}" ;;
@@ -73,7 +75,8 @@ check "the machine unpacks it into ~/.kitchen-setup" "tar -x -C ~/.kitchen-setup
 check "the machine runs box.sh tools" "connect kitchen-box-$today-" grep "box.sh tools" "$CALLS"
 check "the build saves the image by the time" "sc image save kitchen-box-$today-" cat "$CALLS"
 check "the build deletes its machine" "sc delete kitchen-box-$today-" grep -- "-build --yes" "$CALLS"
-exact "the build changes no alias" "0" grep -c "alias" "$CALLS"
+check "a build whose tool versions cannot be read says so" "!! the build's tool versions could not be read" echo "$out"
+exact "and changes no alias" "0" grep -c "alias" "$CALLS"
 check "the build prints each phase and its closing" "== 5. remove: done" echo "$out"
 check "the build says how to promote it" "mise run image:box:promote -- kitchen-box-$today-" echo "$out"
 : > "$CALLS"
@@ -88,6 +91,21 @@ check "a failed build says the machine stays" "the build machine kitchen-box-$to
 exact "a failed build saves nothing" "0" grep -c "image save" "$CALLS"
 exact "a failed build exits 1" "rc=1" tail -1 <<<"$out"
 check "a cloud-init with recoverable errors goes on" "== 4. image: done" run env CLOUD_INIT_RC=2 $b build
+
+# The build describes its alias with the tool versions the machine has (#576), as the Kitchen parses it.
+: > "$CALLS"
+mise_json='{"codex":[{"version":"0.180.0","installed":true}],"npm:@scope/x":[{"version":"1.0.0","installed":true}],"bad tool":[{"version":"1","installed":true}],"node":[{"version":"24.1.0;rm","installed":true}],"gh":[{"version":"2.0.0","installed":false}],"npm:t3":[{"version":"0.1.17","installed":true}]}'
+out=$(run env MISE_JSON="$mise_json" $b build; echo "rc=$?")
+check "the build describes its alias with the tool versions" \
+  "sc image alias set kitchen-box-$today-" grep -- "--description kitchen-box-image tools=codex@0.180.0,npm:@scope/x@1.0.0,npm:t3@0.1.17 --project boxes" "$CALLS"
+exact "after it saved the image" "1" sh -c "grep -n 'image save\|alias set' $CALLS | sed -n 1p | grep -c 'image save'"
+exact "the description names the build's own alias" "1" sh -c "grep 'alias set' $CALLS | awk '{ print (\$5 == \$6) }'"
+exact "and the build exits 0" "rc=0" tail -1 <<<"$out"
+: > "$CALLS"
+out=$(run env MISE_JSON='not json' $b build; echo "rc=$?")
+check "versions that are not JSON are a !! line" "!! the build's tool versions could not be read" echo "$out"
+exact "and the build still saves the image" "1" grep -c "image save" "$CALLS"
+exact "and exits 0" "rc=0" tail -1 <<<"$out"
 
 # Promote: kitchen-box-latest names the newest build, or the one given; a name that is no build is refused.
 old=kitchen-box-20261110-090000

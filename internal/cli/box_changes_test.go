@@ -137,3 +137,25 @@ func TestBoxChangesRefusesANameThatIsNoBox(t *testing.T) {
 		t.Fatal("a path was taken as a Box")
 	}
 }
+
+func TestBoxChangesNamesAFailedLookupUnderLookupsNotGitHub(t *testing.T) {
+	kitchen := changesKitchen(t)
+	kitchen.handle("GET", "/cli/boxes/{box}/changes", func(fakeKitchenCall) (int, any) {
+		return 200, map[string]any{
+			"machine": "lena-kitchen-7", "box_id": "B-7", "summary": "Up to date", "up_to_date": true,
+			"known":    map[string]any{"state": "current", "observed_at": "2026-12-23T10:00:00Z"},
+			"upstream": map[string]any{"checked_at": "2026-12-23T14:30:00Z", "never_asked": false, "error": "npm registry (npm:t3): did not answer"},
+		}
+	})
+	run := newKitchenRun(t, kitchen)
+	run.signedIn()
+
+	stdout, _, err := run.sc("box", "changes", "lena-kitchen-7")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout, "Lookups: npm registry (npm:t3): did not answer") || strings.Contains(stdout, "GitHub:") {
+		t.Fatalf("the failed lookup is not under Lookups:\n%s", stdout)
+	}
+}
