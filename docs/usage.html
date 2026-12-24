@@ -1315,6 +1315,17 @@ target-dir = "/scratch/cache/&lt;user&gt;/cargo-target"</code></pre>
     <p><strong>Terminals the machine does not know.</strong> Ghostty, kitty and others set a <code>TERM</code> (<code>xterm-ghostty</code>) that most machines have no terminfo entry for, and <code>top</code>, <code>less</code> and <code>vim</code> then fail. Before an interactive session with such a <code>TERM</code>, <code>connect</code> asks the machine for the entry over a second SSH login, and copies it from your computer to <code>~/.terminfo</code> on the machine when it is missing. When that fails, the session uses <code>TERM=xterm-256color</code>. Either way it prints one line on stderr. Common terminals (<code>xterm-256color</code>, <code>screen</code>, <code>tmux</code>), <code>connect &lt;machine&gt; -- &lt;command&gt;</code> and bare machines get no check.</p>
   </div>
 
+  <div class="step" id="workstation-script">
+    <h3>A workstation that drives agents (<code>scripts/workstation.sh</code>)</h3>
+    <p>Sets a machine up with Claude Code, Codex, <code>agy</code>, herdr, <code>gh</code>, <code>jj</code>, <code>op</code>, <code>sc</code> and optionally T3, from a computer where <code>sc</code> already works. Every step can run again. Each credential has its own flag and nothing is handed over without one; <code>--help</code> lists them. Secrets travel over ssh, never on a command line.</p>
+    <pre><code><span class="cmd">scripts/workstation.sh</span> <span class="flag">--skip-login</span> <span class="flag">--proxy-from-kitchen</span> R:P/I <span class="flag">--gh-token</span> <span class="flag">--t3</span> \
+  <span class="flag">--git-email</span> me@example.com <span class="flag">--home-repo</span> me/home <span class="flag">--ssh-host</span> butler <span class="flag">--mcp</span> gbrain \
+  /install/tenant/private/workstation
+<span class="cmd">scripts/workstation.sh</span> <span class="flag">--pair</span> /install/tenant/private/workstation   <span class="comment"># a T3 pairing link, 15 minutes</span></code></pre>
+    <p><code>--home-repo OWNER/REPO[@BRANCH]</code> clones a <strong>Home Repo</strong> to <code>~/home</code> and makes it the machine's global context: <code>global/workstation.md</code> (else <code>global/AGENTS.md</code>, else <code>AGENTS.md</code>) for Claude Code and Codex, the skills in <code>skills/</code> and <code>.claude/skills/</code>, and the plugins in <code>claude/managed-settings.json</code>. Files you made yourself are kept.</p>
+    <p>To keep two contexts apart, such as private and business, make two machines in two projects, each with its own Home Repo, commit email, MCP servers and SSH hosts. Leave <code>sc</code> signed out (<code>--skip-login</code>) on a machine that must not reach the other: <code>sc</code> opens every machine of your tenants. A project must not have the name of one of your <code>sc</code> remotes; the script refuses it.</p>
+  </div>
+
   <div class="step" id="sc-host">
     <h3>Where a machine is (<code>sc host</code>) <span class="badge badge-user">user</span></h3>
     <p><code>sc host</code> prints a machine's state, address, the <code>sc connect</code> command, the equivalent <code>ssh</code> command with its key and <code>HostKeyAlias</code>, and each public HTTPS name with the port it reaches (ADR-0038). It never starts a machine and never changes anything. It reads the Auth App's resource cache and falls back to the live Incus lookup only when the cache cannot answer.</p>
