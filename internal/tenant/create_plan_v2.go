@@ -1240,6 +1240,10 @@ func PlanCreateV2(admin config.Admin, request CreateRequest) (CreatePlanV2, erro
 		// Bad user input — no retry can fix a rejected suffix.
 		return CreatePlanV2{}, TerminalProvisionError{Err: err}
 	}
+	storagePool, err := planStoragePool(admin, request, ref.Tenant)
+	if err != nil {
+		return CreatePlanV2{}, err
+	}
 	var tenantCIDR netip.Prefix
 	if pref := strings.TrimSpace(request.PreferredCIDR); pref != "" {
 		// Reuse the tenant's existing /24 (idempotent re-provision).
@@ -1293,7 +1297,7 @@ func PlanCreateV2(admin config.Admin, request CreateRequest) (CreatePlanV2, erro
 		GatewayAddress:      gatewayAddress.String(),
 		TailscaleAddress:    tailscaleAddress.String(),
 		DNSAddress:          dnsAddress.String(),
-		StoragePool:         admin.StoragePool,
+		StoragePool:         storagePool,
 		HomeVolume:          HomeVolumeName,
 		WorkspaceVolume:     WorkspaceVolumeName,
 		CAVolume:            CAVolumeName,
@@ -1358,4 +1362,25 @@ func DNSAddressForCIDR(privateCIDR string) (string, error) {
 		return "", err
 	}
 	return address.String(), nil
+}
+
+// planStoragePool picks the tenant's storage pool. An existing tenant keeps
+// the pool it records, as it keeps its network and DNS suffix: its volumes
+// live there, and writing another name broke every later command (#227).
+func planStoragePool(admin config.Admin, request CreateRequest, tenantName string) (string, error) {
+	requested := strings.TrimSpace(request.StoragePool)
+	if existing := strings.TrimSpace(request.ExistingStoragePool); existing != "" {
+		if requested != "" && requested != existing {
+			source := strings.TrimSpace(request.StoragePoolSource)
+			if source == "" {
+				source = "the request"
+			}
+			return "", TerminalProvisionError{Err: fmt.Errorf("tenant %s records storage pool %q, but %s names %q; moving a tenant's volumes to another pool is not supported", tenantName, existing, source, requested)}
+		}
+		return existing, nil
+	}
+	if requested != "" {
+		return requested, nil
+	}
+	return admin.StoragePool, nil
 }

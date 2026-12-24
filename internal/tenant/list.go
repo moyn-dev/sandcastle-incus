@@ -266,6 +266,14 @@ type ProvisionReuse struct {
 	// client certificate only ever sees the default project, while older
 	// certificates were extended project-by-project as each was created.
 	Projects []string
+	// StoragePool is the tenant's recorded storage pool (meta.KeyV2Pool).
+	StoragePool string
+	// InstallCIDRs and InstallStoragePools are what this install's tenants
+	// (infra projects of the install prefix) already use. Unlike
+	// OccupiedCIDRs, which counts every install on the host so no /24 is
+	// taken twice, they may suggest a pool for a new tenant (#316).
+	InstallCIDRs        []string
+	InstallStoragePools []string
 }
 
 // ProvisionReuseInputs gathers a ProvisionReuse from live Incus state. "Own"
@@ -324,8 +332,18 @@ func ProvisionReuseInputs(ctx context.Context, store IncusTenantStore, installPr
 			if projectPrefix == "" {
 				projectPrefix = naming.V2IncusProjectPrefix
 			}
-			own = tenantName != "" && owner == tenantName && projectPrefix == installPrefix
+			sameInstall := projectPrefix == installPrefix
+			own = tenantName != "" && owner == tenantName && sameInstall
+			if sameInstall {
+				if cidr != "" {
+					reuse.InstallCIDRs = append(reuse.InstallCIDRs, cidr)
+				}
+				if pool := strings.TrimSpace(incusProject.Config[meta.KeyV2Pool]); pool != "" {
+					reuse.InstallStoragePools = append(reuse.InstallStoragePools, pool)
+				}
+			}
 			if own {
+				reuse.StoragePool = strings.TrimSpace(incusProject.Config[meta.KeyV2Pool])
 				reuse.DNSSuffix = strings.TrimSpace(incusProject.Config[meta.KeyV2Suffix])
 				reuse.DefaultProject = strings.TrimSpace(incusProject.Config[meta.KeyV2DefaultProject])
 				reuse.UnixUser = strings.TrimSpace(incusProject.Config[meta.KeyV2User])

@@ -156,6 +156,9 @@ func (p Provisioner) ensurePersonalTenantV2(ctx context.Context, userKey string,
 		ExistingUnixUser:       reuse.UnixUser,
 		ExistingSSHKey:         reuse.SSHPublicKey,
 		ExistingProjects:       reuse.Projects,
+		// A re-login keeps the pool the tenant records, whatever this
+		// service's environment names (#227).
+		ExistingStoragePool: reuse.StoragePool,
 	})
 	if err != nil {
 		return PersonalTenantResult{}, err

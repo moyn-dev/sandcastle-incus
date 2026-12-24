@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"github.com/moyn-dev/sandcastle-incus/internal/incusx"
 	"os"
 	"path/filepath"
 	"strings"
@@ -181,23 +182,30 @@ func TestTenantSwitchCreatesTheDirectorySelectionWithTheTenant(t *testing.T) {
 	}
 }
 
-func TestResolveTenantCIDRPoolPrefersFlagThenConfigThenSiblings(t *testing.T) {
-	if got := resolveTenantCIDRPool("10.1.0.0/16", "10.2.0.0/16", []string{"10.123.5.0/24"}); got != "10.1.0.0/16" {
+func TestResolveTenantCIDRPoolPrefersFlagThenConfigThenRecordThenSiblings(t *testing.T) {
+	noRecord := func() incusx.InstallPools { return incusx.InstallPools{} }
+	record := func() incusx.InstallPools { return incusx.InstallPools{CIDRPool: "10.3.0.0/16", Source: "sh-auth-app"} }
+	configured := scconfig.Admin{CIDRPool: "10.2.0.0/16", CIDRPoolSet: true}
+	if got, _ := resolveTenantCIDRPool("10.1.0.0/16", configured, record, []string{"10.123.5.0/24"}); got != "10.1.0.0/16" {
 		t.Fatalf("flag: %q", got)
 	}
-	if got := resolveTenantCIDRPool("", "10.2.0.0/16", []string{"10.123.5.0/24"}); got != "10.2.0.0/16" {
+	if got, _ := resolveTenantCIDRPool("", configured, record, []string{"10.123.5.0/24"}); got != "10.2.0.0/16" {
 		t.Fatalf("configured: %q", got)
 	}
+	// An explicitly configured built-in default is configured too.
+	if got, _ := resolveTenantCIDRPool("", scconfig.Admin{CIDRPool: scconfig.DefaultCIDRPool, CIDRPoolSet: true}, record, nil); got != scconfig.DefaultCIDRPool {
+		t.Fatalf("explicit default: %q", got)
+	}
+	unset := scconfig.Admin{CIDRPool: scconfig.DefaultCIDRPool}
+	if got, source := resolveTenantCIDRPool("", unset, record, []string{"10.123.5.0/24"}); got != "10.3.0.0/16" || source != "sh-auth-app" {
+		t.Fatalf("record: %q from %q", got, source)
+	}
 	// An install with tenants: the /16 they occupy, stable across ordering.
-	if got := resolveTenantCIDRPool("", "", []string{"10.123.7.0/24", "10.123.5.0/24"}); got != "10.123.0.0/16" {
+	if got, _ := resolveTenantCIDRPool("", unset, noRecord, []string{"10.123.7.0/24", "10.123.5.0/24"}); got != "10.123.0.0/16" {
 		t.Fatalf("siblings: %q", got)
 	}
-	if got := resolveTenantCIDRPool("", "", nil); got != defaultTenantCIDRPool {
+	if got, _ := resolveTenantCIDRPool("", unset, noRecord, nil); got != defaultTenantCIDRPool {
 		t.Fatalf("default: %q", got)
-	}
-	// The unconfigured admin default is not "configured": siblings still win.
-	if got := resolveTenantCIDRPool("", scconfig.DefaultCIDRPool, []string{"10.123.5.0/24"}); got != "10.123.0.0/16" {
-		t.Fatalf("admin default vs siblings: %q", got)
 	}
 }
 
