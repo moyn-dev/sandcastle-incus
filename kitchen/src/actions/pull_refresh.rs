@@ -8,19 +8,23 @@
 //!   whose status is older than [`STALE_SECONDS`] and that it did not ask about within as long,
 //!   oldest first: at most [`PER_PASS`] a pass, [`PER_LAUNCHER`] of one launcher, and
 //!   [`IN_FLIGHT`] launchers at once, each Box's asks within [`ASK_SECONDS`]. No Box is started
-//!   once the pass is [`PASS_SECONDS`] old; the rest wait for the next.
+//!   once the pass is [`PASS_SECONDS`] old; the rest wait for the next. A Box's checks are asked
+//!   for [`DETAILS`] of its pull requests a pass, those asked longest ago first.
 //! - **With what.** Only the launcher's own token as it is now ([`github::own_token_now`]), never
 //!   renewed here, never the App's, never another person's. A launcher without one is skipped,
 //!   and their statuses keep their age.
 //! - **How much.** Each launcher has a [`Budget`] in the database cache (`pull-refresh:<id>`):
 //!   [`HOURLY`] requests in a fixed hourly window and [`IN_FIVE_MINUTES`] in any five minutes,
-//!   each reserved before it is sent. A rate limit waits for its reset, or a minute; a server
+//!   each reserved before it is sent. Below a fifth of GitHub's hourly limit for the token
+//!   ([`Quota::kept`]) the launcher waits for its reset. A rate limit waits for its reset, or a
+//!   minute; a server
 //!   error or a timeout doubles a wait from a minute to half an hour; a `401` rejects that token
 //!   for good. A pass asks each question once per launcher, so their Boxes of one repository or
 //!   pull request share the answers.
-//! - **What it writes.** Nothing while it asks. [`Asked::publish`] writes a Box's status, and the
-//!   launcher's answer for the repository, only when the Box record still has the Launch it
-//!   asked for and the launcher still has the token it asked with.
+//! - **What it writes.** Nothing while it asks. [`Asked::publish`] writes the launcher's answer
+//!   for the repository with the time it was asked, never over a newer one, and a Box's status
+//!   only when the Box record still has the Launch it asked for, the launcher still has the token
+//!   it asked with and their newest answer allows.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -34,7 +38,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::actions::github::pulls::{self, BudgetSpent, CheckAnswer, PullAnswer, ReviewAnswer};
-use crate::actions::github::{self, GitHubTokenNeeded, Issue, RateLimited, Repository, RepositoryAccess};
+use crate::actions::github::{self, GitHubTokenNeeded, Issue, Quota, RateLimited, Repository, RepositoryAccess};
 use crate::actions::pull_status::{self, Asks, BoxStatus, CheckSources, Checks, Review};
 use crate::actions::sc::{self, MachineState};
 use crate::actions::task_outcomes::Learned;
@@ -54,6 +58,10 @@ pub const PER_LAUNCHER: usize = 2;
 pub const IN_FLIGHT: usize = 4;
 /// How long the asks about one Box may take.
 pub const ASK_SECONDS: i64 = 10;
+/// Pull requests of one Box whose checks and review one pass asks for, the Box's own among them:
+/// four requests each, so a Box with ten open pull requests fits [`ASK_SECONDS`] with 20 requests,
+/// and each pull request is asked for within three passes.
+pub const DETAILS: usize = 4;
 /// No Box is started once a pass is this old.
 pub const PASS_SECONDS: u64 = 8;
 /// Requests a launcher's token may send in one hourly window.
@@ -120,6 +128,8 @@ pub struct Asked {
     launcher: User,
     fingerprint: String,
     access: RepositoryAccess,
+    /// When the repository was asked about.
+    access_at: Timestamp,
     outcome: Outcome,
     learned: Vec<Learned>,
 }
@@ -129,10 +139,64 @@ impl Asked {
         &self.outcome
     }
 
-    /// Keeps the answer when the Box record still has the Launch it was asked for and the
-    /// launcher still has the token it was asked with, and no newer status was kept meanwhile.
-    /// Whether it was kept.
+    /// Keeps the answer when the Box record still has the Launch it was asked for, the launcher
+    /// still has the token it was asked with, and no newer answer was kept meanwhile: the
+    /// launcher's answer for the repository is kept with the time it was asked, never over a
+    /// newer one, and the status only while that newest answer allows and no newer status is
+    /// kept. The status is written holding the lock the card's ask writes under, and the fence is
+    /// checked again after the write, which is undone when it no longer holds. Whether it was
+    /// kept.
     pub async fn publish(self) -> laravel::Result<bool> {
+        if !self.fenced().await? {
+            return Ok(false);
+        }
+        let repository = self.record.target()?.repository;
+        let stored = visibility::store(self.launcher.id, &repository, self.access, self.access_at).await?;
+        let status = match self.outcome {
+            Outcome::Refused => return Ok(true),
+            _ if stored.refuses() => return Ok(false),
+            Outcome::Found(status) | Outcome::NoPull(status) | Outcome::ChecksUnreadable(status) => status,
+        };
+        let store = cache::store(STORE)?;
+        let key = pull_status::key(&self.record)?;
+        let lock = store.lock(&format!("{key}:refreshing"), 10.seconds());
+        let fence = (&self.record, &self.launcher, self.fingerprint.as_str(), &repository);
+        let kept = lock
+            .get(|| async {
+                let kept = pull_status::cached(&self.record).await?;
+                if kept
+                    .as_ref()
+                    .and_then(|kept| kept.checked_at)
+                    .is_some_and(|at| status.checked_at.is_none_or(|checked_at| at > checked_at))
+                {
+                    return Ok(false);
+                }
+                store.put(&key, &status, 7.days()).await?;
+                if !holds(fence).await? {
+                    match kept {
+                        Some(kept) => store.put(&key, &kept, 7.days()).await?,
+                        None => {
+                            store.forget(&key).await?;
+                        }
+                    }
+                    return Ok(false);
+                }
+                store.forget(&pull_status::failed_key(&key)).await?;
+                Ok(true)
+            })
+            .await?
+            // A card asks for the Box now, and its answer is newer.
+            .unwrap_or(false);
+        if kept {
+            pull_status::record_learned(&self.record, &self.learned).await;
+        }
+
+        Ok(kept)
+    }
+
+    /// Whether the Box record still has the Launch the answer was asked for and the launcher the
+    /// token it was asked with.
+    async fn fenced(&self) -> laravel::Result<bool> {
         let Some(record) = BoxRecord::first_where(BoxRecord::id.eq(self.record.id)).await? else {
             return Ok(false);
         };
@@ -140,29 +204,24 @@ impl Asked {
             return Ok(false);
         }
         let token = github::own_token_now(&self.launcher).await?;
-        if token.as_ref().map(fingerprint).as_deref() != Some(self.fingerprint.as_str()) {
-            return Ok(false);
-        }
-        visibility::store(self.launcher.id, &record.target()?.repository, self.access).await?;
-        let status = match self.outcome {
-            Outcome::Refused => return Ok(true),
-            Outcome::Found(status) | Outcome::NoPull(status) | Outcome::ChecksUnreadable(status) => status,
-        };
-        let store = cache::store(STORE)?;
-        let key = pull_status::key(&record)?;
-        let kept: Option<BoxStatus> = store.get(&key).await.unwrap_or(None);
-        if kept
-            .and_then(|kept| kept.checked_at)
-            .is_some_and(|at| status.checked_at.is_none_or(|checked_at| at > checked_at))
-        {
-            return Ok(false);
-        }
-        store.put(&key, &status, 7.days()).await?;
-        store.forget(&pull_status::failed_key(&key)).await?;
-        pull_status::record_learned(&record, &self.learned).await;
 
-        Ok(true)
+        Ok(token.as_ref().map(fingerprint).as_deref() == Some(self.fingerprint.as_str()))
     }
+}
+
+/// [`Asked::fenced`] after a status was written, and the launcher's newest answer for the
+/// repository still allows.
+async fn holds(
+    (record, launcher, fingerprint, repository): (&BoxRecord, &User, &str, &Repository),
+) -> laravel::Result<bool> {
+    let Some(now) = BoxRecord::first_where(BoxRecord::id.eq(record.id)).await? else {
+        return Ok(false);
+    };
+    let token = github::own_token_now(launcher).await?;
+
+    Ok(now.launched_at == record.launched_at
+        && token.as_ref().map(self::fingerprint).as_deref() == Some(fingerprint)
+        && !visibility::denied(launcher.id, repository).await?)
 }
 
 /// A launcher whose Boxes a pass asks about, with the token it asks with.
@@ -272,13 +331,14 @@ impl Launcher {
                 .await
                 .and_then(|answer| answer);
             match answer {
-                Ok((access, outcome, learned)) => {
+                Ok(((access, access_at), outcome, learned)) => {
                     asks.budget.answered();
                     asked.push(Asked {
                         record,
                         launcher: self.user.clone(),
                         fingerprint: fingerprint.clone(),
                         access,
+                        access_at,
                         outcome,
                         learned,
                     });
@@ -302,18 +362,19 @@ impl Launcher {
 async fn ask_box(
     asks: &mut LauncherAsks,
     record: &BoxRecord,
-) -> laravel::Result<(RepositoryAccess, Outcome, Vec<Learned>)> {
+) -> laravel::Result<((RepositoryAccess, Timestamp), Outcome, Vec<Learned>)> {
     let repository = record.target()?.repository;
     let access = asks.access(&repository).await?;
-    if access < RepositoryAccess::Read {
+    if access.0 < RepositoryAccess::Read {
         return Ok((access, Outcome::Refused, Vec::new()));
     }
-    let (status, learned) = pull_status::asked(asks, record).await?;
+    let previous = pull_status::cached(record).await?;
+    let (status, learned) = pull_status::asked(asks, record, previous.as_ref()).await?;
     let unreadable = status
         .pulls
         .iter()
         .any(|pull| pull.sources.is_some_and(|sources| sources.unreadable()));
-    let status = pull_status::carried(status, pull_status::cached(record).await?.as_ref());
+    let status = pull_status::carried(status, previous.as_ref());
     let outcome = match (unreadable, status.pulls.is_empty()) {
         (true, _) => Outcome::ChecksUnreadable(status),
         (false, true) => Outcome::NoPull(status),
@@ -329,7 +390,7 @@ struct LauncherAsks {
     launcher: u64,
     token: Token,
     budget: Budget,
-    access: HashMap<String, RepositoryAccess>,
+    access: HashMap<String, (RepositoryAccess, Timestamp)>,
     pulls: HashMap<(String, u64), Option<PullAnswer>>,
     branches: HashMap<(String, String), Vec<PullAnswer>>,
     recent: HashMap<String, Vec<PullAnswer>>,
@@ -358,10 +419,11 @@ impl LauncherAsks {
         }
     }
 
-    /// Takes `requests` from the budget, and keeps what it took, before they are sent.
+    /// Takes `requests` from the budget, and keeps what it took, before they are sent. None once
+    /// GitHub said the launcher's rate limit is down to its reserve.
     async fn reserve(&mut self, requests: u32) -> laravel::Result<()> {
         let now = now();
-        let reserved = (0..requests).all(|_| self.budget.reserve(now));
+        let reserved = self.budget.lets_now(now) && (0..requests).all(|_| self.budget.reserve(now));
         self.budget.save(self.launcher).await?;
         if !reserved {
             return Err(BudgetSpent.into());
@@ -370,13 +432,24 @@ impl LauncherAsks {
         Ok(())
     }
 
-    async fn access(&mut self, repository: &Repository) -> laravel::Result<RepositoryAccess> {
+    /// What GitHub answered of `answer`'s rate limit: below the reserve, the launcher waits.
+    fn noted<T>(&mut self, (answer, quota): (T, Option<Quota>)) -> T {
+        if let Some(quota) = quota {
+            self.budget.noted(quota, now());
+        }
+        answer
+    }
+
+    /// The launcher's access to the repository, and when GitHub was asked.
+    async fn access(&mut self, repository: &Repository) -> laravel::Result<(RepositoryAccess, Timestamp)> {
         let key = named(repository);
         if let Some(known) = self.access.get(&key) {
             return Ok(*known);
         }
         self.reserve(1).await?;
-        let access = github::repository_access(&self.token, repository).await?;
+        let at = now();
+        let access = self.noted(github::noting_quota(github::repository_access(&self.token, repository)).await)?;
+        let access = (access, at);
         self.access.insert(key, access);
 
         Ok(access)
@@ -390,7 +463,7 @@ impl Asks for LauncherAsks {
             return Ok(known.clone());
         }
         self.reserve(1).await?;
-        let answer = pulls::pull(&self.token, repository, number).await?;
+        let answer = self.noted(github::noting_quota(pulls::pull(&self.token, repository, number)).await)?;
         self.pulls.insert(key, answer.clone());
 
         Ok(answer)
@@ -402,7 +475,8 @@ impl Asks for LauncherAsks {
             return Ok(known.clone());
         }
         self.reserve(1).await?;
-        let answers = pulls::pulls_from_branch(&self.token, repository, branch).await?;
+        let answers =
+            self.noted(github::noting_quota(pulls::pulls_from_branch(&self.token, repository, branch)).await)?;
         self.branches.insert(key, answers.clone());
 
         Ok(answers)
@@ -414,7 +488,7 @@ impl Asks for LauncherAsks {
             return Ok(known.clone());
         }
         self.reserve(1).await?;
-        let answers = pulls::recent_pulls(&self.token, repository).await?;
+        let answers = self.noted(github::noting_quota(pulls::recent_pulls(&self.token, repository)).await)?;
         self.recent.insert(key, answers.clone());
 
         Ok(answers)
@@ -426,7 +500,7 @@ impl Asks for LauncherAsks {
             return Ok(known.clone());
         }
         self.reserve(1).await?;
-        let issue = github::issue(&self.token, repository, number).await?;
+        let issue = self.noted(github::noting_quota(github::issue(&self.token, repository, number)).await)?;
         self.issues.insert(key, issue.clone());
 
         Ok(issue)
@@ -443,7 +517,8 @@ impl Asks for LauncherAsks {
             None => {
                 // The commit statuses and the check runs.
                 self.reserve(2).await?;
-                let checks = pulls::checks(&self.token, repository, &answer.head.sha).await?;
+                let checks =
+                    self.noted(github::noting_quota(pulls::checks(&self.token, repository, &answer.head.sha)).await)?;
                 self.checks.insert(key, checks.clone());
                 checks
             }
@@ -453,7 +528,8 @@ impl Asks for LauncherAsks {
             Some(known) => known.clone(),
             None => {
                 self.reserve(1).await?;
-                let reviews = pulls::reviews(&self.token, repository, answer.number).await?;
+                let reviews =
+                    self.noted(github::noting_quota(pulls::reviews(&self.token, repository, answer.number)).await)?;
                 self.reviews.insert(key, reviews.clone());
                 reviews
             }
@@ -465,6 +541,10 @@ impl Asks for LauncherAsks {
             Some(sources),
             pull_status::review_of(&reviews),
         ))
+    }
+
+    fn details(&self) -> Option<usize> {
+        Some(DETAILS)
     }
 }
 
@@ -499,7 +579,22 @@ impl Budget {
     }
 
     fn lets_ask(&self, fingerprint: &str, now: Timestamp) -> bool {
-        self.backoff_until.is_none_or(|until| until <= now) && self.rejected.as_deref() != Some(fingerprint)
+        self.lets_now(now) && self.rejected.as_deref() != Some(fingerprint)
+    }
+
+    fn lets_now(&self, now: Timestamp) -> bool {
+        self.backoff_until.is_none_or(|until| until <= now)
+    }
+
+    /// GitHub said what is left of the token's hourly limit: below [`Quota::kept`], the launcher's
+    /// pages keep the rest, and the tick waits for the limit's reset, or a minute.
+    fn noted(&mut self, quota: Quota, now: Timestamp) {
+        if !quota.kept() {
+            return;
+        }
+        let reset = quota.reset.filter(|reset| *reset > now);
+        let until = reset.unwrap_or(now + RATE_WAIT_SECONDS.seconds());
+        self.backoff_until = self.backoff_until.max(Some(until));
     }
 
     /// Takes one request, when the hour and the last five minutes have one left.

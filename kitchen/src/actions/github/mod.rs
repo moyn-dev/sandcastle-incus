@@ -13,6 +13,7 @@ mod target_state;
 mod targets;
 mod token;
 
+use std::cell::Cell;
 use std::fmt;
 use std::str::FromStr;
 
@@ -656,10 +657,58 @@ impl RateLimited {
     }
 }
 
+/// What GitHub said of the hourly rate limit of the token that asked, in an answer (#554).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Quota {
+    /// `x-ratelimit-remaining`.
+    pub remaining: i64,
+    /// `x-ratelimit-limit`, 5,000 for a person's token when GitHub leaves it out.
+    pub limit: i64,
+    /// `x-ratelimit-reset`, when the hour's limit starts again.
+    pub reset: Option<Timestamp>,
+}
+
+impl Quota {
+    fn of(response: &Response) -> Option<Self> {
+        let number = |name: &str| response.header(name).and_then(|value| value.trim().parse::<i64>().ok());
+
+        Some(Self {
+            remaining: number("x-ratelimit-remaining")?,
+            limit: number("x-ratelimit-limit").unwrap_or(5_000),
+            reset: number("x-ratelimit-reset").and_then(|at| Timestamp::from_second(at).ok()),
+        })
+    }
+
+    /// Whether what is left is the person's own: less than a fifth of the limit (1,000 of a
+    /// person's 5,000 an hour). A fifth, not a fixed number, so a larger limit keeps as large a
+    /// share, and their own pages have most of an hour's asks left when a background asker stops.
+    pub fn kept(&self) -> bool {
+        self.remaining < self.limit / 5
+    }
+}
+
+tokio::task_local! {
+    static QUOTA: Cell<Option<Quota>>;
+}
+
+/// Runs `asks` and gives, beside its answer, what the last answer GitHub gave within it said of
+/// the token's rate limit (#554). Elsewhere no answer's rate limit is noted.
+pub async fn noting_quota<T>(asks: impl Future<Output = T>) -> (T, Option<Quota>) {
+    QUOTA
+        .scope(Cell::new(None), async {
+            let answer = asks.await;
+            (answer, QUOTA.with(Cell::get))
+        })
+        .await
+}
+
 /// GitHub answers `404` for what a person may not see, and `403` when the GitHub App may not see
 /// it. A rate limit is an error, not an answer. A `401` means the token no longer works, so the
 /// person must sign in again.
 fn hidden(response: &Response) -> laravel::Result<bool> {
+    if let Some(quota) = Quota::of(response) {
+        let _ = QUOTA.try_with(|noted| noted.set(Some(quota)));
+    }
     if let Some(limited) = RateLimited::of(response) {
         return Err(limited.into());
     }

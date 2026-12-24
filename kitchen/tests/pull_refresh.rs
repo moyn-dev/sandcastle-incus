@@ -5,11 +5,13 @@
 mod support;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
+use app::actions::github::RepositoryAccess;
 use app::actions::pull_refresh::{self, Outcome};
 use app::actions::{pull_status, visibility};
 use app::models::{BoxRecord, User, Warning};
+use laravel::cache;
 use laravel::http::client::{self, Request};
 use laravel::model::{create, update};
 use laravel::process::{self, ProcessFake};
@@ -560,8 +562,8 @@ async fn a_token_github_rejects_is_not_used_again(app: Application) -> laravel::
     Ok(())
 }
 
-/// A card's ask saw Alice's checks fail. Then GitHub refuses her token both sources, and the tick
-/// has no read of them to carry: the warning is not closed.
+/// A card's ask saw Alice's checks fail. Then GitHub refuses her token both sources: the tick
+/// carries the card's read of them, with its time, and the warning stays open.
 #[laravel::test(app = live_app)]
 async fn checks_no_source_could_be_read_of_close_no_warning(app: Application) -> laravel::Result<()> {
     let refused = Arc::new(AtomicBool::new(false));
@@ -574,6 +576,10 @@ async fn checks_no_source_could_be_read_of_close_no_warning(app: Application) ->
         .assert_json(json!({ "pull": { "number": 21, "checks": "failing" } }));
     app.tick("warnings").await?;
     assert_eq!(warnings_count(&app, &alice).await, 1);
+    let card_checked_at = status_of("alice-kitchen-7")
+        .await?
+        .and_then(|status| status.checked_at)
+        .expect("the card's status");
 
     refused.store(true, Ordering::SeqCst);
     app.travel(3.minutes());
@@ -582,13 +588,340 @@ async fn checks_no_source_could_be_read_of_close_no_warning(app: Application) ->
         .await?
         .and_then(|status| status.pull)
         .expect("kept");
-    assert_eq!(pull.sources, Some(Default::default()), "no source was read");
+    let sources = pull.sources.expect("the tick's sources");
+    let card = Some(pull_status::SourceRead {
+        checks: pull_status::Checks::Failing,
+        at: card_checked_at,
+    });
+    assert_eq!(
+        (sources.statuses, sources.runs),
+        (card, card),
+        "the card's read, carried"
+    );
 
     app.tick("warnings").await?;
-    // Not seen, it leaves the count, as a Box that does not answer does, and stays open with its
-    // dismissal.
     let open = Warning::query().filter(Warning::closed_at.is_null()).get().await?;
     assert_eq!(open.len(), 1, "the warning stays open");
+    assert_eq!(warnings_count(&app, &alice).await, 1);
+
+    Ok(())
+}
+
+// Review 1 of PR #600.
+
+async fn refuse(record: &BoxRecord) -> laravel::Result<()> {
+    visibility::store(
+        record.user_id,
+        &record.target()?.repository,
+        RepositoryAccess::None,
+        Timestamp::from(laravel::now()),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Blocker 1: a card stores a refusal while the tick asks. The tick's allow, asked before it,
+/// does not replace it, and the tick keeps no status: the card shows nothing of GitHub.
+#[laravel::test(app = simulated_app)]
+async fn a_refusal_stored_while_the_tick_asked_stands(app: Application) -> laravel::Result<()> {
+    let gil = simulated_sign_in(&app, "gil-refresh", "moyn-dev/kitchen#12").await;
+    let record = boxed("gil-refresh", "gil-kitchen-12", "pull", 12, "simulated/12").await?;
+    let _processes = listed(&["gil-kitchen-12"], &[]).await;
+
+    let asked = pull_refresh::ask().await?;
+    app.travel(1.seconds());
+    refuse(&record).await?;
+    for asked in asked {
+        assert!(!asked.publish().await?, "nothing is kept");
+    }
+
+    let stored = visibility::stored(record.user_id, &record.target()?.repository)
+        .await?
+        .expect("an answer");
+    assert!(stored.refuses(), "the newer refusal stands");
+    assert!(status_of("gil-kitchen-12").await?.is_none());
+    app.get("/boxes/gil-kitchen-12/status")
+        .with_cookies_from(&gil)
+        .await
+        .assert_json(json!({ "pull": null, "github_refused": true }));
+
+    Ok(())
+}
+
+async fn warnings_page(app: &Application, person: &TestResponse) -> Vec<Value> {
+    let page = app.get("/warnings").with_cookies_from(person).await;
+    let page = page.assert_inertia();
+    page.component("Warnings").etc();
+    page.prop("warnings").and_then(Value::as_array).cloned().unwrap()
+}
+
+/// Blocker 2: once GitHub refuses the launcher the repository, the Warnings page shows nothing the
+/// tick read of the pull request, and the row is not seen from that status: it leaves the count.
+#[laravel::test(app = simulated_app)]
+async fn a_refusal_hides_a_failing_pull_requests_details_on_the_warnings_page(app: Application) -> laravel::Result<()> {
+    let hal = simulated_sign_in(&app, "hal-refresh", "moyn-dev/kitchen#12").await;
+    let record = boxed("hal-refresh", "hal-kitchen-12", "pull", 12, "simulated/12").await?;
+    let _processes = listed(&["hal-kitchen-12"], &[]).await;
+    app.tick("pull-refresh").await?;
+    app.tick("warnings").await?;
+    let page = warnings_page(&app, &hal).await;
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0]["pull"]["number"], 12, "allowed, its details show");
+
+    refuse(&record).await?;
+    app.tick("warnings").await?;
+    let page = warnings_page(&app, &hal).await;
+    assert_eq!(page.len(), 1, "the row is listed, as counted");
+    assert_eq!(page[0]["pull"], Value::Null, "nothing GitHub said");
+    assert_eq!(page[0]["machine"], Value::Null);
+
+    app.travel(3.minutes());
+    app.tick("warnings").await?;
+    assert_eq!(warnings_count(&app, &hal).await, 0, "not seen while the refusal stands");
+    let open = Warning::query().filter(Warning::closed_at.is_null()).get().await?;
+    assert_eq!(open.len(), 1, "and not closed");
+
+    Ok(())
+}
+
+/// Blocker 3: a card's ask saw Alice's check runs fail. Then GitHub refuses her token the check
+/// runs alone, and the commit statuses pass: the runs keep the card's failure, and the warning
+/// stays open.
+#[laravel::test(app = live_app)]
+async fn a_partial_read_after_a_cards_failure_closes_no_warning(app: Application) -> laravel::Result<()> {
+    let refused = Arc::new(AtomicBool::new(false));
+    let _http = github_with_pull_21(refused.clone());
+    let alice = alice_through_github(&app).await;
+    boxed("alice", "alice-kitchen-7", "issues", 7, "issues/7").await?;
+    let _processes = listed(&["alice-kitchen-7"], &[]).await;
+    support::answered(&app, &alice, "/boxes/alice-kitchen-7/status")
+        .await
+        .assert_json(json!({ "pull": { "number": 21, "checks": "failing" } }));
+    app.tick("warnings").await?;
+    assert_eq!(warnings_count(&app, &alice).await, 1);
+
+    refused.store(true, Ordering::SeqCst);
+    app.travel(3.minutes());
+    app.tick("pull-refresh").await?;
+    app.tick("warnings").await?;
+
+    let open = Warning::query().filter(Warning::closed_at.is_null()).get().await?;
+    assert_eq!(open.len(), 1, "the warning stays open");
+    assert_eq!(warnings_count(&app, &alice).await, 1);
+
+    Ok(())
+}
+
+const PASS: u8 = 0;
+const FAIL: u8 = 1;
+const REFUSED: u8 = 2;
+
+/// GitHub as Alice meets it, pull request 21's commit statuses and check runs each passing,
+/// failing or refused as `statuses` and `runs` say.
+fn github_with_sources(statuses: Arc<AtomicU8>, runs: Arc<AtomicU8>) -> client::HttpFake {
+    client::fake()
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/commits/abc123/status?*",
+            move |_: &Request| match statuses.load(Ordering::SeqCst) {
+                REFUSED => client::response().status(404),
+                state => client::response().json(json!({
+                    "statuses": [{ "state": if state == FAIL { "failure" } else { "success" } }],
+                })),
+            },
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/commits/abc123/check-runs?*",
+            move |_: &Request| match runs.load(Ordering::SeqCst) {
+                REFUSED => client::response().status(403),
+                state => client::response().json(json!({
+                    "check_runs": [{
+                        "status": "completed",
+                        "conclusion": if state == FAIL { "failure" } else { "success" },
+                    }],
+                })),
+            },
+        )
+        .with_github()
+}
+
+/// Blocker 4: Alice's Box A read pull request 21 passing, then her Box B did, later. B is stopped.
+/// Now A reads the commit statuses failing, and its check runs are refused, so they keep A's
+/// earlier pass with its time: the failure was read now, and beats B's older pass.
+#[laravel::test(app = live_app)]
+async fn a_failure_read_now_beats_an_older_pass_of_a_stopped_box(app: Application) -> laravel::Result<()> {
+    let statuses = Arc::new(AtomicU8::new(PASS));
+    let runs = Arc::new(AtomicU8::new(PASS));
+    let _http = github_with_sources(statuses.clone(), runs.clone());
+    let alice = alice_through_github(&app).await;
+    boxed("alice", "alice-kitchen-7", "issues", 7, "issues/7").await?;
+    boxed("alice", "alice-kitchen-7-2", "issues", 7, "issues/7").await?;
+
+    let processes = listed(&["alice-kitchen-7"], &["alice-kitchen-7-2"]).await;
+    app.tick("pull-refresh").await?;
+    drop(processes);
+    app.travel(3.minutes());
+    let processes = listed(&["alice-kitchen-7-2"], &["alice-kitchen-7"]).await;
+    app.tick("pull-refresh").await?;
+    drop(processes);
+    assert!(status_of("alice-kitchen-7-2").await?.is_some(), "B read it");
+
+    app.travel(3.minutes());
+    statuses.store(FAIL, Ordering::SeqCst);
+    runs.store(REFUSED, Ordering::SeqCst);
+    let _processes = listed(&["alice-kitchen-7"], &["alice-kitchen-7-2"]).await;
+    app.tick("pull-refresh").await?;
+    let pull = status_of("alice-kitchen-7")
+        .await?
+        .and_then(|status| status.pull)
+        .expect("kept");
+    assert_eq!(pull.checks, pull_status::Checks::Failing);
+
+    app.tick("warnings").await?;
+    assert_eq!(warnings_count(&app, &alice).await, 1);
+
+    Ok(())
+}
+
+/// Blocker 5: a status kept before #554, under the key that named no Launch, is still read for the
+/// Box's current Launch: the card and the Warnings show it at deploy. One from an earlier Launch
+/// is not.
+#[laravel::test(app = simulated_app)]
+async fn a_status_kept_before_the_deploy_is_read_for_the_current_launch(app: Application) -> laravel::Result<()> {
+    let ivy = simulated_sign_in(&app, "ivy-refresh", "moyn-dev/kitchen#12").await;
+    let record = boxed("ivy-refresh", "ivy-kitchen-12", "pull", 12, "simulated/12").await?;
+    let _processes = listed(&["ivy-kitchen-12"], &[]).await;
+    app.tick("pull-refresh").await?;
+    let store = cache::store("database")?;
+    let key = pull_status::key(&record)?;
+    let status: pull_status::BoxStatus = store.get(&key).await?.expect("kept");
+    store.forget(&key).await?;
+    let legacy = format!("box-status:{}:{}", record.machine, record.target()?);
+    store.put(&legacy, &status, 7.days()).await?;
+
+    assert!(status_of("ivy-kitchen-12").await?.is_some(), "read under the old key");
+    app.get("/boxes/ivy-kitchen-12/status")
+        .with_cookies_from(&ivy)
+        .await
+        .assert_json(json!({ "pull": { "number": 12, "checks": "failing" } }));
+    app.tick("warnings").await?;
+    assert_eq!(warnings_count(&app, &ivy).await, 1);
+
+    update!(BoxRecord::query().filter(BoxRecord::id.eq(record.id)) {
+        launched_at: Timestamp::from(laravel::now()) + 1.seconds(),
+    })
+    .await?;
+    assert!(status_of("ivy-kitchen-12").await?.is_none(), "an earlier Launch's");
+
+    Ok(())
+}
+
+/// Blocker 6: GitHub says Alice's token has less than a fifth of its hourly limit left. The tick
+/// stops asking for her until the limit's reset, and leaves the rest to her own pages.
+#[laravel::test(app = live_app)]
+async fn a_launchers_last_fifth_of_their_rate_limit_is_left_to_them(app: Application) -> laravel::Result<()> {
+    let reset = Timestamp::from(laravel::now()).as_second() + 600;
+    let http = client::fake()
+        .with("api.github.com/repos/moyn-dev/kitchen", move |_: &Request| {
+            client::response()
+                .header("x-ratelimit-limit", "5000")
+                .header("x-ratelimit-remaining", "999")
+                .header("x-ratelimit-reset", &reset.to_string())
+                .json(json!({ "permissions": { "pull": true } }))
+        })
+        .with("api.github.com/repos/moyn-dev/kitchen/*", 404)
+        .with_github();
+    alice_through_github(&app).await;
+    for number in 1..=3 {
+        boxed("alice", &format!("alice-kitchen-{number}"), "pull", 30 + number, "fix").await?;
+    }
+    let _processes = listed(&["alice-kitchen-1", "alice-kitchen-2", "alice-kitchen-3"], &[]).await;
+
+    app.tick("pull-refresh").await?;
+    assert_eq!(sent_to_repos(&http), 1, "the first answer says the rest is hers");
+    app.travel(9.minutes());
+    app.tick("pull-refresh").await?;
+    assert_eq!(sent_to_repos(&http), 1, "nothing before the reset");
+    app.travel(2.minutes());
+    app.tick("pull-refresh").await?;
+    assert_eq!(sent_to_repos(&http), 2, "after it, and still below the reserve");
+
+    Ok(())
+}
+
+/// Blocker 7: Alice's Box of issue 7 has ten open pull requests, and the oldest fails. A pass asks
+/// for the checks of four, its own first and then those asked for longest ago, so it fits the
+/// per-Box deadline, and the failing one reaches the Warnings within three passes.
+#[laravel::test(app = live_app)]
+async fn a_busy_box_is_asked_about_in_parts_and_its_failure_reaches_the_warnings(
+    app: Application,
+) -> laravel::Result<()> {
+    let pull = |number: u64| {
+        let branch = match number {
+            30 => "issues/7".to_owned(),
+            number => format!("issues/7-{number}"),
+        };
+        json!({
+            "number": number,
+            "html_url": format!("https://github.com/moyn-dev/kitchen/pull/{number}"),
+            "title": format!("Part {number}"),
+            "draft": false,
+            "state": "open",
+            "merged_at": null,
+            "mergeable": true,
+            "mergeable_state": "clean",
+            "head": { "sha": format!("sha{number}"), "label": format!("moyn-dev:{branch}") },
+            "updated_at": "2026-12-15T10:00:00Z",
+        })
+    };
+    let all: Vec<Value> = (21..=30).rev().map(pull).collect();
+    let http = client::fake()
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/pulls?*head=moyn-dev%3Aissues%2F7*",
+            json!([pull(30)]),
+        )
+        .with("api.github.com/repos/moyn-dev/kitchen/pulls?*per_page=100*", json!(all))
+        .with("api.github.com/repos/moyn-dev/kitchen/pulls/*/reviews?*", json!([]))
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/pulls/*",
+            move |request: &Request| {
+                let number: u64 = request.url().rsplit('/').next().unwrap().parse().unwrap();
+                client::response().json(pull(number))
+            },
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/commits/*/status?*",
+            json!({ "statuses": [{ "state": "success" }] }),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/commits/*/check-runs?*",
+            |request: &Request| {
+                let conclusion = match request.url().contains("/sha21/") {
+                    true => "failure",
+                    false => "success",
+                };
+                client::response().json(json!({ "check_runs": [{ "status": "completed", "conclusion": conclusion }] }))
+            },
+        )
+        .with_github();
+    let alice = alice_through_github(&app).await;
+    boxed("alice", "alice-kitchen-7", "issues", 7, "issues/7").await?;
+    let _processes = listed(&["alice-kitchen-7"], &[]).await;
+
+    let mut sent = sent_to_repos(&http);
+    let mut passes = 0;
+    while warnings_count(&app, &alice).await == 0 {
+        passes += 1;
+        assert!(passes <= 3, "the failure reaches the Warnings within three passes");
+        if passes > 1 {
+            app.travel(3.minutes());
+        }
+        app.tick("pull-refresh").await?;
+        let asked = sent_to_repos(&http) - sent;
+        sent += asked;
+        assert!(asked <= 20, "a pass asks 20 requests at most for one Box, not {asked}");
+        assert_eq!(status_of("alice-kitchen-7").await?.expect("kept").pulls.len(), 10);
+        app.tick("warnings").await?;
+    }
 
     Ok(())
 }

@@ -96,18 +96,61 @@ pub struct PullStatus {
 }
 
 impl PullStatus {
-    /// When GitHub last read this pull request's checks, in a status checked at `checked_at`: the
-    /// oldest read its `checks` rest on. `None` when no source of them was read, which says
-    /// nothing of them: no warning opens or closes on it.
+    /// When GitHub read what this pull request's `checks` rest on, in a status checked at
+    /// `checked_at` (#554). Each source is dated by its own read: a failure by the newest read of
+    /// a failing source, since one failing source fails the checks, and anything else by the
+    /// oldest read of the two. `None` says nothing of the checks, and no warning opens or closes
+    /// on it: no failing source, and a source with no known read, which may fail.
     pub fn checks_read_at(&self, checked_at: Timestamp) -> Option<Timestamp> {
-        match &self.sources {
-            None => Some(checked_at),
-            Some(sources) => [sources.statuses, sources.runs]
-                .into_iter()
-                .flatten()
-                .map(|read| read.at)
-                .min(),
+        let Some(sources) = &self.sources else {
+            return Some(checked_at);
+        };
+        let read = || [sources.statuses, sources.runs].into_iter().flatten();
+        if let Some(failed) = read()
+            .filter(|read| read.checks == Checks::Failing)
+            .map(|read| read.at)
+            .max()
+        {
+            return Some(failed);
         }
+        if sources.unreadable() {
+            return None;
+        }
+
+        read().map(|read| read.at).min()
+    }
+
+    /// This pull request as a status the tick writes, each source of its checks dated: a status
+    /// the card's ask wrote counts its `checks` as what each source read at its `checked_at`.
+    /// A failure it saw then may have come from either source, so neither counts as passing.
+    fn with_sources(self, checked_at: Option<Timestamp>) -> Self {
+        if self.sources.is_some() {
+            return self;
+        }
+        let read = checked_at.map(|at| SourceRead {
+            checks: self.checks,
+            at,
+        });
+
+        Self {
+            sources: Some(CheckSources {
+                statuses: read,
+                runs: read,
+            }),
+            ..self
+        }
+    }
+
+    /// When this pull request's checks were asked for last: the oldest read of its sources.
+    /// `None` when none was.
+    fn detailed_at(&self) -> Option<Timestamp> {
+        let sources = self.sources?;
+
+        [sources.statuses, sources.runs]
+            .into_iter()
+            .flatten()
+            .map(|read| read.at)
+            .min()
     }
 }
 
@@ -218,8 +261,7 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
         false => None,
     };
     let denied = answer.is_some_and(|answer| answer.refuses());
-    // An answer of another shape, from before a deploy, is no answer...
-    let last: Option<BoxStatus> = store.get(&key).await.unwrap_or(None);
+    let last = kept(record).await?;
     if !denied
         && let Some(last) = &last
         && last
@@ -302,9 +344,11 @@ fn refresh_behind(token: Option<Token>, person: User, record: BoxRecord, key: St
                     None => GitHubSource::Mcp.token(&person).await?,
                 };
                 let repository = &record.target()?.repository;
+                let asked_at = now();
                 let access = github::repository_access(&token, repository).await?;
-                visibility::store(person.id, repository, access).await?;
-                if access < RepositoryAccess::Read {
+                // A newer answer stored meanwhile, a refusal among them, stands.
+                let stored = visibility::store(person.id, repository, access, asked_at).await?;
+                if access < RepositoryAccess::Read || stored.refuses() {
                     return Ok(());
                 }
                 let (status, learned) = asked(
@@ -313,6 +357,7 @@ fn refresh_behind(token: Option<Token>, person: User, record: BoxRecord, key: St
                         person: person.id,
                     },
                     &record,
+                    None,
                 )
                 .await?;
                 if lock.refresh().await? {
@@ -341,7 +386,22 @@ pub fn failed_key(key: &str) -> String {
 
 /// The last status GitHub gave for the Box, from the cache alone: GitHub is not asked.
 pub async fn cached(record: &BoxRecord) -> laravel::Result<Option<BoxStatus>> {
-    Ok(cache::store(STORE)?.get(&key(record)?).await.unwrap_or(None))
+    kept(record).await
+}
+
+/// The status kept under [`key`], else one kept under the key of before #554, which named no
+/// Launch, when it was checked during this Launch: a deploy changes nothing a card or the
+/// Warnings show. A status of another shape is no status. The fallback can go a week after
+/// #554's deploy, when every status under the old key has expired.
+async fn kept(record: &BoxRecord) -> laravel::Result<Option<BoxStatus>> {
+    let store = cache::store(STORE)?;
+    if let Some(status) = store.get::<BoxStatus>(&key(record)?).await.unwrap_or(None) {
+        return Ok(Some(status));
+    }
+    let legacy = format!("box-status:{}:{}", record.machine, record.target()?);
+    let status: Option<BoxStatus> = store.get(&legacy).await.unwrap_or(None);
+
+    Ok(status.filter(|status| status.checked_at.is_some_and(|at| at >= record.launched_at)))
 }
 
 /// One status per Launch of the Box: a relaunch starts from none, and a status asked for the Launch
@@ -394,6 +454,12 @@ pub(crate) trait Asks {
         repository: &Repository,
         answer: &PullAnswer,
     ) -> laravel::Result<(Checks, Option<CheckSources>, Review)>;
+    /// How many pull requests of one Box have their checks and review asked for in one ask, the
+    /// Box's own among them. The others keep what the Box's last status read of them. `None`:
+    /// all of them.
+    fn details(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// The card's ask behind its answer, with the viewer's token, as before #554.
@@ -444,8 +510,15 @@ pub(crate) async fn record_learned(record: &BoxRecord, learned: &[Learned]) {
 }
 
 /// The Box's status as GitHub answers `asks` now, and what it learned of the task's pull
-/// requests. Nothing is written.
-pub(crate) async fn asked(asks: &mut impl Asks, record: &BoxRecord) -> laravel::Result<(BoxStatus, Vec<Learned>)> {
+/// requests. Nothing is written. When `asks` asks for the checks of fewer pull requests than need
+/// them ([`Asks::details`]), the Box's own comes first and then those asked for longest ago; each
+/// of the others keeps what `previous`, the Box's last status, read of its commit, with that
+/// read's time (#554).
+pub(crate) async fn asked(
+    asks: &mut impl Asks,
+    record: &BoxRecord,
+    previous: Option<&BoxStatus>,
+) -> laravel::Result<(BoxStatus, Vec<Learned>)> {
     let target = record.target()?;
     let repository = &target.repository;
     let own = match target.kind {
@@ -476,15 +549,67 @@ pub(crate) async fn asked(asks: &mut impl Asks, record: &BoxRecord) -> laravel::
         _ => (own, None),
     };
     let main = main.or_else(|| answers.first().map(|answer| answer.number));
+    let answers: Vec<PullAnswer> = answers
+        .into_iter()
+        .enumerate()
+        .filter(|(index, answer)| *index < PULLS || main == Some(answer.number))
+        .map(|(_, answer)| answer)
+        .collect();
+    // What `previous` read of a pull request's commit, as the tick keeps it.
+    let before = |answer: &PullAnswer| {
+        previous.and_then(|previous| {
+            previous
+                .pulls
+                .iter()
+                .find(|before| before.number == answer.number && before.head_sha == answer.head.sha)
+                .map(|before| before.clone().with_sources(previous.checked_at))
+        })
+    };
+    let mut detailed: Vec<u64> = answers
+        .iter()
+        .filter(|answer| main == Some(answer.number) || answer.state == "open")
+        .map(|answer| answer.number)
+        .collect();
+    if let Some(details) = asks.details() {
+        // The Box's own first, then the oldest read; one never read before all.
+        let mut by_age: Vec<(bool, Option<Timestamp>, usize, u64)> = answers
+            .iter()
+            .enumerate()
+            .filter(|(_, answer)| detailed.contains(&answer.number))
+            .map(|(index, answer)| {
+                let read = before(answer).and_then(|before| before.detailed_at());
+                (main != Some(answer.number), read, index, answer.number)
+            })
+            .collect();
+        by_age.sort();
+        detailed = by_age.into_iter().take(details).map(|(.., number)| number).collect();
+    }
 
     let mut statuses = Vec::new();
     let mut learned = Vec::new();
-    for (index, answer) in answers.into_iter().enumerate() {
+    for answer in answers {
         let is_main = main == Some(answer.number);
-        if index >= PULLS && !is_main {
+        let needs_checks = is_main || answer.state == "open";
+        if needs_checks && !detailed.contains(&answer.number) {
+            learned.push(Learned::of(repository, &answer, None));
+            let listed = status_of(answer.clone(), Checks::None, Review::Required);
+            statuses.push(match before(&answer) {
+                // The list's own fields are new; its checks, review and mergeability are not in it.
+                Some(before) => PullStatus {
+                    state: listed.state,
+                    title: listed.title,
+                    url: listed.url,
+                    updated_at: listed.updated_at,
+                    ..before
+                },
+                None => PullStatus {
+                    sources: Some(CheckSources::default()),
+                    ..listed
+                },
+            });
             continue;
         }
-        statuses.push(if is_main || answer.state == "open" {
+        statuses.push(if needs_checks {
             // A list leaves out `mergeable`, so the pull request is asked for itself...
             let answer = match target.kind {
                 TargetKind::PullRequest(number) if answer.number == number => answer,
@@ -531,8 +656,9 @@ pub(crate) async fn asked(asks: &mut impl Asks, record: &BoxRecord) -> laravel::
 
 /// `status` with each source of a pull request's checks that GitHub refused now taken from
 /// `previous`, the Box's last status, when it read that source for the same pull request and
-/// commit, with that read's time (#554). Its `checks` are those of the sources then; with neither
-/// read they are `none`, and [`PullStatus::checks_read_at`] says they were not read.
+/// commit, with that read's time (#554). A status the card's ask wrote read both, as its `checks`
+/// say, at its `checked_at`. Its `checks` are those of the sources then; with neither read they
+/// are `none`, and [`PullStatus::checks_read_at`] says they were not read.
 pub fn carried(mut status: BoxStatus, previous: Option<&BoxStatus>) -> BoxStatus {
     for pull in &mut status.pulls {
         let Some(sources) = &mut pull.sources else {
@@ -540,7 +666,12 @@ pub fn carried(mut status: BoxStatus, previous: Option<&BoxStatus>) -> BoxStatus
         };
         let before = previous
             .into_iter()
-            .flat_map(|previous| &previous.pulls)
+            .flat_map(|previous| {
+                previous
+                    .pulls
+                    .iter()
+                    .map(|before| before.clone().with_sources(previous.checked_at))
+            })
             .find(|before| before.number == pull.number && before.head_sha == pull.head_sha)
             .and_then(|before| before.sources);
         if let Some(before) = before {

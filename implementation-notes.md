@@ -5,6 +5,37 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-24: pull request status in the background, review 1 of PR #600 (#554)
+
+- **A stored repository answer carries the time it was asked, not the time it was written.** `visibility::store`
+  now takes `asked_at` and writes only over an older answer, under a cache lock, so the comparison holds for the
+  write. Every writer (a page's live ask, the card's ask behind, the tick) goes through it. Alternative: a separate
+  conditional store for the tick alone; a card whose ask took long could then still overwrite a newer refusal.
+- **The tick writes a status under the card's `<key>:refreshing` lock and checks its fence again after the
+  write**, undoing it (restoring the status it replaced) when the Launch, the token or the stored answer changed.
+  The cache has no compare-and-set; holding the card's lock makes the tick and the card exclusive, and a card that
+  holds it is asking now, so the tick gives way. A lease of 10 s, since the write is short.
+- **A card's status counts as a read of both sources at its `checked_at`** when the tick carries from it
+  (`PullStatus::with_sources`). The card did not tell sources apart, so a failure it saw may have come from either;
+  counting it as both never takes it for a pass. The other half of the rule: a source with no known read is
+  unknown, and an open pull request with no read source failing and a source unknown is no observation. With an
+  App that grants only one source, a failing warning then never closes from a pass; it leaves the count after
+  2 minutes. A column on `warnings` with the sources readable at opening would close it, at the cost of a
+  migration.
+- **A failure is dated by the newest read of a failing source, anything else by the oldest read.** One failing
+  source fails the checks, so the failure is as fresh as that read; a pass rests on every source.
+- **Busy Boxes are asked in parts, not cut at the deadline.** 4 pull requests a pass get their checks and review
+  (the Box's own first, then the oldest read), the rest carry their last read of the same commit. Publishing what a
+  timed-out ask had read was the alternative, but `asked` is not resumable and a partial status would need every
+  undetailed pull request's age anyway. 4 keeps a Box at 20 requests, and two such Boxes of one launcher within the
+  50-in-5-minutes budget.
+- **The rate-limit reserve is a fifth of `x-ratelimit-limit`** (1,000 of 5,000), not a fixed 500: it scales to a
+  larger limit. GitHub's answers reach the tick through a task-local (`github::noting_quota`) that `hidden` fills,
+  so no GitHub function changes its signature, and nothing outside the tick notes anything.
+- **The status key of before #554 is read as a fallback**, only when the new key is absent and that status was
+  checked during the record's current Launch (`checked_at >= launched_at`), so an earlier Launch's never shows.
+  Writes go to the new key alone. It can go a week after the deploy.
+
 ## 2026-12-24: pull request status in the background, the choices the brief left open (#554)
 
 - **Answers are shared within one launcher's pass, never across launchers.** The brief asks one GitHub ask per
@@ -37,7 +68,7 @@ decisions live in `docs/adr/`. Newest first.
   tick reads both sources each time, which costs three requests a pull request inside the budget.
 - **The tick does not write over a newer status**, and clears `<key>:failed` when it keeps one: a card's failure
   would otherwise mark the tick's fresh answer stale.
-- **The status key changed shape**, so statuses from before the deploy are not read: each card asks once and the
+- **The status key changed shape** (since review 1, the old key is read as a fallback; see above), so statuses from before the deploy were not read: each card asks once and the
   tick refills running Boxes within its first passes. `agent_sessions::index` read the key by hand and now reads
   `pull_status::cached`.
 - **`KITCHEN_PULL_REFRESH` defaults on** and tests default it off (`src/testing.rs`), as `KITCHEN_T3_ATTENTION`.

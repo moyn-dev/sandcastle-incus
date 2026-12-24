@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use laravel::auth::social::Token;
 use laravel::cache;
 use laravel::prelude::*;
-use laravel::time::Timestamp;
+use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
 use crate::actions::boxes::{self, Access, Audience};
@@ -152,8 +152,9 @@ impl<'a> Viewer<'a> {
         if let Some(known) = self.answers.get(&key) {
             return Ok(*known);
         }
+        let asked_at = Timestamp::from(laravel::now());
         let answer = github::repository_access(self.token().await?, repository).await?;
-        if let Err(error) = store(self.user.id, repository, answer).await {
+        if let Err(error) = store(self.user.id, repository, answer, asked_at).await {
             tracing::warn!(%repository, %error, "a repository access was not stored");
         }
         self.answers.insert(key, answer);
@@ -181,15 +182,30 @@ fn stored_key(user_id: u64, repository: &Repository) -> String {
     )
 }
 
-/// Keeps GitHub's answer to what the person may do with the repository, which a live ask just
-/// gave with their token. It replaces the answer stored before, a refusal among them.
-pub async fn store(user_id: u64, repository: &Repository, access: RepositoryAccess) -> laravel::Result<()> {
-    let stored = Stored {
-        access,
-        at: Timestamp::from(laravel::now()),
-    };
-    cache::store(STORE)?
-        .put(&stored_key(user_id, repository), &stored, STORED_DAYS.days())
+/// Keeps GitHub's answer to what the person may do with the repository, which a live ask with
+/// their token gave, asked at `asked_at`. It replaces the answer stored before, a refusal among
+/// them, unless that one was asked later (#554): an ask that took long, or a background pass
+/// published later, never brings back an allow over a newer refusal. Each write holds a lock, so
+/// the comparison holds for the write. What is stored now, this answer or the newer one.
+pub async fn store(
+    user_id: u64,
+    repository: &Repository,
+    access: RepositoryAccess,
+    asked_at: Timestamp,
+) -> laravel::Result<Stored> {
+    let store = cache::store(STORE)?;
+    let key = stored_key(user_id, repository);
+    let lock = store.lock(&format!("{key}:writing"), 10.seconds());
+    lock.block(5.seconds())
+        .get(|| async {
+            let kept: Option<Stored> = store.get(&key).await.unwrap_or(None);
+            if let Some(kept) = kept.filter(|kept| kept.at > asked_at) {
+                return Ok(kept);
+            }
+            let stored = Stored { access, at: asked_at };
+            store.put(&key, &stored, STORED_DAYS.days()).await?;
+            Ok(stored)
+        })
         .await
 }
 
