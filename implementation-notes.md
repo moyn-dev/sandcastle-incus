@@ -15811,3 +15811,11 @@ A Launch job can run twice (`tries = 2`, or after an interruption), and both att
 - **This install's tenants.** `ProvisionReuse.InstallCIDRs`/`InstallStoragePools` use the same ownership rule as "own" (`v2.prefix`, empty meaning `sc2`), never the project name, which is ambiguous with dashes. `OccupiedCIDRs` still lists every install, so no /24 is taken twice. The storage pool from tenants is the most common one (ties: first by name).
 - **Design review.** Reviewed before coding by a separate agent; its changes (broker path, prefix normalisation, one ownership rule, safe env read with the broker fallback, `default` as unset for storage only, the pool check on every create, `InstallPools` on `TenantCreator`) are all in.
 - **Left.** `delete_plan_v2.go` and `share_reconcile.go` still use the admin's pool instead of the recorded one; a separate issue.
+
+## 2026-12-24: SANDCASTLE_REMOTE wins over admin_remote for sc-adm (#317)
+
+- **Decision.** `resolveExplicitAdminRemote` reads `SANDCASTLE_ADMIN_REMOTE`, `SANDCASTLE_REMOTE` and the file's `admin_remote` separately (`config.Admin.AdminRemote` merges env and file, which loses their order) and picks them in that order; detection runs only when none is named, as before. thieso2 approved the change in behaviour: before, the file's `admin_remote` beat `SANDCASTLE_REMOTE`.
+- **Notice.** When `SANDCASTLE_REMOTE` overrides a different `admin_remote`, one line on stderr names both.
+- **Sources.** `SANDCASTLE_ADMIN_REMOTE` is read as the admin loader reads it (process environment and `./.env`), `SANDCASTLE_REMOTE` from the process environment only, as `sc-adm` always did for an explicit remote; so a `.env` default keeps its earlier effect.
+- **Unknown remote.** No startup check: a named remote is used as it is, never replaced by detection or the global default, so an unknown name fails at the first connection. A check at startup (first version of #601) stopped Auth-App-only admin commands run with `SANDCASTLE_REMOTE` naming an `sc` login remote (the e2e scripts) and `sc-adm config unset admin_remote` with a stale value.
+- **Kept.** The Auth App login lookup beside it, which unsets `SANDCASTLE_REMOTE` while loading the user's login when it names an Incus host, is unchanged.

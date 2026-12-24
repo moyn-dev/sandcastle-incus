@@ -3107,6 +3107,14 @@ sc admin update --check
 # genuinely enrolled nowhere.
 SANDCASTLE_REMOTE=<other-remote> sc admin update --check
 # expect: the explicit remote wins over the active install (no warning).
+# 10a-ter (#317) — order SANDCASTLE_ADMIN_REMOTE > SANDCASTLE_REMOTE > admin_remote:
+sc-adm config set admin_remote <host-a>
+SANDCASTLE_REMOTE=<host-b> sc-adm update --check
+# expect: stderr 'sc-adm: using Incus remote "<host-b>" from SANDCASTLE_REMOTE
+# (admin_remote in config.yml names "<host-a>")', and the rows are host B's.
+SANDCASTLE_REMOTE=no-such-remote sc-adm update --check
+# expect: it fails connecting to "no-such-remote"; host A is never contacted.
+# Go tests: TestAdminRemoteOrder, TestAdminRemoteOverrideNoticeGoesToStderr.
 
 # 10b — global update (admin)
 sc-adm update --yes                     # or --version v<X.Y.Z> to pin/rollback
