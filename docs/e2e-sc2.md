@@ -188,7 +188,9 @@ and silently operated on the *other* install's project.
   `CIDR pool: <second install's pool> (from <prefix>-auth-app:…)` and
   `Storage pool: <pool> (from …)`, and the plan's `privateCIDR` lies in the
   second install's pool and is no /24 of the first. Re-run `tenant create` for
-  an existing tenant: it prints `Storage pool: <recorded> (from tenant …)` and
+  an existing tenant: it prints `CIDR pool: <its own /16> (from tenant …)`
+  (also when its /24 lies outside the install's recorded range) and
+  `Storage pool: <recorded> (from tenant …)`, and
   leaves `user.sandcastle.v2.pool` unchanged; with a different
   `--storage-pool` it is refused naming both pools and writes nothing; a pool
   the host lacks fails before any project is written. Go tests:
@@ -197,6 +199,7 @@ and silently operated on the *other* install's project.
   `TestNoSubnetOfAnotherInstallIsAllocated`,
   `TestStoragePoolFlagAndEnvironmentWinOverTheRecord`,
   `TestRepeatedCreateKeepsTheTenantsPool`,
+  `TestRepeatedCreateKeepsATenantOutsideTheRecordedRange`,
   `TestCreateTenantV2ChecksTheStoragePoolBeforeAnyWrite`,
   `TestRepeatedLoginKeepsTheRecordedStoragePool`,
   `TestBrokerCreateKeepsTheRecordedStoragePool`. The live run on a host without

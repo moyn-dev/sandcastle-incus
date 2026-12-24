@@ -232,15 +232,15 @@ func newAdminTenantCreateV2Command(config commandConfig, opts *rootOptions) *cob
 				})
 			})
 			var cidrSource string
-			admin.CIDRPool, cidrSource = resolveTenantCIDRPool(cidrPool, admin, readRecord, reuse.InstallCIDRs)
 			// An existing tenant keeps its network. Unless the operator named
 			// a pool, its own /16 is the pool its /24 is checked against: an
 			// install's record may name another range than the one this
 			// command used to pick for it, and a re-run must still converge.
-			if own := strings.TrimSpace(reuse.OwnCIDR); own != "" && strings.TrimSpace(cidrPool) == "" && !admin.CIDRPoolSet {
-				if pool, ok := cidrSixteen(own); ok {
-					admin.CIDRPool, cidrSource = pool, "tenant "+args[0]
-				}
+			ownPool, ownPoolOK := cidrSixteen(reuse.OwnCIDR)
+			if ownPoolOK && strings.TrimSpace(cidrPool) == "" && !admin.CIDRPoolSet {
+				admin.CIDRPool, cidrSource = ownPool, "tenant "+args[0]
+			} else {
+				admin.CIDRPool, cidrSource = resolveTenantCIDRPool(cidrPool, admin, readRecord, reuse.InstallCIDRs)
 			}
 			fmt.Fprintf(config.stderr, "CIDR pool: %s (from %s)\n", admin.CIDRPool, cidrSource)
 			requestedPool, requestedPoolSource := explicitStoragePool(storagePool, admin)
