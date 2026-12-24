@@ -45,6 +45,8 @@ pub struct Viewer<'a> {
     source: GitHubSource<'a>,
     pub user: &'a User,
     token: Option<Token>,
+    /// The token is the one given, or none: the source is never read.
+    held: bool,
     answers: HashMap<String, RepositoryAccess>,
     unanswered: Vec<String>,
 }
@@ -55,6 +57,7 @@ impl<'a> Viewer<'a> {
             source,
             user,
             token: None,
+            held: false,
             answers: HashMap::new(),
             unanswered: Vec::new(),
         }
@@ -62,8 +65,15 @@ impl<'a> Viewer<'a> {
 
     /// A viewer that asks with a token the caller holds already; its source is never read.
     pub fn with_token(token: Token, user: &'a User) -> Self {
+        Self::held(Some(token), user)
+    }
+
+    /// A viewer with the token a session held when it was read again, if any (#567). Without one
+    /// it is [`GitHubTokenNeeded`], as for a request of that session.
+    pub fn held(token: Option<Token>, user: &'a User) -> Self {
         Self {
-            token: Some(token),
+            token,
+            held: true,
             ..Self::new(GitHubSource::Mcp, user)
         }
     }
@@ -156,6 +166,7 @@ impl<'a> Viewer<'a> {
     pub async fn token(&mut self) -> laravel::Result<&Token> {
         let token = match self.token.take() {
             Some(token) => token,
+            None if self.held => return Err(GitHubTokenNeeded.into()),
             None => self.source.token(self.user).await?,
         };
 

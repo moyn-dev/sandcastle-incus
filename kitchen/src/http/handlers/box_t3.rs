@@ -3,7 +3,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde_json::json;
 
-use crate::actions::attention::{self, State as Attention};
+use crate::actions::attention::{self, Kept};
 use crate::actions::github::GitHubSource;
 use crate::actions::pairing::{self, Refusal};
 use crate::actions::{reach, sc, t3};
@@ -72,22 +72,18 @@ async fn listed(record: &BoxRecord) -> laravel::Result<(t3::State, Option<Observ
     if !laravel::config().section::<Tick>().tick {
         return Ok((read(&record.machine, false).await?, None));
     }
-    let (mut snapshot, stale) = match attention::cached(record).await? {
-        Some(Attention::Stopped) => return Err(laravel::abort_with(409, "The Box is not running.")),
-        Some(Attention::Running(snapshot)) => {
-            let stale = !snapshot.recent();
-            (snapshot, stale)
+    match attention::kept(record).await? {
+        Kept::Stopped => Err(laravel::abort_with(409, "The Box is not running.")),
+        Kept::Unread => Err(laravel::abort_with(503, "T3 did not answer.")),
+        Kept::Read {
+            state,
+            observed_at: at,
+            stale,
+        } => {
+            let age_seconds = Timestamp::from(laravel::now()).duration_since(at).as_secs().max(0);
+            Ok((state, Some(Observed { at, age_seconds, stale })))
         }
-        Some(Attention::Unknown(Some(snapshot))) => (snapshot, true),
-        Some(Attention::Unknown(None)) | None => return Err(laravel::abort_with(503, "T3 did not answer.")),
-    };
-    // A stale read may name a link that was used or revoked since: no countdown from it.
-    if stale {
-        snapshot.pairings.clear();
     }
-    let at = snapshot.observed_at;
-    let age_seconds = Timestamp::from(laravel::now()).duration_since(at).as_secs().max(0);
-    Ok((snapshot.into_t3(), Some(Observed { at, age_seconds, stale })))
 }
 
 async fn status(record: BoxRecord, user: &User, view: View) -> laravel::Result<Response> {

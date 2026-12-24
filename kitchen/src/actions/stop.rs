@@ -82,6 +82,7 @@ pub async fn stop(name: &BoxName) -> laravel::Result<Stopped> {
         }
         .into());
     }
+    sc::note(name.as_str(), Some(MachineState::Stopped)).await;
 
     Ok(Stopped::Now(work))
 }

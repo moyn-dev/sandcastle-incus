@@ -58,6 +58,8 @@ pub enum TokenFrom<'a> {
     /// An open terminal: the token of the person's newest sign-in, or the one it was opened
     /// with (`github::newest_token`).
     NewestOr(&'a Token),
+    /// The token a session holds as it was read again, if any: the Dashboard's stream (#567).
+    Held(Option<&'a Token>),
 }
 
 impl TokenFrom<'_> {
@@ -66,6 +68,7 @@ impl TokenFrom<'_> {
             Self::Request(source) => source.token(user).await,
             Self::AtHand(token) => Ok(token.clone()),
             Self::NewestOr(kept) => Ok(github::newest_token(user, kept)?),
+            Self::Held(held) => Ok(held.cloned().ok_or(github::GitHubTokenNeeded)?),
         }
     }
 }
@@ -82,10 +85,8 @@ enum Answer {
 /// not the launcher, and about the membership in a Kitchen whose GitHub App cannot read the
 /// members. An error is the token's or the repository question's, and is never an allow.
 async fn ask(user: &User, record: &BoxRecord, token: TokenFrom<'_>) -> laravel::Result<Answer> {
-    match membership::standing_with(user, token.token(user)).await? {
-        Asked::Settled(Standing::Served) => {}
-        Asked::Settled(Standing::Left) | Asked::Doubted => return Ok(Answer::Lost(Lost::Membership)),
-        Asked::Settled(Standing::Refused(refusal)) => return Ok(Answer::Unconfirmed(refusal)),
+    if let Some(refused) = member(user, token).await? {
+        return Ok(refused);
     }
 
     let repository = record.repository()?;
@@ -99,6 +100,30 @@ async fn ask(user: &User, record: &BoxRecord, token: TokenFrom<'_>) -> laravel::
     } else {
         Answer::Lost(Lost::Access)
     })
+}
+
+/// The membership half of the rule: `None` while the person is served.
+async fn member(user: &User, token: TokenFrom<'_>) -> laravel::Result<Option<Answer>> {
+    Ok(match membership::standing_with(user, token.token(user)).await? {
+        Asked::Settled(Standing::Served) => None,
+        Asked::Settled(Standing::Left) | Asked::Doubted => Some(Answer::Lost(Lost::Membership)),
+        Asked::Settled(Standing::Refused(refusal)) => Some(Answer::Unconfirmed(refusal)),
+    })
+}
+
+/// The membership half of the rule, asked again for the Dashboard's stream (#567): whether the
+/// person still reaches the Boxes their repository access lets them reach. It answers as
+/// [`still`] does, so the stream counts the terminal's tolerance on [`Reach::Unknown`].
+pub async fn membership(user: &User, token: TokenFrom<'_>) -> Reach {
+    match member(user, token).await {
+        Ok(None | Some(Answer::Reaches)) => Reach::Yes,
+        Ok(Some(Answer::Lost(lost))) => Reach::No(lost),
+        Ok(Some(Answer::Unconfirmed(_))) => Reach::Unconfirmed,
+        Err(error) => {
+            tracing::info!(login = %user.login, %error, "an open Dashboard could not ask about a membership");
+            Reach::Unknown
+        }
+    }
 }
 
 /// What the person lost, if they do not reach the Box now, for a door. A membership that could

@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::actions::box_usage::{self, HISTORY, STALE_AFTER};
+use crate::actions::box_usage::{self, HISTORY, History, STALE_AFTER};
 use crate::actions::redact::Redactor;
 use crate::actions::sc;
 use crate::models::{BoxActivitySample, BoxRecord};
@@ -574,6 +574,36 @@ pub async fn of(box_id: u64) -> laravel::Result<Option<BoxActivity>> {
     let samples: Vec<Sample> = samples.iter().map(Sample::from).collect();
 
     Ok(summarize(&samples, now))
+}
+
+/// [`of`] for many Boxes, from what `history` read of them (#567).
+pub async fn of_boxes(
+    history: &mut History<Sample>,
+    box_ids: &[u64],
+) -> laravel::Result<std::collections::HashMap<u64, BoxActivity>> {
+    let read = |since| async move {
+        let rows = BoxActivitySample::query()
+            .filter(BoxActivitySample::box_id.is_in(box_ids.to_vec()) & BoxActivitySample::sampled_at.ge(since))
+            .order_by(BoxActivitySample::sampled_at)
+            .order_by(BoxActivitySample::id)
+            .get()
+            .await?;
+        let mut samples: std::collections::HashMap<u64, Vec<Sample>> = std::collections::HashMap::new();
+        for row in &rows {
+            if let Some(box_id) = row.box_id {
+                samples.entry(box_id).or_default().push(Sample::from(row));
+            }
+        }
+        Ok(samples)
+    };
+    let now = Timestamp::from(laravel::now());
+
+    Ok(history
+        .of("box_activity_samples", box_ids, read, |sample| sample.sampled_at)
+        .await?
+        .iter()
+        .filter_map(|(box_id, samples)| Some((*box_id, summarize(samples, now)?)))
+        .collect())
 }
 
 /// The activity that `samples`, oldest first, show at `now`.

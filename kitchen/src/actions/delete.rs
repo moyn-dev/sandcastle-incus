@@ -158,6 +158,8 @@ async fn stop_again(job: &Job, log: &mut JobLog) -> laravel::Result<()> {
     let stopped = sc::stop(&name)?.run().await;
     if !matches!(&stopped, Ok(result) if result.successful()) {
         log.say("!! it could not be stopped again and keeps running").await?;
+    } else {
+        sc::note(name.as_str(), Some(MachineState::Stopped)).await;
     }
 
     Ok(())
@@ -228,6 +230,7 @@ async fn delete(job: &Job, asked_by: AskedBy, log: &mut JobLog, started: &mut bo
                 }
                 return stop(kept);
             }
+            sc::note(name.as_str(), Some(MachineState::Running)).await;
         }
     }
     if !answers(&name).await? {
@@ -348,6 +351,7 @@ async fn delete(job: &Job, asked_by: AskedBy, log: &mut JobLog, started: &mut bo
     if run_logged(sc::delete(&name)?, log).await? != Some(0) {
         return stop("Sandcastle did not delete the Box. Its archive is kept; deleting again finishes the delete.");
     }
+    sc::note(name.as_str(), None).await;
 
     finish(job, &record, &name, log).await
 }
