@@ -33,7 +33,7 @@ func copyBase(t *testing.T) (base, box string) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(box, "mise.toml"), []byte("[tools]\nclaude = \"1.0.0\"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(box, "mise.toml"), []byte("[tools]\nclaude = \"latest\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return base, box
@@ -69,9 +69,9 @@ func TestInputKeyFollowsTheBaseAlone(t *testing.T) {
 		t.Fatal("the platforms share an input key")
 	}
 
-	appendTo(t, filepath.Join(box, "mise.toml"), "codex = \"9.9.9\"\n")
+	appendTo(t, filepath.Join(box, "mise.toml"), "codex = \"latest\"\n")
 	if got := key(t, base, amd); got != amd0 {
-		t.Errorf("a tool pin changed the input key: %s, was %s", got, amd0)
+		t.Errorf("a tool of images/box/mise.toml changed the input key: %s, was %s", got, amd0)
 	}
 
 	// The upstream pin of one platform is that platform's input alone.

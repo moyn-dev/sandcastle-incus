@@ -1,6 +1,6 @@
 # The Box image and the Box scripts
 
-This directory is what a Box holds of the Kitchen: the scripts a Launch runs on the Box and the tool pins the Box
+This directory is what a Box holds of the Kitchen: the scripts a Launch runs on the Box and the list of tools the Box
 image is built from. It came from `moyn-dev/kitchen-setup`'s `box/`. The words are those of `kitchen/CONTEXT.md`.
 This file is the contract a Launch is built against; `images/boxtest/tools.sh` checks it against the scripts.
 
@@ -29,8 +29,9 @@ This file is the contract a Launch is built against; `images/boxtest/tools.sh` c
 | `read-only-fork-first.md` | The part for a Box with `GH_FORK_FIRST`: give the person the fork link, a patch until the next Launch |
 | `read-only-install.md` | The part for a Box with `GH_APP_INSTALL_URL`: where the person installs the Kitchen's GitHub App so that the next Launch's Box pushes |
 | `read-only-patch.md` | The patch or bundle, which ends every read-only section |
-| `mise.toml`, `mise.lock`, `.mise/` | The pinned tools: Claude Code, Codex, Antigravity (`agy`), `gh`, jot, msb, Node and T3, locked for linux-x64 and macos-arm64 |
-| `tool-commands.tsv` | The command that proves each pin and prints its exact version, one TAB-separated line per pin. `scripts/box-tools.sh` and `install-bundle.sh` both read it |
+| `mise.toml` | The tools, each at `"latest"` and Node at its major line (`"24"`), with their options: Claude Code, Codex, Antigravity (`agy`), `gh`, jot, msb, Node, T3, the Sandcastle CLI, `op` and herdr. No version is pinned; see "The tools" |
+| `1password.asc` | 1Password's code signing key (`3FEF9748469ADBE15DA7CA80AC2D62742012EA22`), against which the step `tools` checks the `op.sig` of every `op` it installs |
+| `tool-commands.tsv` | The command that proves each tool and prints its exact version, one TAB-separated line per tool. `box.sh`, `scripts/box-tools.sh` and `install-bundle.sh` read it |
 | `bin/compact-handoff` | Claude Code's `PreCompact` hook: what the summary of a compaction holds. See "Compaction in the thread" |
 | `install-bundle.sh` | Receives a tool bundle the Kitchen streams, checks it and installs it for the login user, offline. See "The tool bundle on a Box" |
 
@@ -46,7 +47,7 @@ took. It first deletes such a Machine that an interrupted promote left, and an e
 it made. When no Machine can be created, the log has the line `!! <build> is not ready: …` and the alias moves
 anyway: a slow first Launch is better than an old image. A promote of the build the alias names already skips the
 step. A Launch creates a Box with `sc create <machine> --image kitchen-box-latest`
-in the Launch Project. `mise run image:box:update` moves the pins. The tasks are in `docs/usage.html`. A
+in the Launch Project. `mise run image:box:update` prints what a build would install today. The tasks are in `docs/usage.html`. A
 writer's Launch may start from the repository's own image instead, see "Repository images" below.
 
 - Build and promote in the Launch Project. An image belongs to one project, and `sc create --image` looks there.
@@ -54,27 +55,169 @@ writer's Launch may start from the repository's own image instead, see "Reposito
   Machine Certificate like any other, so each build orders one certificate.
 - The build machine has `security.nesting`, as a Box has, so the step `docker` finds Docker working.
 - The image holds the apt packages, Docker Engine and Compose v2 among them, T3's built-in browser complete ("T3's built-in browser"), the login user's mise tools under `~/.local`, and `~/.kitchen-setup/box` as
-  built. It holds no secret and no repository. A Box made from it installs nothing at Launch, unless the pins
-  moved since the build. Then `box.sh` installs what is missing.
+  built. It holds no secret and no repository. It has the latest release of every tool on the day it was built; a
+  Launch moves each tool on from there (see "The tools"), so a Box needs no new image to get a new release.
 - The tools are in the login user's home on the machine the image was built on. A Box therefore must have the
   same login user, which machines of one project have. Do not create a Box with `sc create --home-share`: the
   project's shared home would hide the image's.
 - The image's sshd does not penalise connections that never authenticate, which `sc connect` makes. See "sshd" below.
 - The image has `incus` (apt `incus-client`), `sc` and `sc-adm` (the `sandcastle` binary of this repository's
-  release, pinned in `mise.toml`), and `op` (the 1Password CLI). They hold no credential; see "An infra Box".
+  release, its latest), and `op` (the 1Password CLI). They hold no credential; see "An infra Box".
+
+## The tools
+
+`mise.toml` names every tool with `"latest"`, and Node with its major line, `node = "24"`; a new major is a change
+here. No version is pinned, in `mise.toml` or in a lock (#574). An image build installs the latest release of the day,
+and every Launch, a relaunch too, moves the Box on to the latest release of each tool. `box.sh` owns
+`~/.config/mise/config.toml` and writes the exact version it chose for each tool there, with the options of
+`mise.toml` (`rename_exe = "agy"`, `matching = "sandcastle"`). The step `tools` does, for each tool on its own:
+
+- **have** is the version `config.toml` names, as mise resolves it; an older Box's copy of the old pins counts.
+- **want** is the newest stable release. A Launch's `~/.kitchen-setup/latest.tsv` names it, the Kitchen's table, so
+  no Box asks GitHub for a version. Without the file, as at an image build, `box.sh` looks it up itself:
+  `MISE_USE_VERSIONS_HOST=false MISE_MINIMUM_RELEASE_AGE=0 mise latest <tool>` (`<tool>@24` for Node), and for `op`
+  `.version` of `https://app-updates.agilebits.com/check/1/0/CLI2/en/2.0.0/N`, since mise lists none. mise's
+  `minimum_release_age` cooldown hides releases younger than its age: with it, on 2026-12-24, `mise latest
+  github:moyn-dev/sandcastle-incus` answered 0.81.1 and `mise latest claude` 2.1.357, without it 0.91.0 and 2.1.358,
+  with the versions host on or off. The versions host is off so that the answer is GitHub's own.
+- A want newer than have is installed beside it, `mise install <tool>@<want>`, with mise's own checks: GitHub's sha256
+  digest of the asset, the aqua registry's checksums, the attestations and signatures where the publisher has them,
+  Node's `SHASUMS256.txt`, npm's `integrity` for T3 and each of its dependencies. For `op`, whose download mise only
+  makes a checksum of, `box.sh` checks its `op.sig` with `gpgv` against `1password.asc`. Then the command of
+  `tool-commands.tsv` runs from the new install (`mise exec <tool>@<want> -- <command>`) and must print want. Only then
+  does `config.toml` name want: `<tool> <have> -> <want>`.
+- Anything that fails removes the new install and keeps have, with a line, and never fails the Launch:
+  `!! <tool>: <want> <what failed>; keeps <have>`. A tool with no known release, `-` in the table, a tool the table
+  does not name, or a lookup that failed: `!! <tool>: no release known (<why>); keeps <have>`. A release of another
+  Node major: `!! node: <want> is not of the line 24 of box/mise.toml; keeps <have>`. A tool that is not on the Box
+  and cannot be installed (herdr on an older Box) says `keeps none, it is not on this Box`.
+- Every `mise install`, `mise exec` and `mise latest` of these tools runs under `env -i` with `HOME`, `USER`, `PATH`,
+  `LANG` and the `MISE_*` settings alone, so no install script sees `PROXY_API_KEY` or a Repository secret. On
+  github.com (`GH_HOST` unset) it also gets `MISE_GITHUB_TOKEN`, which holds the Box's `GH_TOKEN`, and what mise runs
+  (an npm install's scripts, a version command) inherits it (an image build's
+  `GITHUB_TOKEN` without one): the installation's 5000 requests an hour, not the 60 that the Boxes behind one address
+  share. A Box without an update makes no such call.
+- Of each tool's installs in `~/.local/share/mise/installs`, the one `config.toml` names, the one before it, any that a
+  process runs from (read from `/proc/*/exe` and `/proc/*/cmdline`, never printed: an argument can hold a secret) and,
+  for T3, the one in `t3-next` stay. Older ones go: `removed <tool> <version>`.
+- Then `mise install --quiet` installs what `config.toml` names and the Box lacks, and repairs a lost shim. The step
+  is `already` when no tool moved and no file changed.
+
+The step `check` then needs every command of the list. In a Launch only a missing base command (`git`, `curl`, `jq`,
+`make`, `python3`, `mise`, `docker`, `incus`) or a missing T3 stops it; a missing tool of mise is a line
+`!! missing on this box: <commands>`. `box.sh tools`, the image build, needs every one.
+
+`latest.tsv` is the Kitchen's to write. One line a tool of `mise.toml`, by its name there, TAB-separated:
+
+```
+# comments start with #
+codex	0.180.0
+node	24.24.0
+aqua:1password/cli	-	1Password's update endpoint did not answer
+```
+
+`<tool> TAB <version>` is the newest stable release, no prerelease, inside the spec of `mise.toml`. `<tool> TAB -
+TAB <reason>` says that no release is known. A version that is not `[0-9][0-9A-Za-z.+-]*` counts as none.
+
+What runs is what `config.toml` names: the shells, `box/bin/agy` and the agents in T3 reach every tool through mise's
+shims. `box.sh serve` starts T3 from its real paths, `"$(mise where node)"/bin/node "$(mise where npm:t3)"/node_modules/t3/<bin>`,
+with `PATH` from `shell.sh` (`box/bin`, `~/.local/bin`, mise's shims): through T3's own shim `mise exec` would put each
+tool's install directory first on T3's `PATH`, and every agent T3 starts would keep the version of T3's start. So a
+new Codex session in a running T3 runs the Codex a later Launch moved to.
+
+### When T3 moves
+
+T3 is the way into the Box, so it moves apart from the other tools. A relaunch installs the newest T3 beside the one
+that serves, and its runtime (`mise exec npm:t3@<new> -- t3 --version`) while the old one serves. `config.toml` keeps
+naming the T3 that serves, so a crash, a keeper restart or a reboot never starts a T3 that has not run; the newest
+waits in `~/.kitchen-setup/t3-next`, which the line `T3 <x> runs and <y> is installed` and the background `browser`
+run read. A plain relaunch ends no agent session. T3 moves only:
+
+- on **Update T3** (`KITCHEN_UPDATE_T3=1`), which ends every agent session;
+- on a new Box, where no T3 has served (no `~/.t3/userdata`): the step `tools` names the newest in `config.toml` at
+  once;
+- when T3 does not answer at the Launch: `T3 does not answer, and <y> is installed: T3 starts on it`.
+
+A move (`t3_move` in `box.sh`) checks `t3_guard`, stops `kitchen-t3-keep.target` and `kitchen-t3.service` in one job,
+and copies `~/.t3/userdata` whole to `~/.t3/userdata.before-<old>` (`cp -a`, `attachments/` as hard links): the SQLite
+files with their `-wal` and `-shm` as they were. `config.toml` then names the new T3, T3 starts, and the usual wait
+follows, until T3 answers with `serverVersion` the new version: `T3 <new> answers; T3 <old>'s userdata is kept in
+~/.t3/userdata.before-<old> until the next update`. If it does not, T3 and its keeper stop, `userdata` moves aside to
+`~/.t3/userdata.failed-<new>`, the copy moves back whole, so no `-wal` of the new T3 meets the old database,
+`config.toml` names the old T3 again, and it starts with the same wait. The log has
+`!! T3 <new> did not answer (<why>): back on T3 <old>, with its threads as before the update`, and the step closes
+`failed`. The Launch goes on when the old T3 answers, and stops with exit 1 when neither does. The new T3 stays
+installed and in `t3-next`, and the next Update T3 tries it again. Only the latest `before-` and `failed-` copy stay.
+
+`<old>` is the T3 that ran on this userdata: on Update T3 the T3 that answers, when it is still installed, also when
+`config.toml` names another (an older `box.sh` let the two part), else the one `config.toml` names. Every Update T3
+whose running T3 is not the newest goes through `t3_move`, so it is always copied first and can always go back. A copy
+that fails (a full disk, a file T3 cannot read) changes nothing: `config.toml` names `<old>`, T3 and its keeper start
+again, and the log has `!! T3 <new>: its data could not be copied (<why>); T3 <old> stays`. The step closes `failed`,
+the Launch goes on, and `<new>` waits in `t3-next`.
+
+#### A T3 that keeps the agent CLIs of its start
+
+A T3 started before #574 went through its mise shim, and `mise exec` put each tool's install directory of that moment
+first on its `PATH` (`~/.local/share/mise/installs/codex/0.174.0/bin`, before `~/.local/share/mise/shims`). That T3
+starts the same Codex, Claude Code and agy for every new session, whatever a later Launch installed, also when it runs
+the newest T3. The Kitchen's read of the Box (`box_state.py`, `t3_agents`) and `box.sh` (`t3_pinned_agents`) find the T3
+server under `kitchen-t3.service` (the unit's `MainPID`, then the first process below it whose program is `t3`; the
+`sudo` of `with_docker` is root's and is passed through), read only `PATH` from its `/proc/<pid>/environ`, never
+another variable (`PROXY_API_KEY` is there) and never a command line, and name the version of each of `codex`, `claude`
+and `github:google-antigravity/antigravity-cli` whose `installs/<tool>/<v>/` comes before the shims. A T3 that
+`box.sh serve` started has `box/bin` and the shims first and keeps none.
+
+When one of them is older than the version `config.toml` names, the Dashboard offers **Restart T3 now** in **Update /
+relaunch box**, also when T3's own version is the newest, and the preview's T3 row says `T3 <v> runs with Codex
+0.174.0, 0.180.0 is installed: Update T3 ... restarts T3, which ends every agent session on the Box`. With
+`KITCHEN_UPDATE_T3=1` and T3's version unchanged, the step `t3` then prints `T3 <v> runs with Codex 0.174.0 (0.180.0
+installed): restarting T3` and restarts the unit (after `t3_guard`); the restart starts T3 the new way, so the next
+Codex moves without one.
+
+#### When T3 reads a new Codex's models
+
+T3 0.1.17 (read in its runtime, `~/.t3/runtime/versions/0.1.17/t3`, a Bun binary whose bundled JavaScript is plain
+text) builds a ready Codex's model list when it starts and again only on a sign-in change or when someone presses
+**Refresh** in T3's provider settings or model picker. It does not watch the `codex` binary or `~/.codex/config.toml`,
+and its periodic provider check skips a Codex that is ready: `shouldRefreshCodexProviderOnInterval` is
+`auth.status !== "unauthenticated" && (status !== "ready" || usageLimits.unavailable.reason === "probeFailed")`. So in a
+T3 that `box.sh serve` started, a new Codex session runs the Codex a Launch moved to at once, but a model that needs
+that Codex (GPT-6.3 Astra) is listed as needing an update until T3 restarts or someone presses Refresh. In a T3 that
+keeps the older Codex, Refresh asks the older Codex again, so only Update T3 brings the model in (inferred: that Refresh resolves `codex` on T3's own `PATH`).
+implementation-notes.md (2026-12-24, "What T3 reads when Codex moves") has the evidence.
+
+## herdr
+
+People open a Box in herdr through its "Add to herdr" link (`herdr-add://`). herdr is a tool of `mise.toml`
+(`aqua:herdrdev/herdr`), and the step `herdr` sets it up as `install-agentic.sh` does on a dev machine:
+
+- `~/.config/herdr/config.toml` is copied from `/.sc/platform/etc/herdr/config.toml` only when the person has none,
+  so their own stays. Without the platform's file nothing is copied. `KITCHEN_HERDR_CONFIG` names another, for tests.
+- `herdr integration install` runs for `claude`, `codex` and `antigravity-cli` (herdr's name for agy), for each that is
+  on the Box (`~/.gemini/config` is made first for agy, since herdr refuses a Box where agy has not made it yet;
+  checked with herdr 0.9.5, `images/boxtest/herdr.sh`). Each adds herdr's hook script (`~/.claude/hooks/herdr-agent-state.sh`, `~/.codex/herdr-agent-state.sh`,
+  `~/.gemini/config/hooks/herdr-agent-state.sh`) and its hook beside the others, in `~/.claude/settings.json`,
+  `~/.codex/hooks.json` (with `[features] hooks = true` in `~/.codex/config.toml`) and `~/.gemini/config/hooks.json`.
+  The Launch's own hooks and settings (the compaction hook, the model proxy) and a person's own stay; herdr 0.9.5
+  writes each once, so a second Launch changes nothing and the step is `already`.
+- A Box without herdr says `!! herdr is not on this Box: the next Launch installs it again` and goes on.
 
 ## The tool bundle
 
-`scripts/box-tools.sh` packs what `mise.toml` pins, for one Kitchen release and one Linux architecture, into a
+`scripts/box-tools.sh` packs the tools of `mise.toml`, for one Kitchen release and one Linux architecture, into a
 signed, relocatable bundle (issue 472). A Launch uses it only in the Kitchen's tool bundle mode, which is off unless
 an operator turns it on (`KITCHEN_TOOL_BUNDLE_STORE`, a `file:///<dir>` or `gh:<owner>/<repo>@<tag>` store, `docs/usage.html`); otherwise a Box gets its tools from the image and
-`box.sh tools` as below. `docs/usage.html`, "The Box's tool bundle", lists the verbs.
+the step `tools` as below. `docs/usage.html`, "The Box's tool bundle", lists the verbs.
 
-- The locks here are the source. `mise.lock` holds `linux-x64`, `linux-arm64` and `macos-arm64` for every pin, and
-  `scripts/box-tools.sh lock-check` fails when one is missing. `mise run image:box:update` locks all three and runs
-  the check.
-- The payload is `sandcastle-tools/`: `bin/mise` (the mise that built it), `config/mise/` (this `mise.toml` as
-  `config.toml`, `mise.lock`, `.mise/locks`), `data/installs/` and `t3/runtime/versions/<version>`. With
+- The bundle carries the newest release of every tool `mise.toml` names, looked up when it is built (#574). Nothing
+  is committed but the specs (`"latest"`, `node = "24"`). `scripts/box-tools.sh build` writes those versions into the
+  payload's `config.toml`, locks them for `linux-x64`, `linux-arm64` and `macos-arm64` into the payload's own
+  `mise.lock` (npm dependency locks under `locks/`), and checks that lock with `lock-check`. Run without a lock,
+  against this directory, `lock-check` checks only that every tool has a smoke command. `pins-digest` hashes
+  `mise.toml`, the only one of `mise.toml`, `mise.lock` and `.mise/` that is here.
+- The payload is `sandcastle-tools/`: `bin/mise` (the mise that built it), `config/mise/` (`config.toml`,
+  `mise.lock`, `locks/`), `data/installs/` and `t3/runtime/versions/<version>`. With
   `MISE_CONFIG_DIR=<root>/config/mise` and `MISE_DATA_DIR=<root>/data`, `bin/mise reshim` makes the shims, wherever
   the payload lies.
 - The npm package `t3` is only a launcher that downloads T3's runtime into `$T3CODE_HOME/runtime/versions/` on its
@@ -86,40 +229,42 @@ an operator turns it on (`KITCHEN_TOOL_BUNDLE_STORE`, a `file:///<dir>` or `gh:<
 ### The tool bundle on a Box
 
 In the tool bundle mode a Launch sends the manifest, and the payload when the Box lacks it, and the step `tools`
-runs `install-bundle.sh install` in place of mise's installers. `box.sh tools`, the image build, never does. The
-order of the steps stays as it is: `tools` and `check` before `github`, the clone, the repository's mise tools and
-its `setup` task.
+runs `install-bundle.sh install` first, as a step of its own, `-- tools: the tool bundle <release> for
+linux-<arch>, offline, on a Box without one`. `box.sh tools`, the image build, never does. A bundle installs only on a
+Box that has none (#574): there it gives the starting versions in `~/.config/mise/config.toml` (the `mise.lock` it writes beside it the
+next step removes, as it removes every lock there). From
+then on the second step `tools` moves each tool by mise at every Launch, as on any Box ("The tools").
 
-- `install-bundle.sh probe`, run by the Launch after it sends the files, prints `tool-bundle: arch <amd64|arm64>`
-  and `tool-bundle: holds <sha256>` for each bundle the Box has installed and unchanged. A Box that holds the
-  bundle gets the manifest alone; the payload is not sent again.
+- `install-bundle.sh probe`, run by the Launch after it sends the files, prints `tool-bundle: arch <amd64|arm64>`.
+  On a Box that has a bundle (a `current` link) it then prints `tool-bundle: current <sha256>`: such a Box never
+  installs another bundle, so the Kitchen sends it no manifest and no payload, reads nothing from its store or
+  cache for it, and logs `The Box has the tool bundle <sha256:12> already: no bundle was sent, and its tools move by
+  mise.` A store that cannot be read does not stop that Launch. On a Box without one it prints
+  `tool-bundle: holds <sha256>` for each staged bundle that is intact; a Box that holds the bundle gets the
+  manifest alone.
 - `install-bundle.sh receive <manifest-base64> [--payload]` writes `~/.kitchen-setup/tool-bundle/manifest.json`.
   With `--payload` stdin is the payload, kept in `incoming/` only when its size and sha256 are the manifest's. A
   payload that broke off or changed in transit is refused with the release's name and nothing of it stays.
 - `install-bundle.sh install <manifest>` works under `~/.local/share/sandcastle-tools/` and holds its lock,
-  `~/.local/share/sandcastle-tools.lock`. A bundle for another architecture is refused before it is unpacked.
-  The payload is checked again, unpacked into `releases/<sha256>.<id>/` and made read-only. Every pinned command
-  must then answer with its exact version from that directory, offline, in a scratch mise and T3 home. Only then
-  does `releases/<sha256>.<id>.verified` record a fingerprint of its files. `current` is replaced in one rename
-  and the release before becomes `previous`; any other release is removed. A directory without its stamp, or a
-  `current.new` left by an interrupted run, is removed at the next run.
-- The login user's tools come from `current`: `~/.local/bin/mise` is a link to the bundle's mise, which reads every
-  pinned install from `current/data/installs` through mise's `shared_install_dirs`
-  (`~/.config/mise/conf.d/sandcastle-tools.toml`). It writes its shims, which run `~/.local/bin/mise`, into the
-  user's own `~/.local/share/mise/shims`. `~/.config/mise/config.toml`, `mise.lock` and `.mise/` are the bundle's,
-  the same pins as `mise.toml` here. T3's runtime is linked into `~/.t3/runtime/versions/<version>` through
-  `current`, so `t3` downloads nothing; a runtime directory T3 downloaded itself stays. The repository's own mise
-  tools install into `~/.local/share/mise` as without a bundle, and the user's own files and installs there stay.
-- When the tools change, `kitchen-t3.service` and its keeper `kitchen-t3-keep.target` are stopped first, in one job,
-  so no agent runs on tools that are being switched and the keeper does not start T3 again; the step `t3` starts both
-  after the setup as on any Launch. A Launch that finds the bundle installed and
-  unchanged leaves T3 and the step as they are (`already`, exit 10 of `install`).
-- A file of the installed release that was edited, added or removed is drift: the probe no longer reports the
-  bundle, the Launch sends the payload again, and the install puts the release back in a new directory.
-- A failed install prints `install-bundle: the tool bundle <release> (linux-<arch>, sha256 <12 hex>): <reason>`, and
-  `box.sh` stops the Launch in the step `tools` with exit 1, before the clone and the setup. The release that was
-  current stays current and the user's tools keep working. Launching again tries again; nothing falls back to a
-  live install or another image.
+  `~/.local/share/sandcastle-tools.lock`. On a Box that has a bundle (a `current` link) it prints
+  `tool-bundle: this Box has the tool bundle <sha256:12> already; its tools move by mise at every Launch`, stops
+  nothing, writes nothing and exits 10: the step closes as `already`. Else a bundle for another architecture is
+  refused before it is unpacked. The payload is checked again, unpacked into `releases/<sha256>.<id>/` and made
+  read-only. Every command of `tool-commands.tsv` must then answer with its exact version from that directory,
+  offline, in a scratch mise and T3 home. Only then does `releases/<sha256>.<id>.verified` record a fingerprint of
+  its files, and `current` is made in one rename. On a Box whose `kitchen-t3.service` runs, nothing is switched:
+  `tool-bundle: T3 serves on this Box, so <the bundle> is not installed: …` and exit 10, since the switch would stop
+  T3 and every agent session, and write older versions over the ones `box.sh` chose. A new Box, whose T3 has not
+  started yet, gets it. The probe of a Box without a bundle whose T3 serves prints `tool-bundle: t3 serves`, and the
+  Kitchen sends it no manifest and no payload.
+- The login user's tools come from `current` and from mise's own installs: `~/.local/bin/mise` is a link to the
+  bundle's mise, which reads the bundle's installs from `current/data/installs` through mise's `shared_install_dirs`
+  (`~/.config/mise/conf.d/sandcastle-tools.toml`). A newer release the step `tools` installs later goes into
+  `~/.local/share/mise/installs`, as without a bundle, and a bundle's install is never removed by it. T3's runtime is
+  linked into `~/.t3/runtime/versions/<version>` through `current`.
+- A failed install prints `install-bundle: the tool bundle <release> (linux-<arch>, sha256 <12 hex>): <reason>`, then
+  `!! the tool bundle <release> did not install (above): mise installs the tools`, and the step closes `failed`. The
+  Launch goes on, and the step `tools` after it installs the tools with mise.
 
 ## A Launch, in order
 
@@ -135,15 +280,16 @@ step `docker`; it adds no device and no setting itself.
 ### 1. Send the files
 
 Send this directory as `box/`, and the repository's `kitchen-setup.toml` from the Launch's branch beside it when
-the repository has one. When the launcher gave a first thread (#438), send `thread/` too, see "The thread". The tar
-holds `box/...` and optionally `kitchen-setup.toml` and `thread/` at its root:
+the repository has one. When the launcher gave a first thread (#438), send `thread/` too, see "The thread". The Kitchen
+sends `latest.tsv` beside them (#574), its table of the newest release of each tool, see "The tools". The tar holds
+`box/...` and optionally `kitchen-setup.toml`, `latest.tsv` and `thread/` at its root:
 
 ```sh
-tar --no-xattrs -C <dir holding box/ and kitchen-setup.toml> -c box [kitchen-setup.toml] [thread] |
-  sc connect <machine> -- 'mkdir -p ~/.kitchen-setup && rm -rf ~/.kitchen-setup/kitchen-setup.toml ~/.kitchen-setup/tool-bundle && tar -x -C ~/.kitchen-setup'
+tar --no-xattrs -C <dir holding box/ and kitchen-setup.toml> -c box [kitchen-setup.toml] [latest.tsv] [thread] |
+  sc connect <machine> -- 'mkdir -p ~/.kitchen-setup && rm -rf ~/.kitchen-setup/kitchen-setup.toml ~/.kitchen-setup/tool-bundle ~/.kitchen-setup/latest.tsv && tar -x -C ~/.kitchen-setup'
 ```
 
-The `rm` drops a `kitchen-setup.toml` of an earlier Launch when the repository has none now, and the tool bundle manifest an earlier Launch sent, so only a Launch in the tool bundle mode installs a bundle. In that mode the Launch then runs `install-bundle.sh probe` and `install-bundle.sh receive`, see "The tool bundle on a Box". A Launch that sends
+The `rm` drops a `kitchen-setup.toml` of an earlier Launch when the repository has none now, a `latest.tsv` of an earlier Launch, so a Launch without one looks the releases up itself, and the tool bundle manifest an earlier Launch sent, so only a Launch in the tool bundle mode installs a bundle. In that mode the Launch then runs `install-bundle.sh probe` and `install-bundle.sh receive`, see "The tool bundle on a Box". A Launch that sends
 `thread/` also runs `rm -rf ~/.kitchen-setup/thread` first, so no file of an earlier first thread is left; a Launch
 without one leaves `thread/` as it is, so a relaunch keeps the thread the Box started. Send the copy of this
 directory that belongs to the Kitchen's own release, not the image's: a Box keeps the scripts of its last Launch.
@@ -175,9 +321,10 @@ wait after about 15). A T3 that does not answer stops the Launch with exit 1. Th
 connection (`kitchen/src/actions/launch/run.rs`): three minutes, plus one last ask.
 
 A T3 that answers keeps running after the step `tools` installed another version, since a restart ends every agent
-session on the Box. The step `t3` then says so: `T3 <x> runs and <y> is installed: ...`. With `KITCHEN_UPDATE_T3=1` in
-its environment, which the Kitchen sets for the Dashboard's **Update T3**, it downloads the installed T3's runtime while the old one
-still serves, and restarts the unit. A T3 that an older `box.sh` started outside the unit is left running.
+session on the Box. The step `t3` then says so: `T3 <x> runs and <y> is installed: ...`, with `<y>` from
+`~/.kitchen-setup/t3-next`. With `KITCHEN_UPDATE_T3=1` in its environment, which the Kitchen sets for the Dashboard's
+**Update T3**, it moves T3 to `<y>`, with a way back, see "When T3 moves". A T3 that an older `box.sh` started outside
+the unit is left running.
 
 T3 puts `https://app.t3.codes`, its hosted app, in every thread's link unless `T3CODE_HOSTED_APP_URL` names another
 origin. `box.sh serve` sets it to `sc-port url <port>`, or `https://<hostname>` when that gives none, so the links name the Box
@@ -283,7 +430,7 @@ so it runs after `secrets` at least once. It changes nothing else on the Box.
 
 | Command | |
 |---|---|
-| `box.sh tools` | The packages and the pinned tools, then the check, then the step `plugins` at the pins. Reads no secrets. The image build runs this |
+| `box.sh tools` | The packages and the latest release of each tool (see "The tools"), then the check, then the step `plugins` at the pins. Reads no secrets. The image build runs this |
 | `box.sh browser [<port>]` | What a Launch starts in the background when the Box is not set up for its T3: the browser's packages, then `t3 browser setup` of the T3 on `<port>` and the one installed, then the note. Appends to `~/.kitchen-setup/browser.log`. See "T3's built-in browser" |
 | `box.sh plugins` | The step `plugins` alone, as a Launch runs it: every plugin the repository wants, moved to its latest release. Reads no secrets |
 | `box.sh pack <name>` | The step `plugins` for one entry of `plugins.toml`, as `~/.kitchen-setup/packs.json` and `kitchen-setup.toml` have it: installed at its latest release, or removed. Exit 2 for a name no entry can have (`^[A-Za-z0-9][A-Za-z0-9._-]*$`), 1 when a command of it failed or `plugins.toml` has no such entry. `sc-skills` runs it, after it checked the name. Reads no secrets |
@@ -574,7 +721,7 @@ read earlier sets it. An sshd without penalties passes.
 A Box made from an older image keeps the old behaviour until `box.sh` of this version runs on it. A Launch sends
 the Kitchen's own copy of this directory, so launching the same target again repairs the Box, sshd included. New
 Boxes get the setting from the image once a new one is built and promoted (`mise run image:box:build-in-project`,
-then `mise run image:box:promote`; `mise run image:box:update` first if the pins should move too). A Box keeps
+then `mise run image:box:promote`). A Box keeps
 the image it was made from; promoting a new image does not change it.
 
 ## Output
@@ -595,7 +742,8 @@ caller's `2>&1` does the same for `secrets` and `pair`. Lines a caller parses:
 
 A step that stops the script has no closing line. The steps of the main form, in order: `packages`, `kvm`,
 `docker`, `dhcp`, `sshd`, `tools`, `check`, `github`, `repo`, `kitchen-setup.toml`, `plugins`, `setup`, `proxy`, `shells`, `skill`,
-`instructions`, `compaction`, `t3`, `browser`, `ports`, `project`, `thread`. `box.sh tools` prints the first seven, then `plugins` and its own `browser`. kitchen-setup closed phase 4 as `already` when no step printed
+`instructions`, `compaction`, `herdr`, `t3`, `browser`, `ports`, `project`, `thread`. In the tool bundle mode `tools`
+comes twice, the bundle's first. `box.sh tools` prints the first seven, then `plugins` and its own `browser`. kitchen-setup closed phase 4 as `already` when no step printed
 `   done <n>s` or `   failed <n>s`.
 
 Everything T3 prints after `== 5. pairing` can hold a pairing token, as words or as a QR code. Keep none of it in a
@@ -863,10 +1011,11 @@ cannot:
    T3** does. A Box from the image does not download it at T3's first start.
 3. The Chrome that `browser.tsv` pins for the image's T3, from the address T3 downloads it from. Its size and sha256
    must be the pinned ones, as T3 checks its own download, and it is unpacked as T3 unpacks it into the place T3
-   looks, as the login user. It must start (`--version` loads every library), or the build stops. A T3 that
-   `browser.tsv` has no row for stops the build too, and a test fails while `mise.toml` pins such a T3: after
-   `image:box:update` moves T3, `scripts/t3-chrome-pins.sh ~/.t3/runtime/versions/<version>/t3` prints its rows from
-   T3's own bundle.
+   looks, as the login user. It must start (`--version` loads every library), or the build stops. A T3 newer than
+   `browser.tsv`, as a build of the latest release often has, gets its Chrome's version, size and sha256 from its own
+   runtime, where T3 keeps them, read as `scripts/t3-chrome-pins.sh ~/.t3/runtime/versions/<version>/t3` reads them.
+   When neither names it, the build says `!! neither box/browser.tsv nor T3 <version>'s runtime names its Chrome: T3
+   downloads it on first use` and goes on.
 4. `t3 browser setup` of that T3, as below, which writes the note.
 
 The note, `~/.kitchen-setup/browser-ready`, holds `packages <sha256 of browser_packages>`, and for each T3 whose setup
@@ -1093,14 +1242,15 @@ too. `--dissociate` copies what the clone needs, so the clone does not depend on
 | Form | 0 | Not 0 |
 |---|---|---|
 | `secrets` | written | the files could not be written |
-| main form | the Box is set up. The repository's `setup` task may have failed (step `setup` closes `failed`) | 1: a tool bundle that did not install (`box.sh: the tool bundle <release> did not install (above); the Box goes no further`), a pull request from a fork, `kvm` required and missing, a pinned tool missing (`box.sh: missing on this box: <tools>`), an sshd that refuses its configuration or keeps the `noauth` penalty (see "sshd"), T3 not answering after its restart, a missing argument, a missing `~/.kitchen-setup/env`, or a `<proxy-url>` without `PROXY_API_KEY` (bash's `unbound variable`, inside the step `proxy`). Any other command that fails, such as `gh repo clone`, ends the script with its own code |
+| main form | the Box is set up. The repository's `setup` task may have failed (step `setup` closes `failed`) | 1: a pull request from a fork, `kvm` required and missing, a base command or T3 missing (`box.sh: missing on this box: <tools>`), neither the new nor the old T3 answering after an update (see "When T3 moves"), an sshd that refuses its configuration or keeps the `noauth` penalty (see "sshd"), T3 not answering after its restart, a missing argument, a missing `~/.kitchen-setup/env`, or a `<proxy-url>` without `PROXY_API_KEY` (bash's `unbound variable`, inside the step `proxy`). Any other command that fails, such as `gh repo clone`, ends the script with its own code |
 | `pair` | links printed | T3's own code, after `!! t3 pair failed (exit <n>)`; 1 without `~/.kitchen-setup/env` |
-| `tools` | every pinned tool answers, sshd has no `noauth` penalty, and every plugin is at its pin | 1 with `box.sh: a plugin did not install (above)`, or `box.sh: missing on this box: <tools>`, `box.sh: sshd refuses its configuration: <why>` or `box.sh: sshd penalises connections that never authenticate (noauth)`, or the failing command's code |
+| `tools` | every tool of `mise.toml` answers, sshd has no `noauth` penalty, and every plugin is at its pin | 1 with `box.sh: a plugin did not install (above)`, or `box.sh: missing on this box: <tools>`, `box.sh: sshd refuses its configuration: <why>` or `box.sh: sshd penalises connections that never authenticate (noauth)`, or the failing command's code |
 
 ## Publish with jot
 
-The Box image pins jot from the [public release repository](https://github.com/moyn-dev/homebrew-jot/releases).
-mise checks the download against the SHA-256 in `mise.lock`. The image build and each Launch run `jot version`.
+The Box gets jot's latest release from the [public release repository](https://github.com/moyn-dev/homebrew-jot/releases),
+as every tool of `mise.toml` ("The tools"). mise checks the download against GitHub's sha256 digest of the asset. The
+image build and each Launch run `jot version`.
 The Kitchen itself needs no jot binary.
 
 When the launcher has configured an automation token in the Kitchen, run `jot ls --mine` to list their deploys
@@ -1108,7 +1258,7 @@ or `jot push <path>` to publish as them. No `jot login` is needed on the Box. Th
 call, so a new Launch updates the token even for an agent already running in T3. It sets `JOT_TOKEN`,
 `JOT_SERVER=https://jot.moyn.dev` and `JOT_DISABLE_KEYRING=1` for jot alone. With a different `--server` or
 without a launcher token, jot uses the caller's own credentials and settings. The wrapper sets
-`JOT_NO_AUTO_UPDATE=1` so updates follow the image's pins.
+`JOT_NO_AUTO_UPDATE=1` so updates come by the step `tools`.
 
 Anyone who can run code on the Box can read the token, including repository setup tasks. Removing a token
 from the Kitchen takes effect on a Box at its next Launch. Revoke the token in jot to invalidate existing
@@ -1368,10 +1518,10 @@ GitHub, the checkout of the requested target, setup, agents, T3. A Box that exis
 Everything a Launch writes is under `~/.kitchen-setup`: `box/`, `kitchen-setup.toml`, `env`, `github-renewal`,
 `github-grants/` (a file per grant, see "Grants"), `repository` (the Box's repository, `owner/name`), `agent.env` (the proxy's variables for Claude Code and agy; empty without a proxy), `shell.sh` (sourced from the top of
 `~/.bashrc`; a caller that needs the Box's environment sources it too), `t3.log` (T3's output, a dated
-`-- T3 starts` line at each start) and `t3.log.1` (the log before the start that found it over 10 MiB), `github-token.lock`, `ghcr-login` (a `docker login ghcr.io` made on the Box), `ports-opened` (empty: the step `ports` opened 8000 to 8999 once), `browser-ready` (the note of T3's browser) and `browser.log` (the background setup's runs). Outside it: T3's runtime and the pinned Chrome under `~/.t3` from the image build, the clone `~/<repo>`, `~/.bashrc` (one line at its top),
+`-- T3 starts` line at each start) and `t3.log.1` (the log before the start that found it over 10 MiB), `github-token.lock`, `ghcr-login` (a `docker login ghcr.io` made on the Box), `ports-opened` (empty: the step `ports` opened 8000 to 8999 once), `browser-ready` (the note of T3's browser), `browser.log` (the background setup's runs), `latest.tsv` (the Kitchen's table of releases, see "The tools") and `t3-next` (the newest T3, installed and not yet serving, see "When T3 moves"). Outside it: T3's runtime and the pinned Chrome under `~/.t3` from the image build, the clone `~/<repo>`, `~/.bashrc` (one line at its top),
 `~/.codex/config.toml` (with a proxy, its provider, and what Codex writes for its plugins; every top-level `model_provider` of the user's is replaced by the proxy's, a profile's own stays), `~/.gemini/antigravity-cli/settings.json` with a proxy (a file that is not JSON is left alone, with a `!!` line), `providerInstances.antigravity` in `~/.t3/userdata/settings.json` with a proxy and an `agy`, `skills/sandcastle/` and `skills/publish-port/` in `~/.claude`, `skills/sandcastle/` in `~/.codex`, `skills/github-access/`, `skills/deliver-issue/`, `skills/slice-handoff/` and `skills/quiet-wait/` in `~/.claude`, `~/.codex` and `~/.gemini/config`, `~/.claude/plugins/`, `~/.codex/plugins/`, `~/.gemini/config/plugins/` and each agent's `pstack-models.md`, `skills/<name>/` of tstack in `~/.claude` and `~/.codex` (each with `.kitchen-skill`), `~/.kitchen-setup/plugins/` (the versions agy was given, and the tstack commit each of Claude Code and Codex was given), `~/.kitchen-setup/packs.json` (the choices of `sc-skills`) with `packs.lock` and `plugins.lock`, `~/.kitchen-setup/marketplaces/` (Codex's local marketplace of ponytail's tag), `~/.config/ponytail/config.json` and `pluginConfigs` in `~/.claude/settings.json` (ponytail's defaults), the section between `<!-- kitchen-box: begin, written by box/box.sh -->` and
 `<!-- kitchen-box: end -->` in `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, the global git config, `credHelpers` in `~/.docker/config.json`, the user unit
-`~/.config/systemd/user/kitchen-t3.service` and its keeper `~/.config/systemd/user/kitchen-t3-keep.target`, `~/.config/mise/` from `box.sh tools`, and, with `sudo`,
+`~/.config/systemd/user/kitchen-t3.service` and its keeper `~/.config/systemd/user/kitchen-t3-keep.target`, `~/.config/mise/config.toml` (the exact version of each tool, which `box.sh` owns), `~/.t3/userdata.before-<old>` and `~/.t3/userdata.failed-<new>` (see "When T3 moves"), `~/.config/herdr/config.toml` when it had none and herdr's hooks (see "herdr"), and, with `sudo`,
 `/etc/systemd/network/10-netplan-eth0.network.d/kitchen-setup-dhcp.conf` and `/etc/ssh/sshd_config.d/10-kitchen-box.conf`, `/etc/docker/daemon.json` and the link `/usr/local/bin/docker-credential-kitchen`.
 The step `ports` adds a file per open port to `/etc/sandcastle/ports.d/`, through `sc-port`.
 With the git cache on, every `git clone` on the Box, the step `repo`'s first, writes mirrors and their locks under

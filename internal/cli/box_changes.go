@@ -63,7 +63,17 @@ type kitchenChangelog struct {
 type kitchenT3 struct {
 	Running   *string `json:"running"`
 	Installed *string `json:"installed"`
-	Pinned    *string `json:"pinned"`
+	Latest    *string `json:"latest"`
+	// Pinned is latest under its name before #574, from an older Kitchen.
+	Pinned *string `json:"pinned"`
+	// Agents are the agent CLIs the running T3 keeps older than the installed ones; only Update T3 moves them.
+	Agents []kitchenOlderAgent `json:"agents"`
+}
+
+type kitchenOlderAgent struct {
+	Name      string `json:"name"`
+	Running   string `json:"running"`
+	Installed string `json:"installed"`
 }
 
 type kitchenThread struct {
@@ -198,9 +208,20 @@ func changesText(changes kitchenChanges, notes bool) string {
 	default:
 		fmt.Fprintf(&b, "State: as of %s\n", changes.Known.ObservedAt)
 	}
-	if changes.T3.Running != nil || changes.T3.Pinned != nil {
+	if changes.T3.Latest != nil {
+		fmt.Fprintf(&b, "T3: %s running, %s installed, %s latest\n",
+			orDashPointer(changes.T3.Running), orDashPointer(changes.T3.Installed), orDashPointer(changes.T3.Latest))
+	} else if changes.T3.Running != nil || changes.T3.Pinned != nil {
 		fmt.Fprintf(&b, "T3: %s running, %s installed, %s pinned\n",
 			orDashPointer(changes.T3.Running), orDashPointer(changes.T3.Installed), orDashPointer(changes.T3.Pinned))
+	}
+	if len(changes.T3.Agents) > 0 {
+		kept := make([]string, 0, len(changes.T3.Agents))
+		for _, agent := range changes.T3.Agents {
+			kept = append(kept, fmt.Sprintf("%s %s, %s is installed", agent.Name, agent.Running, agent.Installed))
+		}
+		fmt.Fprintf(&b, "T3 %s runs with %s: Update T3 restarts T3, which ends every agent session\n",
+			orDashPointer(changes.T3.Running), strings.Join(kept, "; "))
 	}
 	if len(changes.Working) > 0 {
 		titles := make([]string, 0, len(changes.Working))

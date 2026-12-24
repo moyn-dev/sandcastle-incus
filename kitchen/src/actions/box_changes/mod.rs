@@ -5,13 +5,15 @@
 //!   it with T3's every [`state::READ_EVERY`], a Launch before and after it runs, and `box_states`
 //!   keeps the last answer, so a stopped Box shows what it had and when. Nothing here starts a Box.
 //! - **What a Launch installs** is this Kitchen's Box files (`sources`, [`embedded`]) and the newest
-//!   releases GitHub lists (`upstream`), read in the background for all Boxes at once.
+//!   stable release of each tool and pack (`upstream`, read in the background for all Boxes at
+//!   once), which a Launch sends to the Box as `latest.tsv` (`latest`).
 //! - **The preview** (`preview::build`) compares the two, part by part, the way `box.sh` decides.
 //! - **The history** is one `box_launch_changes` row per Launch that ended: the parts that changed
 //!   between the state before and after, what the preview expected, and where they differ.
 
 pub mod diff;
 pub mod history;
+pub mod latest;
 pub mod preview;
 pub mod sources;
 pub mod state;
@@ -25,13 +27,12 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use self::preview::{Blobs, Built};
-use self::state::{BoxState, Observed};
+use self::state::{BoxState, Observed, OlderAgent};
 use self::upstream::{Health, Known};
 use crate::actions::attention::{self, State as T3State};
 use crate::actions::launch;
 
 use crate::actions::t3::ThreadState;
-use crate::actions::t3_version;
 use crate::models::{BoxId, BoxRecord, KitchenFile, RecordedState};
 
 /// A state older than this is shown as the last known one, with its time.
@@ -104,12 +105,16 @@ pub enum Knowledge {
     },
 }
 
-/// The T3 of a Box: what runs, what is installed and what this Kitchen pins.
+/// The T3 of a Box: what runs, what is installed and the newest release a Launch installs.
 #[derive(Debug, Clone, Serialize)]
 pub struct T3 {
     pub running: Option<String>,
     pub installed: Option<String>,
+    pub latest: Option<String>,
+    /// `latest` under its name from before #574, which an older `sc box changes` prints.
     pub pinned: Option<String>,
+    /// The agent CLIs the running T3 keeps older than the installed ones, which Update T3 moves.
+    pub agents: Vec<OlderAgent>,
 }
 
 /// A thread a T3 restart would end.
@@ -224,7 +229,9 @@ pub async fn preview(record: &BoxRecord) -> laravel::Result<Preview> {
         t3: T3 {
             running: state.and_then(|state| state.t3_running.clone()),
             installed: state.and_then(|state| state.tools.as_ref()?.get(sources::T3_MISE).cloned()),
-            pinned: t3_version::pinned().map(String::from),
+            latest: latest::newest_t3(&known).map(String::from),
+            pinned: latest::newest_t3(&known).map(String::from),
+            agents: state.map(BoxState::t3_older_agents).unwrap_or_default(),
         },
         built,
         working,

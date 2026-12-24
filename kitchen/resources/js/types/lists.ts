@@ -117,6 +117,15 @@ export interface T3Versions {
     installed: string | null;
     /** The version an update brings the Box to; `null` when it runs that one or a newer. */
     update: string | null;
+    /** The agent CLIs the running T3 keeps older than the installed ones; Update T3 restarts T3 onto them. */
+    agents?: OlderAgent[];
+}
+
+/** An agent CLI T3 started at `running`, from its start, while `installed` is newer. */
+export interface OlderAgent {
+    name: string;
+    running: string;
+    installed: string;
 }
 
 /** Why a thread has its health, with the numbers the rule rests on (`actions::health`). */

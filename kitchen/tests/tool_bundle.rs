@@ -147,7 +147,12 @@ fn the_probe_says_the_boxs_architecture_and_what_it_holds() {
     let holds = Holds::parse("sc: noise\ntool-bundle: arch arm64\ntool-bundle: holds abc\ntool-bundle: holds def\n");
     assert_eq!(holds.arch, Some(LinuxArch::Arm64));
     assert_eq!(holds.digests, ["abc", "def"]);
+    assert_eq!(holds.current, None);
+    let current = Holds::parse("tool-bundle: arch amd64\ntool-bundle: current abc\n");
+    assert_eq!(current.current.as_deref(), Some("abc"));
     assert_eq!(Holds::parse("tool-bundle: arch riscv64\n").arch, None);
+    let serving = Holds::parse("tool-bundle: arch amd64\ntool-bundle: t3 serves\n");
+    assert!(serving.t3_serves && serving.current.is_none());
 }
 
 #[laravel::test]
@@ -322,6 +327,54 @@ fn bundle_app() -> Application {
             ("KITCHEN_TOOL_BUNDLE_CACHE", dir.join("cache").display().to_string()),
         ])
         .create()
+}
+
+/// A Kitchen in the mode whose store holds nothing, so any read of a bundle fails.
+fn empty_store_app() -> Application {
+    kitchen()
+        .with_envs([
+            (
+                "KITCHEN_TOOL_BUNDLE_STORE",
+                "file:///nowhere/kitchen-tool-bundles".to_owned(),
+            ),
+            ("KITCHEN_TOOL_BUNDLE_RELEASE", RELEASE.to_owned()),
+            (
+                "KITCHEN_TOOL_BUNDLE_ALLOWED_SIGNERS",
+                "/nowhere/allowed_signers".to_owned(),
+            ),
+            (
+                "KITCHEN_TOOL_BUNDLE_CACHE",
+                Store::dir_of("empty").join("cache").display().to_string(),
+            ),
+        ])
+        .create()
+}
+
+#[laravel::test(app = empty_store_app)]
+async fn a_box_with_a_bundle_gets_none_and_the_store_is_not_read(app: Application) -> laravel::Result<()> {
+    let processes = sc("tool-bundle: arch amd64\ntool-bundle: current 0123456789abcdef\n", "");
+    let job = launch(&app).await?;
+    let text = log_since(&job).await?;
+
+    assert_eq!(job.state, JobState::Done, "{:?} {text}", job.failure);
+    assert!(
+        commands(&processes)
+            .iter()
+            .all(|command| !command.contains("install-bundle.sh receive")),
+        "no manifest and no payload go to a Box that has a bundle"
+    );
+    assert!(
+        text.contains(
+            "The Box has the tool bundle 0123456789ab already: no bundle was sent, and its tools move by mise."
+        ),
+        "{text}"
+    );
+    assert!(
+        !Store::dir_of("empty").join("cache").exists(),
+        "nothing was fetched into the cache"
+    );
+
+    Ok(())
 }
 
 async fn launch(app: &Application) -> laravel::Result<Job> {

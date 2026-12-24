@@ -248,14 +248,15 @@ SC=./bin/sandcastle bash scripts/box-image.sh promote "$@"
 """
 
 [tasks."image:box:update"]
-description = "Move the Box's tool pins in images/box/mise.toml to their latest releases, and images/box/mise.lock with them. Commit the diff, then image:box:build-in-project"
+description = "Print what a Box image build would install today, the latest release of each tool of images/box/mise.toml (no file changes for them), and move the pins of images/box/plugins.toml to their latest releases. Commit that diff, then image:box:build-in-project"
 run = "bash scripts/box-image.sh update"
 
 [tasks."test:box"]
 description = "Lint the Box's scripts and their tests with shellcheck, then run the tests (images/boxtest)"
 run = [
-  "mise x shellcheck@0.11 -- shellcheck -x -s bash images/box/box.sh images/box/github-token.sh images/box/bin/gh images/box/bin/agy images/box/bin/git images/box/bin/kitchen-git-cache images/box/bin/sc images/box/bin/sc-adm images/box/bin/compact-handoff images/box/bin/sc-skills scripts/box-image.sh scripts/t3-chrome-pins.sh images/boxtest/tools.sh images/boxtest/image.sh scripts/box-tools.sh images/boxtest/bundle.sh",
+  "mise x shellcheck@0.11 -- shellcheck -x -s bash images/box/box.sh images/box/github-token.sh images/box/bin/gh images/box/bin/agy images/box/bin/git images/box/bin/kitchen-git-cache images/box/bin/sc images/box/bin/sc-adm images/box/bin/compact-handoff images/box/bin/sc-skills scripts/box-image.sh scripts/t3-chrome-pins.sh images/boxtest/tools.sh images/boxtest/image.sh scripts/box-tools.sh images/boxtest/bundle.sh images/box/install-bundle.sh images/boxtest/install.sh images/boxtest/fake-mise images/boxtest/herdr.sh",
   "bash images/boxtest/tools.sh",
+  "bash images/boxtest/herdr.sh",
   "bash images/boxtest/image.sh",
 ]
 

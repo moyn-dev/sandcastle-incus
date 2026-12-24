@@ -67,7 +67,7 @@ out=$(run $b build --from images:debian/13/cloud </dev/null)
 check "the build creates its machine in the project, from the image it is given" "sc create kitchen-box-$today-" grep "images:debian/13/cloud SANDCASTLE_PROJECT=boxes" "$CALLS"
 check "the build waits for cloud-init before it sends anything" "cloud-init status --wait" sed -n '/cloud-init/{p;q};/connect/q' "$CALLS"
 check "the machine is sent images/box as box/" "box/box.sh" tar -tf "$tmp/sent.0"
-check "the machine is sent images/box whole" "box/.mise/locks/" tar -tf "$tmp/sent.0"
+check "the machine is sent images/box whole" "box/1password.asc" tar -tf "$tmp/sent.0"
 exact "the machine is not sent the tests" "0" grep -c boxtest <(tar -tf "$tmp/sent.0")
 check "the machine unpacks it into ~/.kitchen-setup" "tar -x -C ~/.kitchen-setup" cat "$CALLS"
 check "the machine runs box.sh tools" "connect kitchen-box-$today-" grep "box.sh tools" "$CALLS"
@@ -165,27 +165,32 @@ new_copy() {
   cp -r scripts images "$copy/"
   git init -q "$copy"
 }
-# Update: every exact pin moves to mise latest; node keeps its major. mise notes its calls.
+# Update prints what a build would install today: mise latest of each tool, node within its major, and op from
+# 1Password's endpoint. It changes no file of the tools. mise and curl note their calls.
 cat > "$tmp/bin/mise" <<'SH'
 #!/usr/bin/env bash
-echo "mise $*" >> "$CALLS"
-[ "$1" != latest ] || case $2 in claude) echo 9.9.9 ;; *) awk -v t="$2" 'index($0, t " = ") == 1 || index($0, "\"" t "\" = ") == 1 { match($0, /"[0-9]+\.[0-9]+\.[0-9]+"/); print substr($0, RSTART + 1, RLENGTH - 2) }' mise.toml ;; esac
+echo "mise $* versions-host=${MISE_USE_VERSIONS_HOST:-}" >> "$CALLS"
+[ "$1" != latest ] || case $2 in claude) echo 9.9.9 ;; node@24) echo 24.99.0 ;; aqua:herdrdev/herdr) exit 1 ;; *) echo 1.0.0 ;; esac
 SH
 chmod +x "$tmp/bin/mise"
-check "update includes the public jot release" "github:moyn-dev/homebrew-jot" run $b update --dry-run
-check "update lists the exact pins" "github:superradcompany/microsandbox" run $b update --dry-run
-exact "update leaves node to its major" "0" grep -c "^ *node " <(run $b update --dry-run)
+cat > "$tmp/bin/curl" <<'SH'
+#!/usr/bin/env bash
+echo "curl $*" >> "$CALLS"
+case "$*" in *app-updates.agilebits.com/check/1/0/CLI2/en/2.0.0/N*) echo '{"version":"2.44.0"}' ;; *) exit 22 ;; esac
+SH
+chmod +x "$tmp/bin/curl"
+check "update includes the public jot release" "github:moyn-dev/homebrew-jot latest" run $b update --dry-run
+check "update lists every tool with its spec" "node 24" run $b update --dry-run
 : > "$CALLS"
 new_copy
 out=$(cd "$copy" && run $b update)
-check "update says what moves" "claude 2.1.336 -> 9.9.9" echo "$out"
-check "update says what stays" "gh 2.106.0" echo "$out"
-check "update reads a pin written as a table, agy's" "github:google-antigravity/antigravity-cli 1.5.31" echo "$out"
-check "update locks the moves for every platform" "mise lock --platform linux-x64,linux-arm64,macos-arm64 claude@9.9.9" cat "$CALLS"
-exact "update locks nothing else by name" "1" grep -c "@" "$CALLS"
-check "update then bumps the lock within every pin" "mise lock --bump --platform linux-x64,linux-arm64,macos-arm64" cat "$CALLS"
-check "update checks that every pin is locked for every platform" "lock-check: every pin is locked for linux-x64 linux-arm64 macos-arm64" echo "$out"
-
+check "update says what a build would install" "claude 9.9.9" echo "$out"
+check "node within its major" "node 24.99.0" echo "$out"
+check "op from 1Password's endpoint" "aqua:1password/cli 2.44.0" echo "$out"
+check "a tool mise knows no release of is a line" "!! aqua:herdrdev/herdr: no release known" echo "$out"
+check "update asks with mise's versions host off, which lags" "mise latest codex versions-host=false" cat "$CALLS"
+exact "update changes no file of the tools" "" sh -c "cmp images/box/mise.toml '$copy/images/box/mise.toml' && cmp images/box/tool-commands.tsv '$copy/images/box/tool-commands.tsv'"
+exact "and locks nothing" "0" grep -c "mise lock" "$CALLS"
 
 check "update plans the plugins' pins" "2. plugins   in images/box/plugins.toml, to the latest GitHub release of each: pstack mattpocock-skills ponytail" run $b update --dry-run
 check "and the commits of the sets of skills" "3. skills    in images/box/plugins.toml, to the head of its branch: tstack" run $b update --dry-run

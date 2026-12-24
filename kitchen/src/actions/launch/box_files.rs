@@ -7,10 +7,11 @@ use super::FirstThread;
 
 include!(concat!(env!("OUT_DIR"), "/box_files.rs"));
 
-/// The tar a Launch sends to a Box: `box/...`, and the repository's `kitchen-setup.toml` beside
-/// it when the repository has one, and `thread/` when the launcher gave a first thread
-/// (`images/box/README.md`, "Send the files").
-pub fn archive(kitchen_setup: Option<&str>, thread: Option<&FirstThread>) -> io::Result<Vec<u8>> {
+/// The tar a Launch sends to a Box: `box/...`, `latest.tsv` (the newest release of each tool,
+/// `box_changes::latest`), the repository's `kitchen-setup.toml` beside them when the repository
+/// has one, and `thread/` when the launcher gave a first thread (`images/box/README.md`, "Send the
+/// files").
+pub fn archive(kitchen_setup: Option<&str>, thread: Option<&FirstThread>, latest: &str) -> io::Result<Vec<u8>> {
     // The files are dated now: GNU tar warns about a time stamp of 0.
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -19,6 +20,7 @@ pub fn archive(kitchen_setup: Option<&str>, thread: Option<&FirstThread>) -> io:
     for (path, executable, bytes) in BOX_FILES {
         append(&mut tar, path, if *executable { 0o755 } else { 0o644 }, now, bytes)?;
     }
+    append(&mut tar, "latest.tsv", 0o644, now, latest.as_bytes())?;
     if let Some(text) = kitchen_setup {
         append(&mut tar, "kitchen-setup.toml", 0o644, now, text.as_bytes())?;
     }

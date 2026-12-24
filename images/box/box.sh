@@ -13,9 +13,9 @@
 #                                                         one, see the step thread
 #   box.sh branch <issues|pull> <n> [<branch>]            in a clone: switch to the branch for <n>, see branch()
 #   box.sh setup                                          in a clone: run the repo's mise task setup, if it has one
-#   box.sh tools                                          only the packages and what box/mise.toml pins, then a
-#                                                         check: what `mise run image:box:build-in-project`
-#                                                         saves. Reads no secrets
+#   box.sh tools                                          only the packages and the latest release of each tool of
+#                                                         box/mise.toml, then a check: what `mise run
+#                                                         image:box:build-in-project` saves. Reads no secrets
 #   box.sh kitchen                                        what ~/.kitchen-setup/kitchen-setup.toml asks for, see
 #                                                         kitchen()
 #   box.sh pair                                           print a T3 pairing link
@@ -124,7 +124,7 @@ apt_install() {
 browser_packages='libnss3 libglib2.0-0t64 libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libdbus-1-3 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxrandr2 libxkbcommon0 libgbm1 libasound2t64 libexpat1 fontconfig fonts-liberation'
 packages='git curl ca-certificates gnupg python3 build-essential jq file tmux unzip xz-utils zstd ripgrep sqlite3 acl less docker.io docker-compose-v2 incus-client'
 # What a box must answer to, image or not.
-commands='git curl jq make python3 mise gh claude codex agy node t3 msb jot docker incus sc sc-adm op'
+commands='git curl jq make python3 mise gh claude codex agy node t3 msb jot docker incus sc sc-adm op herdr'
 # sshd's penalty for a connection that closes without trying to authenticate, set to nothing. The others stay.
 sshd_set='PerSourcePenalties noauth:0'
 # Before the base image's drop-ins: sshd keeps the first value it reads for each penalty.
@@ -238,27 +238,223 @@ tools() {
     sudo systemctl try-reload-or-restart ssh
   fi
 
-  # A Launch that sent a tool bundle (README.md, "The tool bundle on a Box") installs it in place of mise's
-  # installers: offline, checked, switched in one rename, with T3 stopped while its tools change. Only the main form
-  # does: box.sh tools, the image build, stays as it is.
-  local bundle=$home/tool-bundle/manifest.json
-  if [ "${1:-}" = launch ] && [ -f "$bundle" ]; then
-    step "tools: the tool bundle $(jq -r .release "$bundle") for linux-$(jq -r .linux_arch "$bundle"), offline"
-    local rc=0
+  tool_step "${1:-image}"
+  tools_check "${1:-image}"
+}
+
+# The tools of box/mise.toml (README.md, "The tools"). box/mise.toml names each with "latest", or node with its major
+# line, and the tools' options. box.sh owns ~/.config/mise/config.toml and writes there the exact version of each tool
+# that the Box runs, with those options. Each tool moves on its own: have is the version config.toml names, want the
+# newest release, from ~/.kitchen-setup/latest.tsv when the Launch sent it, else looked up here. A newer want is
+# installed beside have and checked; only then does config.toml name it. Anything that fails leaves have, with a line
+# "!! <tool>: ...; keeps <have>", and never fails the Launch.
+cfg_file=$HOME/.config/mise/config.toml
+mise_data=${MISE_DATA_DIR:-$HOME/.local/share/mise}
+# T3 that is installed and has not served yet: the step t3 moves to it (README.md, "When T3 moves").
+t3_next_file=$home/t3-next
+op_tool=aqua:1password/cli
+# t3_installed_version   the newest T3 installed: the one t3-next names, else the one config.toml names
+t3_installed_version() { cat "$t3_next_file" 2>/dev/null || (cd && mise current npm:t3 2>/dev/null) || true; }
+# t3_pinned_agents   one line "<install dir name> <version>" for each of codex, claude and agy whose install dir comes
+# before mise's shims on the PATH of the T3 server under kitchen-t3.service: a T3 started through its shim keeps them
+# for every session (README.md, "When T3 moves"). Reads only PATH of T3's environment and prints nothing else of it.
+# The Kitchen's box_state.py reads the same (t3_agents); KITCHEN_PROC names another /proc, for the tests.
+t3_pinned_agents() {
+  local proc=${KITCHEN_PROC:-/proc} pid queue t3='' entry rest tool v
+  pid=$(systemctl --user show -p MainPID --value kitchen-t3.service 2>/dev/null) || return 0
+  [[ $pid =~ ^[1-9][0-9]*$ ]] || return 0
+  queue=("$pid")
+  while [ "${#queue[@]}" -gt 0 ]; do
+    pid=${queue[0]} queue=("${queue[@]:1}")
+    if [ "$(basename "$(readlink "$proc/$pid/exe" 2>/dev/null)" 2>/dev/null)" = t3 ]; then t3=$pid; break; fi
+    # shellcheck disable=SC2207 # pids, one a word
+    queue+=($(cat "$proc/$pid"/task/*/children 2>/dev/null))
+  done
+  [ -n "$t3" ] || return 0
+  while IFS= read -r -d: entry; do
+    [ "${entry%/}" != "$mise_data/shims" ] || break
+    rest=${entry#"$mise_data/installs/"}
+    tool=${rest%%/*} v=${rest#*/}
+    v=${v%%/*}
+    [ "$rest" != "$entry" ] && [ "$rest" != "$tool" ] && [ -n "$v" ] || continue
+    # mise's aliases (latest, 0.174) are links to a version's directory: that version is what T3 keeps.
+    [ ! -L "$mise_data/installs/$tool/$v" ] || v=$(basename "$(readlink -f "$mise_data/installs/$tool/$v")")
+    [[ $v =~ ^[0-9]+(\.[0-9]+)+$ ]] || continue
+    case $tool in codex | claude | github-google-antigravity-antigravity-cli) echo "$tool $v" ;; esac
+  done < <(grep -z '^PATH=' "$proc/$t3/environ" 2>/dev/null | head -zn1 | tr -d '\0' | sed 's/^PATH=//'; printf ':') |
+    awk '!seen[$1]++'
+}
+# t3_older_agents   "Codex 0.174.0 (0.180.0 installed)" for each agent CLI T3 keeps at another version than
+# config.toml names, joined with ", "; nothing when T3 keeps none.
+t3_older_agents() {
+  local dir v tool name have out=()
+  while read -r dir v; do
+    case $dir in
+      codex) tool=codex name=Codex ;;
+      claude) tool=claude name='Claude Code' ;;
+      *) tool=github:google-antigravity/antigravity-cli name=agy ;;
+    esac
+    have=$(cd && mise current "$tool" 2>/dev/null) || have=''
+    [ -z "$have" ] || [ "$have" = "$v" ] || out+=("$name $v ($have installed)")
+  done < <(t3_pinned_agents)
+  local IFS=,
+  [ "${#out[@]}" -eq 0 ] || printf '%s\n' "${out[*]}" | sed 's/,/, /g'
+}
+# A version as the Kitchen's table or a lookup gives it; anything else is no version.
+valid_version() { [[ ${1:-} =~ ^[0-9][0-9A-Za-z.+-]*$ ]]; }
+# newer <a> <b>   a is a later version than b
+newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; }
+# tool_env <command...>   the command in an environment of its own: HOME, USER, PATH, LANG and the MISE_* settings, so
+# no install script of a tool sees PROXY_API_KEY, GH_TOKEN or a Repository secret. On github.com alone (GH_HOST unset)
+# it gets MISE_GITHUB_TOKEN, from the Box's GH_TOKEN, else an image build's GITHUB_TOKEN: a token raises GitHub's limit
+# from the 60 an hour that the Boxes behind one address share.
+tool_env() {
+  local e=(HOME="$HOME" USER="${USER:-$(id -un)}" PATH="$PATH" LANG="${LANG:-C.UTF-8}") v token=''
+  for v in $(compgen -e); do
+    if [[ $v == MISE_* ]] && [ "$v" != MISE_GITHUB_TOKEN ]; then e+=("$v=${!v}"); fi
+  done
+  [ -n "${GH_HOST:-}" ] || token=${GH_TOKEN:-${MISE_GITHUB_TOKEN:-${GITHUB_TOKEN:-}}}
+  [ -z "$token" ] || e+=(MISE_GITHUB_TOKEN="$token")
+  env -i "${e[@]}" "$@"
+}
+# tool_config <tool>=<version>...   writes config.toml: box/mise.toml's tools, in its order and with its options, each at
+# the version given. A tool without one is left out. Sets wrote when it wrote.
+tool_config() {
+  mkdir -p "${cfg_file%/*}"
+  python3 -c '
+import json, sys, tomllib
+specs = tomllib.load(open(sys.argv[1], "rb"))["tools"]
+given = dict(a.rsplit("=", 1) for a in sys.argv[2:])
+def value(v):
+    return "true" if v is True else "false" if v is False else str(v) if isinstance(v, int) else json.dumps(v)
+print("# Written by box/box.sh at every Launch: the tools of box/mise.toml at the versions this Box runs.")
+print("[tools]")
+for name, spec in specs.items():
+    if name not in given:
+        continue
+    opts = dict(spec) if isinstance(spec, dict) else {}
+    opts["version"] = given[name]
+    if len(opts) == 1:
+        print(json.dumps(name) + " = " + json.dumps(given[name]))
+    else:
+        print(json.dumps(name) + " = { " + ", ".join(k + " = " + value(v) for k, v in opts.items()) + " }")
+' "$home/box/mise.toml" "$@" | put "$cfg_file"
+}
+# tool_latest <tool> <spec>   the newest stable release, as mise or 1Password give it. Else exit 1, the reason on
+# stdout. mise's minimum_release_age cooldown is off: it hides releases younger than its age, and a Box takes the
+# latest. mise's versions host is off too, so the answer is GitHub's own.
+tool_latest() {
+  local v=''
+  if [ "$1" = "$op_tool" ]; then
+    # mise lists no versions of it; 1Password's update endpoint names the newest.
+    v=$(curl -fsS -m 20 https://app-updates.agilebits.com/check/1/0/CLI2/en/2.0.0/N 2>/dev/null | jq -r '.version // empty' 2>/dev/null) ||
+      { echo "1Password's update endpoint did not answer"; return 1; }
+  else
+    local q=$1
+    [ "$2" = latest ] || q=$1@$2
+    v=$(cd && tool_env env MISE_USE_VERSIONS_HOST=false MISE_MINIMUM_RELEASE_AGE=0 timeout 60 mise latest "$q" 2>/dev/null) ||
+      { echo "mise latest $q failed"; return 1; }
+  fi
+  valid_version "$v" || { echo "the lookup gave no version"; return 1; }
+  echo "$v"
+}
+# op_signed <version>   1Password's op of that version carries op.sig, its signature by 1Password's code signing key,
+# box/1password.asc (3FEF9748469ADBE15DA7CA80AC2D62742012EA22). mise only makes a checksum of the download.
+op_signed() {
+  local d k rc=0
+  d=$(cd && mise where "$op_tool@$1" 2>/dev/null) || return 1
+  k=$(mktemp -d)
+  GNUPGHOME=$k gpg --batch --dearmor < "$home/box/1password.asc" > "$k/key.gpg" 2>/dev/null &&
+    GNUPGHOME=$k gpgv --keyring "$k/key.gpg" "$d/op.sig" "$d/op" >/dev/null 2>&1 || rc=1
+  rm -rf "$k"
+  return "$rc"
+}
+# tool_check <tool> <version>   the installed version answers its command of box/tool-commands.tsv, run from that
+# install, with that version. Else exit 1, what failed on stdout. T3's npm launcher downloads its runtime here.
+tool_check() {
+  local cmd out
+  cmd=$(awk -F'\t' -v t="$1" '$1 == t { print $2 }' "$home/box/tool-commands.tsv")
+  [ -n "$cmd" ] || { echo "has no version command in box/tool-commands.tsv"; return 1; }
+  if [ "$1" = "$op_tool" ] && ! op_signed "$2"; then echo "does not carry 1Password's signature (op.sig)"; return 1; fi
+  # shellcheck disable=SC2086 # the command is meant to split
+  out=$(cd && tool_env timeout 900 mise exec "$1@$2" -- $cmd 2>&1 </dev/null) || { echo "did not run: $cmd: ${out##*$'\n'}"; return 1; }
+  [[ $out == *"$2"* ]] || { echo "answers $cmd with ${out%%$'\n'*}"; return 1; }
+}
+# tool_versions   config.toml written from ver, the version of each tool the Box runs
+tool_versions() {
+  local t args=()
+  for t in "${tool_order[@]}"; do [ -z "${tool_ver[$t]:-}" ] || args+=("$t=${tool_ver[$t]}"); done
+  tool_config "${args[@]}"
+}
+# tool_move <tool> <want> <have>   want installed beside have and checked, then the version the Box runs. T3 that has
+# served on this Box waits in t3-next instead, for the step t3.
+tool_move() {
+  local t=$1 w=$2 h=$3 out what=''
+  # A tool new to the Box is named first, so mise installs it with the options of box/mise.toml.
+  [ -n "$h" ] || { tool_ver[$t]=$w; tool_versions; }
+  if ! (cd && mise where "$t@$w" >/dev/null 2>&1); then
+    out=$(cd && tool_env mise install --quiet "$t@$w" 2>&1) || what="did not install: ${out##*$'\n'}"
+  fi
+  [ -n "$what" ] || what=$(tool_check "$t" "$w") || true
+  if [ -n "$what" ]; then
+    (cd && mise uninstall --quiet "$t@$w" >/dev/null 2>&1) || true
+    if [ -z "$h" ]; then unset "tool_ver[$t]"; tool_versions; fi
+    echo "!! $t: $w $what; keeps ${h:-none, it is not on this Box}"
+    return 0
+  fi
+  if [ "$t" = npm:t3 ] && [ -n "$h" ] && [ -d "$HOME/.t3/userdata" ]; then
+    echo "$w" > "$t3_next_file"
+    echo "npm:t3 $w installed beside $h, which serves"
+  else
+    tool_ver[$t]=$w
+    echo "$t ${h:-none} -> $w"
+  fi
+  moved=1
+}
+# tool_prune   of each tool's installs, the one the Box runs, the one before it and any a process runs from stay, for
+# T3 also the one in t3-next; older ones go. A tool bundle's installs are not mise's to remove.
+tool_prune() {
+  local running t v path keep prev line installs
+  # Every process's program and arguments, read and never printed: an argument can hold a secret.
+  running=$(for p in "${KITCHEN_PROC:-/proc}"/[0-9]*; do readlink "$p/exe"; tr '\0' '\n' < "$p/cmdline"; done 2>/dev/null) || running=''
+  for t in "${tool_order[@]}"; do
+    keep=" ${tool_ver[$t]:-} "
+    [ "$t" != npm:t3 ] || keep+="$(cat "$t3_next_file" 2>/dev/null || true) "
+    mapfile -t installs < <(cd && mise ls --installed "$t" --json 2>/dev/null | jq -r '.[] | [.version, .install_path] | @tsv' 2>/dev/null | sort -V || true)
+    prev=''
+    for line in "${installs[@]}"; do
+      v=${line%%$'\t'*}
+      [ -z "${tool_ver[$t]:-}" ] || ! newer "${tool_ver[$t]}" "$v" || prev=$v
+    done
+    keep+="$prev "
+    for line in "${installs[@]}"; do
+      v=${line%%$'\t'*} path=${line#*$'\t'}
+      [[ $keep != *" $v "* ]] || continue
+      [[ $path == "$mise_data/installs/"* ]] || continue
+      [[ $'\n'$running$'\n' != *"$path/"* ]] || continue
+      (cd && mise uninstall --quiet "$t@$v" >/dev/null 2>&1) && { echo "removed $t $v"; moved=1; } || true
+    done
+  done
+}
+
+# tool_step <launch|image>   the step tools
+tool_step() {
+  local mode=$1 bundle=$home/tool-bundle/manifest.json table=$home/latest.tsv rc t v r spec h w why
+  declare -gA tool_ver=() tool_want=() tool_whynot=() tool_specs=()
+  moved=''
+  # A Launch that sent a tool bundle (README.md, "The tool bundle on a Box") installs it on a Box that has none: the
+  # versions to start from, offline. A Box with one has it already, and its tools move by mise like any Box's.
+  if [ "$mode" = launch ] && [ -f "$bundle" ]; then
+    step "tools: the tool bundle $(jq -r .release "$bundle") for linux-$(jq -r .linux_arch "$bundle"), offline, on a Box without one"
+    rc=0
     bash "$home/box/install-bundle.sh" install "$bundle" || rc=$?
     case $rc in
       0) ;;
       10) already ;;
-      *) echo "box.sh: the tool bundle $(jq -r .release "$bundle") did not install (above); the Box goes no further" >&2; exit 1 ;;
+      *) echo "!! the tool bundle $(jq -r .release "$bundle") did not install (above): mise installs the tools"; outcome=failed ;;
     esac
-    # Left by older images, as below.
-    [ ! -e "$HOME/.config/mise/conf.d/t3.toml" ] || rm "$HOME/.config/mise/conf.d/t3.toml"
-    [ ! -L "$HOME/.local/bin/msb" ] || rm "$HOME/.local/bin/msb"
-    tools_check
-    return
   fi
-
-  step "tools: what box/mise.toml pins, by mise"
+  step "tools: box/mise.toml's tools at their latest releases, each on its own"
   wrote=''
   command -v mise >/dev/null || { curl -fsSL https://mise.run | sh; wrote=1; }
   # Made group-writable by images built before the umask above; msb keeps its stores under ~/.local/share.
@@ -266,29 +462,87 @@ tools() {
   for d in "$HOME/.local" "$HOME/.local/share"; do
     [ -z "$(find "$d" -maxdepth 0 -perm /022 2>/dev/null)" ] || { chmod go-w "$d"; wrote=1; }
   done
-  mkdir -p "$HOME/.config/mise"
-  copy "$home/box/mise.toml" "$HOME/.config/mise/config.toml"
-  # mise writes the other platforms into the lock as it installs; putting the pinned one back is no change.
-  cp "$home/box/mise.lock" "$HOME/.config/mise/mise.lock"
-  # The lock of an npm tool's own dependencies, T3's, lies beside the lock, where the lock names it.
-  rm -rf "$HOME/.config/mise/.mise" && cp -R "$home/box/.mise" "$HOME/.config/mise/.mise"
-  # Left by older images: T3's own pins, and an msb outside mise that would come first on PATH.
+  # Left by older images: T3's own pins, an msb outside mise that would come first on PATH, and the committed lock of
+  # the pins, which config.toml no longer names.
   [ ! -e "$HOME/.config/mise/conf.d/t3.toml" ] || { rm "$HOME/.config/mise/conf.d/t3.toml"; wrote=1; }
   [ ! -L "$HOME/.local/bin/msb" ] || { rm "$HOME/.local/bin/msb"; wrote=1; }
+  [ ! -e "$HOME/.config/mise/mise.lock" ] || { rm -rf "$HOME/.config/mise/mise.lock" "$HOME/.config/mise/.mise" "$HOME/.config/mise/locks"; wrote=1; }
+  mapfile -t tool_order < <(python3 -c 'import sys, tomllib; [print(k) for k in tomllib.load(open(sys.argv[1], "rb"))["tools"]]' "$home/box/mise.toml")
+  while IFS=$'\t' read -r t spec; do tool_specs[$t]=$spec; done < <(python3 -c '
+import sys, tomllib
+for k, v in tomllib.load(open(sys.argv[1], "rb"))["tools"].items():
+    print(k + "\t" + (v["version"] if isinstance(v, dict) else v))' "$home/box/mise.toml")
+  # have: what the Box runs now, by config.toml. A spec there that is no exact version, node = "24" of an older Box,
+  # is the version mise resolves it to.
+  while IFS=$'\t' read -r t v; do
+    [ -z "${tool_specs[$t]:-}" ] || ! valid_version "$v" || tool_ver[$t]=$v
+  done < <(cd && mise ls --current --json 2>/dev/null | jq -r 'to_entries[] | [.key, (.value[0] | select(.installed) | .version)] | @tsv' 2>/dev/null || true)
+  # want: the Kitchen's table, one line a tool: <tool> TAB <version>, or <tool> TAB - TAB <why no release is known>.
+  if [ -f "$table" ]; then
+    while IFS=$'\t' read -r t v r; do
+      case $t in '' | '#'*) continue ;; esac
+      if [ "$v" = - ]; then tool_whynot[$t]=${r:-the Kitchen gave no reason}
+      elif valid_version "$v"; then tool_want[$t]=$v
+      else tool_whynot[$t]="the Kitchen's table gives '$v', which is no version"; fi
+    done < "$table"
+  fi
+  for t in "${tool_order[@]}"; do
+    spec=${tool_specs[$t]} h=${tool_ver[$t]:-} w=${tool_want[$t]:-}
+    if [ -z "$w" ] && [ -f "$table" ]; then
+      why=${tool_whynot[$t]:-"the Kitchen's table of releases does not name it"}
+    elif [ -z "$w" ]; then
+      w=$(tool_latest "$t" "$spec") || { why=$w; w=''; }
+    fi
+    if [ -z "$w" ]; then
+      echo "!! $t: no release known ($why); keeps ${h:-none, it is not on this Box}"
+      continue
+    fi
+    # A major line, node = "24": a release of another major is a change in the repository.
+    if [[ $spec =~ ^[0-9]+$ ]] && [[ $w != "$spec".* ]]; then
+      echo "!! $t: $w is not of the line $spec of box/mise.toml; keeps ${h:-none, it is not on this Box}"
+      continue
+    fi
+    if [ "$t" = npm:t3 ] && [ -n "$h" ] && [ "$(cat "$t3_next_file" 2>/dev/null)" = "$w" ] && (cd && mise where "$t@$w" >/dev/null 2>&1); then
+      continue
+    fi
+    if [ -z "$h" ] || newer "$w" "$h"; then tool_move "$t" "$w" "$h"; fi
+  done
+  # t3-next names a T3 newer than the one config.toml names, or nothing.
+  v=$(cat "$t3_next_file" 2>/dev/null || true)
+  if [ -n "$v" ] && { [ -z "${tool_ver[npm:t3]:-}" ] || ! newer "$v" "${tool_ver[npm:t3]}" || ! (cd && mise where "npm:t3@$v" >/dev/null 2>&1); }; then
+    rm -f "$t3_next_file"
+  fi
+  tool_versions
+  # Installs what config.toml names and the Box lacks, and repairs a lost shim. Offline, with every tool there.
   cd "$HOME"
-  mise_tools
+  if ! out=$(tool_env mise install --quiet 2>&1); then
+    printf '%s\n' "$out"
+    echo "!! mise could not install every tool config.toml names (above)"
+  fi
   cd - >/dev/null
-  [ -n "$wrote$installed" ] || already
-  tools_check
+  tool_prune
+  [ -n "$wrote$moved" ] || already
 }
 
-# The step check, the same with and without a tool bundle.
+# The step check, the same with and without a tool bundle. In a Launch only a base command, or T3, missing stops it: a
+# tool of mise that is missing is a line. The image build needs every one.
+base_commands='git curl jq make python3 mise docker incus t3'
 tools_check() {
   step "check: $commands"
   local c missing=''
   for c in $commands; do command -v "$c" >/dev/null || missing+=" $c"; done
-  [ -z "$missing" ] || { echo "box.sh: missing on this box:$missing" >&2; exit 1; }
-  jot version >/dev/null
+  if [ -n "$missing" ]; then
+    if [ "$1" = launch ]; then
+      for c in $missing; do
+        [[ " $base_commands " != *" $c "* ]] || { echo "box.sh: missing on this box:$missing" >&2; exit 1; }
+      done
+      echo "!! missing on this box:$missing. The Launch goes on; the next Launch installs them again"
+    else
+      echo "box.sh: missing on this box:$missing" >&2
+      exit 1
+    fi
+  fi
+  ! command -v jot >/dev/null || jot version >/dev/null || [ "$1" = launch ]
   (cd "$HOME" && mise ls --current --no-header)
   # sshd's whole configuration as it reads it, so a drop-in read earlier that sets the penalty counts too.
   local effective
@@ -903,9 +1157,23 @@ browser_log=$home/browser.log
 browser_platform() { case $(uname -m) in x86_64 | amd64) echo linux64 ;; aarch64 | arm64) echo linux-arm64 ;; esac; }
 # browser_note_lines <t3 version...>   the lines a note of a Box set up for these versions holds
 # browser_pin <t3 version>   box/browser.tsv's row for that T3 on this platform: <chrome> TAB <platform> TAB <bytes>
-# TAB <sha256>, or nothing
+# TAB <sha256>. A T3 newer than box/browser.tsv, as every Launch may bring, has its pins read from its runtime, where T3
+# keeps them, as scripts/t3-chrome-pins.sh reads them. Else nothing.
 browser_pin() {
-  awk -F'\t' -v t="$1" -v p="$(browser_platform)" '$1 == t && $3 == p { print $2 "\t" $3 "\t" $4 "\t" $5 }' "$home/box/browser.tsv"
+  local row runtime=$HOME/.t3/runtime/versions/$1/t3
+  row=$(awk -F'\t' -v t="$1" -v p="$(browser_platform)" '$1 == t && $3 == p { print $2 "\t" $3 "\t" $4 "\t" $5 }' "$home/box/browser.tsv")
+  if [ -z "$row" ] && [ -f "$runtime" ]; then
+    # shellcheck disable=SC2016 # the backquotes are T3's own, in its JavaScript
+    row=$(LC_ALL=C grep -aoE '`[0-9]+(\.[0-9]+){3}`,[A-Za-z_$][A-Za-z0-9_$]*=\{linux64:\{bytes:0x[0-9a-f]+,sha256:`[0-9a-f]{64}`\},"linux-arm64":\{bytes:0x[0-9a-f]+,sha256:`[0-9a-f]{64}`\}' "$runtime" 2>/dev/null |
+      sed -n 1p | python3 -c '
+import re, sys
+s = sys.stdin.read()
+m = re.match(r"`([0-9.]+)`", s)
+for platform, size, sha in re.findall(r"\"?(linux64|linux-arm64)\"?:\{bytes:0x([0-9a-f]+),sha256:`([0-9a-f]{64})`", s):
+    if m and platform == sys.argv[1]:
+        print(m.group(1), platform, int(size, 16), sha, sep="\t")' "$(browser_platform)" 2>/dev/null || true)
+  fi
+  printf '%s\n' "$row" | sed '/^$/d'
 }
 # browser_executable <t3 version>   where T3 finds the Chrome box/browser.tsv pins for it, or nothing
 browser_executable() {
@@ -1030,7 +1298,12 @@ image_browser() {
   # The npm package is a launcher that downloads T3's runtime on its first run.
   [ -x "$HOME/.t3/runtime/versions/$v/t3" ] || (cd && t3 --version >/dev/null) ||
     { echo "box.sh: T3 $v's runtime did not download (above)" >&2; exit 1; }
-  browser_chrome "$v" >&2 || { echo "box.sh: T3's browser is not in the image (above)" >&2; exit 1; }
+  # A T3 that neither box/browser.tsv nor its runtime names a Chrome for downloads its own on first use.
+  if [ -z "$(browser_pin "$v")" ]; then
+    echo "!! neither box/browser.tsv nor T3 $v's runtime names its Chrome: T3 downloads it on first use"
+  else
+    browser_chrome "$v" >&2 || { echo "box.sh: T3's browser is not in the image (above)" >&2; exit 1; }
+  fi
   browser_setup "$v"
   [ "$outcome" != failed ] || { echo "box.sh: t3 browser setup did not finish (above)" >&2; exit 1; }
   browser_ready "$v" || { echo "box.sh: t3 browser setup left no note" >&2; exit 1; }
@@ -1050,14 +1323,14 @@ if [ "${1:-}" = browser ]; then
     outcome=failed
   fi
   mapfile -t versions < <({ curl -fs -m 3 "http://127.0.0.1:${2:-0}/.well-known/t3/environment" | jq -r '.serverVersion // empty' 2>/dev/null || true
-    (cd && mise current npm:t3 2>/dev/null) || true; } | awk 'NF && !seen[$0]++')
+    t3_installed_version; } | awk 'NF && !seen[$0]++')
   [ "${#versions[@]}" -gt 0 ] || { echo "!! no T3 is installed"; exit 0; }
-  # A T3 installed after the one that serves has no runtime until it first runs: the npm launcher downloads it, as
-  # Update T3 does, while the old T3 serves.
-  installed_t3=$(cd && mise current npm:t3 2>/dev/null || true)
+  # A T3 installed after the one that serves has no runtime until it first runs: the npm launcher downloads it, as the
+  # step tools does, while the old T3 serves.
+  installed_t3=$(t3_installed_version)
   if [ -n "$installed_t3" ] && [ ! -x "$HOME/.t3/runtime/versions/$installed_t3/t3" ]; then
     # A download that never ends would hold the unit, and every Launch after, for ever.
-    (cd && timeout 900 t3 --version >/dev/null) || echo "!! T3 $installed_t3's runtime did not download"
+    (cd && tool_env timeout 900 mise exec "npm:t3@$installed_t3" -- t3 --version >/dev/null) || echo "!! T3 $installed_t3's runtime did not download"
   fi
   # The Chrome each T3 pins, as the image has it, so T3 downloads nothing on first use.
   for v in "${versions[@]}"; do
@@ -1183,8 +1456,9 @@ compaction_step() {
     --argjson w "$window" --argjson was "$was" '(.[0] // {})
     | .hooks = ((.hooks // {}) | map_values(map(.hooks |= map(select((.command // "")
         | endswith("/box/bin/context-meter claude") or endswith("/box/bin/compact-handoff") | not)) | select(.hooks != [])))
+      # Added back before the empty events go, so PreCompact keeps its place among the hooks herdr and the user add.
+      | .PreCompact += [{hooks: [{type: "command", command: $c}]}]
       | with_entries(select(.value != [])))
-    | .hooks.PreCompact += [{hooks: [{type: "command", command: $c}]}]
     | if .autoCompactWindow == null or .autoCompactWindow == $was then .autoCompactWindow = $w else . end' \
     > "$new" 2>/dev/null; then
     put "$settings" < "$new"
@@ -1405,7 +1679,17 @@ if [ "${1:-}" = serve ]; then
   export T3CODE_HOSTED_APP_URL=$origin
   # T3 sends usage analytics to https://ingest.t3.codes unless this is false.
   export T3CODE_TELEMETRY_ENABLED=false
-  with_docker env -u GH_TOKEN t3 serve --host 0.0.0.0 --port "$2" "$3"
+  # T3 from its real paths, the node and the T3 that config.toml names, not through its shim: mise exec would put the
+  # install directory of every tool first on T3's PATH, and every agent T3 starts would keep the version of T3's start.
+  # This way each agent goes through its shim (box/bin, then mise's shims, as shell.sh has PATH), and runs the version
+  # config.toml names when it starts. Without a node or T3 that mise can name, T3 starts through its shim.
+  t3_cmd=(t3)
+  if node_dir=$(cd && mise where node 2>/dev/null) && t3_dir=$(cd && mise where npm:t3 2>/dev/null) &&
+    t3_bin=$(jq -r '.bin | if type == "object" then .t3 else . end // empty' "$t3_dir/node_modules/t3/package.json" 2>/dev/null) &&
+    [ -x "$node_dir/bin/node" ] && [ -n "$t3_bin" ] && [ -f "$t3_dir/node_modules/t3/$t3_bin" ]; then
+    t3_cmd=("$node_dir/bin/node" "$t3_dir/node_modules/t3/$t3_bin")
+  fi
+  with_docker env -u GH_TOKEN "${t3_cmd[@]}" serve --host 0.0.0.0 --port "$2" "$3"
   exit
 fi
 
@@ -1894,6 +2178,41 @@ done
 
 compaction_step
 
+# herdr (README.md, "herdr"), set up as install-agentic.sh sets it up on a dev machine: its config seeded from the
+# platform's once, so a person's own stays, and its integrations, which show in herdr the state of each agent's
+# session. They add herdr's hooks beside the Launch's and a person's own; agy's is herdr's antigravity-cli.
+step "herdr: its config, and its integrations for Claude Code, Codex and agy"
+if ! command -v herdr >/dev/null; then
+  echo "!! herdr is not on this Box: the next Launch installs it again"
+  skipped
+else
+  wrote=''
+  herdr_config=$HOME/.config/herdr/config.toml herdr_seed=${KITCHEN_HERDR_CONFIG:-/.sc/platform/etc/herdr/config.toml}
+  if [ ! -e "$herdr_config" ] && [ -r "$herdr_seed" ]; then
+    mkdir -p "${herdr_config%/*}"
+    cp "$herdr_seed" "$herdr_config"
+    echo "herdr's config: $herdr_config, from $herdr_seed"
+    wrote=1
+  fi
+  # What the integrations write, so a Launch that changed nothing says already.
+  herdr_state() {
+    { cat "$HOME/.claude/settings.json" "$HOME/.claude/hooks/herdr-agent-state.sh" "$HOME/.codex/hooks.json" \
+      "$HOME/.codex/config.toml" "$HOME/.codex/herdr-agent-state.sh" "$HOME/.gemini/config/hooks.json" \
+      "$HOME/.gemini/config/hooks/herdr-agent-state.sh" 2>/dev/null || true; } | sha256sum
+  }
+  before=$(herdr_state)
+  for agent in claude codex agy; do
+    command -v "$agent" >/dev/null || continue
+    target=$agent
+    # herdr's integration for agy writes into ~/.gemini/config, and refuses a Box where agy has not made it yet.
+    [ "$agent" != agy ] || { target=antigravity-cli; mkdir -p "$HOME/.gemini/config"; }
+    herdr integration install "$target" >/dev/null 2>&1 ||
+      echo "!! herdr integration install $target failed: herdr does not show the state of $agent's sessions"
+  done
+  [ "$before" = "$(herdr_state)" ] || wrote=1
+  [ -n "$wrote" ] || already
+fi
+
 # A user unit, so T3 comes back when the box starts again, stopped by the cleanup or by hand. Linger starts the
 # user's systemd at boot, without a login. A T3 that answers is left running, also one an older box.sh started
 # without the unit: the unit then takes over at the next boot.
@@ -1946,29 +2265,108 @@ systemctl --user -q is-enabled "$keep" 2>/dev/null || { systemctl --user -q enab
 if ! jq -e '.linkedEnvironmentsEnabled == true' "$t3_settings" >/dev/null 2>&1; then
   t3_settings_write '.linkedEnvironmentsEnabled = true' "T3 takes no T3 hub link"
 fi
-# A T3 that answers keeps its version after the step tools installed another. KITCHEN_UPDATE_T3=1, which the Kitchen
-# sets when the launcher asked for the update, restarts it: that ends every agent session on the Box.
-update=''
+# A T3 that answers keeps its version after the step tools installed another: config.toml names the T3 that serves, and
+# t3-next the newest, installed. T3 moves to it (t3_move) when the launcher asked for the update, KITCHEN_UPDATE_T3=1,
+# which ends every agent session on the Box, and when T3 does not answer. A new Box starts on the newest, which the
+# step tools put in config.toml as no T3 had served there.
+t3_answers() { curl -fs -o /dev/null -m 2 "http://127.0.0.1:$port"; }
+t3_answers_as() { [ "$(curl -fs -m 2 "http://127.0.0.1:$port/.well-known/t3/environment" | jq -r '.serverVersion // empty' 2>/dev/null)" = "$1" ]; }
+t3_broken() { systemctl --user --no-pager status "$unit" || true; tail -20 "$home/t3.log"; exit 1; }
+# t3_copy <userdata> <copy>   T3's userdata as it is, with T3 stopped: the SQLite files with their -wal and -shm. The
+# attachments are hard links, since T3 does not change those files. Exit 1 at the first file that does not copy.
+t3_copy() {
+  local e
+  mkdir -p "$2" || return 1
+  for e in "$1"/* "$1"/.[!.]*; do
+    [ -e "$e" ] || continue
+    if [ "${e##*/}" = attachments ]; then cp -al "$e" "$2/" || return 1; else cp -a "$e" "$2/" || return 1; fi
+  done
+}
+# t3_move <old> <new>   T3 stopped with its keeper, its userdata copied to userdata.before-<old>, config.toml names the
+# new T3, and T3 starts. A new T3 that does not answer, as serverVersion <new>, goes: its userdata moves aside to
+# userdata.failed-<new>, the copy moves back whole, and the old T3 starts again. Only the latest of each copy stays.
+# A copy that fails starts the old T3 again at once, untouched. <old> is the T3 that ran on this userdata; either
+# way out of a failure it is what config.toml names, and <new> waits in t3-next for the next Update T3.
+t3_move() {
+  local old=$1 new=$2 ud=$HOME/.t3/userdata out why
+  t3_guard "Updating T3"
+  systemctl --user stop "$keep" "$unit"
+  rm -rf "$HOME"/.t3/userdata.before-*
+  if [ -d "$ud" ] && ! out=$(t3_copy "$ud" "$HOME/.t3/userdata.before-$old" 2>&1); then
+    rm -rf "$HOME/.t3/userdata.before-$old"
+    tool_ver[npm:t3]=$old
+    tool_versions
+    echo "$new" > "$t3_next_file"
+    systemctl --user start "$unit" "$keep"
+    unit_answers "$unit" t3_answers || t3_broken
+    echo "!! T3 $new: its data could not be copied (${out##*$'\n'}); T3 $old stays"
+    outcome=failed
+    return 0
+  fi
+  tool_ver[npm:t3]=$new
+  tool_versions
+  systemctl --user restart "$unit"
+  if out=$(unit_answers "$unit" t3_answers_as "$new"); then
+    [ -z "$out" ] || printf '%s\n' "$out"
+    rm -f "$t3_next_file"
+    echo "T3 $new answers; T3 $old's userdata is kept in $HOME/.t3/userdata.before-$old until the next update"
+    return 0
+  fi
+  [ -z "$out" ] || printf '%s\n' "$out"
+  why=${out##*$'\n'}
+  why=${why#!! }
+  systemctl --user stop "$keep" "$unit"
+  rm -rf "$HOME"/.t3/userdata.failed-*
+  [ ! -d "$ud" ] || mv "$ud" "$HOME/.t3/userdata.failed-$new"
+  [ ! -d "$HOME/.t3/userdata.before-$old" ] || mv "$HOME/.t3/userdata.before-$old" "$ud"
+  tool_ver[npm:t3]=$old
+  tool_versions
+  echo "$new" > "$t3_next_file"
+  systemctl --user restart "$unit"
+  unit_answers "$unit" t3_answers || t3_broken
+  echo "!! T3 $new did not answer (${why:-no answer}): back on T3 $old, with its threads as before the update"
+  outcome=failed
+}
 t3_runs=$(curl -fs -m 3 "http://127.0.0.1:$port/.well-known/t3/environment" | jq -r '.serverVersion // empty' 2>/dev/null || true)
-t3_installed=$(cd && mise current npm:t3 2>/dev/null || true)
+t3_serving=$(cd && mise current npm:t3 2>/dev/null || true)
+t3_installed=$(t3_installed_version)
 if [ -n "$t3_runs" ] && [ -n "$t3_installed" ] && [ "$t3_runs" != "$t3_installed" ]; then
   # An older box.sh's T3 runs outside the unit and holds the port, so a restart of the unit could not replace it.
   if [ "${KITCHEN_UPDATE_T3:-}" = 1 ] && systemctl --user -q is-active "$unit" 2>/dev/null; then
-    t3_guard "Updating T3"
-    # The npm package is a launcher that downloads T3's runtime on its first run: here, while the old T3 still serves.
-    (cd && t3 --version >/dev/null)
     echo "T3 $t3_runs runs and $t3_installed is installed: restarting T3"
-    update=1
+    # The T3 to go back to is the one that ran on this userdata, also when config.toml names another; the one
+    # config.toml names only when that one is no longer installed.
+    t3_old=$t3_serving
+    if (cd && mise where "npm:t3@$t3_runs" >/dev/null 2>&1); then t3_old=$t3_runs; fi
+    if [ "$t3_old" != "$t3_installed" ]; then
+      t3_move "$t3_old" "$t3_installed"
+    else
+      t3_guard "Updating T3"
+      systemctl --user restart "$unit"
+      unit_answers "$unit" t3_answers || t3_broken
+    fi
+    wrote=1
   else
     echo "T3 $t3_runs runs and $t3_installed is installed: it runs from T3's next start, or from Update on the Kitchen's Dashboard"
   fi
-fi
-if [ -n "$update" ] || ! curl -fs -o /dev/null -m 3 "http://127.0.0.1:$port"; then
-  # Restarted, not started: a T3 that runs and does not answer is repaired too.
-  t3_guard "Restarting $unit"
+elif [ -n "$t3_runs" ] && [ "${KITCHEN_UPDATE_T3:-}" = 1 ] && systemctl --user -q is-active "$unit" 2>/dev/null &&
+  t3_older=$(t3_older_agents) && [ -n "$t3_older" ]; then
+  # A T3 started through its shim keeps the agent CLIs of its start; box.sh serve starts it so that they move.
+  echo "T3 $t3_runs runs with $t3_older: restarting T3"
+  t3_guard "Updating T3"
   systemctl --user restart "$unit"
-  unit_answers "$unit" curl -fs -o /dev/null -m 2 "http://127.0.0.1:$port" ||
-    { systemctl --user --no-pager status "$unit" || true; tail -20 "$home/t3.log"; exit 1; }
+  unit_answers "$unit" t3_answers || t3_broken
+  wrote=1
+elif ! t3_answers; then
+  if [ -n "$t3_installed" ] && [ -n "$t3_serving" ] && [ "$t3_installed" != "$t3_serving" ]; then
+    echo "T3 does not answer, and $t3_installed is installed: T3 starts on it"
+    t3_move "$t3_serving" "$t3_installed"
+  else
+    # Restarted, not started: a T3 that runs and does not answer is repaired too.
+    t3_guard "Restarting $unit"
+    systemctl --user restart "$unit"
+    unit_answers "$unit" t3_answers || t3_broken
+  fi
   wrote=1
 fi
 # The keeper starts with a T3 the unit runs. Beside an older box.sh's T3 it would start the unit on a port that T3

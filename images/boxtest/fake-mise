@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# A mise for the tests of the step tools (tools.sh, "The latest release of every tool"): what box.sh asks of mise, played
+# against a home made for the test. Installs are directories under $HOME/.local/share/mise/installs/<tool>/<version>,
+# each with bin/<command>, a script that prints "<command> <version>". The config is ~/.config/mise/config.toml, read
+# with python3. Each call that changes something is a line in $HOME/calls. Switches, files in $HOME:
+#   mise-latest/<tool>            what `mise latest <tool>` prints; without it mise knows no latest
+#   download-fails/<tool>@<v>     mise install of it fails as a download that broke off
+#   answers-wrong/<tool>@<v>      the installed command prints another version
+#   t3-broken/<v>                 (read by the test's curl) a T3 of that version does not answer
+#   mise-env                      each call appends the names in its environment, and whether MISE_GITHUB_TOKEN is the
+#                                 Launch's GH_TOKEN, to $HOME/mise-env.log
+set -uo pipefail
+if [ -e "$HOME/mise-env" ]; then
+  { echo "-- mise $*"; env | cut -d= -f1 | sort; [ "${MISE_GITHUB_TOKEN:-}" != ghs_LAUNCH ] || echo "token: the Launch's"; } >> "$HOME/mise-env.log"
+fi
+data=${MISE_DATA_DIR:-$HOME/.local/share/mise}
+cfg=$HOME/.config/mise/config.toml
+dir_of() { local t=${1//:/-}; echo "$data/installs/${t//\//-}"; }
+# The command each tool answers to, as box/tool-commands.tsv has it.
+cmd_of() {
+  case $1 in
+    github:google-antigravity/antigravity-cli) echo agy ;;
+    github:superradcompany/microsandbox) echo msb ;;
+    github:moyn-dev/homebrew-jot) echo jot ;;
+    github:moyn-dev/sandcastle-incus) echo sandcastle ;;
+    aqua:1password/cli) echo op ;;
+    aqua:herdrdev/herdr) echo herdr ;;
+    npm:t3) echo t3 ;;
+    *) echo "$1" ;;
+  esac
+}
+configured() { # the tools of config.toml: <tool> TAB <version>
+  [ -f "$cfg" ] || return 0
+  python3 -c 'import sys, tomllib
+for k, v in tomllib.load(open(sys.argv[1], "rb")).get("tools", {}).items():
+    print(k + "\t" + (v["version"] if isinstance(v, dict) else v))' "$cfg"
+}
+version_of() { configured | awk -F'\t' -v t="$1" '$1 == t { print $2 }'; }
+install_one() { # install_one <tool> <version>
+  local t=$1 v=$2 d c
+  if [ -e "$HOME/download-fails/${t//\//_}@$v" ]; then
+    echo "mise ERROR failed to download $t@$v: connection reset" >&2
+    return 1
+  fi
+  d=$(dir_of "$t")/$v c=$(cmd_of "$t")
+  mkdir -p "$d/bin"
+  local says=$v
+  [ ! -e "$HOME/answers-wrong/${t//\//_}@$v" ] || says=0.0.0
+  printf '#!/bin/sh\necho "%s %s"\n' "$c" "$says" > "$d/bin/$c"
+  chmod +x "$d/bin/$c"
+  if [ "$t" = npm:t3 ]; then
+    mkdir -p "$d/node_modules/t3/bin"
+    echo '{"name": "t3", "bin": {"t3": "./bin/t3.mjs"}}' > "$d/node_modules/t3/package.json"
+    printf '// T3 %s\n' "$v" > "$d/node_modules/t3/bin/t3.mjs"
+  fi
+  if [ "$t" = node ]; then
+    # node runs T3's script: it is the test's T3, $HOME/t3-serve, given the script's version.
+    # shellcheck disable=SC2016 # the script's own expansions
+    printf '#!/bin/sh\n[ "$1" != --version ] || { echo v%s; exit 0; }\nexec bash "$HOME/t3-serve" "$(sed -n "s|^// T3 ||p" "$1")" "$@"\n' "$says" > "$d/bin/node"
+    chmod +x "$d/bin/node"
+  fi
+  [ "$t" != aqua:1password/cli ] || { cp "$HOME/op-signed/op" "$d/op"; cp "$HOME/op-signed/op.sig" "$d/op.sig"; } 2>/dev/null
+  echo "mise install $t@$v" >> "$HOME/calls"
+}
+case "${1:-} ${2:-}" in
+  "which jot") [ "$PWD" = "$HOME" ] && echo "$HOME/stub/jot" ;;
+  "tasks info") exit 1 ;;
+  "ls --current")
+    case ${3:-} in
+      --json)
+        configured | while IFS=$'\t' read -r t v; do
+          installed=false
+          [ ! -d "$(dir_of "$t")/$v" ] || installed=true
+          jq -n --arg t "$t" --arg v "$v" --argjson i "$installed" '{($t): [{version: $v, installed: $i}]}'
+        done | jq -s 'add // {}' ;;
+      --missing) configured | while IFS=$'\t' read -r t v; do [ -d "$(dir_of "$t")/$v" ] || echo "$t $v"; done ;;
+      *) configured | tr '\t' ' ' ;;
+    esac ;;
+  "ls --installed")
+    d=$(dir_of "$3")
+    for v in "$d"/*; do [ -d "$v" ] && [ ! -L "$v" ] && jq -n --arg v "${v##*/}" --arg p "$v" '{version: $v, install_path: $p}'; done | jq -s . ;;
+  "latest "*)
+    t=${2%@*}
+    cat "$HOME/mise-latest/${t//\//_}" 2>/dev/null ;;
+  "current "*) version_of "$2" ;;
+  "where "*)
+    t=${2%@*} v=${2#*@}
+    [ "$v" != "$2" ] || v=$(version_of "$t")
+    [ -n "$v" ] && [ -d "$(dir_of "$t")/$v" ] || { echo "mise ERROR $2 not installed" >&2; exit 1; }
+    echo "$(dir_of "$t")/$v" ;;
+  "install --quiet")
+    if [ -n "${3:-}" ]; then
+      install_one "${3%@*}" "${3#*@}" || exit 1
+    else
+      rc=0
+      while IFS=$'\t' read -r t v; do [ -d "$(dir_of "$t")/$v" ] || install_one "$t" "$v" || rc=1; done < <(configured)
+      exit $rc
+    fi ;;
+  "install "*) [ "$PWD" = "$HOME" ] || echo "mise install in $PWD" >> "$HOME/calls" ;;
+  "uninstall --quiet") t=${3%@*} v=${3#*@}; d=$(dir_of "$t"); rm -rf "${d:?}/${v:?}"; echo "mise uninstall $3" >> "$HOME/calls" ;;
+  "exec "*)
+    t=${2%@*} v=${2#*@}
+    shift 3
+    PATH="$(dir_of "$t")/$v/bin:$PATH" exec "$@" ;;
+esac
+exit 0

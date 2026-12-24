@@ -1,13 +1,16 @@
-//! What GitHub says of the tools, skill packs and skill sets a Launch installs (#548): their
-//! releases with notes, a branch's head, and the commits between two of its commits. Asked in the
-//! background for all Boxes at once (`refresh`, every 30 minutes), with `If-None-Match` so an
-//! unchanged answer costs no rate limit, and kept in the `database` cache store. A page, `sc`
-//! and MCP read only the cache: GitHub failing or rate limiting leaves the last answer and a
-//! sentence, never an error.
+//! What the publishers say of the tools, skill packs and skill sets a Launch installs (#548, #574):
+//! GitHub's releases with notes, a branch's head and the commits between two of its commits, and
+//! the versions npm, nodejs.org and 1Password list for the tools that have no GitHub releases.
+//! Asked in the background for all Boxes at once (`refresh`, every 30 minutes), with
+//! `If-None-Match`, and kept in the `database` cache store. A page, `sc`, MCP and a Launch's
+//! `latest.tsv` (`latest`) read only the cache: an upstream failing or rate limiting leaves the
+//! last answer and a sentence, never an error.
 //!
-//! The repositories are public ones on github.com, not the Kitchen's GitHub, and are asked
-//! without a token (`KITCHEN_UPSTREAM_API_URL`, empty turns it off). Release notes are text from
-//! other people: they are shown as text and never followed.
+//! The repositories are public ones on github.com (`KITCHEN_UPSTREAM_API_URL`, empty turns the
+//! whole refresh off). When that is the GitHub of the Kitchen's own App, the refresh asks with an
+//! installation token of the App, since GitHub waives the cost of a `304` only for an authorized
+//! request; otherwise, or without an App, it asks without one. Release notes are text from other
+//! people: they are shown as text and never followed.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,7 +20,7 @@ use laravel::http::client::{self, Response};
 use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
-use super::sources::{self, Upstream};
+use super::sources::{self, Lookup, Tool, Upstream};
 use super::state::Observed;
 use crate::actions::t3_version::Version;
 
@@ -27,6 +30,18 @@ pub struct UpstreamConfig {
     /// GitHub's API for the public repositories of the tools and packs. Empty: nothing is asked.
     #[env("KITCHEN_UPSTREAM_API_URL", default = "https://api.github.com")]
     pub api_url: String,
+    /// The npm registry, for `npm:` tools' `dist-tags.latest`.
+    #[env("KITCHEN_UPSTREAM_NPM_URL", default = "https://registry.npmjs.org")]
+    pub npm_url: String,
+    /// Where Node's `index.json` is.
+    #[env("KITCHEN_UPSTREAM_NODE_URL", default = "https://nodejs.org/dist")]
+    pub node_url: String,
+    /// 1Password's update check for its CLI, whose answer's `version` is the newest release.
+    #[env(
+        "KITCHEN_UPSTREAM_1PASSWORD_URL",
+        default = "https://app-updates.agilebits.com/check/1/0/CLI2/en/2.0.0/N"
+    )]
+    pub one_password_url: String,
 }
 
 /// Releases kept per repository, newest first.
@@ -54,6 +69,16 @@ pub struct Release {
     pub published_at: Option<String>,
     /// The release's notes as GitHub has them, cut to [`NOTES_CHARS`]. Untrusted text.
     pub notes: String,
+}
+
+/// The stable versions a publisher that has no GitHub releases lists for a tool: npm's
+/// `latest`, every Node release, 1Password's newest.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Listed {
+    pub etag: Option<String>,
+    pub checked_at: Option<Timestamp>,
+    pub error: Option<String>,
+    pub versions: Vec<Version>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -101,6 +126,10 @@ async fn put_releases(store: &cache::Repository, repo: &str, releases: &Releases
     store.put(&brief_key(repo), &brief, ttl).await
 }
 
+fn listed_key(mise: &str) -> String {
+    format!("upstream:versions:{mise}")
+}
+
 fn branch_key(repo: &str, branch: &str) -> String {
     format!("upstream:branch:{repo}:{branch}")
 }
@@ -115,6 +144,8 @@ pub struct Known {
     pub releases: BTreeMap<String, Releases>,
     pub branches: BTreeMap<(String, String), Branch>,
     pub commits: BTreeMap<(String, String, String), Commits>,
+    /// By the tool's mise name.
+    pub listed: BTreeMap<String, Listed>,
 }
 
 impl Known {
@@ -148,9 +179,19 @@ impl Known {
                     }
                     known.branches.insert((repo.to_owned(), branch.to_owned()), found);
                 }
+                Upstream::Versions(tool) => {
+                    if let Some(listed) = store.get::<Listed>(&listed_key(&tool.mise)).await.unwrap_or(None) {
+                        known.listed.insert(tool.mise.clone(), listed);
+                    }
+                }
             }
         }
         Ok(known)
+    }
+
+    /// What the cache holds of where each tool's newest release is looked up, without the commits.
+    pub async fn of_tools() -> laravel::Result<Self> {
+        Self::read(&[], false).await
     }
 
     /// The newest release of a repository, when GitHub ever said.
@@ -196,9 +237,13 @@ impl Known {
             checked.extend(branch.checked_at);
             errors.extend(branch.error.clone());
         }
+        for listed in self.listed.values() {
+            checked.extend(listed.checked_at);
+            errors.extend(listed.error.clone());
+        }
         Health {
             checked_at: checked.into_iter().min(),
-            never_asked: self.releases.is_empty() && self.branches.is_empty(),
+            never_asked: self.releases.is_empty() && self.branches.is_empty() && self.listed.is_empty(),
             error: errors.into_iter().next(),
         }
     }
@@ -219,17 +264,18 @@ pub fn tag_version(tag: &str) -> Option<Version> {
     tag[start..].parse().ok()
 }
 
-/// Asks GitHub about every upstream and every commit range the Boxes need. Each failure is kept
-/// with the last answer; a rate limit ends the round.
+/// Asks every upstream, and GitHub about every commit range the Boxes need. Each failure is kept
+/// with the last answer; GitHub's rate limit ends the round.
 pub async fn refresh() -> laravel::Result<()> {
-    let api = laravel::config()
-        .section::<UpstreamConfig>()
-        .api_url
-        .trim_end_matches('/')
-        .to_owned();
+    let config = laravel::config().section::<UpstreamConfig>().clone();
+    let api = config.api_url.trim_end_matches('/').to_owned();
     if api.is_empty() {
         return Ok(());
     }
+    let github = GitHub {
+        token: app_token(&api).await,
+        api,
+    };
     let store = cache::store("database")?;
     let ttl = 30.days();
     let states = super::all_states().await?;
@@ -243,14 +289,20 @@ pub async fn refresh() -> laravel::Result<()> {
                     .await
                     .unwrap_or(None)
                     .unwrap_or_default();
-                let (new, outcome) = releases(&api, repo, old).await;
+                let (new, outcome) = releases(&github, repo, old).await;
                 put_releases(&store, repo, &new).await?;
                 outcome
+            }
+            Upstream::Versions(tool) => {
+                let key = listed_key(&tool.mise);
+                let old = store.get::<Listed>(&key).await.unwrap_or(None).unwrap_or_default();
+                store.put(&key, &versions(&config, tool, old).await, ttl).await?;
+                Outcome::Answered
             }
             Upstream::Branch(repo, branch) => {
                 let key = branch_key(repo, branch);
                 let old = store.get::<Branch>(&key).await.unwrap_or(None).unwrap_or_default();
-                let (new, outcome) = head(&api, repo, branch, old).await;
+                let (new, outcome) = head(&github, repo, branch, old).await;
                 store.put(&key, &new, ttl).await?;
                 if let Some(head) = &new.head {
                     for from in sources::commits_on_boxes(&states, repo) {
@@ -258,7 +310,7 @@ pub async fn refresh() -> laravel::Result<()> {
                         if from == *head || store.get::<Commits>(&key).await.unwrap_or(None).is_some() {
                             continue;
                         }
-                        match compare(&api, repo, &from, head).await {
+                        match compare(&github, repo, &from, head).await {
                             Ok(commits) => store.put(&key, &commits, ttl).await?,
                             Err(Asked::RateLimited) => return skipped(&upstreams[at + 1..]).await,
                             Err(Asked::Failed(why)) => tracing::warn!(repo, from, why, "commits not read"),
@@ -297,9 +349,41 @@ async fn skipped(upstreams: &[Upstream]) -> laravel::Result<()> {
                 old.error = Some(RATE_LIMITED.into());
                 store.put(&key, &old, ttl).await?;
             }
+            // Not GitHub's: its rate limit does not hold them up.
+            Upstream::Versions(tool) => {
+                let config = laravel::config().section::<UpstreamConfig>().clone();
+                let key = listed_key(&tool.mise);
+                let old = store.get::<Listed>(&key).await.unwrap_or(None).unwrap_or_default();
+                store.put(&key, &versions(&config, tool, old).await, ttl).await?;
+            }
         }
     }
     Ok(())
+}
+
+/// Where GitHub is asked, and with which token.
+struct GitHub {
+    api: String,
+    token: Option<String>,
+}
+
+/// An installation token of the Kitchen's App, when the upstream is the App's own GitHub and the
+/// App is installed on the Kitchen's organization. Minted once a round; any failure asks without.
+async fn app_token(api: &str) -> Option<String> {
+    if api != crate::actions::github::api_url() {
+        return None;
+    }
+    let owner = crate::actions::owners::default_owner();
+    if owner.is_empty() {
+        return None;
+    }
+    match crate::actions::github_app::repository_reader(&owner).await {
+        Ok(reader) => reader.map(|reader| reader.secret().to_owned()),
+        Err(error) => {
+            tracing::warn!(%error, "no App token for the upstream refresh; it asks without one");
+            None
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -314,7 +398,7 @@ enum Asked {
     Failed(String),
 }
 
-async fn get(url: &str, etag: Option<&str>) -> Result<Response, Asked> {
+async fn get(github: &GitHub, url: &str, etag: Option<&str>) -> Result<Response, Asked> {
     let mut request = client::get(url)
         .accept("application/vnd.github+json")
         .header("x-github-api-version", "2022-11-28")
@@ -322,6 +406,9 @@ async fn get(url: &str, etag: Option<&str>) -> Result<Response, Asked> {
         .timeout(15.seconds());
     if let Some(etag) = etag {
         request = request.header("if-none-match", etag);
+    }
+    if let Some(token) = &github.token {
+        request = request.token(token);
     }
     let response = request.await.map_err(|error| {
         tracing::warn!(url, %error, "GitHub did not answer");
@@ -339,13 +426,14 @@ async fn get(url: &str, etag: Option<&str>) -> Result<Response, Asked> {
 
 const RATE_LIMITED: &str = "GitHub's rate limit was used up";
 
-async fn releases(api: &str, repo: &str, mut old: Releases) -> (Releases, Outcome) {
+async fn releases(github: &GitHub, repo: &str, mut old: Releases) -> (Releases, Outcome) {
     old.checked_at = Some(Timestamp::from(laravel::now()));
+    let matching = sources::matching(repo);
     let mut items = Vec::new();
     let mut etag = None;
     for page in 1..=PAGES {
-        let url = format!("{api}/repos/{repo}/releases?per_page=100&page={page}");
-        let response = match get(&url, (page == 1).then_some(old.etag.as_deref()).flatten()).await {
+        let url = format!("{}/repos/{repo}/releases?per_page=100&page={page}", github.api);
+        let response = match get(github, &url, (page == 1).then_some(old.etag.as_deref()).flatten()).await {
             Ok(response) => response,
             Err(Asked::RateLimited) => {
                 old.error = Some(RATE_LIMITED.to_owned());
@@ -368,7 +456,7 @@ async fn releases(api: &str, repo: &str, mut old: Releases) -> (Releases, Outcom
             return (old, Outcome::Failed);
         };
         let last_page = listed.len() < 100;
-        items.extend(listed.into_iter().filter_map(GitHubRelease::stable));
+        items.extend(listed.into_iter().filter_map(|release| release.stable(matching)));
         if last_page || items.len() >= RELEASES_KEPT {
             break;
         }
@@ -398,11 +486,25 @@ struct GitHubRelease {
     draft: bool,
     #[serde(default)]
     prerelease: bool,
+    #[serde(default)]
+    assets: Vec<Asset>,
+}
+
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
 }
 
 impl GitHubRelease {
-    fn stable(self) -> Option<Release> {
+    /// The release as a version mise installs: no draft, no prerelease, a version after the tag's
+    /// prefix, and with `matching` an asset whose name holds it.
+    fn stable(self, matching: Option<&str>) -> Option<Release> {
         if self.draft || self.prerelease {
+            return None;
+        }
+        if let Some(matching) = matching
+            && !self.assets.iter().any(|asset| asset.name.contains(matching))
+        {
             return None;
         }
         Some(Release {
@@ -428,10 +530,10 @@ fn cut(text: &str, chars: usize) -> String {
     }
 }
 
-async fn head(api: &str, repo: &str, branch: &str, mut old: Branch) -> (Branch, Outcome) {
+async fn head(github: &GitHub, repo: &str, branch: &str, mut old: Branch) -> (Branch, Outcome) {
     old.checked_at = Some(Timestamp::from(laravel::now()));
-    let url = format!("{api}/repos/{repo}/commits/{branch}");
-    let response = match get(&url, old.etag.as_deref()).await {
+    let url = format!("{}/repos/{repo}/commits/{branch}", github.api);
+    let response = match get(github, &url, old.etag.as_deref()).await {
         Ok(response) => response,
         Err(Asked::RateLimited) => {
             old.error = Some(RATE_LIMITED.to_owned());
@@ -466,8 +568,9 @@ pub fn is_commit(sha: &str) -> bool {
     sha.len() == 40 && sha.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
-async fn compare(api: &str, repo: &str, from: &str, to: &str) -> Result<Commits, Asked> {
-    let response = get(&format!("{api}/repos/{repo}/compare/{from}...{to}?per_page=100"), None).await?;
+async fn compare(github: &GitHub, repo: &str, from: &str, to: &str) -> Result<Commits, Asked> {
+    let url = format!("{}/repos/{repo}/compare/{from}...{to}?per_page=100", github.api);
+    let response = get(github, &url, None).await?;
     #[derive(Deserialize)]
     struct Compared {
         total_commits: usize,
@@ -517,6 +620,105 @@ async fn compare(api: &str, repo: &str, from: &str, to: &str) -> Result<Commits,
     })
 }
 
+/// How a publisher's answer is read into its stable versions.
+type ReadVersions = fn(&[u8]) -> Option<Vec<Version>>;
+
+/// Asks the publisher of a tool without GitHub releases which versions it has. A failure keeps
+/// the last versions with the reason.
+async fn versions(config: &UpstreamConfig, tool: &Tool, mut old: Listed) -> Listed {
+    old.checked_at = Some(Timestamp::from(laravel::now()));
+    let base = |url: &str| url.trim_end_matches('/').to_owned();
+    let (url, read): (String, ReadVersions) = match &tool.lookup {
+        Lookup::Npm(package) => (
+            format!("{}/-/package/{package}/dist-tags", base(&config.npm_url)),
+            npm_latest,
+        ),
+        Lookup::Node => (format!("{}/index.json", base(&config.node_url)), node_releases),
+        Lookup::OnePassword => (config.one_password_url.clone(), one_password_newest),
+        Lookup::GitHub(_) | Lookup::Nowhere => return old,
+    };
+    if url.is_empty() {
+        old.error = Some("its lookup is turned off".into());
+        return old;
+    }
+    let mut request = client::get(&url)
+        .accept("application/json")
+        .user_agent(&laravel::config().app.name)
+        .timeout(15.seconds());
+    if let Some(etag) = &old.etag {
+        request = request.header("if-none-match", etag);
+    }
+    let response = match request.await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::warn!(url, %error, "a tool's publisher did not answer");
+            old.error = Some(format!("{} did not answer", host(&url)));
+            return old;
+        }
+    };
+    let status = response.status().as_u16();
+    if status == 304 {
+        old.error = None;
+        return old;
+    }
+    if !response.status().is_success() {
+        old.error = Some(format!("{} answered HTTP {status}", host(&url)));
+        return old;
+    }
+    match read(response.bytes()).filter(|versions| !versions.is_empty()) {
+        Some(versions) => Listed {
+            etag: response.header("etag").map(str::to_owned),
+            checked_at: old.checked_at,
+            error: None,
+            versions,
+        },
+        None => {
+            old.error = Some(format!("{}'s answer named no version", host(&url)));
+            old
+        }
+    }
+}
+
+fn host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split('/').next().unwrap_or(rest)
+}
+
+/// npm's `dist-tags`: `latest` alone, which npm never gives a pre-release.
+fn npm_latest(body: &[u8]) -> Option<Vec<Version>> {
+    #[derive(Deserialize)]
+    struct Tags {
+        latest: String,
+    }
+    let tags: Tags = serde_json::from_slice(body).ok()?;
+    Some(tags.latest.parse().ok().into_iter().collect())
+}
+
+/// Every stable release of `index.json`, `v24.24.0` as `24.24.0`: a pre-release parses as none.
+fn node_releases(body: &[u8]) -> Option<Vec<Version>> {
+    #[derive(Deserialize)]
+    struct Entry {
+        version: String,
+    }
+    let entries: Vec<Entry> = serde_json::from_slice(body).ok()?;
+    let mut versions: Vec<Version> = entries
+        .iter()
+        .filter_map(|entry| entry.version.strip_prefix('v')?.parse().ok())
+        .collect();
+    versions.sort_by_key(|version| std::cmp::Reverse(*version));
+    Some(versions)
+}
+
+/// 1Password's update check: its `version` is the newest release of the CLI.
+fn one_password_newest(body: &[u8]) -> Option<Vec<Version>> {
+    #[derive(Deserialize)]
+    struct Check {
+        version: String,
+    }
+    let check: Check = serde_json::from_slice(body).ok()?;
+    Some(check.version.parse().ok().into_iter().collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -559,6 +761,74 @@ mod tests {
         assert_eq!(tags(Some("0.9.0"), "1.0.1"), ["v1.0.1", "v1.0.0"]);
         assert_eq!(tags(None, "1.0.1"), ["v1.0.1"]);
         assert_eq!(tags(Some("1.0.2"), "1.0.2"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn each_publisher_s_answer_is_read_as_its_stable_versions() {
+        let v = |text: &str| text.parse::<Version>().unwrap();
+        assert_eq!(
+            npm_latest(br#"{"alpha":"0.0.2","latest":"0.1.17","nightly":"0.1.18-nightly.20261224.6720"}"#),
+            Some(vec![v("0.1.17")])
+        );
+        assert_eq!(
+            node_releases(br#"[{"version":"v27.0.0-alpha.0.5.0"},{"version":"v24.24.0"},{"version":"v25.1.0"},{"version":"v24.9.0"}]"#),
+            Some(vec![v("25.1.0"), v("24.24.0"), v("24.9.0")])
+        );
+        assert_eq!(
+            one_password_newest(br#"{"available":"1","version":"2.44.0","relnotes":"x"}"#),
+            Some(vec![v("2.44.0")])
+        );
+        assert_eq!(npm_latest(b"<html>"), None);
+        assert_eq!(
+            host("https://app-updates.agilebits.com/check/1/0/CLI2"),
+            "app-updates.agilebits.com"
+        );
+    }
+
+    #[test]
+    fn a_github_release_counts_without_pre_release_and_with_the_asset_mise_matches() {
+        let release = |tag: &str, prerelease: bool, assets: &[&str]| GitHubRelease {
+            tag_name: tag.into(),
+            name: None,
+            html_url: format!("https://github.com/o/r/releases/tag/{tag}"),
+            published_at: None,
+            body: None,
+            draft: false,
+            prerelease,
+            assets: assets.iter().map(|name| Asset { name: (*name).into() }).collect(),
+        };
+        let version = |release: GitHubRelease, matching| release.stable(matching).map(|r| String::from(r.version));
+        assert_eq!(
+            version(release("rust-v0.180.0", false, &[]), None).as_deref(),
+            Some("0.180.0")
+        );
+        assert_eq!(version(release("rust-v0.181.0-alpha.15", true, &[]), None), None);
+        assert_eq!(
+            version(release("v0.9.0-rc.2", false, &[]), None),
+            None,
+            "a semver pre-release"
+        );
+        assert_eq!(version(release("1.6.4", false, &[]), None).as_deref(), Some("1.6.4"));
+        assert_eq!(
+            version(release("preview-2026-12-05-47171967debc", false, &[]), None),
+            None
+        );
+        assert_eq!(
+            version(
+                release("v0.91.0", false, &["sandcastle_0.91.0_linux_amd64.tar.gz"]),
+                Some("sandcastle")
+            )
+            .as_deref(),
+            Some("0.91.0")
+        );
+        assert_eq!(
+            version(
+                release("v0.92.0", false, &["kitchen-linux-amd64.tar.gz"]),
+                Some("sandcastle")
+            ),
+            None,
+            "a release without the CLI's asset is not one mise installs"
+        );
     }
 
     #[test]

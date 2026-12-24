@@ -7,6 +7,7 @@ use laravel::time::{SignedDuration, Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
 use crate::actions::sc;
+use crate::actions::t3_version::Version;
 use crate::models::{BoxRecord, RecordedState};
 
 /// The script, as the Kitchen sends it to a Box. It reads and changes nothing.
@@ -67,6 +68,11 @@ pub struct BoxState {
     /// The T3 that answers now.
     #[serde(default)]
     pub t3_running: Option<String>,
+    /// The agent CLIs the running T3 starts whatever mise names, by mise name: the install dirs before mise's shims
+    /// on T3's `PATH`, which a T3 started through its shim has. Empty for one `box.sh serve` started from its real
+    /// paths; `None` when the Box did not say.
+    #[serde(default)]
+    pub t3_agents: Option<BTreeMap<String, String>>,
     /// `~/.kitchen-setup/packs.json`: the packs someone turned on or off on this Box with
     /// `sc-skills`, which win over `[agents] plugins`. A pack not named follows the default.
     #[serde(default, deserialize_with = "choices")]
@@ -137,6 +143,55 @@ impl BoxState {
 
     pub fn has(&self, harness: Harness) -> bool {
         self.agents.contains(&harness)
+    }
+
+    /// The agent CLIs the running T3 keeps at a version older than the one installed: only a T3 restart moves them.
+    pub fn t3_older_agents(&self) -> Vec<OlderAgent> {
+        let (Some(pinned), Some(tools)) = (&self.t3_agents, &self.tools) else {
+            return Vec::new();
+        };
+        let older = |running: &str, installed: &str| match (running.parse::<Version>(), installed.parse::<Version>()) {
+            (Ok(running), Ok(installed)) => running < installed,
+            _ => running != installed,
+        };
+        T3_AGENTS
+            .iter()
+            .filter_map(|&(mise, name)| {
+                let running = pinned.get(mise)?;
+                let installed = tools.get(mise)?;
+                older(running, installed).then(|| OlderAgent {
+                    name: name.to_owned(),
+                    running: running.clone(),
+                    installed: installed.clone(),
+                })
+            })
+            .collect()
+    }
+}
+
+/// The agent CLIs `box_state.py` reads from T3's `PATH`, by mise name, with the name a person knows.
+const T3_AGENTS: &[(&str, &str)] = &[
+    ("codex", "Codex"),
+    ("claude", "Claude Code"),
+    ("github:google-antigravity/antigravity-cli", "agy"),
+];
+
+/// An agent CLI the running T3 starts at `running` while `installed` is newer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OlderAgent {
+    pub name: String,
+    pub running: String,
+    pub installed: String,
+}
+
+impl OlderAgent {
+    /// `Codex 0.174.0, 0.180.0 is installed` joined for several.
+    pub fn phrase(agents: &[Self]) -> String {
+        agents
+            .iter()
+            .map(|agent| format!("{} {}, {} is installed", agent.name, agent.running, agent.installed))
+            .collect::<Vec<_>>()
+            .join("; ")
     }
 }
 
