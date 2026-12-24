@@ -12,6 +12,7 @@ use laravel::model::{create, update};
 use laravel::time::{SignedDuration, Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
+use crate::actions::repository_image::{self, RepositoryImage};
 use crate::actions::sc;
 use crate::config::launch::Launch;
 use crate::models::{ImageBuild, ImageKind};
@@ -34,6 +35,19 @@ pub struct ReadNote {
     pub error: Option<String>,
     /// The fingerprint `KITCHEN_BOX_IMAGE` named at `read_at`.
     pub fingerprint: Option<String>,
+    /// The build each repository's stable alias named at `read_at`, by GitHub's repository id: the
+    /// one a Launch of the repository starts from.
+    #[serde(default)]
+    pub repository_images: BTreeMap<u64, String>,
+}
+
+/// A build as one read of the Launch Project found it.
+struct Seen {
+    alias: String,
+    built_at: Timestamp,
+    repository_id: Option<u64>,
+    base_fingerprint: Option<String>,
+    tools: Option<BTreeMap<String, String>>,
 }
 
 /// The Box image a Launch creates a new Box from, as the last read found it.
@@ -124,33 +138,70 @@ pub async fn refresh() -> laravel::Result<usize> {
         .find(|alias| alias.name == in_use)
         .map(|alias| alias.fingerprint.clone());
 
-    let mut builds: BTreeMap<String, (String, Timestamp, Option<String>)> = BTreeMap::new();
+    let created = |fingerprint: &str| {
+        images
+            .iter()
+            .find(|image| image.fingerprint == fingerprint)
+            .map(|image| image.created_at)
+    };
+    let mut builds: BTreeMap<(ImageKind, String), Seen> = BTreeMap::new();
     for alias in &aliases {
         let Some(named_at) = build_time(&alias.name) else {
             continue;
         };
-        let built_at = images
-            .iter()
-            .find(|image| image.fingerprint == alias.fingerprint)
-            .map_or(named_at, |image| image.created_at);
-        let tools = parse_tools(&alias.description).map(|tools| serde_json::to_string(&tools).unwrap_or_default());
         builds
-            .entry(alias.fingerprint.clone())
-            .or_insert((alias.name.clone(), built_at, tools));
+            .entry((ImageKind::Box, alias.fingerprint.clone()))
+            .or_insert(Seen {
+                alias: alias.name.clone(),
+                built_at: created(&alias.fingerprint).unwrap_or(named_at),
+                repository_id: None,
+                base_fingerprint: None,
+                tools: parse_tools(&alias.description),
+            });
+    }
+    // A Repository image's stable alias names its newest build; its description says what it holds.
+    // An older build is kept from when it was the newest: its own alias has no description.
+    let mut repository_images = BTreeMap::new();
+    for alias in aliases
+        .iter()
+        .filter(|alias| alias.name.starts_with(repository_image::PREFIX))
+    {
+        let Some(image) = RepositoryImage::parse(&alias.name, &alias.description) else {
+            continue;
+        };
+        repository_images.insert(image.repository, alias.fingerprint.clone());
+        builds
+            .entry((ImageKind::Repository, alias.fingerprint.clone()))
+            .or_insert(Seen {
+                built_at: created(&alias.fingerprint).unwrap_or(now),
+                alias: image.build,
+                repository_id: Some(image.repository),
+                base_fingerprint: Some(image.base),
+                tools: image.tools,
+            });
     }
 
-    let stored = ImageBuild::query()
-        .filter(ImageBuild::kind.eq(ImageKind::Box))
-        .get()
-        .await?;
-    for (fingerprint, (alias, built_at, tools)) in &builds {
-        match stored.iter().find(|row| &row.fingerprint == fingerprint) {
+    let stored = ImageBuild::query().get().await?;
+    for ((kind, fingerprint), seen) in &builds {
+        let tools = seen
+            .tools
+            .as_ref()
+            .map(|tools| serde_json::to_string(tools).unwrap_or_default());
+        match stored
+            .iter()
+            .find(|row| row.kind == *kind && &row.fingerprint == fingerprint)
+        {
             Some(row) => {
                 let mut row = row.clone();
+                // A Repository image's build loses its description when a newer bake moves the alias:
+                // what was read while it was the newest stays.
+                let tools = tools.or(row.tools.clone());
                 update!(row {
-                    alias: alias.clone(),
-                    built_at: *built_at,
-                    tools: tools.clone(),
+                    alias: seen.alias.clone(),
+                    built_at: seen.built_at,
+                    repository_id: seen.repository_id.or(row.repository_id),
+                    base_fingerprint: seen.base_fingerprint.clone().or(row.base_fingerprint.clone()),
+                    tools: tools,
                     last_seen_at: now,
                     gone_at: None::<Timestamp>,
                 })
@@ -158,13 +209,13 @@ pub async fn refresh() -> laravel::Result<usize> {
             }
             None => {
                 create!(ImageBuild {
-                    kind: ImageKind::Box,
-                    alias: alias.clone(),
+                    kind: *kind,
+                    alias: seen.alias.clone(),
                     fingerprint: fingerprint.clone(),
-                    repository_id: None::<u64>,
-                    base_fingerprint: None::<String>,
-                    built_at: *built_at,
-                    tools: tools.clone(),
+                    repository_id: seen.repository_id,
+                    base_fingerprint: seen.base_fingerprint.clone(),
+                    built_at: seen.built_at,
+                    tools: tools,
                     first_seen_at: now,
                     last_seen_at: now,
                     gone_at: None::<Timestamp>,
@@ -173,19 +224,22 @@ pub async fn refresh() -> laravel::Result<usize> {
             }
         }
     }
+    // A Box image build is there while an alias names it; a Repository image build while its image
+    // is listed, since a newer bake moves the stable alias and keeps the build for a rollback.
     let gone: Vec<u64> = stored
         .iter()
-        .filter(|row| row.gone_at.is_none() && !builds.contains_key(&row.fingerprint))
+        .filter(|row| row.gone_at.is_none())
+        .filter(|row| match row.kind {
+            ImageKind::Box => !builds.contains_key(&(ImageKind::Box, row.fingerprint.clone())),
+            ImageKind::Repository => created(&row.fingerprint).is_none(),
+        })
         .map(|row| row.id)
         .collect();
     if !gone.is_empty() {
         update!(ImageBuild::query().filter(ImageBuild::id.is_in(gone)) { gone_at: Some(now) }).await?;
     }
     ImageBuild::query()
-        .filter(
-            ImageBuild::kind.eq(ImageKind::Box)
-                & ImageBuild::gone_at.lt(now - SignedDuration::from_hours(24 * KEPT_DAYS)),
-        )
+        .filter(ImageBuild::gone_at.lt(now - SignedDuration::from_hours(24 * KEPT_DAYS)))
         .delete()
         .await?;
 
@@ -194,6 +248,7 @@ pub async fn refresh() -> laravel::Result<usize> {
         failed_at: None,
         error: None,
         fingerprint,
+        repository_images,
     })
     .await?;
     Ok(builds.len())
@@ -225,7 +280,7 @@ pub async fn current() -> laravel::Result<BoxImage> {
     })
 }
 
-async fn read_note() -> ReadNote {
+pub async fn read_note() -> ReadNote {
     let Ok(store) = cache::store("database") else {
         return ReadNote::default();
     };
