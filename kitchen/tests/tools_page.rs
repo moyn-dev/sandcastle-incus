@@ -505,7 +505,16 @@ async fn the_page_sc_and_mcp_answer_the_same(app: Application) -> laravel::Resul
     .assert_ok()
     .json();
     let mcp = &mcp["result"]["structuredContent"];
-    for key in ["scope", "tools", "boxes", "waiting", "failed_updates", "image", "upstream", "failures"] {
+    for key in [
+        "scope",
+        "tools",
+        "boxes",
+        "waiting",
+        "failed_updates",
+        "image",
+        "upstream",
+        "failures",
+    ] {
         assert_eq!(cli[key], web[key], "{key}");
         assert_eq!(mcp[key], web[key], "{key}");
     }
