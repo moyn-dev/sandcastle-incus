@@ -15589,6 +15589,43 @@ the kept ones fill in the rest. A first refresh, or one after the cache was
 lost, still reads up to 40 stable releases. Considered: one page only without
 a token, which loses the notes of older releases on such a Kitchen.
 
+## 2026-12-24: A card's `v` leaves out its T3 read time; the samples still send it whole (#567)
+
+- **What.** `cards::Card::of` hashes the card with `t3.observed_at` and `status.threads.observed_at` set to `null`
+  (`READ_TIMES`), and keeps both times beside it (`cards::Reads {t3, threads}`). The stream remembers each card's `v`
+  and reads, and an `update` carries `reads`, `{machine: {t3, threads}}`, for each card whose `v` is the same but whose
+  reads are new. The page writes each time into its own part and ages the T3 part from its own (`readAgain`), and so it
+  does for a frame's card of an unchanged `v` read later, as a reconnect or a fallback reload brings it.
+- **Two times, not one.** The T3 part and the threads read the cached snapshot in two cache reads, so a tick between
+  them gives two times. A first version sent one, the T3 part's, and the page wrote it into both: when T3 answered again
+  between the two reads, the person's card said `T3 did not answer · threads as of <the new read>`, dating the failed
+  read's threads by a read that found other threads, until the next frame. Keeping each time costs about 40 bytes a card
+  per tick in `reads`. Reading the snapshot once per card would close the race at its source, but would change how both
+  parts are built; the two times are enough for the page to show what each read found.
+- **`stale` stays in `v`.** It flips once a read is older than `attention::STALE_AFTER`, and the card is then sent whole,
+  as a visible change. `reads` never flip it. The page's own `T3 unavailable` after two minutes is aged from the read time,
+  which is why `reads` must reach it.
+- **Hashing through a `Value`.** Blanking two fields of a `serde_json::Value` is the simplest way to leave them out of the
+  hash without a second serializer. `projection_cost` (20 Boxes, debug build, this loaded Box): median 38 ms before, 41 ms
+  after, within its noise.
+- **The samples are left as they are.** Each minute's usage and activity sample shifts both hour-long point lists and
+  changes `sampled_at`, the hour's sums and `stale`. Sending only the new point needs a second hash over the card without
+  its samples (an activity sample also changes the threads' `detail` and `live` while an agent works, and then the card
+  must go whole anyway), the points each tab was last sent kept per card, so the stream can check that the new list is
+  the old one shifted (compaction into 15-minute rows and a first point that loses its `cpu_percent` are not shifts),
+  and a splice on the page. That is not as small or as safe as `reads`, so a running card is still sent whole once a
+  minute. It is the next lever: about 13 KB a card a minute in the measurement below.
+- **Measured** (`tests/dashboard_stream.rs`, ignored `idle_stream_cost`: 13 running Boxes, 60 usage and 60 activity
+  samples each, a last prompt and tool, three T3 threads each with their activity; the tick every 15 s and a sample
+  every minute by the Kitchen's clock, five minutes; debug build). Each simulated tick waits until every Box's read of
+  that tick has arrived, in full or in `reads`, before the next, so a tick's events count in its own minute. A first
+  version of the measurement took the first update of a tick and drained 500 ms, which counted reads in the wrong
+  minute: a review measured the baseline at 616,190 and 724,815 bytes a minute with it. With the wait, two runs each:
+  before (main `11102177`'s `src/`), first frame 174,788 bytes, then 678,057 and 678,058 bytes a minute, 52 cards sent
+  whole a minute (each tick resent all 13). After, first frame the same, then 177,933 to 193,138 bytes a minute in four
+  runs, 13 or 14 cards whole (167,775 to 183,113 bytes, the samples), and about 2,500 bytes per tick for the rest, `reads` and the updates' envelopes. Pings
+  (about 110 bytes every 15 s of real time) are outside the measurement. The cards here are about 13 KB; the live ones
+  of v0.93.1 are about 30 KB, so the live numbers are larger by that factor.
 ## 2026-12-24: "restart T3" apart from "behind", and a lookup's reason said once (#576)
 
 - **A status of its own.** The Tools page counted a tool as behind when the running T3 kept an older

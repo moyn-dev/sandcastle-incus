@@ -71,11 +71,26 @@ function frameOf(value: unknown): Frame | null {
         : null;
 }
 
+/** A time the Kitchen sent: `null`, or a string that parses, so an age never turns NaN. */
+function time(value: unknown): boolean {
+    return value === null || (typeof value === 'string' && !Number.isNaN(Date.parse(value)));
+}
+
+/** `reads`: a plain object of `{t3, threads}` times by machine. */
+function validReads(value: unknown): boolean {
+    return (
+        record(value) &&
+        !Array.isArray(value) &&
+        Object.values(value).every((reads) => record(reads) && time(reads.t3) && time(reads.threads))
+    );
+}
+
 function updateOf(value: unknown): Update | null {
     return record(value) &&
         typeof value.now === 'string' &&
         typeof value.authorized_at === 'string' &&
         Array.isArray(value.cards) &&
+        validReads(value.reads) &&
         (value.order === null || Array.isArray(value.order)) &&
         record(value.panels)
         ? (value as unknown as Update)

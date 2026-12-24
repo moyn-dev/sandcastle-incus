@@ -44,7 +44,7 @@ test('an ended stream hides the T3 parts until a new frame', () => {
     assert.equal(ping.expired, true, 'a late ping brings nothing back');
     const update = reduce(ended, {
         type: 'update',
-        update: { now, authorized_at: new Date().toISOString(), cards: [], order: null, panels: {} },
+        update: { now, authorized_at: new Date().toISOString(), cards: [], reads: {}, order: null, panels: {} },
         offset: 0,
     });
     assert.equal(update.expired, true, 'an update brings nothing back either');
@@ -67,7 +67,14 @@ test('others’ numbers stay as the page loaded them while the stream counts the
 
     const update = reduce(next, {
         type: 'update',
-        update: { now, authorized_at: now, cards: [], order: null, panels: { own_running_jobs: 3, running_jobs: 3 } },
+        update: {
+            now,
+            authorized_at: now,
+            cards: [],
+            reads: {},
+            order: null,
+            panels: { own_running_jobs: 3, running_jobs: 3 },
+        },
         offset: 0,
     });
     assert.equal(update.panels.running_jobs, 4);
@@ -95,7 +102,14 @@ test('the badge drops others’ share of the running jobs once their counts are 
     assert.equal(runningJobs(state, counted + 5 * 60_000 + 1000), 1, 'past five minutes only the person’s own job');
     const own = reduce(state, {
         type: 'update',
-        update: { now, authorized_at: now, cards: [], order: null, panels: { own_running_jobs: 0, running_jobs: 0 } },
+        update: {
+            now,
+            authorized_at: now,
+            cards: [],
+            reads: {},
+            order: null,
+            panels: { own_running_jobs: 0, running_jobs: 0 },
+        },
         offset: 0,
     });
     assert.equal(runningJobs(own, counted + 6 * 60_000), 0);
@@ -181,4 +195,73 @@ test('without session storage the page never reloads itself, in any document', a
     }
     const state = initial(frame([card('ada-kitchen-1', true)]));
     assert.equal(reduce(state, { type: 'prompt' }).reloadPrompt, true, 'the page offers a Reload button');
+});
+
+// A card's `v` leaves out when T3 was read (#567): a new frame of the same card, as a reconnect or a reload brings it,
+// still renews its T3 part's read and age.
+test('a frame with an unchanged card read again renews its T3 age', () => {
+    const read = (at) => ({
+        ...card('ada-kitchen-1', true),
+        t3: {
+            state: 'read',
+            devices: [],
+            threads: [],
+            unused_link: false,
+            expires_at: null,
+            observed_at: at,
+            stale: false,
+        },
+    });
+    const before = new Date(Date.parse(now) - 100_000).toISOString();
+    const state = initial(frame([read(before)]));
+    assert.equal(state.cards['ada-kitchen-1'].t3_age_seconds, 100);
+
+    const again = reduce(state, { type: 'frame', frame: frame([read(now)]), offset: 0 });
+    assert.equal(again.cards['ada-kitchen-1'].t3.observed_at, now);
+    assert.equal(again.cards['ada-kitchen-1'].t3_age_seconds, 0);
+    const same = reduce(again, { type: 'frame', frame: frame([read(now)]), offset: 0 });
+    assert.equal(
+        same.cards['ada-kitchen-1'],
+        again.cards['ada-kitchen-1'],
+        'a card read at the same time keeps its object',
+    );
+});
+
+// The Kitchen reads a card's threads and its T3 part apart (#567). When T3 answers again between the two, the threads
+// are still those of the failed read: the page must keep their own time and stale flag, never date them by the T3
+// part's new read.
+test('an unchanged card read again keeps each part’s own read time', () => {
+    const before = new Date(Date.parse(now) - 100_000).toISOString();
+    const failed = new Date(Date.parse(now) - 60_000).toISOString();
+    const read = (t3At, threadsAt) => ({
+        ...card('ada-kitchen-1', true),
+        t3: {
+            state: 'read',
+            devices: [],
+            threads: [],
+            unused_link: false,
+            expires_at: null,
+            observed_at: t3At,
+            stale: false,
+        },
+        status: { threads: { observed_at: threadsAt, stale: true, threads: [], t3: null } },
+    });
+    const state = initial(frame([read(before, failed)]));
+
+    const reads = { 'ada-kitchen-1': { t3: now, threads: failed } };
+    const update = reduce(state, {
+        type: 'update',
+        update: { now, authorized_at: now, cards: [], reads, order: null, panels: {} },
+        offset: 0,
+    });
+    const held = update.cards['ada-kitchen-1'];
+    assert.equal(held.t3.observed_at, now, 'the T3 part is read again');
+    assert.equal(held.t3_age_seconds, 0);
+    assert.equal(held.status.threads.observed_at, failed, 'the threads keep the time of their own read');
+    assert.equal(held.status.threads.stale, true);
+
+    const again = reduce(update, { type: 'frame', frame: frame([read(now, failed)]), offset: 0 });
+    assert.equal(again.cards['ada-kitchen-1'], held, 'a frame of the same reads keeps the card');
+    const later = reduce(again, { type: 'frame', frame: frame([read(now, now)]), offset: 0 });
+    assert.equal(later.cards['ada-kitchen-1'].status.threads.observed_at, now, 'a frame brings the threads’ own time');
 });
