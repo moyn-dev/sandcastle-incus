@@ -1261,7 +1261,7 @@ async fn a_changed_first_page_that_reaches_a_kept_release_ends_the_list_there(
     let page = |newest: &str| {
         let mut releases = vec![codex_release(newest, false)];
         releases.extend((0..18).map(|n| codex_release(&format!("0.181.0-alpha.{n}"), true)));
-        releases.push(codex_release("0.179.0", false));
+        releases.push(codex_release("0.180.0", false));
         Value::Array(releases)
     };
     let codex_pages = |list: Value| {
