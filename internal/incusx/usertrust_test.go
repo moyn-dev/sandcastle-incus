@@ -2,6 +2,7 @@ package incusx
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/gorilla/websocket"
 	incus "github.com/lxc/incus/v6/client"
 	"github.com/lxc/incus/v6/shared/api"
+	"github.com/moyn-dev/sandcastle-incus/internal/meta"
 	"github.com/moyn-dev/sandcastle-incus/internal/usertrust"
 )
 
@@ -20,9 +22,28 @@ type fakeTrustServer struct {
 	updatedFingerprints []string
 	deleted             []string
 	tokenOp             incus.Operation
+	projects            []api.Project
+	projectsErr         error
 }
 
 func (s *fakeTrustServer) GetCertificates() ([]api.Certificate, error) { return s.certificates, nil }
+func (s *fakeTrustServer) GetProjects() ([]api.Project, error)         { return s.projects, s.projectsErr }
+
+// v2TenantProjects is a tenant's Incus projects as the install writes them:
+// the kind=infra project `<prefix>-<tenant>` and one kind=project project
+// `<prefix>-<tenant>-<app>` per app.
+func v2TenantProjects(prefix, tenant string, apps ...string) []api.Project {
+	infra := prefix + "-" + tenant
+	projects := []api.Project{{Name: infra, ProjectPut: api.ProjectPut{Config: map[string]string{
+		meta.KeyKind: meta.KindInfra, meta.KeyVersion: "2", meta.KeyTenant: tenant, meta.KeyV2Prefix: prefix,
+	}}}}
+	for _, app := range apps {
+		projects = append(projects, api.Project{Name: infra + "-" + app, ProjectPut: api.ProjectPut{Config: map[string]string{
+			meta.KeyKind: meta.KindV2Project, meta.KeyVersion: "2", meta.KeyTenant: tenant,
+		}}})
+	}
+	return projects
+}
 func (s *fakeTrustServer) UpdateCertificate(fingerprint string, certificate api.CertificatePut, etag string) error {
 	s.updated = &certificate
 	s.updatedFingerprints = append(s.updatedFingerprints, fingerprint)
@@ -200,7 +221,7 @@ func TestTrustManagerListsTenantUsers(t *testing.T) {
 		{CertificatePut: api.CertificatePut{Name: "sandcastle-alice", Type: api.CertificateTypeClient, Restricted: true, Projects: []string{"sc-acme"}}},
 		{CertificatePut: api.CertificatePut{Name: "sandcastle-carol", Type: api.CertificateTypeClient, Restricted: true, Projects: []string{"sc-other"}}},
 		{CertificatePut: api.CertificatePut{Name: "sandcastle-root", Type: api.CertificateTypeClient, Restricted: false, Projects: []string{"sc-acme"}}},
-	}}
+	}, projects: append(v2TenantProjects("sc", "acme"), v2TenantProjects("sc", "other")...)}
 	manager := TrustManager{Server: server}
 	result, err := manager.ListTenantUsers(context.Background(), usertrust.TenantUsersPlan{Tenant: "acme", IncusProject: "sc-acme"})
 	if err != nil {
@@ -302,7 +323,7 @@ func TestGrantTenantMemberFallsBackToTheMembersPersonalTenantHolder(t *testing.T
 		{Fingerprint: "dead", CertificatePut: api.CertificatePut{Name: "sandcastle-sh-skorfmann", Type: api.CertificateTypeClient, Restricted: true}},
 		{Fingerprint: "live", CertificatePut: api.CertificatePut{Name: "sandcastle-sh-thieso2", Type: api.CertificateTypeClient, Restricted: true, Projects: []string{"sh-thieso2", "sh-thieso2-default", "sh-skorfmann", "sh-skorfmann-default"}}},
 		{Fingerprint: "other", CertificatePut: api.CertificatePut{Name: "sandcastle-sh-mallory", Type: api.CertificateTypeClient, Restricted: true, Projects: []string{"sh-mallory"}}},
-	}}
+	}, projects: append(append(v2TenantProjects("sh", "skorfmann", "default"), v2TenantProjects("sh", "thieso2", "default")...), v2TenantProjects("sh", "mallory")...)}
 	manager := TrustManager{Server: server}
 	plan := usertrust.UserPlan{User: "skorfmann", CertificateName: "sandcastle-sh-skorfmann", Projects: []string{"sh-moyn-dev", "sh-moyn-dev-default"}}
 	if err := manager.GrantTenantMember(context.Background(), plan, "sh-skorfmann"); err != nil {
@@ -324,5 +345,81 @@ func TestGrantTenantMemberFallsBackToTheMembersPersonalTenantHolder(t *testing.T
 	// No live entry at all: a clear refusal naming the prerequisite.
 	if err := manager.GrantTenantMember(context.Background(), usertrust.UserPlan{User: "nobody", CertificateName: "sandcastle-sh-nobody", Projects: plan.Projects}, "sh-nobody"); err == nil || !strings.Contains(err.Error(), "sc login") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// #279: a member `alice` and a Shared Tenant `alice-team`. Bob, a member of
+// alice-team, holds `sc2-alice-team-default`, which starts with alice's
+// namespace `sc2-alice-`. Project metadata says it is alice-team's, so a
+// grant to alice (who has no entry here) fails and a revoke is a no-op;
+// neither touches bob's entry.
+func TestMemberGrantNeverTakesASimilarlyNamedTenantsHolder(t *testing.T) {
+	server := &fakeTrustServer{
+		certificates: []api.Certificate{
+			{Fingerprint: "bob", CertificatePut: api.CertificatePut{Name: "sandcastle-sc2-bob", Type: api.CertificateTypeClient, Restricted: true, Projects: []string{"sc2-alice-team-default"}}},
+		},
+		projects: append(v2TenantProjects("sc2", "alice", "default"), v2TenantProjects("sc2", "alice-team", "default")...),
+	}
+	manager := TrustManager{Server: server}
+	plan := usertrust.UserPlan{User: "alice", CertificateName: "sandcastle-sc2-alice", Projects: []string{"sc2-acme", "sc2-acme-default"}}
+	err := manager.GrantTenantMember(context.Background(), plan, "sc2-alice")
+	if err == nil || !strings.Contains(err.Error(), "no live restricted certificate") {
+		t.Fatalf("grant err = %v, want no live restricted certificate", err)
+	}
+	if err := manager.RevokeTenantMember(context.Background(), usertrust.UserPlan{User: "alice", CertificateName: "sandcastle-sc2-alice", Projects: []string{"sc2-alice-team-default"}}, "sc2-alice"); err != nil {
+		t.Fatalf("revoke err = %v, want nothing to revoke", err)
+	}
+	if len(server.updatedFingerprints) != 0 {
+		t.Fatalf("updated = %v, want bob's entry untouched", server.updatedFingerprints)
+	}
+	if !slices.Equal(server.certificates[0].Projects, []string{"sc2-alice-team-default"}) {
+		t.Fatalf("bob's projects = %v", server.certificates[0].Projects)
+	}
+}
+
+// A name test alone cannot tell `alice-team`'s projects from `alice`'s.
+// Without the metadata, the member grant and revoke fail and change nothing.
+func TestMemberGrantFailsWhenProjectMetadataCannotBeRead(t *testing.T) {
+	server := &fakeTrustServer{
+		certificates: []api.Certificate{
+			{Fingerprint: "dev", CertificatePut: api.CertificatePut{Name: "sandcastle-other-alice", Type: api.CertificateTypeClient, Restricted: true, Projects: []string{"sc2-alice-default"}}},
+		},
+		projectsErr: errors.New("boom"),
+	}
+	manager := TrustManager{Server: server}
+	plan := usertrust.UserPlan{User: "alice", CertificateName: "sandcastle-sc2-alice", Projects: []string{"sc2-acme-default"}}
+	if err := manager.GrantTenantMember(context.Background(), plan, "sc2-alice"); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("grant err = %v", err)
+	}
+	if err := manager.RevokeTenantMember(context.Background(), plan, "sc2-alice"); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("revoke err = %v", err)
+	}
+	if _, err := manager.ListTenantUsers(context.Background(), usertrust.TenantUsersPlan{Tenant: "alice", IncusProject: "sc2-alice"}); err == nil {
+		t.Fatal("ListTenantUsers must fail without project metadata")
+	}
+	if err := manager.GrantTenantFleet(context.Background(), usertrust.UserPlan{CertificateName: "sandcastle-other-alice", Projects: []string{"p"}}, "sc2-alice"); err == nil {
+		t.Fatal("GrantTenantFleet must fail without project metadata")
+	}
+	if len(server.updatedFingerprints) != 0 {
+		t.Fatalf("updated = %v, want none", server.updatedFingerprints)
+	}
+}
+
+// A tenant's user list holds the entries with a project of that tenant, and
+// leaves out a similarly named tenant's (`alice` vs `alice-team`).
+func TestListTenantUsersLeavesOutASimilarlyNamedTenant(t *testing.T) {
+	server := &fakeTrustServer{
+		certificates: []api.Certificate{
+			{CertificatePut: api.CertificatePut{Name: "sandcastle-alice", Type: api.CertificateTypeClient, Restricted: true, Projects: []string{"sc2-alice-default"}}},
+			{CertificatePut: api.CertificatePut{Name: "sandcastle-bob", Type: api.CertificateTypeClient, Restricted: true, Projects: []string{"sc2-alice-team-default"}}},
+		},
+		projects: append(v2TenantProjects("sc2", "alice", "default"), v2TenantProjects("sc2", "alice-team", "default")...),
+	}
+	result, err := TrustManager{Server: server}.ListTenantUsers(context.Background(), usertrust.TenantUsersPlan{Tenant: "alice", IncusProject: "sc2-alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(result.Users, []string{"alice"}) {
+		t.Fatalf("Users = %v, want [alice]", result.Users)
 	}
 }
