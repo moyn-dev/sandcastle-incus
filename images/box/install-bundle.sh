@@ -3,8 +3,10 @@
 # the Kitchen streams, checks it against the manifest, and installs it for the login user, offline, on a Box that has
 # no bundle yet. That bundle is the Box's starting tools; from then on box.sh moves each tool by mise at every Launch,
 # and no later bundle is installed. Runs as the login user; reaches no network.
-#   install-bundle.sh probe                     "tool-bundle: arch <amd64|arm64>", then "tool-bundle: holds <sha256>"
-#                                               for each installed bundle that is intact
+#   install-bundle.sh probe                     "tool-bundle: arch <amd64|arm64>"; on a Box with a bundle (a current
+#                                               link) "tool-bundle: current <sha256>", which no later bundle replaces,
+#                                               so the Kitchen sends none; else "tool-bundle: holds <sha256>" for each
+#                                               staged bundle that is intact
 #   install-bundle.sh receive <manifest-base64> [--payload]
 #                                               writes the manifest to ~/.kitchen-setup/tool-bundle/manifest.json;
 #                                               with --payload stdin is the payload, kept only when its size and
@@ -84,8 +86,10 @@ state() { # state <sha256>
 }
 
 probe() {
-  local d
+  local d cur
   echo "tool-bundle: arch $(linux_arch)"
+  cur=$(current_dir)
+  if [ -n "$cur" ]; then echo "tool-bundle: current $(digest_of_dir "$cur")"; return 0; fi
   [ -d "$root/releases" ] || return 0
   for d in "$root"/releases/*.verified; do
     [ -e "$d" ] || continue

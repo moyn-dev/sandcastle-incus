@@ -464,10 +464,12 @@ impl Refused {
     }
 }
 
-/// What `install-bundle.sh probe` printed: the Box's architecture and the bundles it holds intact.
+/// What `install-bundle.sh probe` printed: the Box's architecture, the bundle it runs from when it
+/// has one (no later bundle is installed there), and the staged bundles it holds intact.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Holds {
     pub arch: Option<LinuxArch>,
+    pub current: Option<String>,
     pub digests: Vec<String>,
 }
 
@@ -481,6 +483,8 @@ impl Holds {
                     "arm64" => Some(LinuxArch::Arm64),
                     _ => None,
                 };
+            } else if let Some(digest) = line.strip_prefix("tool-bundle: current ") {
+                holds.current = Some(digest.trim().to_owned());
             } else if let Some(digest) = line.strip_prefix("tool-bundle: holds ") {
                 holds.digests.push(digest.trim().to_owned());
             }
@@ -502,7 +506,8 @@ pub fn receive_command(bundle: &Bundle, payload: bool) -> String {
 
 /// Phase 2 of a Launch in the tool bundle mode, after the files: asks the Box what it runs and
 /// holds, checks the release's bundle, and sends the Box the manifest and, when it lacks it, the
-/// payload. `box.sh`'s step tools installs it.
+/// payload. `box.sh`'s step tools installs it. A Box that has a bundle gets none: its tools move by
+/// mise at every Launch, so the store and the cache are not read for it.
 pub(super) async fn deliver(bundles: &ToolBundles, name: &BoxName, log: &mut JobLog) -> Result<(), Failure> {
     let probe = sc::connect(name, "bash ~/.kitchen-setup/box/install-bundle.sh probe 2>&1")?
         .timeout(1.minutes())
@@ -516,6 +521,14 @@ pub(super) async fn deliver(bundles: &ToolBundles, name: &BoxName, log: &mut Job
             bundles.release
         ));
     };
+    if let Some(current) = &holds.current {
+        log.say(format!(
+            "The Box has the tool bundle {} already: no bundle was sent, and its tools move by mise.",
+            current.get(..12).unwrap_or(current)
+        ))
+        .await?;
+        return Ok(());
+    }
     let bundle = match bundles.bundle(arch).await {
         Ok(bundle) => bundle,
         Err(refused) => {

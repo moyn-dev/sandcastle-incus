@@ -1,10 +1,9 @@
 # docs/e2e-sc2.md Phase 8m (#472, plan PR 12): the Kitchen's tool bundle mode. Two signed test bundles, built with
 # scripts/box-tools.sh from this checkout (A) and a later build (B), each with the latest releases of its day (#574),
 # signed with a throwaway key, sit in a file store on the Kitchen's Machine. A Kitchen with A installs it on a new Box
-# in place of the live mise install, a relaunch sends only the manifest, a payload changed in transit to the Kitchen
-# built with B is refused before the checkout with A still installed, and the same Launch with good bytes leaves A in
-# place: a bundle installs only on a Box that has none, and the Box's tools move by mise from then on (#574). A Box
-# from a Dockerfile image gets the bundle too. The repository's setup task notes whether T3 runs.
+# in place of the live mise install. A relaunch, and a Launch from the Kitchen built with B, send that Box nothing: a
+# bundle installs only on a Box that has none, and the Box's tools move by mise from then on (#574). A new Box from a
+# Dockerfile image gets B: a payload changed in transit is refused before the checkout, and good bytes install. The repository's setup task notes whether T3 runs.
 #
 # Inputs, made by hand before the step (docs/e2e-sc2.md Phase 8m says how):
 #   TOOLS_472_DIR       a directory on this computer with store/ (scripts/box-tools.sh publish) and allowed_signers
@@ -33,7 +32,7 @@ tb_launch() {
   rc_of browser "job_end alice $job 900 >$1.json; jq -c '{state: .props.job.state, failure: .props.job.failure, phases: [.props.phases[] | \"\\(.number) \\(.name) \\(.outcome)\"]}' $1.json"
   TB_JOB="$out"
   TB_LOG="$(browser "jq -r '.props.phases[].lines[]' $1.json")"
-  grep -E '^(The tool bundle|The Box holds|Sent to the Box|-- tools|-- setup|-- t3|   (done|already|failed)|!!|install-bundle|box.sh: the tool bundle)' <<<"$TB_LOG" || true
+  grep -E '^(The tool bundle|The Box holds|The Box has|Sent to the Box|-- tools|-- setup|-- t3|   (done|already|failed)|!!|install-bundle|box.sh: the tool bundle)' <<<"$TB_LOG" || true
   has "$TB_JOB" "\"state\":\"$2\"" "the job"
 }
 
@@ -87,33 +86,17 @@ tb_run() {
   [ "$setup_at" -le "$(sed -n 3p <<<"$out")" ] || fail "the setup ran after now"
 
   tb_launch job-472-tools-again "done" keep
-  has "$TB_LOG" "checked, from the Kitchen's cache" "the cache"
-  has "$TB_LOG" "The Box holds this bundle already: only its manifest was sent." "the unchanged second run"
+  has "$TB_LOG" "The Box has the tool bundle ${a:0:12} already: no bundle was sent, and its tools move by mise." "the unchanged second run"
+  hasnt "$TB_LOG" "checked, from the Kitchen's cache" "a read of the bundle for a Box that has one"
   tb_box
   same "$(sed -n 1p <<<"$out")" "$(sed -n 1p <<<"$first_install")" "current after the second run"
   same "$(sed -n 7p <<<"$out")" active "T3 while the second run's setup ran"
 
-  # The Kitchen with release B. Its payload is changed in transit: the Box refuses it, before the checkout.
+  # The Kitchen with release B: the Box has A, so the Kitchen sends it nothing of B, and T3 is not stopped (#574).
   tb_deploy "$TB_RELEASE_B" "$TOOLS_472_KITCHEN_B"
-  kitchen "mv /usr/local/bin/sc /usr/local/bin/sc.e2e-real && printf '%s\n' '#!/bin/bash' 'case \"\$*\" in *\"install-bundle.sh receive\"*--payload*) { dd bs=1000 count=1 status=none; dd bs=1 count=1 status=none >/dev/null; printf X; cat; } | /usr/local/bin/sc.e2e-real \"\$@\"; exit \$? ;; esac' 'exec /usr/local/bin/sc.e2e-real \"\$@\"' >/usr/local/bin/sc && chmod 755 /usr/local/bin/sc"
-  local setup_before
-  setup_before="$(box "$MOCK_BOX" 'cat ~/tools-472-setup.log')"
-  tb_launch job-472-tools-tampered failed keep
-  kitchen "mv -f /usr/local/bin/sc.e2e-real /usr/local/bin/sc"
-  has "$TB_LOG" "The tool bundle $TB_RELEASE_B for linux-amd64 (sha256 ${b:0:12}): read from the store and checked." "B's check"
-  has "$TB_LOG" "install-bundle: the tool bundle $TB_RELEASE_B" "the Box's refusal, naming the release"
-  has "$TB_JOB" "did not reach the Box intact" "the failure"
-  hasnt "$TB_JOB" "4 box" "a phase after the files"
-  tb_box
-  matches "$out" "^$a\." "current, still release A"
-  has "$out" "$jot_a" "jot of release A after the refusal"
-  same "$(sed -n 6,8p <<<"$out")" "$setup_before" "the setup log: no setup ran"
-  rc_of box "$MOCK_BOX" 'ls ~/.kitchen-setup/tool-bundle/incoming 2>/dev/null | wc -l'
-  same "$out" 0 "the refused payload on the Box"
-
-  # The same Launch with good bytes: the Box has a bundle, so B is not installed and T3 is not stopped (#574).
   tb_launch job-472-tools-b "done" keep
-  has "$TB_LOG" "this Box has the tool bundle ${a:0:12} already; its tools move by mise at every Launch" "the Box keeping A"
+  has "$TB_LOG" "The Box has the tool bundle ${a:0:12} already: no bundle was sent, and its tools move by mise." "the Box keeping A"
+  hasnt "$TB_LOG" "The tool bundle $TB_RELEASE_B for linux-amd64" "a read of B for a Box that has a bundle"
   tb_box
   matches "$out" "^$a\." "current, still release A"
   same "$(sed -n 5p <<<"$out")" active "T3 after the Launch"
@@ -123,11 +106,20 @@ tb_run() {
   rc_of browser "jq -c '.props.links | {pairing: (.pairing_url != null)}' job-472-tools-b.json"
   same "$out" '{"pairing":true}' "T3's pairing after the setup"
 
-  # A new Box from a Dockerfile image gets the bundle the same way.
+  # A new Box from a Dockerfile image gets B. Its payload changed in transit is refused first, before the checkout.
   di_commit main main \
     $'kitchen-setup.toml=[features]\n\n[image]\ndockerfile = ".kitchen/Dockerfile"\n' \
     $'.kitchen/Dockerfile=FROM sandcastle/kitchen-base:1\nRUN echo tools-472 >/etc/tools-472\n'
-  tb_launch job-472-tools-dockerfile "done"
+  kitchen "mv /usr/local/bin/sc /usr/local/bin/sc.e2e-real && printf '%s\n' '#!/bin/bash' 'case \"\$*\" in *\"install-bundle.sh receive\"*--payload*) { dd bs=1000 count=1 status=none; dd bs=1 count=1 status=none >/dev/null; printf X; cat; } | /usr/local/bin/sc.e2e-real \"\$@\"; exit \$? ;; esac' 'exec /usr/local/bin/sc.e2e-real \"\$@\"' >/usr/local/bin/sc && chmod 755 /usr/local/bin/sc"
+  tb_launch job-472-tools-tampered failed
+  kitchen "mv -f /usr/local/bin/sc.e2e-real /usr/local/bin/sc"
+  has "$TB_LOG" "The tool bundle $TB_RELEASE_B for linux-amd64 (sha256 ${b:0:12}): read from the store and checked." "B's check"
+  has "$TB_LOG" "install-bundle: the tool bundle $TB_RELEASE_B" "the Box's refusal, naming the release"
+  has "$TB_JOB" "did not reach the Box intact" "the failure"
+  hasnt "$TB_JOB" "4 box" "a phase after the files"
+  rc_of box "$MOCK_BOX" 'ls ~/.kitchen-setup/tool-bundle/incoming 2>/dev/null | wc -l; ls -d ~/.local/share/sandcastle-tools/current 2>/dev/null | wc -l'
+  same "$out" $'0\n0' "the refused payload, and a current bundle, on the Box"
+  tb_launch job-472-tools-dockerfile "done" keep
   has "$TB_LOG" "Sent to the Box: " "the payload to a Box of a Dockerfile image"
   tb_box
   matches "$out" "^$b\." "current on the Dockerfile image's Box, a new one"
@@ -141,4 +133,4 @@ tb_run() {
   (mock_app) >/dev/null 2>&1 || true
 }
 
-step 472-tools "the tool bundle mode: an offline install, an unchanged relaunch, a payload changed in transit refused before the checkout, an atomic upgrade, a Dockerfile image's Box" tb_run
+step 472-tools "the tool bundle mode: an offline install, relaunches that send no bundle to a Box with one, a payload changed in transit refused before the checkout, a Dockerfile image's Box" tb_run

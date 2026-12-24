@@ -2998,18 +2998,20 @@ the store and checked.` and `Sent to the Box: <size> bytes`, runs no `mise insta
 `~/.local/share/sandcastle-tools/current` names release A, `jot` and `claude` answer A's versions, the user's
 `~/.local/share/mise/downloads` is empty, the setup ran with T3 `inactive` and A's jot, and T3 is `active` after.
 
-**PASS unchanged:** a relaunch logs `checked, from the Kitchen's cache` and `The Box holds this bundle already: only
-its manifest was sent.`; `current` is unchanged and the setup ran with T3 `active`.
+**PASS unchanged:** a relaunch logs `The Box has the tool bundle <A's sha12> already: no bundle was sent, and its
+tools move by mise.` (the probe's `tool-bundle: current <sha256>`), reads nothing of the bundle (no `checked, from
+the Kitchen's cache`); `current` is unchanged and the setup ran with T3 `active`.
 
-**PASS tampered:** the Kitchen built with B and `_RELEASE` B, with an `sc` that changes one byte of the payload on
-its way to the Box. The Kitchen's own check passes; the Box prints `install-bundle: the tool bundle v0.0.2-t472b …`,
-the Launch fails in phase 2 with `did not reach the Box intact` and never reaches `box.sh` (no setup ran),
-`current` is still A, A's jot answers, and nothing of the payload stays in `~/.kitchen-setup/tool-bundle/incoming`.
+**PASS no second bundle (#574):** the Kitchen built with B and `_RELEASE` B. Its Launch of the same Box ends `done`
+with the same line and no `The tool bundle v0.0.2-t472b` line: the Kitchen fetches and sends nothing of B to a Box
+that has a bundle, so a store that fails could not fail it. `current` is still A, T3 stayed `active` through the setup
+and after, the job page has its pairing link, and the Machine ID and a file in the clone are unchanged.
 
-**PASS no second bundle (#574):** the same Launch with the real `sc` ends `done` and logs `this Box has the tool
-bundle <A's sha12> already; its tools move by mise at every Launch`: `current` is still A, T3 stayed `active`
-through the setup and after, the job page has its pairing link, and the Machine ID and a file in the clone are
-unchanged. A bundle installs only on a Box that has none.
+**PASS tampered:** a new Box (from a Dockerfile image), with an `sc` that changes one byte of the payload on its way
+to the Box. The Kitchen's own check passes; the Box prints `install-bundle: the tool bundle v0.0.2-t472b …`, the
+Launch fails in phase 2 with `did not reach the Box intact` and never reaches `box.sh`, and the Box has no `current`
+and nothing of the payload in `~/.kitchen-setup/tool-bundle/incoming`. The next Launch with the real `sc` sends the
+payload (`Sent to the Box:`), `current` names B, and the Dockerfile image's file is there.
 
 **PASS Dockerfile image:** with `[image]` on the default branch a new Box from the Dockerfile image gets the bundle
 the same way (`Sent to the Box`, `current` is B, a new Box) and holds what its Dockerfile made.

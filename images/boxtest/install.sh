@@ -205,7 +205,7 @@ exact "while no bundle was current" "1" sh -c "grep -c -x 'stopped T3 at ' '$h/c
 exact "and its keeper did not start it again before the setup" "0" sh -c "ls '$h' | grep -c -e t3-active -e keeper-active"
 check "and says when it starts again" "stopping kitchen-t3.service and its keeper before its tools change; the step t3 starts both after the setup" echo "$first"
 exact "it is current" "current" ib state "$(sha_of "$a")"
-exact "and the Box holds it" "tool-bundle:arch${arch}tool-bundle:holds$(sha_of "$a")" ib probe
+exact "and the probe names it current, so the Kitchen sends no bundle again" "tool-bundle:arch${arch}tool-bundle:current$(sha_of "$a")" ib probe
 while IFS=$'\t' read -r key cmd; do
   want=$(jq -r --arg k "$key" '.tools[] | select(.name == $k) | .version' "$a.json")
   # shellcheck disable=SC2086 # the command is meant to split
@@ -253,7 +253,7 @@ cur=$(readlink -f "$tools_root/current")
 chmod u+w "$cur/data/installs/claude/2.1.336/bin" "$cur/data/installs/claude/2.1.336/bin/claude"
 printf '#!/bin/sh\necho "claude edited"\n' > "$cur/data/installs/claude/2.1.336/bin/claude"
 exact "an edit inside the installed release is drift" "drifted" ib state "$(sha_of "$a")"
-exact "and the Box no longer holds it" "0" sh -c "$(declare -f ib on_box); h='$h'; ib probe | grep -c $(sha_of "$a")"
+exact "the probe still names it current: the Box keeps it, and the Kitchen sends no bundle" "tool-bundle:arch${arch}tool-bundle:current$(sha_of "$a")" ib probe
 check "a Box with a drifted bundle is not installed again" "rc=10" install
 
 # An interrupted run: a release directory without its stamp, a link never renamed into place.
