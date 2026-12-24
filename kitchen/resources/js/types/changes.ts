@@ -1,5 +1,7 @@
 /** What a relaunch would change on a Box (#548): `GET /boxes/{machine}/changes`, `actions::box_changes`. */
 
+import type { OlderAgent } from './lists';
+
 export type ChangeGroup = 'tools' | 'skill_packs' | 'kitchen_skills' | 'instructions' | 'setup';
 
 export type Change = 'added' | 'updated' | 'removed' | 'kept' | 'off' | 'unknown' | 'runs';
@@ -74,7 +76,14 @@ export interface ChangePreview {
     count: number;
     entries: ChangeEntry[];
     up_to_date: boolean;
-    t3: { running: string | null; installed: string | null; pinned: string | null };
+    t3: {
+        running: string | null;
+        installed: string | null;
+        latest: string | null;
+        pinned: string | null;
+        /** The agent CLIs the running T3 keeps older than the installed ones. */
+        agents?: OlderAgent[];
+    };
     /** The threads that work or wait now; a T3 restart ends their agent sessions. */
     working: EndingThread[];
     working_observed_at: string | null;

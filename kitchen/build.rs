@@ -93,13 +93,20 @@ fn box_files() -> String {
     source
 }
 
-/// SHA-256 over `mise.toml`, `mise.lock` and every file under `.mise/`, sorted by path, each as
-/// `<path> NUL <size> NUL <bytes>`: `pins_digest` of `scripts/box-tools.sh`.
+/// SHA-256 over `mise.toml`, `mise.lock` and every file under `.mise/`, those that exist, sorted by
+/// path, each as `<path> NUL <size> NUL <bytes>`: `pins_digest` of `scripts/box-tools.sh`. Since
+/// #574 the Box files carry no lock, and the digest is of `mise.toml` alone.
 fn pins_digest(box_dir: &Path) -> String {
-    let mut files = vec!["mise.toml".to_owned(), "mise.lock".to_owned()];
-    let mut under = Vec::new();
-    collect(box_dir, Path::new(".mise"), &mut under);
-    files.extend(under.into_iter().map(|(name, _)| name));
+    let mut files: Vec<String> = ["mise.toml", "mise.lock"]
+        .into_iter()
+        .filter(|name| box_dir.join(name).is_file())
+        .map(str::to_owned)
+        .collect();
+    if box_dir.join(".mise").is_dir() {
+        let mut under = Vec::new();
+        collect(box_dir, Path::new(".mise"), &mut under);
+        files.extend(under.into_iter().map(|(name, _)| name));
+    }
     files.sort();
     let mut digest = Sha256::new();
     for file in files {

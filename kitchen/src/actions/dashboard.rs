@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use crate::actions::agent_sessions::context::{self, Context};
 use crate::actions::attention::{self, Snapshot, State};
 use crate::actions::box_activity::{self, BoxActivity, Latest, Signals, Thread, ThreadTool};
+use crate::actions::box_changes;
 use crate::actions::box_list::{self, View};
 use crate::actions::box_stats;
 use crate::actions::health::Health;
@@ -320,7 +321,17 @@ pub async fn threads(record: &BoxRecord) -> laravel::Result<Option<BoxThreads>> 
         State::Stopped => (None, true),
     };
     let t3 = match &state {
-        State::Running(snapshot) | State::Unknown(Some(snapshot)) => Some(snapshot.versions.into()),
+        State::Running(snapshot) | State::Unknown(Some(snapshot)) => {
+            let agents = box_changes::state::last(record)
+                .await?
+                .map(|observed| observed.state.t3_older_agents())
+                .unwrap_or_default();
+            Some(t3_version::Shown::new(
+                snapshot.versions,
+                t3_version::newest().await?,
+                agents,
+            ))
+        }
         State::Unknown(None) | State::Stopped => None,
     };
 

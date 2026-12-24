@@ -47,6 +47,11 @@ const READS: &[(&str, usize, &str)] = &[
         "display: the `org` prop, the organization an `organization` Kitchen needs the App on, and whether the App's owner is it when no installation says its type",
     ),
     (
+        "src/actions/box_changes/upstream.rs",
+        2,
+        "no read: `.org` in the default URLs of the npm registry and nodejs.org (#574)",
+    ),
+    (
         "src/actions/github_app/installations.rs",
         1,
         "`accept_url` of a row recorded before its account type, until the next sync records it",

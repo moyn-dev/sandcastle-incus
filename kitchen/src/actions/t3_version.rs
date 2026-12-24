@@ -1,13 +1,14 @@
-//! Which T3 a Box runs, which it has installed, and which this Kitchen's Launch installs. A Launch
-//! leaves a T3 that answers running, so a Box can have a newer T3 than the one it runs.
-
-use std::sync::LazyLock;
+//! Which T3 a Box runs, which it has installed, and the newest T3 a Launch installs (#574: the
+//! upstream refresh's table, not a pin). A Launch leaves a T3 that answers running, so a Box can
+//! have a newer T3 than the one it runs, until Update T3.
 
 use serde::{Deserialize, Serialize};
 
-use crate::actions::launch;
+use crate::actions::box_changes::latest;
+use crate::actions::box_changes::state::OlderAgent;
+use crate::actions::box_changes::upstream::Known;
 
-/// `major.minor.patch`, the only form a Box's pin has. Anything else a Box prints is no version.
+/// `major.minor.patch`, the only form a stable release has. Anything else a Box prints is no version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(into = "String", try_from = "String")]
 pub struct Version(u32, u32, u32);
@@ -64,25 +65,26 @@ pub struct Shown {
     versions: Versions,
     /// The version an update brings the Box to. `None` when it runs that one or a newer.
     update: Option<Version>,
+    /// The agent CLIs the running T3 keeps older than the installed ones: Update T3 restarts T3 onto them also
+    /// when `update` is `None`.
+    agents: Vec<OlderAgent>,
 }
 
-impl From<Versions> for Shown {
-    fn from(versions: Versions) -> Self {
+impl Shown {
+    /// `newest` is the T3 a Launch installs now ([`newest`]); `agents` what the Box's last state says
+    /// ([`BoxState::t3_older_agents`](crate::actions::box_changes::state::BoxState::t3_older_agents)).
+    pub fn new(versions: Versions, newest: Option<Version>, agents: Vec<OlderAgent>) -> Self {
         Self {
             versions,
-            update: PINNED.filter(|pinned| versions.running.is_some_and(|running| running < *pinned)),
+            update: newest.filter(|newest| versions.running.is_some_and(|running| running < *newest)),
+            agents: if versions.running.is_some() { agents } else { Vec::new() },
         }
     }
 }
 
-/// The T3 that `images/box/mise.toml`, built into this Kitchen, pins.
-static PINNED: LazyLock<Option<Version>> = LazyLock::new(|| {
-    let pins: toml::Table = launch::box_file("box/mise.toml")?.parse().ok()?;
-    pins.get("tools")?.get("npm:t3")?.as_str()?.parse().ok()
-});
-
-pub fn pinned() -> Option<Version> {
-    *PINNED
+/// The newest T3 release the upstream refresh found, from its cache. `None` before it has asked.
+pub async fn newest() -> laravel::Result<Option<Version>> {
+    Ok(latest::newest_t3(&Known::of_tools().await?))
 }
 
 #[cfg(test)]
@@ -90,25 +92,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn this_kitchen_pins_a_version_it_can_compare() {
-        assert!(pinned().is_some());
+    fn an_update_is_offered_only_from_an_older_running_version_to_the_newest_release() {
+        let newest = Version(0, 1, 18);
+        let shown = |running, newest| {
+            Shown::new(
+                Versions {
+                    running,
+                    installed: Some(Version(0, 1, 18)),
+                },
+                newest,
+                Vec::new(),
+            )
+            .update
+        };
+        assert_eq!(shown(Some(Version(0, 0, 9)), Some(newest)), Some(newest));
+        assert_eq!(shown(Some(newest), Some(newest)), None);
+        assert_eq!(shown(Some(Version(0, 1, 19)), Some(newest)), None);
+        assert_eq!(shown(None, Some(newest)), None);
+        assert_eq!(shown(Some(Version(0, 0, 9)), None), None, "no release known: no offer");
     }
 
     #[test]
-    fn an_update_is_offered_only_from_an_older_running_version() {
-        let pinned = pinned().unwrap();
-        let Version(major, minor, patch) = pinned;
-        let shown = |running| {
-            Shown::from(Versions {
-                running,
-                installed: Some(pinned),
-            })
-            .update
+    fn an_older_agent_cli_is_shown_beside_the_newest_t3_and_only_for_a_t3_that_runs() {
+        let codex = OlderAgent {
+            name: "Codex".into(),
+            running: "0.174.0".into(),
+            installed: "0.180.0".into(),
         };
-        assert_eq!(shown(Some(Version(0, 0, 9))), Some(pinned));
-        assert_eq!(shown(Some(pinned)), None);
-        assert_eq!(shown(Some(Version(major, minor, patch + 1))), None);
-        assert_eq!(shown(None), None);
+        let newest = Version(0, 1, 17);
+        let running = Versions {
+            running: Some(newest),
+            installed: Some(newest),
+        };
+        let shown = Shown::new(running, Some(newest), vec![codex.clone()]);
+        assert_eq!((shown.update, shown.agents), (None, vec![codex.clone()]));
+        assert!(
+            Shown::new(Versions::default(), Some(newest), vec![codex])
+                .agents
+                .is_empty()
+        );
     }
 
     #[test]

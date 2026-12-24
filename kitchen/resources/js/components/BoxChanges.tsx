@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 
 import type { ChangeHistory, ChangePreview, ChangeSummary } from '@/types/changes';
-import type { ListedBox, T3Versions } from '@/types/lists';
+import type { ListedBox, OlderAgent, T3Versions } from '@/types/lists';
 import BoxIcon, { iconButton } from './BoxIcon';
 import { EndingThreads, HistoryList, PreviewList } from './ChangeLists';
 import When from './When';
@@ -10,6 +10,8 @@ import When from './When';
 export interface Restart {
     from: string;
     to: string;
+    /** The agent CLIs T3 keeps from its start, which the restart moves to the installed ones. */
+    agents: OlderAgent[];
 }
 
 /** A button that relaunches the Box once the person confirms in the dialog (#548). `post` adds `update_t3` only for `true`. */
@@ -23,8 +25,17 @@ export interface Confirm {
 /** The restart a relaunch would offer: T3 has an update, or an earlier relaunch installed one that does not run yet. */
 export function restartOf(versions: T3Versions | null): Restart | null {
     if (!versions?.running) return null;
-    const to = versions.update ?? (versions.installed !== versions.running ? versions.installed : null);
-    return to ? { from: versions.running, to } : null;
+    const agents = versions.agents ?? [];
+    const to =
+        versions.update ??
+        (versions.installed !== versions.running ? versions.installed : null) ??
+        (agents.length > 0 ? versions.running : null);
+    return to ? { from: versions.running, to, agents } : null;
+}
+
+/** `Codex 0.174.0 → 0.180.0, Claude Code 2.1.1 → 2.1.3`. */
+export function agentMoves(agents: OlderAgent[]): string {
+    return agents.map(({ name, running, installed }) => `${name} ${running} → ${installed}`).join(', ');
 }
 
 type Load<T> = { state: 'loading' } | { state: 'failed'; why: string } | { state: 'done'; value: T };
@@ -231,7 +242,9 @@ export default function BoxChanges({ box, confirm, busy, close }: Props) {
                                 <span>
                                     Restart T3 now:{' '}
                                     <span className="font-mono tabular-nums wrap-anywhere">
-                                        {confirm.restart.from} → {confirm.restart.to}
+                                        {confirm.restart.from === confirm.restart.to
+                                            ? agentMoves(confirm.restart.agents)
+                                            : `${confirm.restart.from} → ${confirm.restart.to}`}
                                     </span>
                                 </span>
                             </label>
@@ -240,8 +253,12 @@ export default function BoxChanges({ box, confirm, busy, close }: Props) {
                                     <strong>
                                         A restart ends every agent session that runs on the Box. Threads and files stay.
                                     </strong>{' '}
-                                    Without it, the relaunch installs T3 {confirm.restart.to} and T3{' '}
-                                    {confirm.restart.from} keeps running with its sessions.
+                                    {confirm.restart.from === confirm.restart.to
+                                        ? `T3 ${confirm.restart.from} started with these versions and keeps them for every new session; without the restart they stay, and the newer ones' models are not in T3's picker.`
+                                        : `Without it, the relaunch installs T3 ${confirm.restart.to} and T3 ${confirm.restart.from} keeps running with its sessions.`}
+                                    {confirm.restart.from !== confirm.restart.to &&
+                                        confirm.restart.agents.length > 0 &&
+                                        ` The restart also moves ${agentMoves(confirm.restart.agents)}.`}
                                 </p>
                                 <EndingThreads preview={loaded} reading={preview.load.state === 'loading'} />
                             </div>

@@ -1,16 +1,23 @@
 #!/usr/bin/env bash
-# The Box's side of the tool bundle (issue 472, README.md "The tool bundle on a Box"): it takes the payload the
-# Kitchen streams, checks it against the manifest, and installs it for the login user, offline. Runs as the login
-# user; reaches no network.
-#   install-bundle.sh probe                     "tool-bundle: arch <amd64|arm64>", then "tool-bundle: holds <sha256>"
-#                                               for each installed bundle that is intact
+# The Box's side of the tool bundle (issues 472 and 574, README.md "The tool bundle on a Box"): it takes the payload
+# the Kitchen streams, checks it against the manifest, and installs it for the login user, offline, on a Box that has
+# no bundle yet. That bundle is the Box's starting tools; from then on box.sh moves each tool by mise at every Launch,
+# and no later bundle is installed. Runs as the login user; reaches no network.
+#   install-bundle.sh probe                     "tool-bundle: arch <amd64|arm64>"; on a Box with a bundle (a current
+#                                               link) "tool-bundle: current <sha256>", which no later bundle replaces,
+#                                               so the Kitchen sends none; else "tool-bundle: holds <sha256>" for each
+#                                               staged bundle that is intact
 #   install-bundle.sh receive <manifest-base64> [--payload]
 #                                               writes the manifest to ~/.kitchen-setup/tool-bundle/manifest.json;
 #                                               with --payload stdin is the payload, kept only when its size and
 #                                               sha256 are the manifest's
-#   install-bundle.sh install <manifest>        installs the manifest's bundle and switches to it. Exit 0 when it
-#                                               changed something, 10 when the Box had it as it is, 1 when it
-#                                               failed: the tools installed before stay in place
+#   install-bundle.sh install <manifest>        on a Box without a bundle (no current link): installs the
+#                                               manifest's bundle, switches to it and writes the home's config.toml
+#                                               and mise.lock from it. Exit 0 when it installed it. On a Box with a
+#                                               bundle (any digest) it prints "tool-bundle: this Box has the tool
+#                                               bundle <sha256:12> already; its tools move by mise at every Launch",
+#                                               changes nothing, stops nothing, and exits 10. Exit 1 when it failed:
+#                                               the tools installed before stay in place
 #   install-bundle.sh state <sha256>            absent, received, verified, current or drifted
 #
 # Under $SANDCASTLE_TOOLS_HOME (default ~/.local/share/sandcastle-tools), one directory per state:
@@ -20,9 +27,9 @@
 #                               verified: every pinned command answered with its version from this directory, and
 #                               the fingerprint of its files (paths, types, modes, sizes, times). A directory whose
 #                               files no longer match is drifted
-#   current, previous           switched: links to a verified directory, each replaced in one rename
-# The login user's tools then come from current: ~/.local/bin/mise is the bundle's mise, which reads every pinned
-# install from current/data/installs (mise's shared_install_dirs, ~/.config/mise/conf.d/sandcastle-tools.toml)
+#   current                     switched: a link to a verified directory, made once in one rename
+# The login user's tools then start from current: ~/.local/bin/mise is the bundle's mise, which reads every
+# install of the bundle from current/data/installs (mise's shared_install_dirs, ~/.config/mise/conf.d/sandcastle-tools.toml)
 # and makes its shims in its own ~/.local/share/mise; T3's runtime is linked into ~/.t3/runtime/versions. A
 # repository's own mise tools install into ~/.local/share/mise as on any Box.
 set -euo pipefail
@@ -79,8 +86,12 @@ state() { # state <sha256>
 }
 
 probe() {
-  local d
+  local d cur
   echo "tool-bundle: arch $(linux_arch)"
+  cur=$(current_dir)
+  if [ -n "$cur" ]; then echo "tool-bundle: current $(digest_of_dir "$cur")"; return 0; fi
+  # A Box whose T3 serves gets no first bundle (install), so the Kitchen sends it none.
+  if t3_serves; then echo "tool-bundle: t3 serves"; return 0; fi
   [ -d "$root/releases" ] || return 0
   for d in "$root"/releases/*.verified; do
     [ -e "$d" ] || continue
@@ -189,11 +200,11 @@ stage() {
   staged=$dir
 }
 
-# The login user's side, written when it differs; sets changed. Idempotent: an interrupted run is finished here.
+# The login user's side, written when it differs. Idempotent: an interrupted run is finished here.
 put_file() { # put_file <file>: stdin, when the file holds other bytes
   local new
   new=$(cat)
-  if [ ! -f "$1" ] || [ "$new" != "$(cat "$1")" ]; then printf '%s\n' "$new" > "$1"; changed=1; fi
+  if [ ! -f "$1" ] || [ "$new" != "$(cat "$1")" ]; then printf '%s\n' "$new" > "$1"; fi
 }
 wire() {
   local cur=$root/current t3=${T3CODE_HOME:-$HOME/.t3} v link d
@@ -201,18 +212,17 @@ wire() {
   if [ "$(readlink "$HOME/.local/bin/mise" 2>/dev/null)" != "$cur/bin/mise" ]; then
     rm -f "$HOME/.local/bin/mise"
     ln -s "$cur/bin/mise" "$HOME/.local/bin/mise"
-    changed=1
   fi
   printf '# Written by box/install-bundle.sh: the tools of the Kitchen'"'"'s tool bundle.\n[settings]\nshared_install_dirs = ["%s"]\n' \
     "$cur/data/installs" | put_file "$HOME/.config/mise/conf.d/sandcastle-tools.toml"
-  # The pins mise reads in the home: the bundle's own, which box.sh tools copies from box/ on a Box without it.
+  # The versions mise reads in the home: the bundle's, which are the Box's starting versions. box.sh owns the file
+  # from then on.
   put_file "$HOME/.config/mise/config.toml" < "$cur/config/mise/config.toml"
   put_file "$HOME/.config/mise/mise.lock" < "$cur/config/mise/mise.lock"
-  if ! diff -rq "$cur/config/mise/.mise" "$HOME/.config/mise/.mise" >/dev/null 2>&1; then
-    rm -rf "$HOME/.config/mise/.mise"
-    cp -R "$cur/config/mise/.mise" "$HOME/.config/mise/.mise"
-    chmod -R u+w "$HOME/.config/mise/.mise"
-    changed=1
+  if [ -d "$cur/config/mise/locks" ] && ! diff -rq "$cur/config/mise/locks" "$HOME/.config/mise/locks" >/dev/null 2>&1; then
+    rm -rf "$HOME/.config/mise/locks"
+    cp -R "$cur/config/mise/locks" "$HOME/.config/mise/locks"
+    chmod -R u+w "$HOME/.config/mise/locks"
   fi
   # T3's runtime: a link per version, through current. A version T3 downloaded itself stays as it is.
   mkdir -p "$t3/runtime/versions"
@@ -220,25 +230,25 @@ wire() {
     [ -e "$d" ] || continue
     v=${d##*/} link=$t3/runtime/versions/$v
     if [ -L "$link" ] || [ ! -e "$link" ]; then
-      [ "$(readlink "$link" 2>/dev/null)" = "$cur/t3/runtime/versions/$v" ] || { rm -f "$link"; ln -s "$cur/t3/runtime/versions/$v" "$link"; changed=1; }
+      [ "$(readlink "$link" 2>/dev/null)" = "$cur/t3/runtime/versions/$v" ] || { rm -f "$link"; ln -s "$cur/t3/runtime/versions/$v" "$link"; }
     fi
   done
   for link in "$t3"/runtime/versions/*; do
     [ -L "$link" ] && [ ! -e "$link" ] && [[ $(readlink "$link") == "$root/"* ]] || continue
     rm -f "$link"
-    changed=1
   done
-  # The shims, which run ~/.local/bin/mise; a release that adds or drops a command changes them.
-  local before after
-  before=$(ls -A "$HOME/.local/share/mise/shims" 2>/dev/null || true)
+  # The shims, which run ~/.local/bin/mise.
   (cd "$HOME" && MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 "$HOME/.local/bin/mise" reshim) || die "mise could not make the login user's shims"
-  after=$(ls -A "$HOME/.local/share/mise/shims" 2>/dev/null || true)
-  [ "$before" = "$after" ] || changed=1
 }
 
 # T3 runs the agents with the tools: before they change it stops, and box.sh's step t3 starts it after the setup.
 # Its keeper (Upholds=) stops in the same job, or systemd would start T3 again at once (#488); the step t3 starts
 # the keeper again too.
+t3_serves() {
+  export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+  systemctl --user -q is-active "$unit" 2>/dev/null
+}
+
 quiesce() {
   export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
   if systemctl --user -q is-active "$unit" 2>/dev/null; then
@@ -248,25 +258,20 @@ quiesce() {
 }
 
 switch() { # switch <release dir>
-  local cur
-  cur=$(current_dir)
-  [ "$cur" != "$1" ] || return 0
   quiesce
-  rm -f "$root/current.new" "$root/previous.new"
-  if [ -n "$cur" ]; then ln -s "$cur" "$root/previous.new" && mv -Tf "$root/previous.new" "$root/previous"; fi
-  # One rename: whoever reads current finds the old release or the new one, never none.
+  rm -f "$root/current.new"
+  # One rename: whoever reads current finds no bundle or this one, never half of it.
   ln -s "$1" "$root/current.new"
   mv -Tf "$root/current.new" "$root/current"
-  changed=1
 }
 
-# Every release but current and previous goes, and every payload that is not this one's.
+# Every release but current goes, and every payload that is not this one's.
 collect() {
-  local keep_cur keep_prev d
-  keep_cur=$(current_dir) keep_prev=$(link_dir "$root/previous")
+  local keep_cur d
+  keep_cur=$(current_dir)
   for d in "$root"/releases/*; do
     [ -d "$d" ] || continue
-    [ "$d" = "$keep_cur" ] || [ "$d" = "$keep_prev" ] || remove_release "$d"
+    [ "$d" = "$keep_cur" ] || remove_release "$d"
   done
   for d in "$root"/releases/*.verified; do [ -e "$d" ] && [ ! -d "${d%.verified}" ] && rm -f "$d"; done
   find "$root/incoming" -mindepth 1 -maxdepth 1 ! -name "$m_sha.tar.zst" -exec rm -f {} + 2>/dev/null || true
@@ -275,31 +280,42 @@ collect() {
 install() { # install <manifest>
   local m=$1 s dir='' d
   read_manifest "$m"
-  [ "$m_arch" = "$(linux_arch)" ] || die "$m_what is for linux-$m_arch, this Box is linux-$(linux_arch). The installed tools stay"
   mkdir -p "$root/releases"
   exec 9>"$root.lock"
   flock -w 600 9 || die "another install holds $root.lock"
   # Left by an interrupted run: a release without its stamp, a link that was never renamed into place.
-  rm -f "$root/current.new" "$root/previous.new"
+  rm -f "$root/current.new"
   for d in "$root"/releases/*; do [ -d "$d" ] && [ ! -f "$(stamp_of "$d")" ] && remove_release "$d"; done
-  changed=''
+  # A Box with a bundle keeps it: box.sh moves its tools by mise, and a switch here would stop T3 and write over
+  # the versions box.sh chose.
+  if [ -n "$(current_dir)" ]; then
+    # A payload sent for it is never installed.
+    rm -f "$root/incoming/$m_sha.tar.zst"
+    echo "tool-bundle: this Box has the tool bundle $(digest_of_dir "$(current_dir)" | cut -c1-12) already; its tools move by mise at every Launch"
+    exit 10
+  fi
+  # A first bundle on a Box whose T3 serves would stop T3, and every agent session with it, and write older versions
+  # over the ones box.sh chose: it waits for a Box without a running T3 (#574). The tools move by mise meanwhile.
+  if t3_serves; then
+    rm -f "$root/incoming/$m_sha.tar.zst"
+    echo "tool-bundle: T3 serves on this Box, so $m_what is not installed: it would stop T3 and every agent session; the tools move by mise"
+    exit 10
+  fi
+  [ "$m_arch" = "$(linux_arch)" ] || die "$m_what is for linux-$m_arch, this Box is linux-$(linux_arch). The installed tools stay"
   s=$(state "$m_sha")
   case $s in
-    current) dir=$(current_dir) ;;
     verified)
       while read -r d; do intact "$d" && { dir=$d; break; }; done < <(releases_of "$m_sha") ;;
-    received | drifted | absent)
+    *)
       [ "$s" != drifted ] || echo "!! $m_what changed on this Box since it was installed: it is installed again"
       staged=''
       stage "$m" || exit 1
-      dir=$staged
-      changed=1 ;;
+      dir=$staged ;;
   esac
   switch "$dir"
   wire
   collect
   echo "$m_what for ${USER:-$(id -un)}: $(jq -r '[.tools[] | "\(.name) \(.version)"] | join(", ")' "$m")"
-  [ -n "$changed" ] || exit 10
 }
 
 case ${1:-} in

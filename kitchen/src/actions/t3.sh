@@ -16,7 +16,8 @@ set -eo pipefail
   token_job=$!
   # T3 keeps running its version after a Launch installs another, so both are read. Neither ends the read.
   running=$(curl -fs -m 3 "$origin/.well-known/t3/environment" | jq -r '.serverVersion // empty') || running=''
-  installed=$(cd && mise current npm:t3) || installed=''
+  # A Launch installs a newer T3 beside the one that serves and names it in t3-next (#574).
+  installed=$(cat "$HOME/.kitchen-setup/t3-next" 2>/dev/null) || installed=$(cd && mise current npm:t3) || installed=''
   wait "$pairings_job"
   wait "$devices_job"
   wait "$token_job"

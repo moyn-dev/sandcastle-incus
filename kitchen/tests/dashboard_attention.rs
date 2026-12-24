@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use app::actions::box_usage;
 use app::models::BoxActivitySample;
+use laravel::http::client;
 use laravel::model::{row, update};
 use laravel::process::{self, Invocation, ProcessFake};
 use laravel::testing::TestResponse;
@@ -254,18 +255,32 @@ async fn a_box_that_runs_an_older_t3_shows_its_versions_and_the_update(app: Appl
     )));
     let _processes = sandcastle(&answer);
     app.tick("t3-attention").await?;
-    let shown = app
-        .get("/boxes/ada-demo-1/status")
-        .with_cookies_from(&ada)
-        .await
-        .assert_ok()
-        .json();
+    let status = || async {
+        app.get("/boxes/ada-demo-1/status")
+            .with_cookies_from(&ada)
+            .await
+            .assert_ok()
+            .json()
+    };
+    let shown = status().await;
     let versions = &shown["threads"]["t3"];
     assert_eq!(
         (&versions["running"], &versions["installed"]),
         (&json!("0.0.9"), &json!("0.0.10"))
     );
-    assert!(versions["update"].is_string());
+    assert_eq!(
+        versions["update"],
+        Value::Null,
+        "no release known yet: no update offered"
+    );
+
+    // The update is the newest T3 the upstream refresh found (#574), not a pin of the Kitchen's.
+    {
+        let _npm = client::fake().with("registry.npmjs.org/-/package/t3/dist-tags", json!({"latest": "0.4.2"}));
+        app::actions::box_changes::upstream::refresh().await?;
+    }
+    let shown = status().await;
+    assert_eq!(shown["threads"]["t3"]["update"], "0.4.2");
 
     // A Box that does not say its version still shows its threads, and offers no update.
     *answer.lock().unwrap() = read;
@@ -279,9 +294,56 @@ async fn a_box_that_runs_an_older_t3_shows_its_versions_and_the_update(app: Appl
     assert_eq!(shown["threads"]["threads"].as_array().unwrap().len(), 1);
     assert_eq!(
         shown["threads"]["t3"],
-        json!({"running": null, "installed": null, "update": null})
+        json!({"running": null, "installed": null, "update": null, "agents": []})
     );
 
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_box_on_the_newest_t3_with_an_older_codex_offers_the_restart(app: Application) -> laravel::Result<()> {
+    let ada = sign_in(&app, &Person::new("ada").writes("moyn-dev/demo")).await;
+    let (record, _) = launched_box("ada", "demo", 1).await?;
+    let read = t3(json!([running_thread("run")]));
+    let answer: Answer = Arc::new(Mutex::new(format!(
+        "{read}\nVersions: {}",
+        json!({"running": "0.4.2", "installed": "0.4.2"})
+    )));
+    let _processes = sandcastle(&answer);
+    {
+        let _npm = client::fake().with("registry.npmjs.org/-/package/t3/dist-tags", json!({"latest": "0.4.2"}));
+        app::actions::box_changes::upstream::refresh().await?;
+    }
+    let keep = |agents: Value| {
+        let record = record.clone();
+        async move {
+            let state: app::actions::box_changes::state::BoxState = serde_json::from_value(json!({
+                "tools": {"codex": "0.180.0", "npm:t3": "0.4.2"},
+                "t3_running": "0.4.2",
+                "t3_agents": agents,
+            }))?;
+            app::actions::box_changes::state::keep(&record, &state).await
+        }
+    };
+    keep(json!({"codex": "0.174.0"})).await?;
+    app.tick("t3-attention").await?;
+    let status = || async {
+        app.get("/boxes/ada-demo-1/status")
+            .with_cookies_from(&ada)
+            .await
+            .assert_ok()
+            .json()
+    };
+    let shown = status().await;
+    assert_eq!(shown["threads"]["t3"]["update"], Value::Null, "T3 is the newest");
+    assert_eq!(
+        shown["threads"]["t3"]["agents"],
+        json!([{"name": "Codex", "running": "0.174.0", "installed": "0.180.0"}])
+    );
+
+    // A T3 box.sh serve started keeps no agent CLI: nothing to offer.
+    keep(json!({})).await?;
+    assert_eq!(status().await["threads"]["t3"]["agents"], json!([]));
     Ok(())
 }
 

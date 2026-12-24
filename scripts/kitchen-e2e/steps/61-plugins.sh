@@ -17,7 +17,6 @@ plugin_registry() {
       }
     }' "$checkout/images/box/plugins.toml"
 }
-agy_pin() { sed -n 's/.*antigravity-cli" = { version = "\([^"]*\)".*/\1/p' "$checkout/images/box/mise.toml"; }
 
 # plugin_latest <repository> <tag prefix>: the newest release, read on the Box of mock-launch as box.sh reads it.
 plugin_latest() {
@@ -85,10 +84,13 @@ plugins_image() {
   plugins_have plugins-try "$(plugin_registry | cut -d' ' -f1-3)"
   rc_of box plugins-try 'for f in ~/.claude/pstack-models.md ~/.codex/pstack-models.md ~/.gemini/config/pstack-models.md; do echo "$f $(grep -ciE "opus|fable|sonnet|haiku" "$f" 2>&1)"; done'
   same "$(grep -c ' 0$' <<<"$out")" 3 "pstack-models.md of the three agents, each without a line naming opus, fable, sonnet or haiku"
+  # images/box/mise.toml names the latest release (#574): the version is the one the image's config.toml names.
+  rc_of box plugins-try 'cd && PATH=$HOME/.local/bin:$PATH mise current github:google-antigravity/antigravity-cli'
+  local agy_version=$out
+  [ -n "$agy_version" ] || fail "the image's ~/.config/mise/config.toml names no antigravity-cli"
   rc_of box plugins-try 'PATH=$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH agy --version'
   same "$rc" 0 "agy --version"
-  [ -n "$(agy_pin)" ] || fail "images/box/mise.toml pins no antigravity-cli"
-  has "$out" "$(agy_pin)" "agy --version"
+  has "$out" "$agy_version" "agy --version"
   rc_of client "SANDCASTLE_PROJECT=boxes sc delete plugins-try --yes"
   same "$rc" 0 "sc delete plugins-try"
 }

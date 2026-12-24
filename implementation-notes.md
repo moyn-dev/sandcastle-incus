@@ -15282,3 +15282,138 @@ seven blockers. Live Others and Deleted views are a follow-up issue.
   back to the page's memory where session storage throws.
 - **Findings about the count's allow (finding 2 of the third review) and the stream's budget are moot:** the stream
   starts no count of others and asks GitHub about no repository.
+
+## 2026-12-24: the Kitchen's latest-release table (#574)
+
+- **One table, from the upstream refresh, for the Launch, the preview and the Dashboard.** `box_changes::latest`
+  picks each tool's newest stable release from the refresh's cache and every Launch sends it as `latest.tsv` at the
+  tar's root. The preview's "to", the history's expectation and the Dashboard's Update offer (`t3_version::newest`)
+  read the same table, so they say what a Launch installs. Rejected: the Box asking `mise latest` itself (50 Boxes
+  would cost GitHub 50 rounds) and the Kitchen running `mise lock` (mise and a token on the Kitchen's host).
+- **Where each version comes from is a `Lookup` per tool, decided from the mise name** (`sources::read_tools`):
+  `npm:` tools from npm's `dist-tags.latest`, `node` from `nodejs.org/dist/index.json` inside the spec's major,
+  `aqua:1password/cli` from 1Password's update check, every other tool from its repository's GitHub releases
+  (`aqua:` and `github:` names give the repository). Checked against `mise latest` with mise 2026.12.15 on 2026-12-24:
+  codex `rust-v0.180.0` is `0.180.0`, agy's tags have no prefix, herdr's `preview-*` and msb's `v0.9.0-rc.2` are no
+  release. A tool with `matching` counts a GitHub release only with an asset whose name holds it, as mise does, so a
+  release of this repository without the CLI's tarball is not one a Box can install. claude: GitHub lists `v2.1.358`
+  while `mise latest` answered `2.1.357`; the table takes GitHub's, and a release mise cannot download yet is the Box's
+  `!!` line, as the design's rule for a failed install says. (That gap was mise's `minimum_release_age` cooldown, see
+  the entry on it below, not the versions host.)
+- **A failed lookup keeps the versions it found before.** The table names a version whenever one was ever found in the
+  line; a reason only when none was. GitHub's rate limit ends the round for GitHub, not for npm, Node or 1Password.
+- **The refresh asks GitHub with an installation token of the Kitchen's App** (`github_app::repository_reader` on
+  `KITCHEN_GITHUB_ORG`, one mint per round, the existing helper `kitchen secrets:leftovers` uses) when
+  `KITCHEN_UPSTREAM_API_URL` is the App's own GitHub, since GitHub waives a `304`'s cost only for an authorized
+  request. Otherwise (no App, another GitHub such as the e2e mock, a failed mint) it asks without, as before.
+- **T3's row goes from the T3 that runs**, not from mise's current one, and the history expects a move of T3 only from
+  a Launch with Update T3: a plain relaunch installs the newest beside the running T3 (design, section 6).
+- **`t3.pinned` stays in the preview's answer, with the value of `t3.latest`**, because `sc box changes` of an
+  installed release prints it; the Go side moves to `latest`.
+- **`build.rs`'s pins digest covers the files that exist**: `mise.lock` and `.mise/` are gone, so it is the digest of
+  `mise.toml` alone, as `scripts/box-tools.sh pins-digest` computes it (`tests/tool_bundle.rs`).
+
+## 2026-12-24: the Box moves each tool to its latest release (#574)
+
+- **The tool state lives in four arrays of `tool_step` (`tool_ver`, `tool_want`, `tool_whynot`, `tool_specs`), named
+  with a `tool_` prefix** because `tools()` has a `local want` (the DHCP setting) that shadowed a global `want` and
+  made bash read `want[codex]` as an indexed array. `config.toml` is always written whole from `tool_ver` by
+  `tool_config` (python's `tomllib` reads `box/mise.toml` for the order and the options), never edited in place.
+- **have is `mise ls --current --json` in `$HOME`**, not a parse of `config.toml`: an older Box's copy of the old pins
+  has `node = "24"`, which only mise resolves to the installed `24.23.0`.
+- **A tool new to the Box is named in `config.toml` before `mise install <tool>@<want>`**, then taken out again when
+  the install fails: mise takes a tool's options (`rename_exe = "agy"`) from the config only when the config names
+  the tool. Checked with mise 2026.12.15 in a scratch home: `mise install github:google-antigravity/antigravity-cli@1.6.3`
+  installs `agy` when the config names the tool at another version with the option.
+- **"T3 has served on this Box" is `~/.t3/userdata` existing.** `t3 --version` (the runtime download) makes only
+  `~/.t3/runtime`; `generalize` removes `userdata`, so a Box from the image counts as new and starts on the newest T3.
+- **The step `herdr` comes after `compaction`, and the compaction's jq now adds its `PreCompact` hook back before it
+  drops empty events.** It used to drop `PreCompact` and append it again, which moved it after herdr's `SessionStart`
+  at every second Launch and made the step `done` for ever. Rejected: running `herdr` before `compaction`, which hides
+  the same reorder from any other tool that adds an event.
+- **herdr's agy integration is `antigravity-cli`** (`herdr integration install --help` of herdr 0.9.5). Checked in a
+  scratch home with the real herdr: the three integrations keep a user's and the Kitchen's hooks, the proxy table of
+  `~/.codex/config.toml` (herdr adds `[features] hooks = true` after it), and a second run changes no byte. The tests
+  use a stub that writes the same shapes.
+- **A T3 newer than `browser.tsv` reads its Chrome pins from its runtime** (the pattern of `scripts/t3-chrome-pins.sh`,
+  inlined in `browser_pin`), and a T3 whose runtime names none is a `!!` line in the image build, not its end. With no
+  T3 pin, the first T3 release after a build would otherwise stop every image build until someone added rows.
+- **The bundle step stays a step of its own**, before the mise step, so a Launch in bundle mode prints `tools` twice.
+  A bundle that fails is `!!` and `failed`, and the Launch goes on with mise (design 5), where it used to stop.
+- **`box.sh tools` (the image build) still fails on any missing command; a Launch fails only on a base command or
+  T3** (`base_commands`). An image without codex is no image; a Box without herdr still serves its agents.
+- **`scripts/box-image.sh update` keeps moving `plugins.toml`.** The design says it "changes no file"; that holds for
+  the tools, which have no pins any more. The plugin and tstack pins are another feature (#468) that the issue does
+  not touch, so the command keeps them (CLAUDE.md, "Compatibility").
+- **`tool_prune` reads `/proc/*/exe` and `/proc/*/cmdline` into a variable and never prints it.** `KITCHEN_PROC`
+  names another directory, for the tests, which put a secret in a fake command line and check it is not printed.
+- **The e2e step `472-tools` (Phase 8m) no longer expects a switch to bundle B.** With a bundle only on a Box
+  without one, the Launch with B's good bytes logs `already` and keeps A; the Dockerfile Box, a new one, gets B. The
+  step `61-plugins` takes agy's version from the image's `config.toml` (`mise current`), as `mise.toml` says `latest`.
+- **Measured with the real mise in a scratch home** (`tool_step launch` alone, 11 tools): a new Box 55 s; no update
+  4.2 s with lookups, 0.7 s with `latest.tsv`; one update (codex 0.179.0 to 0.180.0) 8.4 to 12.2 s.
+
+## 2026-12-24: no release cooldown for the Box's tools (#574, review)
+
+- **What.** mise 2026.12.15 has a `minimum_release_age` cooldown on by default: `mise latest` hides releases younger
+  than it (`mise latest github:moyn-dev/sandcastle-incus` gave 0.81.1 with it, 0.91.0 with
+  `MISE_MINIMUM_RELEASE_AGE=0`; claude 2.1.357 against 2.1.358). The design had blamed mise's versions host; with the
+  cooldown off the versions host gave the same answer. The image build's resolver (`box.sh` `tool_latest`),
+  `scripts/box-tools.sh build` and `scripts/box-image.sh update` now set `MISE_MINIMUM_RELEASE_AGE=0`, so they give
+  the latest release, as the Kitchen's table does.
+- **The tradeoff.** A cooldown is a supply-chain defence: a release that is pulled or found malicious within days never
+  reaches a Box. The issue asks for the very latest release of every tool at every Launch (GPT-6.3 Astra needed a Codex
+  from the day before), so the Kitchen's table gets no cooldown either. What a Box still checks is the publisher's
+  checksums, attestations and signatures (README.md, "The tools"), and a moved version must answer its version command.
+- **Instead,** every `mise install`, `mise exec` and `mise latest` of the Box's tools runs under `env -i` (`tool_env`):
+  only `HOME`, `USER`, `PATH`, `LANG`, the `MISE_*` settings and, on github.com, `MISE_GITHUB_TOKEN`. An install
+  script of a compromised release does not see `PROXY_API_KEY`, `GH_TOKEN` or a Repository secret in its
+  environment. It runs as the login user and can still read `~/.kitchen-setup/env`; that is the limit of this change.
+- **Rejected:** a cooldown of a few days in the Kitchen's table (contradicts the issue), and a per-tool allow list of
+  fresh releases (one more file to keep, for a benefit the publisher's attestations mostly give).
+
+## 2026-12-24: a T3 that keeps the agent CLIs of its start (#574, gap)
+
+- **What.** A T3 started through its mise shim has each tool's install dir of its start first on `PATH`, so it keeps
+  that Codex, Claude Code and agy for every session. `box_state.py` (`t3_agents`) and `box.sh` (`t3_pinned_agents`)
+  read them from `/proc/<T3 server>/environ`, PATH only: the install dirs of `codex`, `claude` and
+  `github:google-antigravity/antigravity-cli` before mise's shims. The Kitchen compares them with `mise current`
+  (`BoxState::t3_older_agents`) and offers Update T3 on the Dashboard (`t3_version::Shown.agents`), in the preview's T3
+  row (a `kept` entry when T3's version is the newest, so it counts as no change) and in `sc box changes` (`t3.agents`,
+  additive). `box.sh` restarts T3 on `KITCHEN_UPDATE_T3=1` with T3's version unchanged only when it finds an older
+  agent CLI itself, so a stale Kitchen state cannot end sessions for nothing.
+- **Which process.** The unit's MainPID is `box.sh serve`'s bash; below it `with_docker`'s sudo (root's, its `exe` and
+  `environ` unreadable), then node and the T3 runtime (`~/.t3/runtime/versions/<v>/t3`). Both readers take the first
+  process below MainPID whose program is `t3`, passing over what they cannot read. On this Box that is the runtime,
+  whose PATH has `installs/claude/2.1.336`, `installs/codex/0.174.0/bin` and
+  `installs/github-google-antigravity-antigravity-cli/1.5.31` before the shims.
+- **Two readers.** The Dashboard's T3 read (`t3.sh`) does not carry the agents: the Dashboard reads them from the
+  Box's last kept state (`box_changes::state::last`, at most `READ_EVERY` old), so one Python reader feeds the preview
+  and the Dashboard. `box.sh` needs its own, in bash, at the Launch; `tests/box_state_script.rs` runs both on one fake
+  `/proc` so they cannot drift.
+
+## 2026-12-24: What T3 reads when Codex moves
+
+Read in T3 0.1.17's runtime, `~/.t3/runtime/versions/0.1.17/t3` (a Bun binary; the bundled JavaScript is plain text, so
+"line" here is a byte offset of that file, found with `grep -bo`). No T3 was started or signalled.
+
+- The Codex provider (`CodexDriver.create`; `refreshOnInterval:ute` at offset 126632123) passes `refreshOnInterval: ute`, which is
+  `shouldRefreshCodexProviderOnInterval` (export list at 135187688), defined at 132878148 as
+  `t=>t.auth.status!=="unauthenticated"&&(t.status!=="ready"||t.usageLimits?.unavailable?.reason==="probeFailed")`.
+  `ManagedServerProvider.refreshOnInterval` (126378114) refreshes only usage limits for a ready, signed-in provider. So
+  the periodic check (`providerHealthRefreshInterval`) never re-reads a ready Codex's models.
+- The only watch is on the Codex home, filtered to `auth.json` (`authChanges`, 126634315:
+  `l.watch(ae,…).pipe(Fh(e=>u.basename(e.path)==="auth.json"))`), whose change runs `ie.refresh`. A moved `codex`
+  binary or `config.toml` triggers nothing. The version watch that does refresh (`_.changes…e.version===t.version`,
+  126610430) is for T3's managed Codex (`setupMode: managed`), not a Codex on `PATH`.
+- Opening a session does not refresh either: Codex sets `checksVersionAtHandshake: true` (126631221), and only an
+  adapter without it re-reads the snapshot at `openSession` (133203631).
+- What does: T3's start (initial snapshot and `refreshInBackground`), and the client's Refresh (`server.refreshProviders`
+  with `refreshModels: true`, `client/assets/ProviderModelPicker-0X4E_b08.js`, "Refresh provider status", and the
+  Settings providers page). Models whose catalog `minVersion` the detected Codex does not reach become
+  `updateRequiredModels` (`codexUpdateRequiredModels`), which is how GPT-6.3 Astra shows with Codex 0.174.0.
+- **So:** only at start (or a manual Refresh). The preview's note says the newer Codex's models appear in T3's picker
+  only after the restart. A T3 that `box.sh serve` started runs a moved Codex in new sessions at once, but lists its new
+  models only after a restart or a Refresh (README.md, "When T3 reads a new Codex's models").
+- **Rejected:** a scratch T3 on another port to watch it happen. The code paths above are unambiguous, and a scratch T3
+  would need its own Codex sign-in to reach `ready`.
