@@ -15,8 +15,12 @@ import {
 import { returnTo } from '@/components/LaunchField';
 import useCardAction from '@/components/useCardAction';
 import When from '@/components/When';
+import usePollWhile from '@/hooks/usePollWhile';
 import AppLayout from '@/layouts/AppLayout';
-import type { BoxImage, BoxTools, LookupState, ToolRow, ToolsOverview, WaitingModel } from '@/types/tools';
+import type { BoxImage, BoxTools, Cell, LookupState, ToolRow, ToolsOverview, WaitingModel } from '@/types/tools';
+
+/** T3's mise name (`sources::T3_MISE`). */
+const T3_KEY = 'npm:t3';
 
 const SCOPES = [
     { scope: 'mine', href: '/tools', label: 'My Boxes' },
@@ -360,15 +364,18 @@ function Knowledge({ known }: { known: BoxTools['known'] }) {
     }
 }
 
-function T3Line({ t3 }: { t3: BoxTools['t3'] }) {
-    if (!t3 || (!t3.installed && !t3.running)) return null;
-    const differs = !!t3.installed && !!t3.running && t3.installed !== t3.running;
-    return (
-        <span className={`text-xs ${differs ? 'font-semibold text-accent' : 'text-muted'}`}>
-            T3 {differs ? `${t3.installed} installed, T3 still uses ${t3.running}` : (t3.running ?? t3.installed)}
-            {differs && ' · restart T3'}
-        </span>
-    );
+/** T3's versions as its cell compares them: `runs` is set only when the running T3 is older than the installed one. */
+function T3Line({ t3, cell }: { t3: BoxTools['t3']; cell: Cell | undefined }) {
+    const installed = cell?.version ?? t3?.installed ?? null;
+    const runs = cell?.runs ?? null;
+    if (runs && installed)
+        return (
+            <span className="text-xs font-semibold text-accent">
+                T3 {installed} installed, T3 still uses {runs} · restart T3
+            </span>
+        );
+    const shown = t3?.running ?? installed;
+    return shown ? <span className="text-xs text-muted">T3 {shown}</span> : null;
 }
 
 /** The Dashboard's relaunch button and sheet for one Box. A relaunch from here comes back to this page. */
@@ -408,7 +415,7 @@ function BoxCard({ box, tools }: { box: BoxTools; tools: ToolRow[] }) {
                     </div>
                     <div className="flex flex-wrap gap-x-3">
                         <Knowledge known={box.known} />
-                        <T3Line t3={box.t3} />
+                        <T3Line t3={box.t3} cell={box.cells.find((cell) => cell.key === T3_KEY)} />
                     </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -494,6 +501,11 @@ export default function ToolsIndex({
     github_error,
 }: ToolsOverview) {
     const [filter, setFilter] = useState<string | null>(null);
+    // A job started here or elsewhere ends without a stream on this page: reload while one is unfinished.
+    usePollWhile(
+        boxes.some((box) => box.job?.state === 'queued' || box.job?.state === 'running'),
+        ['boxes', 'tools', 'waiting', 'states_as_of'],
+    );
     const pick = (key: string) => {
         setFilter(key);
         document.getElementById('boxes')?.scrollIntoView({ behavior: 'smooth' });

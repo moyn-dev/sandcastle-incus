@@ -275,8 +275,10 @@ sc kitchen tools --json          # the Kitchen's answer as is: tools, boxes (cel
 
 - A Box's versions are its last known state: `known` is `current`,
   `last_known` (stopped, did not answer, not read lately, with `observed_at`)
-  or `unknown` (never reported). A cell's `runs` is the older version the
-  running T3 keeps; it counts as behind.
+  or `unknown` (never reported). A cell's `status` is `behind` when a
+  relaunch would install a newer version, and `restart_t3` when the newest is
+  installed but the running T3 still uses the older `runs`: restart T3, a
+  relaunch changes nothing there. Counts keep the two apart.
 - `waiting` names each model T3 says needs a newer agent CLI (`needs`, `has`).
   `installed_suffices` means T3 only has to restart or Refresh.
 - Each tool's `lookup` names its source and when it last answered, so one

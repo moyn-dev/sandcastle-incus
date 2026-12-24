@@ -84,7 +84,7 @@ pub struct ToolRow {
     pub lookup: Option<LookupState>,
     /// The version the current Box image was built with.
     pub image: ImageVersion,
-    /// Over the Boxes shown, never others.
+    /// Over the Boxes shown: the person's own, and under `Scope::Others` the others' too.
     pub counts: Counts,
 }
 
@@ -531,11 +531,10 @@ fn plugin_newest(plugin: &Plugin, known: &Known) -> NewestRelease {
                 known
                     .releases
                     .get(&plugin.repo)
-                    .and_then(|r| r.error.clone())
-                    .map_or_else(
-                        || "not looked up yet".into(),
-                        |why| format!("the release lookup failed: {why}"),
-                    ),
+                    .and_then(|r| r.error.as_ref())
+                    // The pack's lookup says why, once, beside it.
+                    .map_or("not looked up yet", |_| "the release lookup failed")
+                    .into(),
             ),
             ..NewestRelease::default()
         },
@@ -554,11 +553,9 @@ fn set_newest(set: &SkillSet, known: &Known) -> NewestRelease {
                 known
                     .branches
                     .get(&(set.repo.clone(), set.branch.clone()))
-                    .and_then(|b| b.error.clone())
-                    .map_or_else(
-                        || "not looked up yet".into(),
-                        |why| format!("the branch lookup failed: {why}"),
-                    ),
+                    .and_then(|b| b.error.as_ref())
+                    .map_or("not looked up yet", |_| "the branch lookup failed")
+                    .into(),
             ),
             ..NewestRelease::default()
         },
@@ -639,12 +636,19 @@ fn releases_error(repo: &str, error: &str) -> String {
 
 fn branch_lookup(known: &Known, repo: &str, branch: &str) -> LookupState {
     let found = known.branches.get(&(repo.to_owned(), branch.to_owned()));
-    lookup_of(
-        format!("GitHub branch {repo}@{branch}"),
-        found.and_then(|b| b.checked_at),
-        found.and_then(|b| b.answered_at),
-        found.and_then(|b| b.error.as_ref()),
-    )
+    // The refresh prefixes its error with its own name of the ask (`upstream.rs`); `source` names it.
+    let ask = format!("GitHub's branch {branch} of {repo}: ");
+    LookupState {
+        error: found
+            .and_then(|b| b.error.as_deref())
+            .map(|error| error.strip_prefix(ask.as_str()).unwrap_or(error).to_owned()),
+        ..lookup_of(
+            format!("GitHub branch {repo}@{branch}"),
+            found.and_then(|b| b.checked_at),
+            found.and_then(|b| b.answered_at),
+            None,
+        )
+    }
 }
 
 fn tool_lookup(tool: &Tool, known: &Known) -> Option<LookupState> {
@@ -733,7 +737,7 @@ fn at_least(have: &str, newest: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::upstream::{Release, Releases};
+    use super::super::upstream::{Branch, Release, Releases};
     use super::*;
 
     fn codex() -> &'static Tool {
@@ -832,6 +836,37 @@ mod tests {
         let lookup = releases_lookup(&known, "openai/codex");
         assert_eq!(lookup.source, "GitHub releases of openai/codex");
         assert_eq!(lookup.error.as_deref(), Some("answered HTTP 504"));
+    }
+
+    #[test]
+    fn a_failed_branch_lookup_and_a_pack_s_newest_say_the_reason_once() {
+        let mut known = Known::default();
+        let set = &sources::skill_sets()[0];
+        let entry: Branch = serde_json::from_value(serde_json::json!({
+            "etag": null, "checked_at": null,
+            "error": format!("GitHub's branch {} of {}: answered HTTP 502", set.branch, set.repo),
+            "head": null
+        }))
+        .unwrap();
+        known.branches.insert((set.repo.clone(), set.branch.clone()), entry);
+        let lookup = branch_lookup(&known, &set.repo, &set.branch);
+        assert_eq!(lookup.error.as_deref(), Some("answered HTTP 502"));
+        assert_eq!(
+            set_newest(set, &known).unknown_why.as_deref(),
+            Some("the branch lookup failed")
+        );
+
+        let plugin = &sources::plugins()[0];
+        let entry: Releases = serde_json::from_value(serde_json::json!({
+            "etag": null, "checked_at": null,
+            "error": format!("GitHub releases of {}: did not answer", plugin.repo), "items": []
+        }))
+        .unwrap();
+        known.releases.insert(plugin.repo.clone(), entry);
+        assert_eq!(
+            plugin_newest(plugin, &known).unknown_why.as_deref(),
+            Some("the release lookup failed")
+        );
     }
 
     #[test]

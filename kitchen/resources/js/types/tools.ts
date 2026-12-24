@@ -35,7 +35,7 @@ export interface ToolRow {
     /** `null` for a tool this Kitchen knows nowhere to look up. */
     lookup: LookupState | null;
     image: ImageVersion;
-    /** Over the Boxes shown, never others. */
+    /** Over the Boxes shown: the person's own, and with `others` the others' too. */
     counts: Counts;
 }
 
