@@ -5,7 +5,7 @@ import { beforeEach, mock, test } from 'node:test';
 
 import './support/register.mjs';
 
-const { render } = await import('react');
+const { dispatched, render } = await import('react');
 const { answer, reloads } = await import('@inertiajs/react');
 const { default: useDashboardStream, useStatesFollowUp } =
     await import('../../resources/js/hooks/useDashboardStream.ts');
@@ -19,7 +19,13 @@ class QuietEventSource {
         this.closed = false;
         opened.push(this);
     }
-    addEventListener() {}
+    addEventListener(name, listener) {
+        (this.listeners ??= {})[name] = listener;
+    }
+    /** Sends one event of this stream, as the Kitchen would. */
+    send(name, data) {
+        this.listeners[name]({ data: JSON.stringify(data) });
+    }
     close() {
         this.closed = true;
     }
@@ -75,18 +81,70 @@ beforeEach((context) => {
     context.after(() => mock.timers.reset());
     opened.length = 0;
     reloads.length = 0;
+    dispatched.length = 0;
     answer.props = {};
     globalThis.EventSource = QuietEventSource;
 });
 
-test('a stream that stays quiet counts as failed, so the page ends in the fallback', () => {
+test('a stream that stays quiet counts as failed, so the page ends in the fallback and keeps retrying', () => {
     const unmount = render(() => useDashboardStream('active', frame()));
 
-    // Each quiet open is closed by the watchdog after 40 seconds, then retried after 1, 2, 5, 10 and 30 seconds.
+    // Each quiet open is closed by the watchdog after 40 seconds, then retried after 1, 2, 5, 10 and every 30 seconds.
     seconds(10 * 60);
-    const first = reloads.findIndex((reload) => reload.headers?.['X-Dashboard-Fallback'] === '1');
-    assert.ok(first >= 0, `the page fell back after ${opened.length} quiet opens`);
-    assert.ok(opened.length <= 8, `${opened.length} opens`);
+    assert.ok(fallbackReloads().length > 0, `the page fell back after ${opened.length} quiet opens`);
+    assert.ok(opened.length >= 8 && opened.length <= 12, `${opened.length} opens`);
+    assert.ok(
+        opened.slice(0, -1).every((stream) => stream.closed),
+        'one stream open at a time',
+    );
+    unmount();
+});
+
+test('a quiet stream brings a fallback reload before the T3 parts expire, and every 30 seconds after', () => {
+    const unmount = render(() => useDashboardStream('active', frame()));
+
+    // The times of the fallback reloads, in seconds since the page loaded.
+    const at = [];
+    for (let second = 1; second <= 6 * 60; second += 1) {
+        seconds(1);
+        while (at.length < fallbackReloads().length) at.push(second);
+    }
+    assert.ok(at[0] <= AUTHORIZED_FOR_MS / 1000, `the first fallback reload at ${at[0]} s`);
+    const gaps = at.slice(1).map((second, i) => second - at[i]);
+    assert.ok(gaps.length > 0 && Math.max(...gaps) <= 30, `fallback reloads at ${at.join(', ')} s`);
+    unmount();
+});
+
+test('a frame of the stream stops the fallback reloads', () => {
+    const unmount = render(() => useDashboardStream('active', frame()));
+
+    seconds(45);
+    assert.ok(fallbackReloads().length > 0);
+    const stream = opened.at(-1);
+    stream.send('frame', frame());
+    const before = fallbackReloads().length;
+    // Pings keep the stream alive; no reload runs while it is.
+    for (let i = 0; i < 8; i += 1) {
+        seconds(15);
+        stream.send('ping', { version: 'v', authorized_at: new Date().toISOString() });
+    }
+    assert.equal(fallbackReloads().length, before);
+    unmount();
+});
+
+test('a renewal that fails hides the T3 parts once, so a fallback reload may bring them back', () => {
+    const unmount = render(() => useDashboardStream('active', frame()));
+
+    const first = opened.at(-1);
+    first.send('frame', frame());
+    first.send('end', { reason: 'reauth' });
+    // The renewed connection and every retry after it fail before a frame.
+    for (let i = 0; i < 10; i += 1) {
+        opened.at(-1).onerror();
+        seconds(31);
+    }
+    assert.ok(fallbackReloads().length >= 2, `${fallbackReloads().length} fallback reloads`);
+    assert.equal(dispatched.filter((action) => action.type === 'withhold').length, 1);
     unmount();
 });
 

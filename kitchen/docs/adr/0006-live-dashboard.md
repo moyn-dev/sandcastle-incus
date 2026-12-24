@@ -102,22 +102,25 @@ poll of its card.
    jobs (the navigation's badge, and the person's own), attention, the warnings
    count, the archives and the banners.
 10. **The page reconnects itself** (`useDashboardStream`), with a backoff of 1,
-    2, 5, 10 and 30 s and a number per connection, and drops events of an
+    2, 5, 10 and then every 30 s and a number per connection, and drops events of an
     older one and a reload that answers after a newer event or ping. A timer
     opens a new connection when a visible tab heard nothing for 40 s, and
     counts it as a failed connection, so a stream that a proxy holds back
     reaches the fallback. Only a frame resets the failures: a reopen on a
     resume or after `reauth` does not. A hidden
-    tab closes its stream after a minute, with any retry it had queued, and
-    opens it again when it is visible; a tab opened in the background does the
-    same. Without a stream (the 30 s retry failed too, or no `EventSource`) it
-    reloads the frame every 30 s, sooner than the T3 parts expire (11), and
-    tries the stream again. That reload sends `X-Dashboard-Fallback: 1`, and
+    tab closes its stream after a minute, with any retry it had queued and its
+    fallback, and opens it again when it is visible; a tab opened in the
+    background does the same. From a stream's first failure until its next
+    frame (or without `EventSource`, from the start) the page reloads the
+    frame, at once on the failure and then every 30 s, so a response lands
+    before the T3 parts expire (11), while the stream keeps retrying on its
+    backoff, a quiet retry counted as failed by the same 40 s timer. That reload sends `X-Dashboard-Fallback: 1`, and
     its response settles the membership itself, as the Others view's does, so
     no card waits at `checking` for a stream that is not there. One reload runs
     at a time. A view without a stream reloads its frame every 3 s, 12 times
     at most, while its load says `states_refreshing`, as v0.92.0 did. An end other than `reauth`, or a `reauth` whose new connection
-    fails before its frame, first hides the T3 parts. Then the page reloads,
+    fails before its frame, first hides the T3 parts; a failed renewal hides
+    them once, so a later fallback reload that brings them back keeps them. Then the page reloads,
     once a minute per reason in session storage; the same end again within the
     minute is retried like a failed connection, so a page that meets it again
     never reloads in a loop. Where the browser refuses session storage, the

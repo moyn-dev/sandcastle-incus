@@ -35,11 +35,12 @@ export const FRAME_PROPS = [
     'warnings_count',
 ];
 
-/** Waits before each new connection after one failed: 1, 2, 5, 10, then 30 seconds. */
+/** Waits before each new connection after one failed: 1, 2, 5, 10, then every 30 seconds. */
 const BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
 /**
- * When the 30-second retry fails too, the page reloads its frame this often and tries the stream again: with the
- * membership's 10 seconds to answer, sooner than the T3 parts expire (`AUTHORIZED_FOR_MS`).
+ * From a stream's first failure until its next frame, the page reloads its frame at once and then this often, while the
+ * stream retries on its backoff: with the membership's 10 seconds to answer, sooner than the T3 parts expire
+ * (`AUTHORIZED_FOR_MS`).
  */
 const FALLBACK_MS = 30_000;
 /** The header of the fallback's reload: no stream brings that page the T3 part, so the Kitchen decides it itself. */
@@ -127,13 +128,13 @@ export function useStatesFollowUp(view: View, refreshing: boolean) {
  * The Dashboard's cards and panels: the page's frame, then what its stream sends (#567). Only the person's own views
  * (`STREAMED`) have a stream, which sends nothing of others: Others' Boxes and the Deleted view show what the page
  * loaded until the next load (`useStatesFollowUp` brings `sc ls`'s answer), and others' numbers stay as the load gave them. One stream per tab, which the
- * page reconnects itself after 1, 2, 5, 10 and 30 seconds, and whose first event is a complete frame. Events of an older
- * connection are dropped. A visible tab whose connection is quiet for 40 seconds opens a new one, which counts as a
- * failed connection, so a stream that a proxy holds back ends in the fallback. Without a stream (the
- * 30-second retry failed too, or no `EventSource`) the page reloads its frame every 30 seconds and tries the stream again;
- * one reload runs at a time, and its response is dropped when a stream event or ping arrived after it started. A
- * stream that ends for any reason but `reauth`, or whose `reauth` connection fails before its frame, first hides the T3
- * parts (`withheld`), then reloads the page, once a minute per reason, or retries the stream; where the browser refuses session storage it
+ * page reconnects itself after 1, 2, 5, 10 and then every 30 seconds, and whose first event is a complete frame. Events of an
+ * older connection are dropped. A visible tab whose connection is quiet for 40 seconds opens a new one, which counts as
+ * a failed connection, so a stream that a proxy holds back ends in the fallback. From the first failure until a frame
+ * arrives (or without `EventSource`, from the start) the page reloads its frame, at once on a failure and then every
+ * 30 seconds, while the stream retries; one reload runs at a time, and its response is dropped when a stream event or ping arrived after it started. A
+ * stream that ends for any reason but `reauth`, or whose `reauth` connection fails before its frame (once per renewal), first
+ * hides the T3 parts (`withheld`), then reloads the page, once a minute per reason, or retries the stream; where the browser refuses session storage it
  * never reloads itself and offers a Reload button. A hidden tab, also one
  * opened in the background, closes its stream after a minute and tries nothing until it is visible again. The T3 parts
  * count 45 seconds after the Kitchen last checked the session and the membership; past that the page hides them. The
@@ -205,23 +206,25 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
         };
         const fail = () => {
             close();
-            // A renewed connection that failed is an end like any other: nothing from before it stays.
-            if (renewing) dispatch({ type: 'withhold' });
+            // A renewed connection that failed is an end like any other: nothing from before it stays. Once, so that a
+            // fallback reload that brings the T3 parts back keeps them.
+            if (renewing) {
+                renewing = false;
+                dispatch({ type: 'withhold' });
+            }
             if (asleep) return;
             failures += 1;
-            if (failures > BACKOFF_MS.length) {
-                startFallback();
-                return;
-            }
+            // The T3 parts expire 45 seconds after the last check: the page asks for its frame now, not after the retries.
+            if (fallback === undefined && document.visibilityState === 'visible') reload(true);
+            startFallback();
             window.clearTimeout(reconnect);
-            reconnect = window.setTimeout(open, BACKOFF_MS[failures - 1]);
+            reconnect = window.setTimeout(open, BACKOFF_MS[Math.min(failures, BACKOFF_MS.length) - 1]);
         };
         const startFallback = () => {
             if (fallback !== undefined) return;
             fallback = window.setInterval(() => {
                 if (document.visibilityState !== 'visible') return;
                 reload(true);
-                if (!source) open();
             }, FALLBACK_MS);
         };
         const stopFallback = () => {
@@ -305,7 +308,7 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
         /** Hides what the page may no longer show, and opens a new connection for a visible tab whose stream is quiet. */
         const check = () => {
             if (Date.now() - authorized.current > AUTHORIZED_FOR_MS && !expired.current) dispatch({ type: 'expire' });
-            if (document.visibilityState !== 'visible' || asleep || fallback !== undefined) return;
+            if (document.visibilityState !== 'visible' || asleep) return;
             if (source && Date.now() - lastEvent > WATCHDOG_MS) fail();
         };
         /** On a resume: reload an old frame, and reopen a closed or quiet stream. */
@@ -316,10 +319,7 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
             check();
             if (Date.now() - authorized.current > RELOAD_AFTER_MS) reload();
             // Only a frame resets the failures: a stream that a resume reopens has delivered nothing yet.
-            if (!source || Date.now() - lastEvent > WATCHDOG_MS) {
-                stopFallback();
-                open();
-            }
+            if (!source || Date.now() - lastEvent > WATCHDOG_MS) open();
         };
         const visibility = () => {
             if (document.visibilityState === 'visible') return resume();
