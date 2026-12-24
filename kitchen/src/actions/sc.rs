@@ -206,25 +206,29 @@ fn seconds_since(at: Timestamp) -> i64 {
     Timestamp::from(laravel::now()).duration_since(at).as_secs()
 }
 
-/// Keeps a listing, or when a failed one was asked for and ended. A failure is kept under
-/// a key of its own, so it never writes back a listing it read, and a listing replaces the kept
-/// one only when it was asked for later. The read, compare and write hold a short lock, so of two
-/// listings that end together the older one never writes last. One that does not get the lock
+/// Keeps a listing, or when a failed one was asked for and ended, and every end. A failure is kept
+/// under a key of its own, so it never writes back a listing it read, and a listing or failure
+/// replaces the kept one only when it was asked for later. Each read, compare and write holds a
+/// short lock, so of two listings or failures that end together the older one never writes last. One that does not get the lock
 /// within [`KEEP_WAIT_SECONDS`] is not kept: another writer held it that long.
 async fn keep(listed: Option<&[Machine]>, ended: Ended) -> laravel::Result<()> {
     let store = cache::store(STORE)?;
     let key = kept_key()?;
-    let last_end: Option<Timestamp> = store.get(&ended_key(&key)).await.unwrap_or(None);
-    if last_end.is_none_or(|at| at < ended.finished_at) {
-        store.put(&ended_key(&key), ended.finished_at, 7.days()).await?;
-    }
-    let Some(machines) = listed else {
-        return store.put(&failed_key(&key), ended, 7.days()).await;
-    };
     let kept = store
         .lock(&format!("{key}:keeping"), KEEP_LEASE_SECONDS.seconds())
         .block(KEEP_WAIT_SECONDS.seconds())
         .get(|| async {
+            let last_end: Option<Timestamp> = store.get(&ended_key(&key)).await.unwrap_or(None);
+            if last_end.is_none_or(|at| at < ended.finished_at) {
+                store.put(&ended_key(&key), ended.finished_at, 7.days()).await?;
+            }
+            let Some(machines) = listed else {
+                let failed: Option<Ended> = store.get(&failed_key(&key)).await.unwrap_or(None);
+                if failed.is_some_and(|failed| failed.asked_at >= ended.asked_at) {
+                    return Ok(());
+                }
+                return store.put(&failed_key(&key), ended, 7.days()).await;
+            };
             let kept: Option<Listed> = store.get(&key).await.unwrap_or(None);
             if kept.is_some_and(|kept| kept.observed_at >= ended.asked_at) {
                 return Ok(());

@@ -1586,3 +1586,32 @@ async fn a_live_others_or_deleted_view_stores_the_number_it_found(app: Applicati
 
     Ok(())
 }
+
+/// Active lists the person's Boxes that the kept states say run. When none does, its refresh
+/// still runs behind the page (#567), so the page reloads its rows and a Box started elsewhere
+/// appears without a reload.
+#[laravel::test(app = simulated_app)]
+async fn an_empty_active_view_still_waits_for_the_refresh_it_started(app: Application) -> laravel::Result<()> {
+    let (bob, _, _) = everyones_boxes(&app).await?;
+    let listed = sc_listing(&[]);
+    keep_listing().await;
+    drop(listed);
+    app.travel(50.seconds());
+
+    let processes = sc_listing(&["bob-kitchen-7"]);
+    app.get("/")
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .equals("boxes", json!([]))
+        .equals("states_refreshing", true)
+        .etc();
+    until(
+        async || app.get("/").with_cookies_from(&bob).await,
+        |page| page.assert_inertia().prop("boxes.0.state") == Some(&json!("running")),
+    )
+    .await;
+    drop(processes);
+
+    Ok(())
+}

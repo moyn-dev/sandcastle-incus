@@ -89,11 +89,17 @@ pub async fn show(
     let states = States::Kept(&kept);
     let (mine, mine_error) = box_list::listed(&mut viewer, View::Mine, herdr.links, false, states).await?;
     let (mut counts, counted_at) = counts(&user, &mine, others).await?;
+    // Listing rows starts `sc ls` behind the page (`box_list::rows`); a view without rows starts none.
+    let mut states_listed = !mine.is_empty();
 
     let (boxes, sandcastle_error): (Vec<BoxRow>, _) = match view {
         View::Active => (mine.into_iter().filter(BoxRow::active).collect(), mine_error),
         View::Mine => (mine, mine_error),
-        View::Others => box_list::listed(&mut viewer, View::Others, herdr.links, false, states).await?,
+        View::Others => {
+            let (rows, error) = box_list::listed(&mut viewer, View::Others, herdr.links, false, states).await?;
+            states_listed |= !rows.is_empty();
+            (rows, error)
+        }
         View::Deleted => (Vec::new(), None),
     };
     let mut archives = Vec::new();
@@ -124,8 +130,7 @@ pub async fn show(
         }
     }
 
-    // A view without rows starts no `sc ls` (`box_list::rows`), so it waits for none.
-    let states_refreshing = kept.due() && !boxes.is_empty();
+    let states_refreshing = kept.due() && states_listed;
     Ok(inertia::render(
         "Dashboard",
         props! {

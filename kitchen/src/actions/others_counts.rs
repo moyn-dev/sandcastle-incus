@@ -80,7 +80,15 @@ pub async fn of(source: GitHubSource<'_>, user: &User) -> laravel::Result<Others
             listed_at: None,
         }));
     }
-    let stored: Option<OthersCounts> = cache::store(STORE)?.get(&key(user)).await.unwrap_or(None);
+    let store = cache::store(STORE)?;
+    let live: Found = store.get(&listed_key(user)).await.unwrap_or(None).unwrap_or_default();
+    // Applied on every read, so a count that began before a view found its number, and was
+    // stored after it, never shows its own.
+    let stored = store
+        .get::<OthersCounts>(&key(user))
+        .await
+        .unwrap_or(None)
+        .map(|stored| live.over(stored));
     let age = stored.map(|stored| now().duration_since(stored.at).as_secs());
     if age.is_none_or(|age| age >= FRESH_SECONDS) {
         count_behind(token, user.clone())?;
@@ -124,10 +132,10 @@ impl Found {
     }
 }
 
-/// Writes a number a view just found with live answers into the person's stored numbers, so a
-/// count stored before it, which may be higher, is not shown again. The numbers keep the time
-/// their count began, since the others are as old as that. Without stored numbers nothing is
-/// written: the next count finds them.
+/// Keeps a number a view just found with live answers, with when. Every read of the stored numbers
+/// takes it over a count that began before it, so a count stored before or after it, which may be
+/// higher, is not shown again. The numbers keep the time their count began, since the others are as
+/// old as that.
 pub async fn listed(user: &User, found: Listed) -> laravel::Result<()> {
     let store = cache::store(STORE)?;
     let mut live: Found = store.get(&listed_key(user)).await.unwrap_or(None).unwrap_or_default();
@@ -135,25 +143,7 @@ pub async fn listed(user: &User, found: Listed) -> laravel::Result<()> {
         Listed::Boxes(boxes) => live.boxes = Some((boxes, now())),
         Listed::Deleted(deleted) => live.deleted = Some((deleted, now())),
     }
-    store.put(&listed_key(user), live, USABLE_SECONDS.seconds()).await?;
-    let Some(stored) = store.get::<OthersCounts>(&key(user)).await.unwrap_or(None) else {
-        return Ok(());
-    };
-    let listed_at = Some(now());
-    let counts = match found {
-        Listed::Boxes(boxes) => OthersCounts {
-            boxes,
-            listed_at,
-            ..stored
-        },
-        Listed::Deleted(deleted) => OthersCounts {
-            deleted,
-            listed_at,
-            ..stored
-        },
-    };
-
-    store.put(&key(user), &counts, USABLE_SECONDS.seconds()).await
+    store.put(&listed_key(user), live, USABLE_SECONDS.seconds()).await
 }
 
 async fn anything_of_others(user: &User) -> laravel::Result<bool> {
@@ -170,7 +160,7 @@ async fn anything_of_others(user: &User) -> laravel::Result<bool> {
 
 /// Counts in the background and stores the numbers, unless GitHub failed to answer for a
 /// repository: then the stored numbers stay as they were. A number a view found after the count
-/// began replaces the count's own. One count per person runs at a time, across the Kitchen's processes, and its
+/// began is taken over the count's own when read. One count per person runs at a time, across the Kitchen's processes, and its
 /// numbers are stored only within its deadline and while it still holds the lock.
 fn count_behind(token: Token, user: User) -> laravel::Result<()> {
     task::background(async move {
@@ -185,11 +175,10 @@ fn count_behind(token: Token, user: User) -> laravel::Result<()> {
                     );
                     return Ok(());
                 };
-                let store = cache::store(STORE)?;
-                let live: Found = store.get(&listed_key(&user)).await.unwrap_or(None).unwrap_or_default();
-                let counts = live.over(counts);
                 if lock.refresh().await? {
-                    store.put(&key(&user), &counts, USABLE_SECONDS.seconds()).await?;
+                    cache::store(STORE)?
+                        .put(&key(&user), &counts, USABLE_SECONDS.seconds())
+                        .await?;
                 }
                 Ok(())
             });

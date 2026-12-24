@@ -52,7 +52,7 @@ mkdir -p "$out"
 out="$(realpath "$out")"
 : >"$out/raw.jsonl"
 
-if ss -ltn "sport = :$port" | grep -q LISTEN; then
+if ss -ltn "sport = :$port" | grep -c LISTEN >/dev/null; then
   echo "bench: port $port is in use; set BENCH_PORT" >&2
   exit 1
 fi

@@ -158,6 +158,18 @@ decisions live in `docs/adr/`. Newest first.
 - **The card's `as of` comes from `checked_at` and the page's clock** (`StatusAge` with `useNow`), shown past 20
   seconds, in a component of its own so the clock re-renders the label and not the card.
 
+## 2026-12-24: what the final review of step 1 found (#567)
+
+A sixth, independent review of `a6133309` requested changes on four points. Three are fixed, and one is kept on purpose.
+
+**A live count is taken over the stored one on every read.** Writing the view's number into the stored count still raced: a count could read `:listed`, the view could write, and the count then stored its older number. With an empty cache the view wrote only `:listed`, which the badge did not read. `others_counts::of` now applies `Found::over` to what it reads, and `listed` writes only `:listed`, so the order of the writes no longer matters. Alternative: a lock shared by the view and the count. Rejected, because the read-time merge has no ordering to get wrong and makes the view wait for nothing.
+
+**Every end and every failure of `sc ls` is written under the keeping lock.** Two failures that read the same `:ended` could write it, and `:failed`, in reverse order and shorten the cooldown. `sc::keep` now takes the short lock for failures as well, and keeps a failure only when it was asked for later than the stored one. A failure that waits longer than the lock's 2 s is not recorded. Another writer held the lock and wrote an end of its own.
+
+**An empty Active view still reloads after the refresh it started.** Active lists the Mine rows and drops those whose kept state is stopped. The guard from round 5 looked at the shown rows, so a Box started outside the Dashboard stayed missing. `states_refreshing` now asks whether any listed rows, Mine or Others, started the refresh. Test: `an_empty_active_view_still_waits_for_the_refresh_it_started`, which fails on the previous guard.
+
+**Kept: a launcher's stored allow shows their own Box's cached status for five minutes.** The reviewer found that main asks GitHub once a status is older than 20 s, so after a revocation main hides the PR within about 20 s, and this branch within five minutes. The window is the web terminal's `GITHUB_TOLERANCE`: the Kitchen already lets the same launcher reach a shell on the same Box, which holds the checkout and its GitHub credentials, for that long after GitHub last allowed them. A refusal hides everything at once (round 4), and only a launcher whose access lapsed with no refusal recorded sees the cached fields. Alternative: a 20 s allow window. Rejected for now, because each Dashboard load after 20 idle seconds would hide the launcher's own PR until the ask behind it returns, which is the wait step 1 removes. This is left open for thieso2 to decide.
+
 ## 2026-12-24: what the fifth review of step 1 found (#567)
 
 - **A view's live number is kept apart and wins over an older count** (`others_counts::Found`). The fourth round
