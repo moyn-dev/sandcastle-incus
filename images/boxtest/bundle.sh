@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# scripts/box-tools.sh without the network: mise is a script that installs a small file for every pin, and gh a
-# script that answers for one release. Each case says what a user of the bundle sees.
+# scripts/box-tools.sh without the network: mise is a script that resolves, locks and installs a small file for every
+# tool, curl answers for 1Password, and gh is a script that answers for one release. Each case says what a user of the bundle sees.
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 bad=0
@@ -27,26 +27,76 @@ export CALLS=$tmp/calls
 export BOX_TOOLS_WORK=$tmp/work
 bt=$PWD/scripts/box-tools.sh
 
-# mise: install writes, for every pin of the lock, installs/<dir>/<version>/bin/<command>, a script that prints its
-# version, plus what a real install leaves that a bundle must not carry: downloads/, shims/ linked to mise by its
-# absolute path, and an npm store recorded by absolute path. FAKE_LEAK writes the data directory into a file,
-# FAKE_TOKEN the GITHUB_TOKEN, FAKE_WRONG=<command> makes that command print another version.
-# The build runs mise in an empty environment, so the fake reads its switches from $tmp/fake.env.
+# The box the build reads, made from tool-commands.tsv and not from images/box/mise.toml, whose content moves: every
+# tool "latest", node its major line, agy and sandcastle with their options.
+lbox=$tmp/lbox
+mkdir -p "$lbox"
+cp -R images/box/. "$lbox/"
+rm -rf "$lbox/mise.lock" "$lbox/.mise"
+{
+  echo '[tools]'
+  while IFS=$'\t' read -r key _; do
+    case $key in
+      node) echo 'node = "24"' ;;
+      github:google-antigravity/antigravity-cli) echo "\"$key\" = { version = \"latest\", rename_exe = \"agy\" }" ;;
+      github:moyn-dev/sandcastle-incus) echo "\"$key\" = { version = \"latest\", matching = \"sandcastle\" }" ;;
+      *) echo "\"$key\" = \"latest\"" ;;
+    esac
+  done < images/box/tool-commands.tsv
+} > "$lbox/mise.toml"
+cp "$lbox/tool-commands.tsv" "$tmp/tool-commands.tsv"
+
+# mise: latest prints a tool's newest release from a table (node@24 is 24.30.0, any other tool 1.0.0); lock writes
+# mise.lock beside config.toml with every platform, and an npm tool's dependency lock under locks/; install writes,
+# for every tool of the lock, installs/<dir>/<version>/bin/<command>, a script that prints its version, plus what a
+# real install leaves that a bundle must not carry: downloads/, shims/ linked to mise by its absolute path, and an
+# npm store recorded by absolute path. FAKE_LEAK writes the data directory into a file, FAKE_TOKEN the GITHUB_TOKEN,
+# FAKE_WRONG=<command> makes that command print another version, FAKE_NO_PLATFORM=<tool>:<platform> leaves that
+# download out of the lock. The build runs mise in an empty environment, so the fake reads its switches from
+# $tmp/fake.env.
 cat > "$tmp/bin/mise" <<'SH'
 #!/usr/bin/env bash
 fake=FAKEDIR
 # shellcheck disable=SC1091 # written by the cases below
 [ ! -f "$fake/fake.env" ] || . "$fake/fake.env"
-echo "mise $*" >> "$fake/calls"
+echo "mise $* versions-host=${MISE_USE_VERSIONS_HOST:-} locked=${MISE_LOCKED:-} token=${GITHUB_TOKEN:+set}" >> "$fake/calls"
 case $1 in
   --version) echo "2026.1.1 linux-x64 (2026-01-01)" ;;
+  latest)
+    case $2 in
+      claude) echo 2.1.400 ;; codex) echo 0.180.0 ;; npm:t3) echo 0.1.20 ;; node@24) echo 24.30.0 ;;
+      github:google-antigravity/antigravity-cli) echo 1.6.0 ;; *@*) exit 1 ;; *) echo 1.0.0 ;;
+    esac ;;
+  lock)
+    [ "$*" = "lock --global --platform linux-x64,linux-arm64,macos-arm64" ] || exit 2
+    python3 - "$MISE_CONFIG_DIR" <<'PY'
+import os, sys, tomllib
+cfg = sys.argv[1]
+skip = os.environ.get("FAKE_NO_PLATFORM", "")
+out = ["lockfile_version = 4", ""]
+for key, pin in tomllib.load(open(cfg + "/config.toml", "rb"))["tools"].items():
+    v = pin["version"] if isinstance(pin, dict) else pin
+    out += [f'[[tools."{key}"]]', f'version = "{v}"', f'backend = "{key}"']
+    if key.startswith("npm:"):
+        path = f"locks/{key.replace(':', '-')}/{v}"
+        os.makedirs(os.path.join(cfg, path))
+        open(os.path.join(cfg, path, "package.json"), "w").write("{}\n")
+        open(os.path.join(cfg, path, "aube-lock.yaml"), "w").write("lockfileVersion: 1\n")
+        out += [f'aube = {{ path = "{path}", digest = "sha256:00" }}', ""]
+        continue
+    out.append("")
+    for platform in ("linux-arm64", "linux-x64", "macos-arm64"):
+        if skip == f"{key}:{platform}":
+            continue
+        out += [f'[tools."{key}"."platforms.{platform}"]', 'checksum = "sha256:00"', f'url = "https://example.com/{key}/{v}/{platform}"', ""]
+open(cfg + "/mise.lock", "w").write("\n".join(out))
+PY
+    ;;
   install)
-    python3 - "$MISE_CONFIG_DIR/mise.lock" "$MISE_DATA_DIR" <<'PY'
+    python3 - "$MISE_CONFIG_DIR/mise.lock" "$MISE_DATA_DIR" "$fake/tool-commands.tsv" <<'PY'
 import os, re, sys, tomllib
-commands = {"claude": "claude", "codex": "codex", "gh": "gh", "github:moyn-dev/homebrew-jot": "jot",
-            "github:superradcompany/microsandbox": "msb", "github:google-antigravity/antigravity-cli": "agy",
-            "node": "node", "npm:t3": "t3", "github:moyn-dev/sandcastle-incus": "sandcastle", "aqua:1password/cli": "op"}
-lock, data = sys.argv[1], sys.argv[2]
+lock, data, tsv = sys.argv[1:4]
+commands = dict((line.split("\t")[0], line.split("\t")[1].split()[0]) for line in open(tsv) if line.strip())
 for key, entries in tomllib.load(open(lock, "rb"))["tools"].items():
     version = entries[0]["version"]
     command = commands[key]
@@ -91,80 +141,108 @@ esac
 SH
 sed -i "s#^fake=FAKEDIR#fake=$tmp#" "$tmp/bin/mise"
 chmod +x "$tmp/bin/mise"
+# curl: 1Password's update endpoint, which names its newest CLI.
+cat > "$tmp/bin/curl" <<'SH'
+#!/usr/bin/env bash
+echo "curl $*" >> "$CALLS"
+[ "${*: -1}" = https://app-updates.agilebits.com/check/1/0/CLI2/en/2.0.0/N ] || exit 22
+echo '{"version":"2.44.0","url":"https://app-updates.agilebits.com/download/CLI2"}'
+SH
+chmod +x "$tmp/bin/curl"
 # fake <VAR=value...>   the switches of the next build; none without arguments
 fake() { : > "$tmp/fake.env"; [ $# -eq 0 ] || printf 'export %s\n' "$@" > "$tmp/fake.env"; }
 export PATH=$tmp/bin:$PATH
 run() { "$@" 2>&1; }
 
-# Lock completeness, on a copy of images/box.
-check "the box's locks are complete" "every pin is locked for linux-x64 linux-arm64 macos-arm64" run "$bt" lock-check
-new_box() { box=$(mktemp -d "$tmp/box.XXXXXX"); cp -R images/box/. "$box/"; }
+# Without a lock: images/box has none now, so lock-check checks the smoke commands alone, and says so.
+check "a box without a lock gets its smoke commands checked, and is told so" "has no mise.lock, so only the smoke commands were checked" run "$bt" lock-check --box "$lbox"
+new_box() { box=$(mktemp -d "$tmp/box.XXXXXX"); cp -R "$lbox/." "$box/"; }
 new_box
-python3 - "$box/mise.lock" <<'PY'
-import re, sys
-p = sys.argv[1]; s = open(p).read()
-s = re.sub(r'\[tools\.claude\."platforms\.linux-arm64"\]\n(?:[^\[\n].*\n)*\n?', "", s)
-open(p, "w").write(s)
-PY
-check "a pin without a linux-arm64 download is refused" "claude has no locked linux-arm64 download" run "$bt" lock-check --box "$box"
+echo 'ripgrep = "latest"' >> "$box/mise.toml"
+check "a tool without a smoke command is refused" "ripgrep has no smoke command" run "$bt" lock-check --box "$box"
+
+# The pins digest: sha256 over <path> NUL <size> NUL <bytes> of mise.toml, mise.lock and .mise/, those that exist.
+exact "the pins digest is stable" "$("$bt" pins-digest --box "$lbox")" "$bt" pins-digest --box "$lbox"
+exact "without a lock it covers mise.toml alone" "sha256:$({ printf 'mise.toml\0%s\0' "$(wc -c < "$lbox/mise.toml")"; cat "$lbox/mise.toml"; } | sha256sum | cut -d' ' -f1)" "$bt" pins-digest --box "$lbox"
 new_box
-sed -i 's/^codex = "0.174.0"/codex = "0.175.0"/' "$box/mise.toml"
-check "a pin that differs from its lock is refused" "codex is pinned to 0.175.0 but locked at 0.174.0" run "$bt" lock-check --box "$box"
-new_box
-echo 'ripgrep = "14.1.1"' >> "$box/mise.toml"
-check "a pin missing from the lock is refused" "ripgrep is pinned in mise.toml but not locked in mise.lock" run "$bt" lock-check --box "$box"
-check "and a pin without a smoke command too" "ripgrep has no smoke command" run "$bt" lock-check --box "$box"
-new_box
-rm -rf "$box/.mise"
-check "an npm pin without its dependency lock is refused" "npm:t3 has no dependency lock" run "$bt" lock-check --box "$box"
-exact "the pins digest is stable" "$("$bt" pins-digest)" "$bt" pins-digest
-new_box
-echo '# moved' >> "$box/.mise/locks/npm-t3/0.1.17/package.json"
-check "an npm dependency lock is part of the pins digest" "sha256:" run "$bt" pins-digest --box "$box"
-if [ "$("$bt" pins-digest --box "$box")" != "$("$bt" pins-digest)" ]; then
-  echo "ok   and changes it"
+mkdir -p "$box/.mise/locks" && echo x > "$box/.mise/locks/x" && echo '# lock' > "$box/mise.lock"
+if [ "$("$bt" pins-digest --box "$box")" != "$("$bt" pins-digest --box "$lbox")" ]; then
+  echo "ok   a mise.lock or a file under .mise/ is part of the pins digest when it exists"
 else
-  echo "FAIL the npm lock does not change the pins digest"
+  echo "FAIL a mise.lock and .mise/ do not change the pins digest"
   bad=1
 fi
 
-# Build: a clean home, the payload without caches, shims or the builder's paths.
+# Build: the latest releases, resolved now and locked in the build's own config; a clean home; the payload without
+# caches, shims or the builder's paths.
 arch=$(case $(uname -m) in x86_64) echo amd64 ;; aarch64) echo arm64 ;; esac)
 rel=v0.0.0-test.1
 name=sandcastle-tools-$rel-linux-$arch
 : > "$CALLS"
-out=$(run "$bt" build --release "$rel" --out "$tmp/b1")
+fake
+out=$(run env GITHUB_TOKEN=ghs_ratelimit574 "$bt" build --release "$rel" --out "$tmp/b1" --box "$lbox")
 check "build writes the payload and the manifest" "build: $tmp/b1/$name.tar.zst" echo "$out"
+check "build says which release each tool resolved to" "build: node 24 is 24.30.0" echo "$out"
+check "build checks the lock it made" "lock-check: every tool is locked for linux-x64 linux-arm64 macos-arm64 and has a smoke command" echo "$out"
+check "build asks mise for the latest release, with its versions host off" "mise latest claude versions-host=false" cat "$CALLS"
+check "and a spec's newest release inside it" "mise latest node@24 versions-host=false" cat "$CALLS"
+check "with the build's GITHUB_TOKEN, for GitHub's rate limit" "mise latest codex versions-host=false locked= token=set" cat "$CALLS"
+check "1Password's CLI from 1Password's update endpoint" "curl -fsS https://app-updates.agilebits.com/check/1/0/CLI2/en/2.0.0/N" cat "$CALLS"
+exact "which mise is not asked about" "0" grep -c "mise latest aqua:1password/cli" "$CALLS"
+check "build locks the resolved tools for the three platforms" "mise lock --global --platform linux-x64,linux-arm64,macos-arm64" cat "$CALLS"
+check "build installs with that lock, in a new home" "mise install --quiet versions-host= locked=1" cat "$CALLS"
 m=$tmp/b1/$name.json
 check "the manifest names the release and the architecture" "\"$rel\" \"$arch\"" jq -r '"\"" + .release + "\" \"" + .linux_arch + "\""' "$m"
-check "the manifest pins the box's pins" "$("$bt" pins-digest)" jq -r .pins_digest "$m"
-check "the manifest lists node at its locked version" "24.23.0" jq -r '.tools[] | select(.name == "node") | .version' "$m"
+check "the manifest names the box's tools" "$("$bt" pins-digest --box "$lbox")" jq -r .pins_digest "$m"
+exact "the manifest lists node at the release resolved" "24.30.0" jq -r '.tools[] | select(.name == "node") | .version' "$m"
+exact "and claude" "2.1.400" jq -r '.tools[] | select(.name == "claude") | .version' "$m"
+exact "and T3" "0.1.20" jq -r '.tools[] | select(.name == "npm:t3") | .version' "$m"
+exact "and agy" "1.6.0" jq -r '.tools[] | select(.name == "github:google-antigravity/antigravity-cli") | .version' "$m"
+exact "and 1Password's CLI, from its endpoint" "2.44.0" jq -r '.tools[] | select(.name == "aqua:1password/cli") | .version' "$m"
 check "the manifest lists the mise that built it" "2026.1.1" jq -r '.tools[] | select(.name == "mise") | .version' "$m"
-check "the manifest lists T3" "0.1.17" jq -r '.tools[] | select(.name == "npm:t3") | .version' "$m"
-check "the manifest lists agy" "1.5.31" jq -r '.tools[] | select(.name == "github:google-antigravity/antigravity-cli") | .version' "$m"
 list=$(zstd -q -dc "$tmp/b1/$name.tar.zst" | tar -tv)
 exact "the payload holds no downloads" "0" grep -c '/downloads' <<<"$list"
 exact "the payload holds no shims" "0" grep -c '/shims' <<<"$list"
-check "the payload holds T3's runtime, which the npm launcher would download" "sandcastle-tools/t3/runtime/versions/0.1.17/.install-complete" echo "$list"
+check "the payload holds T3's runtime, which the npm launcher would download" "sandcastle-tools/t3/runtime/versions/0.1.20/.install-complete" echo "$list"
 exact "and none of T3's state" "0" grep -c 'state.sqlite' <<<"$list"
 check "the payload holds the mise that built it" "sandcastle-tools/bin/mise" echo "$list"
-check "the payload holds mise's config and locks" "sandcastle-tools/config/mise/.mise/locks/npm-t3/0.1.17/aube-lock.yaml" echo "$list"
+check "the payload holds its own lock" "sandcastle-tools/config/mise/mise.lock" echo "$list"
+check "and the npm dependency lock beside it" "sandcastle-tools/config/mise/locks/npm-t3/0.1.20/aube-lock.yaml" echo "$list"
+pcfg=$(zstd -q -dc "$tmp/b1/$name.tar.zst" | tar -xO sandcastle-tools/config/mise/config.toml)
+check "the payload's config names each tool at its exact version" '"claude" = "2.1.400"' echo "$pcfg"
+check "and keeps a tool's options" '"github:google-antigravity/antigravity-cli" = { version = "1.6.0", rename_exe = "agy" }' echo "$pcfg"
+check "and matching too" '"github:moyn-dev/sandcastle-incus" = { version = "1.0.0", matching = "sandcastle" }' echo "$pcfg"
+exact "and no spec" "0" grep -c '"latest"' <<<"$pcfg"
 check "the npm store is recorded relative to its node_modules" '"virtualStoreDir": ".mise"' sh -c "zstd -q -dc '$tmp/b1/$name.tar.zst' | tar -xO --wildcards '*/.modules.yaml'"
 check "the npm store's state records the mtime tar gives its lock" '"mtime_secs":0,"mtime_nanos":0' sh -c "zstd -q -dc '$tmp/b1/$name.tar.zst' | tar -xO --wildcards '*/.mise-state/state.json'"
 exact "the payload's files belong to nobody in particular" "0" sh -c "grep -vc ' 0/0 ' <<'EOF'
 $list
 EOF"
-check "build installs with the lock, in a new home" "mise install --quiet" cat "$CALLS"
-run "$bt" build --release "$rel" --out "$tmp/b2" >/dev/null
-exact "the same pins build the same bytes" "$(jq -r .sha256 "$m")" jq -r .sha256 "$tmp/b2/$name.json"
-check "build refuses to write over a bundle" "holds $name already" run "$bt" build --release "$rel" --out "$tmp/b1"
-check "build refuses a release that is no version" "the release 'latest' is no v<major>" run "$bt" build --release latest --out "$tmp/b3"
+# The generated lock, checked as lock-check checks any: a directory with config.toml and mise.lock.
+lockdir=$tmp/lockdir
+mkdir -p "$lockdir"
+zstd -q -dc "$tmp/b1/$name.tar.zst" | tar -x -C "$lockdir" --strip-components=3 sandcastle-tools/config/mise
+check "lock-check passes the generated lock" "every tool is locked for linux-x64 linux-arm64 macos-arm64" run "$bt" lock-check --box "$lockdir"
+sed -i 's/^"claude" = "2.1.400"/"claude" = "2.1.401"/' "$lockdir/config.toml"
+check "a tool locked at another version than its config's is refused" "claude wants 2.1.401 but is locked at 2.1.400" run "$bt" lock-check --box "$lockdir"
+rm -rf "$lockdir/locks"
+check "an npm tool without its dependency lock is refused" "npm:t3 has no dependency lock" run "$bt" lock-check --box "$lockdir"
+run "$bt" build --release "$rel" --out "$tmp/b2" --box "$lbox" >/dev/null
+exact "the same releases build the same bytes" "$(jq -r .sha256 "$m")" jq -r .sha256 "$tmp/b2/$name.json"
+fake FAKE_NO_PLATFORM=claude:linux-arm64
+out=$(run "$bt" build --release "$rel" --out "$tmp/noplat" --box "$lbox"; echo "rc=$?")
+fake
+check "a generated lock without a platform's download is refused" "claude has no locked linux-arm64 download" echo "$out"
+exact "and fails" "rc=1" tail -1 <<<"$out"
+exact "and leaves nothing behind" "0" sh -c "ls '$tmp/noplat' 2>/dev/null | wc -l"
+check "build refuses to write over a bundle" "holds $name already" run "$bt" build --release "$rel" --out "$tmp/b1" --box "$lbox"
+check "build refuses a release that is no version" "the release 'latest' is no v<major>" run "$bt" build --release latest --out "$tmp/b3" --box "$lbox"
 fake FAKE_LEAK=1
-check "build refuses a payload that names the builder's directory" "the payload names the builder's directory" run "$bt" build --release "$rel" --out "$tmp/leak"
+check "build refuses a payload that names the builder's directory" "the payload names the builder's directory" run "$bt" build --release "$rel" --out "$tmp/leak" --box "$lbox"
 fake
 exact "and leaves nothing behind" "0" sh -c "ls '$tmp/leak' 2>/dev/null | wc -l"
 fake FAKE_TOKEN=1
-check "build refuses a payload that holds its token" "the payload holds the build's GITHUB_TOKEN" run env GITHUB_TOKEN=ghs_secret472 "$bt" build --release "$rel" --out "$tmp/tok"
+check "build refuses a payload that holds its token" "the payload holds the build's GITHUB_TOKEN" run env GITHUB_TOKEN=ghs_secret472 "$bt" build --release "$rel" --out "$tmp/tok" --box "$lbox"
 fake
 exact "and leaves nothing behind" "0" sh -c "ls '$tmp/tok' 2>/dev/null | wc -l"
 
@@ -175,7 +253,7 @@ echo "tool-bundle@sandcastle namespaces=\"sandcastle-tool-bundle\" $(cat "$tmp/k
 echo "tool-bundle@sandcastle namespaces=\"sandcastle-tool-bundle\" $(cat "$tmp/other.pub")" > "$tmp/other-signers"
 check "an unsigned bundle is refused" "is not signed" run "$bt" verify "$tmp/b1" --allowed-signers "$tmp/signers"
 check "sign writes the signature" "sign: $tmp/b1/$name.json.sig" run "$bt" sign "$tmp/b1" --key "$tmp/key"
-check "a signed bundle verifies" "verify: $name, signed" run "$bt" verify "$tmp/b1" --allowed-signers "$tmp/signers" --release "$rel" --arch "$arch" --pins-digest "$("$bt" pins-digest)"
+check "a signed bundle verifies" "verify: $name, signed" run "$bt" verify "$tmp/b1" --allowed-signers "$tmp/signers" --release "$rel" --arch "$arch" --pins-digest "$("$bt" pins-digest --box "$lbox")"
 check "a signature by another key is refused" "the signature is not one of" run "$bt" verify "$tmp/b1" --allowed-signers "$tmp/other-signers"
 check "a bundle for another release is refused" "for release $rel, not v9.9.9" run "$bt" verify "$tmp/b1" --allowed-signers "$tmp/signers" --release v9.9.9
 other_arch=$([ "$arch" = amd64 ] && echo arm64 || echo amd64)
@@ -221,7 +299,7 @@ forbidden "a link that climbs out is refused" "links outside the payload, to ../
 forbidden "a setuid file is refused" "setuid or setgid" 'chmod u+s bin/mise'
 forbidden "a file anyone may write is refused" "writable by everyone" 'chmod o+w bin/mise'
 forbidden "a fifo is refused" "neither file, directory nor symbolic link" 'mkfifo data/installs/node/pipe'
-forbidden "a payload without a pinned tool is refused" "codex 0.174.0: not installed in the payload" 'rm -rf data/installs/codex'
+forbidden "a payload without a pinned tool is refused" "codex 0.180.0: not installed in the payload" 'rm -rf data/installs/codex'
 forbidden "a payload without T3's runtime is refused" "the T3 runtime: not in the payload" 'rm -rf t3'
 forbidden "a payload with T3's state is refused" "sandcastle-tools/t3/state.sqlite: not bin/mise" 'echo x > t3/state.sqlite'
 forbidden "a payload without mise is refused" "sandcastle-tools/bin/mise: missing" 'rm bin/mise'
@@ -237,7 +315,7 @@ check "publishing the same bundle again uploads nothing" "stored already with sh
 copy_bundle "$tmp/b1" "$tmp/d"
 rm -f "$tmp/d"/*
 fake FAKE_WRONG=claude
-"$bt" build --release "$rel" --out "$tmp/d" >/dev/null 2>&1
+"$bt" build --release "$rel" --out "$tmp/d" --box "$lbox" >/dev/null 2>&1
 fake
 "$bt" sign "$tmp/d" --key "$tmp/key" >/dev/null
 before=$(sha256sum "$tmp/store/$rel"/* | sha256sum | cut -d' ' -f1)
@@ -258,14 +336,14 @@ check "fetch copies the bundle out of the store" "fetch: $tmp/got/$name" run "$b
 check "the fetched bundle verifies" "verify: $name, signed" run "$bt" verify "$tmp/got" --allowed-signers "$tmp/signers" --release "$rel" --arch "$arch"
 check "fetch says what the store lacks" "has no sandcastle-tools-v9.9.9-linux-$arch.json" run "$bt" fetch --store "$store" --release v9.9.9 --arch "$arch" --out "$tmp/none"
 out=$(run "$bt" smoke "$tmp/got")
-check "smoke runs T3 offline at its version" "ok   t3 --version: t3 0.1.17" echo "$out"
-check "smoke runs agy" "ok   agy --version: agy 1.5.31" echo "$out"
+check "smoke runs T3 offline at its version" "ok   t3 --version: t3 0.1.20" echo "$out"
+check "smoke runs agy" "ok   agy --version: agy 1.6.0" echo "$out"
 check "smoke runs the box's sandcastle" "ok   sandcastle version" echo "$out"
 check "smoke runs the mise of the bundle" "ok   mise --version: 2026.1.1" echo "$out"
-check "smoke passes every pinned command" "every pinned command answers with its version, offline" echo "$out"
+check "smoke passes every tool's command" "every tool's command answers with its version, offline" echo "$out"
 check "smoke runs mise offline" "MISE_OFFLINE" sh -c "grep -c reshim '$CALLS' >/dev/null && grep -n MISE_OFFLINE '$bt' | sed -n 1p"
 out=$(run "$bt" smoke "$tmp/d"; echo "rc=$?")
-check "smoke fails a command at another version" "FAIL claude --version: want 2.1.336, got claude 9.9.9" echo "$out"
+check "smoke fails a command at another version" "FAIL claude --version: want 2.1.400, got claude 9.9.9" echo "$out"
 exact "and exits 1" "rc=1" tail -1 <<<"$out"
 copy_bundle "$tmp/b1" "$tmp/t"
 jq --arg a "$other_arch" '.linux_arch = $a' "$m" > "$tmp/t/$name.json"

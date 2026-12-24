@@ -47,8 +47,12 @@ esac
 SH
 chmod +x "$tmp/fake-mise"
 
+# The versions of a test payload, by tool-commands.tsv key; claude's is CLAUDE. Not images/box's: its mise.toml names
+# "latest", and a bundle's config carries exact versions.
+version_of() { echo "1.$(cksum <<<"$1" | cut -c1-4).0"; }
+
 # payload <release> [VAR=value...]: a bundle in $tmp/out/<release>/, the payload and its manifest, for this machine's
-# architecture. CLAUDE=<version> pins another Claude Code; WRONG=<command> makes it print another version; EXTRA=1
+# architecture. CLAUDE=<version> names another Claude Code; WRONG=<command> makes it print another version; EXTRA=1
 # adds a command; OUTSIDE=1 adds a path outside sandcastle-tools/; MISSING=1 makes mise report a tool missing;
 # ARCH=<arch> names another architecture in the manifest.
 payload() {
@@ -60,19 +64,20 @@ payload() {
   rm -rf "$out" && mkdir -p "$out"
   st=$(mktemp -d "$tmp/stage.XXXXXX")
   root=$st/sandcastle-tools
-  mkdir -p "$root/bin" "$root/config/mise/.mise/locks" "$root/data/installs" "$root/t3/runtime/versions/0.1.13"
+  mkdir -p "$root/bin" "$root/config/mise/locks/npm-t3" "$root/data/installs" "$root/t3/runtime/versions/0.1.13"
   cp "$tmp/fake-mise" "$root/bin/mise"
-  cp images/box/mise.toml "$root/config/mise/config.toml"
-  cp images/box/mise.lock "$root/config/mise/mise.lock"
   # The release is in the bytes, so two releases never share a digest.
-  echo "$rel" > "$root/config/mise/.mise/locks/x"
+  echo "# $rel" > "$root/config/mise/mise.lock"
+  echo "$rel" > "$root/config/mise/locks/npm-t3/package.json"
   : > "$root/t3/runtime/versions/0.1.13/.install-complete"
+  echo '[tools]' > "$root/config/mise/config.toml"
   [ -z "$MISSING" ] || echo "claude 2.1.336 (missing)" > "$root/data/missing"
   local tools='[]'
   while IFS=$'\t' read -r key cmd; do
     name=${cmd%% *}
-    version=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["tools"][sys.argv[2]][0]["version"])' images/box/mise.lock "$key")
+    version=$(version_of "$key")
     [ "$key" != claude ] || version=$CLAUDE
+    echo "\"$key\" = \"$version\"" >> "$root/config/mise/config.toml"
     dir=$root/data/installs/${key//[:\/]/-}/$version/bin
     mkdir -p "$dir"
     printf '#!/bin/sh\necho "%s %s"\n' "$name" "$([ "$WRONG" = "$name" ] && echo 9.9.9 || echo "$version")" > "$dir/$name"
@@ -101,10 +106,13 @@ payload() {
 # The Box: a home with box/ where a Launch sends it, and a systemctl that plays the user's T3 unit and its keeper.
 # With $HOME/t3-active the unit runs; its stop notes which release current named at that moment. With
 # $HOME/keeper-active the keeper kitchen-t3-keep.target upholds the unit: a stop of the unit alone starts it again.
+# fresh_box makes a new one: a Box that never had a bundle.
 h=$tmp/home
-mkdir -p "$h/.kitchen-setup" "$h/stub" "$h/run"
-cp -r images/box "$h/.kitchen-setup/box"
-cat > "$h/stub/systemctl" <<'SH'
+fresh_box() {
+  chmod -R u+w "$h" 2>/dev/null; rm -rf "$h"
+  mkdir -p "$h/.kitchen-setup" "$h/stub" "$h/run"
+  cp -r images/box "$h/.kitchen-setup/box"
+  cat > "$h/stub/systemctl" <<'SH'
 #!/usr/bin/env bash
 echo "systemctl $*" >> "$HOME/calls"
 case "$*" in
@@ -116,10 +124,12 @@ case "$*" in
     [ -e "$HOME/keeper-active" ] || rm -f "$HOME/t3-active" ;;
 esac
 SH
-chmod +x "$h/stub/systemctl"
-# The network is out of reach: curl and wget fail and note that they were called.
-# shellcheck disable=SC2016 # the stub expands them
-for c in curl wget; do printf '#!/bin/sh\necho "%s $*" >> "$HOME/network"\nexit 7\n' "$c" > "$h/stub/$c"; chmod +x "$h/stub/$c"; done
+  chmod +x "$h/stub/systemctl"
+  # The network is out of reach: curl and wget fail and note that they were called.
+  # shellcheck disable=SC2016 # the stub expands them
+  for c in curl wget; do printf '#!/bin/sh\necho "%s $*" >> "$HOME/network"\nexit 7\n' "$c" > "$h/stub/$c"; chmod +x "$h/stub/$c"; done
+}
+fresh_box
 # env -i: no XDG_RUNTIME_DIR or DBUS_SESSION_BUS_ADDRESS, so nothing reaches the systemd of the computer the test runs
 # on; the stub systemctl is first on PATH, and the test stops unless it is the one a Box script finds.
 on_box() { (cd "$h" && env -i HOME="$h" USER=tester PATH="$h/stub:$h/.local/bin:$h/.local/share/mise/shims:/usr/bin:/bin" "$@"); }
@@ -149,119 +159,124 @@ check "a payload whose bytes changed in transit is refused" "arrived with sha256
 exact "and nothing of it is kept" "0" sh -c "ls -A '$tools_root/incoming' | wc -l"
 exact "a Box without a bundle holds none" "tool-bundle:arch$arch" ib probe
 
+# A bundle that fails its own check installs nothing: the Box keeps the tools it had, and box.sh installs them by
+# mise. T3 runs through all of it.
+touch "$h/t3-active"
+b=$(payload v0.9.0 CLAUDE=2.2.0 WRONG=claude)
+send "$b" >/dev/null
+failed=$(install)
+check "a bundle whose command answers with another version is refused, by name" "!! claude --version: want 2.2.0, got claude 9.9.9" echo "$failed"
+check "the refusal names the release" "install-bundle: the tool bundle v0.9.0 (linux-$arch, sha256 $(sha_of "$b" | cut -c1-12)): a pinned command does not answer with its version" echo "$failed"
+check "and exits 1" "rc=1" echo "$failed"
+exact "and leaves no current bundle" "0" sh -c "ls -A '$tools_root' | grep -c -x current"
+exact "nor any release directory" "0" sh -c "ls -d '$tools_root'/releases/*/ 2>/dev/null | wc -l"
+exact "nor a config the login user's mise reads" "0" sh -c "ls '$h/.config/mise/config.toml' 2>/dev/null | wc -l"
+exact "T3 keeps running: nothing changed under it" "0" sh -c "cat '$h/calls' 2>/dev/null | grep -c stop"
+m=$(payload v0.9.1 MISSING=1)
+send "$m" >/dev/null
+check "a bundle in which mise finds a tool missing is refused" "lacks what it pins: claude 2.1.336 (missing)" install
+o=$(payload v0.9.2 OUTSIDE=1)
+send "$o" >/dev/null
+check "a payload with paths outside sandcastle-tools/ is refused" "holds paths outside sandcastle-tools/" install
+w=$(payload v0.9.3 ARCH="$other")
+send "$w" >/dev/null
+check "a bundle for another architecture is refused before it is unpacked" "is for linux-$other, this Box is linux-$arch. The installed tools stay" install
+c=$(payload v0.9.4)
+send "$c" >/dev/null
+printf 'X' | dd of="$tools_root/incoming/$(sha_of "$c").tar.zst" bs=1 seek=500 conv=notrunc status=none
+check "a payload that changed on the Box after it arrived is refused before it is unpacked" "is no longer the bytes that arrived; it is removed" install
+exact "and removed" "absent" ib state "$(sha_of "$c")"
+rm -f "$h/t3-active" "$h/calls"
+
+# The first bundle: what a person or a repository put in the home stays.
+mkdir -p "$h/.local/share/mise/installs/ripgrep/14.1.1/bin" "$h/.config/mise/conf.d"
+printf '#!/bin/sh\necho "rg 14.1.1"\n' > "$h/.local/share/mise/installs/ripgrep/14.1.1/bin/rg"
+chmod +x "$h/.local/share/mise/installs/ripgrep/14.1.1/bin/rg"
+echo '[tools]' > "$h/.config/mise/conf.d/mine.toml"
+a=$(payload v1.0.0 EXTRA=1)
 check "the payload that arrives whole is kept" "tool-bundle: received the tool bundle v1.0.0" send "$a"
 exact "as received" "received" ib state "$(sha_of "$a")"
+touch "$h/t3-active" "$h/keeper-active"
 first=$(install)
-check "the first install installs it for the login user" "the tool bundle v1.0.0 (linux-$arch, sha256 $(sha_of "$a" | cut -c1-12)) for tester: claude 2.1.336, codex 0.174.0" echo "$first"
+check "the first install installs it for the login user" "the tool bundle v1.0.0 (linux-$arch, sha256 $(sha_of "$a" | cut -c1-12)) for tester: claude 2.1.336, codex $(version_of codex)" echo "$first"
 check "and exits 0" "rc=0" echo "$first"
+check "T3 was stopped before current named the bundle" "stopped T3 at " cat "$h/calls"
+exact "while no bundle was current" "1" sh -c "grep -c -x 'stopped T3 at ' '$h/calls'"
+exact "and its keeper did not start it again before the setup" "0" sh -c "ls '$h' | grep -c -e t3-active -e keeper-active"
+check "and says when it starts again" "stopping kitchen-t3.service and its keeper before its tools change; the step t3 starts both after the setup" echo "$first"
 exact "it is current" "current" ib state "$(sha_of "$a")"
 exact "and the Box holds it" "tool-bundle:arch${arch}tool-bundle:holds$(sha_of "$a")" ib probe
 while IFS=$'\t' read -r key cmd; do
   want=$(jq -r --arg k "$key" '.tools[] | select(.name == $k) | .version' "$a.json")
   # shellcheck disable=SC2086 # the command is meant to split
-  check "the login user's $cmd answers with the pinned version" "${cmd%% *} $want" in_home $cmd
+  check "the login user's $cmd answers with the bundle's version" "${cmd%% *} $want" in_home $cmd
 done < images/box/tool-commands.tsv
 check "mise is the bundle's" "2026.1.1" in_home mise --version
+check "a command the bundle adds gets its shim" "extra" in_home claude-extra
 exact "the home's mise is a link through current" "$tools_root/current/bin/mise" readlink "$h/.local/bin/mise"
-check "mise reads the pinned installs from current" "shared_install_dirs = [\"$tools_root/current/data/installs\"]" cat "$h/.config/mise/conf.d/sandcastle-tools.toml"
-exact "the home's pins are the bundle's" "" diff images/box/mise.toml "$h/.config/mise/config.toml"
+check "mise reads the bundle's installs from current" "shared_install_dirs = [\"$tools_root/current/data/installs\"]" cat "$h/.config/mise/conf.d/sandcastle-tools.toml"
+exact "the home's versions are the bundle's, the Box's starting versions" "" diff "$tools_root/current/config/mise/config.toml" "$h/.config/mise/config.toml"
+exact "and so is its lock" "" diff "$tools_root/current/config/mise/mise.lock" "$h/.config/mise/mise.lock"
+exact "with the npm dependency locks beside it" "" diff -r "$tools_root/current/config/mise/locks" "$h/.config/mise/locks"
 exact "T3's runtime is linked, so t3 downloads nothing" "$tools_root/current/t3/runtime/versions/0.1.13" readlink "$h/.t3/runtime/versions/0.1.13"
 exact "the release cannot be written" "0" sh -c "find '$tools_root/releases' -mindepth 1 -maxdepth 1 -type d -perm -u+w | wc -l"
 exact "the payload is gone once installed" "0" sh -c "ls -A '$tools_root/incoming' | wc -l"
+check "the user's own tool stays" "rg 14.1.1" in_home "$h/.local/share/mise/installs/ripgrep/14.1.1/bin/rg"
+exact "and their own mise file" "[tools]" cat "$h/.config/mise/conf.d/mine.toml"
 exact "no installer reached for the network" "0" sh -c "cat '$h/network' 2>/dev/null | wc -l"
-exact "T3 was not running, so nothing stopped it" "0" sh -c "cat '$h/calls' 2>/dev/null | grep -c stop"
-
-touch "$h/t3-active"
-again=$(install)
-check "a second install with the same bundle changes nothing and says so" "rc=10" echo "$again"
-exact "and leaves T3 running" "0" sh -c "grep -c 'stop' '$h/calls'"
-exact "with one release" "1" sh -c "ls -d '$tools_root'/releases/*/ | wc -l"
 rm -f "$h/calls"
 
-# A release that fails its own check: the tools of the one before stay, also for T3.
-b=$(payload v1.1.0 CLAUDE=2.2.0 WRONG=claude)
-send "$b" >/dev/null
-failed=$(install)
-check "a release whose command answers with another version is refused, by name" "!! claude --version: want 2.2.0, got claude 9.9.9" echo "$failed"
-check "the refusal names the release" "install-bundle: the tool bundle v1.1.0 (linux-$arch, sha256 $(sha_of "$b" | cut -c1-12)): a pinned command does not answer with its version" echo "$failed"
-check "and exits 1" "rc=1" echo "$failed"
-check "the login user keeps the release before" "claude 2.1.336" in_home claude --version
-exact "which is still current" "current" ib state "$(sha_of "$a")"
-exact "T3 keeps running: nothing changed under it" "0" sh -c "cat '$h/calls' 2>/dev/null | grep -c stop"
-exact "the refused release leaves no directory" "1" sh -c "ls -d '$tools_root'/releases/*/ | wc -l"
-m=$(payload v1.1.1 MISSING=1)
-send "$m" >/dev/null
-check "a release in which mise finds a tool missing is refused" "lacks what it pins: claude 2.1.336 (missing)" install
-o=$(payload v1.1.2 OUTSIDE=1)
-send "$o" >/dev/null
-check "a payload with paths outside sandcastle-tools/ is refused" "holds paths outside sandcastle-tools/" install
-w=$(payload v1.1.3 ARCH="$other")
-send "$w" >/dev/null
-check "a bundle for another architecture is refused before it is unpacked" "is for linux-$other, this Box is linux-$arch. The installed tools stay" install
-c=$(payload v1.1.4)
-send "$c" >/dev/null
-printf 'X' | dd of="$tools_root/incoming/$(sha_of "$c").tar.zst" bs=1 seek=500 conv=notrunc status=none
-check "a payload that changed on the Box after it arrived is refused before it is unpacked" "is no longer the bytes that arrived; it is removed" install
-exact "and removed" "absent" ib state "$(sha_of "$c")"
-check "the login user still has the first release" "claude 2.1.336" in_home claude --version
-
-# A tool-only upgrade: one rename, with T3 stopped before it.
-u=$(payload v2.0.0 CLAUDE=2.3.0 EXTRA=1)
-send "$u" >/dev/null
+# A Box with a bundle keeps it: from now on mise moves each tool at every Launch, and box.sh writes config.toml.
 touch "$h/t3-active" "$h/keeper-active"
-up=$(install)
-check "an upgrade installs the new release" "rc=0" echo "$up"
-check "the login user's claude is the new one" "claude 2.3.0" in_home claude --version
-check "a command the new release adds gets its shim" "extra" in_home claude-extra
-check "T3 was stopped while current still named the release before" "stopped T3 at $tools_root/releases/$(sha_of "$a")." cat "$h/calls"
-exact "and its keeper did not start it again before the setup" "0" sh -c "ls '$h' | grep -c -e t3-active -e keeper-active"
-check "and says when it starts again" "stopping kitchen-t3.service and its keeper before its tools change; the step t3 starts both after the setup" echo "$up"
-exact "the release before is kept as previous" "$(sha_of "$a")" sh -c "basename \"\$(readlink '$tools_root/previous')\" | cut -d. -f1"
-u2=$(payload v2.0.1)
-send "$u2" >/dev/null
-install >/dev/null
-exact "a command the next release drops loses its shim" "0" sh -c "ls '$h/.local/share/mise/shims' | grep -c claude-extra"
-exact "two releases stay on disk, current and previous" "2" sh -c "ls -d '$tools_root'/releases/*/ | wc -l"
+again=$(install)
+check "the same bundle again changes nothing and says so" "tool-bundle: this Box has the tool bundle $(sha_of "$a" | cut -c1-12) already; its tools move by mise at every Launch" echo "$again"
+check "and exits 10" "rc=10" echo "$again"
+echo '"claude" = "2.9.0"' > "$tmp/box-chose"
+cp "$tmp/box-chose" "$h/.config/mise/config.toml"
+before=$(cd "$tools_root" && find releases current -printf '%p %y %s %T@ %l\n' | sort | sha256sum | cut -d' ' -f1)
+u=$(payload v2.0.0 CLAUDE=2.3.0)
+send "$u" >/dev/null
+newer=$(install)
+check "a newer bundle on a Box with one is not installed" "tool-bundle: this Box has the tool bundle $(sha_of "$a" | cut -c1-12) already; its tools move by mise at every Launch" echo "$newer"
+check "and exits 10" "rc=10" echo "$newer"
+exact "nothing stops T3" "0" sh -c "cat '$h/calls' 2>/dev/null | grep -c stop"
+exact "T3 still runs" "2" sh -c "ls '$h' | grep -c -e t3-active -e keeper-active"
+exact "config.toml keeps the versions box.sh chose" "" diff "$tmp/box-chose" "$h/.config/mise/config.toml"
+exact "current still names the first bundle" "current" ib state "$(sha_of "$a")"
+exact "and its payload is not kept" "absent" ib state "$(sha_of "$u")"
+exact "the bundle's directory is as it was" "$before" sh -c "cd '$tools_root' && find releases current -printf '%p %y %s %T@ %l\n' | sort | sha256sum | cut -d' ' -f1"
+check "the login user's claude is the first bundle's" "claude 2.1.336" in_home claude --version
+rm -f "$h/t3-active" "$h/keeper-active"
 
-# What the user made stays; an edit inside the release is drift, which a payload sent again repairs.
-mkdir -p "$h/.local/share/mise/installs/ripgrep/14.1.1/bin" "$h/.config/mise/conf.d"
-printf '#!/bin/sh\necho "rg 14.1.1"\n' > "$h/.local/share/mise/installs/ripgrep/14.1.1/bin/rg"
-chmod +x "$h/.local/share/mise/installs/ripgrep/14.1.1/bin/rg"
-echo '[tools]' > "$h/.config/mise/conf.d/mine.toml"
+# An edit inside the installed release is drift, which the probe reports; the Box keeps it anyway.
 cur=$(readlink -f "$tools_root/current")
 chmod u+w "$cur/data/installs/claude/2.1.336/bin" "$cur/data/installs/claude/2.1.336/bin/claude"
 printf '#!/bin/sh\necho "claude edited"\n' > "$cur/data/installs/claude/2.1.336/bin/claude"
-exact "an edit inside the installed release is drift" "drifted" ib state "$(sha_of "$u2")"
-exact "and the Box no longer holds it, so the Kitchen sends it again" "0" sh -c "$(declare -f ib on_box); h='$h'; ib probe | grep -c $(sha_of "$u2")"
-check "without the payload the install refuses" "is not on this Box and was not sent" install
-send "$u2" >/dev/null
-repaired=$(install)
-check "with it, the release is installed again" "installed again" echo "$repaired"
-check "and the edit is gone" "claude 2.1.336" in_home claude --version
-exact "it is current" "current" ib state "$(sha_of "$u2")"
-check "the user's own tool stays" "rg 14.1.1" in_home "$h/.local/share/mise/installs/ripgrep/14.1.1/bin/rg"
-exact "and their own mise file" "[tools]" cat "$h/.config/mise/conf.d/mine.toml"
+exact "an edit inside the installed release is drift" "drifted" ib state "$(sha_of "$a")"
+exact "and the Box no longer holds it" "0" sh -c "$(declare -f ib on_box); h='$h'; ib probe | grep -c $(sha_of "$a")"
+check "a Box with a drifted bundle is not installed again" "rc=10" install
 
 # An interrupted run: a release directory without its stamp, a link never renamed into place.
 mkdir -p "$tools_root/releases/$(sha_of "$u").123"
 ln -sfn /nowhere "$tools_root/current.new"
-exact "an interrupted run leaves the current release usable" "current" ib state "$(sha_of "$u2")"
-check "the next install finishes what it left" "rc=10" install
+check "the next install leaves the Box's bundle" "rc=10" install
 exact "and removes the unstamped directory and the stray link" "0" sh -c "ls -d '$tools_root/releases/$(sha_of "$u").123' '$tools_root/current.new' 2>/dev/null | wc -l"
 
-# Two installs at once take turns: the lock, then the first one's work.
+# Two installs at once on a Box without a bundle take turns: the lock, then the first one's work.
+fresh_box
 d=$(payload v3.0.0 CLAUDE=3.0.0)
 send "$d" >/dev/null
 (install > "$tmp/c1") & (install > "$tmp/c2") & wait
-exact "two installs at once both succeed, one changes and one finds it done" "rc=0rc=10" sh -c "cat '$tmp/c1' '$tmp/c2' | grep -o 'rc=[0-9]*' | sort | tr -d '\n'"
+exact "two installs at once: one installs, one finds a bundle" "rc=0rc=10" sh -c "cat '$tmp/c1' '$tmp/c2' | grep -o 'rc=[0-9]*' | sort | tr -d '\n'"
 exact "with one directory for the release" "1" sh -c "ls -d '$tools_root'/releases/$(sha_of "$d").*/ | wc -l"
 check "and the new tools" "claude 3.0.0" in_home claude --version
 
 # A T3 runtime T3 downloaded itself stays.
-rm "$h/.t3/runtime/versions/0.1.13"
+fresh_box
 mkdir -p "$h/.t3/runtime/versions/0.1.13"
-install >/dev/null
-exact "a T3 runtime that is a directory of its own is left alone" "0" sh -c "ls -l '$h/.t3/runtime/versions' | grep -c -- '->'"
+send "$d" >/dev/null
+check "a Box whose T3 downloaded its own runtime installs the bundle" "rc=0" install
+exact "and its runtime directory is left alone" "0" sh -c "ls -l '$h/.t3/runtime/versions' | grep -c -- '->'"
 exact "no install reached for the network" "0" sh -c "cat '$h/network' 2>/dev/null | wc -l"
 
 exit $bad

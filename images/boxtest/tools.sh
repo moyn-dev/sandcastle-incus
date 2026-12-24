@@ -137,7 +137,7 @@ check "nor is one that is not JSON" "could not be read, so no pack is turned on 
 exact "kitchen-setup.toml is the second argument, with or without packs.json" "pstack" sh -c "python3 images/box/kitchen.py plugins images/box/plugins.toml '$kt/agents.toml' /dev/null | cut -f1"
 
 exact "the box makes nothing group-writable, for msb: box.sh and its shells set umask 022" "2" grep -c "^umask 022" images/box/box.sh
-check "T3 starts without GH_TOKEN, so it asks box/bin/gh for the token of the moment" "env -u GH_TOKEN t3 serve" cat images/box/box.sh
+check "T3 starts without GH_TOKEN, so it asks box/bin/gh for the token of the moment" "env -u GH_TOKEN \"\${t3_cmd[@]}\" serve" cat images/box/box.sh
 check "box.sh serve takes a port and a clone" "usage: box.sh serve <port> <clone>" bash images/box/box.sh serve x /nowhere
 
 # The git cache (images/box/README.md, "The git cache"), against local repositories. Origin is at
@@ -730,7 +730,11 @@ case "$2 $3" in
   "-q is-enabled") grep -qxF "$4" "$HOME/enabled" 2>/dev/null ;;
   "-q disable") drop enabled "${@:5}"; drop active "${@:5}" ;;
   "-q is-active") grep -qxF "$4" "$HOME/active" 2>/dev/null ;;
-  "-q start" | "restart "*) drop active "${@: -1}"; echo "${@: -1}" >> "$HOME/active" ;;
+  "-q start" | "restart "*) drop active "${@: -1}"; echo "${@: -1}" >> "$HOME/active"
+    # A T3 that starts writes its database: with $HOME/t3-follows, the version config.toml names.
+    if [ "${@: -1}" = kitchen-t3.service ] && [ -e "$HOME/t3-follows" ] && [ -d "$HOME/.t3/userdata" ]; then
+      echo "wal of $(sed -n "s/^\"npm:t3\" = \"\(.*\)\"$/\1/p" "$HOME/.config/mise/config.toml")" > "$HOME/.t3/userdata/state.sqlite-wal"
+    fi ;;
   "show kitchen-t3.service") n=$(cat "$HOME/t3-shows" 2>/dev/null || echo 0); echo $((n + 1)) > "$HOME/t3-shows"
     case $(cat "$HOME/t3-unit" 2>/dev/null) in
       crashed-once) printf "ActiveState=active\nNRestarts=%s\n" $((n > 0)) ;;
@@ -745,9 +749,18 @@ esac'
   stub curl 'echo "curl $*" >> "$HOME/calls"
 case "$*" in
   *user.sandcastle.v2.default-port*) cat "$HOME/default-port" 2>/dev/null || exit 22 ;;
-  *127.0.0.1:3773/.well-known/t3/environment) cat "$HOME/t3-runs" 2>/dev/null || exit 22 ;;
+  # With $HOME/t3-follows, T3 is the one config.toml names, and answers unless $HOME/t3-broken/<its version> is there.
+  *127.0.0.1:3773/.well-known/t3/environment)
+    if [ -e "$HOME/t3-follows" ]; then
+      v=$(sed -n "s/^\"npm:t3\" = \"\(.*\)\"$/\1/p" "$HOME/.config/mise/config.toml")
+      [ ! -e "$HOME/t3-broken/$v" ] || exit 22
+      echo "{\"serverVersion\":\"$v\"}"
+    else
+      cat "$HOME/t3-runs" 2>/dev/null || exit 22
+    fi ;;
   *storage.googleapis.com/chrome-for-testing-public/*) while [ "$1" != -o ]; do shift; done; cp "$HOME/chrome.zip" "$2" ;;
-  *127.0.0.1:3773) n=$(cat "$HOME/t3-down" 2>/dev/null || echo 0)
+  *127.0.0.1:3773) [ ! -e "$HOME/t3-follows" ] || [ ! -e "$HOME/t3-broken/$(sed -n "s/^\"npm:t3\" = \"\(.*\)\"$/\1/p" "$HOME/.config/mise/config.toml")" ] || exit 7
+    n=$(cat "$HOME/t3-down" 2>/dev/null || echo 0)
     [ "$n" -le 0 ] || { echo $((n - 1)) > "$HOME/t3-down"; exit 7; } ;;
 esac'
   # No test waits a second for a unit: each sleep is a line.
@@ -759,6 +772,24 @@ log=/dev/null
 while [ $# -gt 0 ] && [ "$1" != /bin/bash ]; do case $1 in StandardOutput=append:*) log=${1#StandardOutput=append:} ;; esac; shift; done
 "$@" >> "$log" 2>&1'
   for c in claude codex agy msb make docker incus op; do stub "$c" 'exit 0'; done
+  # herdr's integrations, as herdr 0.9.5 makes them: a hook script, and its hook beside the others in the agent's
+  # settings, once. Each call is a line in calls.
+  stub herdr 'echo "herdr $*" >> "$HOME/calls"
+[ "$1 $2" = "integration install" ] || exit 0
+case $3 in
+  claude) f=$HOME/.claude/settings.json hook=$HOME/.claude/hooks/herdr-agent-state.sh ;;
+  codex) f=$HOME/.codex/hooks.json hook=$HOME/.codex/herdr-agent-state.sh
+    grep -qxF "[features]" "$HOME/.codex/config.toml" 2>/dev/null || printf "\n[features]\nhooks = true\n" >> "$HOME/.codex/config.toml" ;;
+  antigravity-cli) f=$HOME/.gemini/config/hooks.json hook=$HOME/.gemini/config/hooks/herdr-agent-state.sh
+    mkdir -p "${f%/*}" "${hook%/*}"; echo "# herdr agent state" > "$hook"
+    { cat "$f" 2>/dev/null || echo "{}"; } | jq --arg c "bash $hook session" ".herdr = {PreInvocation: [{type: \"command\", command: \$c}]}" > "$f.new" && mv "$f.new" "$f"
+    exit 0 ;;
+  *) exit 2 ;;
+esac
+mkdir -p "${f%/*}" "${hook%/*}"
+echo "# herdr agent state" > "$hook"
+c="bash $hook session"
+{ cat "$f" 2>/dev/null || echo "{}"; } | jq --arg c "$c" "if any(.hooks.SessionStart[]?.hooks[]?; .command == \$c) then . else .hooks.SessionStart += [{hooks: [{type: \"command\", command: \$c}]}] end" > "$f.new" && mv "$f.new" "$f"'
   # The step docker writes /etc/docker/daemon.json with jq.
   command -v jq >/dev/null || stub jq 'exit 0'
   # sc-port keeps its open list in $HOME/ports.d and notes each open on one line in calls. With
@@ -809,6 +840,7 @@ case "$1 $2" in
   "ls --current") [ "$3" = --missing ] || echo "gh 2.106.0" ;;
   "current npm:t3") cat "$HOME/t3-installed" 2>/dev/null ;;
   "tasks info") exit 1 ;;
+  "exec "*) shift 3; exec "$@" ;;
 esac
 exit 0
 SH
@@ -820,7 +852,11 @@ git -C "$lb/seed" push -q origin main
 rm -rf "$lb/seed"
 # The test itself may run inside T3, as an agent does, so box.sh reads a cgroup outside it: a login shell's.
 echo "0::/user.slice/user-1000.slice/session-1.scope" > "$lb/cgroup"
-on_lb() { env -i HOME="$lb" USER=tester PATH="$lb/stub:/usr/bin:/bin:$(dirname "$(command -v node)")" XDG_RUNTIME_DIR="$lb/run" KITCHEN_SELF_CGROUP="$lb/cgroup" "$@"; }
+# The processes box.sh looks at before it removes a tool's install are those of $lb/proc, and herdr's config comes from
+# $lb/platform-herdr.toml.
+mkdir -p "$lb/proc"
+printf 'onboarding = false\n' > "$lb/platform-herdr.toml"
+on_lb() { env -i HOME="$lb" USER=tester PATH="$lb/stub:/usr/bin:/bin:$(dirname "$(command -v node)")" XDG_RUNTIME_DIR="$lb/run" KITCHEN_SELF_CGROUP="$lb/cgroup" KITCHEN_PROC="$lb/proc" KITCHEN_HERDR_CONFIG="$lb/platform-herdr.toml" "$@"; }
 # shellcheck disable=SC2329 # check calls it
 launch() { # launch <proxy-url>: what the Kitchen sends at a Launch of moyn-dev/foo#12, as one stream
   printf 'PROXY_API_KEY=%s\nGH_TOKEN=ghs_LAUNCH\nGH_GIT_NAME=%q\nGH_GIT_EMAIL=7+tester@users.noreply.github.com\n' "${LAUNCH_KEY:-pk}" 'Test Er' |
@@ -1022,8 +1058,8 @@ jq -n --arg c "$old agy" '{"kitchen-context-meter": {PreInvocation: [{type: "com
   "my-hook": {PostToolUse: [{matcher: "*", hooks: [{type: "command", command: "my-agy-hook.sh"}]}]}}' > "$lb/.gemini/config/hooks.json"
 first=$(launch https://proxy.test)
 steps=$(grep -E '^-- [a-z0-9.-]+: ' <<<"$first" | cut -d: -f1 | xargs)
-check "a Launch runs its steps in order" "-- packages -- kvm -- docker -- dhcp -- sshd -- tools -- check -- github -- repo -- kitchen-setup.toml -- plugins -- setup -- proxy -- shells -- skill -- instructions -- compaction -- t3 -- browser -- ports -- project -- thread" echo "$steps"
-check "every step has a closing line" "22 22" echo "$(grep -c '^-- ' <<<"$first") $(grep -cE '^   (done|already|skipped|failed) [0-9]+s$' <<<"$first")"
+check "a Launch runs its steps in order" "-- packages -- kvm -- docker -- dhcp -- sshd -- tools -- check -- github -- repo -- kitchen-setup.toml -- plugins -- setup -- proxy -- shells -- skill -- instructions -- compaction -- herdr -- t3 -- browser -- ports -- project -- thread" echo "$steps"
+check "every step has a closing line" "23 23" echo "$(grep -c '^-- ' <<<"$first") $(grep -cE '^   (done|already|skipped|failed) [0-9]+s$' <<<"$first")"
 check "a Launch ends with the thread's path" "$(printf 'Thread path: /threads/th-1\n   done ')" echo "$first"
 exact "a Launch exits 0" "rc=0" tail -1 <<<"$first"
 check "the thread asks the agent to read the issue" "t3 thread start . please read issue 12 --title #12 --provider claudeAgent --model claude-opus-5-5" cat "$lb/calls"
@@ -1075,7 +1111,7 @@ exact "Claude Code compacts at 400k, where an earlier Launch had set 300k" "4000
 exact "no agent's hooks name the context meter any more" "0" sh -c "cat '$cs' '$xh' '$ah' | grep -c context-meter"
 check "the user's own Claude Code hooks and settings stay" "my-hook.sh my-stop.sh dark" jq -r '[.hooks.PostToolUse[].hooks[].command, .hooks.Stop[0].hooks[0].command, .theme] | join(" ")' "$cs"
 exact "the user's Codex hook keeps its place, by which Codex trusts it" "my-codex-hook.sh" jq -r '.hooks.PostToolUse[1].hooks[0].command' "$xh"
-exact "and agy's stays" "my-hook" jq -r 'keys | join(" ")' "$ah"
+exact "and agy's stays, beside herdr's" "herdrmy-hook" jq -r 'keys | join(" ")' "$ah"
 exact "the meter's state is gone" "" sh -c "ls -d '$lb/.kitchen-setup/meter' 2>/dev/null"
 check "a Launch opens T3's port and 8000 to 8999 with sc-port" "sc-port open 3773 8000 8001 " cat "$lb/calls"
 exact "in one call that names 1001 ports" "1003" sh -c "grep -m1 '^sc-port open' '$lb/calls' | wc -w"
@@ -1107,7 +1143,7 @@ if [ -n "$real_sshd" ]; then
   penalties=$("$real_sshd" -T -f /dev/null -h "$lb/hostkey" | grep -i '^persourcepenalties ' | sed -E 's/noauth:1(\.0+)?( |$)/noauth:0\1\2/')
   exact "sshd's drop-in sets the noauth penalty to nothing, and no other" "PerSourcePenaltiesnoauth:0" cat "$dropin"
   check "sshd is reloaded, not restarted, so the Launch's own connection stays" "sudo systemctl try-reload-or-restart ssh" cat "$lb/calls"
-  check "the check shows the penalties in effect, as $real_sshd reads the drop-in: noauth none, the others as they were" "$(printf -- '-- check: %s\ngh 2.106.0\n%s\n' "$(grep -o 'git curl jq .* sc-adm op$' <<<"$first")" "$penalties")" echo "$first"
+  check "the check shows the penalties in effect, as $real_sshd reads the drop-in: noauth none, the others as they were" "$(printf -- '-- check: %s\ngh 2.106.0\n%s\n' "$(grep -o 'git curl jq .* sc-adm op herdr$' <<<"$first")" "$penalties")" echo "$first"
   check "this computer's sshd takes the drop-in" "rc=0" sh -c "'$real_sshd' -t -f '$lb/sshd_config' -h '$lb/hostkey'; echo rc=\$?"
 else
   skip "sshd's drop-in, checked by an sshd" "no OpenSSH 9.8 or later on this computer"
@@ -1839,9 +1875,10 @@ exact "box.sh's browser packages are those of the Kitchen base image" "" diff <(
 exact "and the list is not empty" "19" echo "$(words_of images/kitchen-base/bootstrap.sh browser | wc -l)"
 # The image build's step browser: the packages, T3's runtime, the Chrome box/browser.tsv pins, the setup and the note.
 # A Chrome made for the test stands in, served by curl from $HOME/chrome.zip; box/browser.tsv in the test's box pins it.
-pins=$(sed -n 's/^npm:t3 *= *"\([0-9.]*\)".*/\1/p; s/^"npm:t3" *= *"\([0-9.]*\)".*/\1/p' images/box/mise.toml | sed -n 1p)
+# box/mise.toml pins no T3: box/browser.tsv names the Chrome of the T3s it knows, each for both platforms, and a newer T3
+# has its Chrome read from its runtime.
 for p in linux64 linux-arm64; do
-  exact "box/browser.tsv pins the Chrome of the T3 box/mise.toml pins, T3 $pins, for $p" "1" sh -c "awk -F'\t' -v t='$pins' -v p='$p' '\$1 == t && \$3 == p && \$4 ~ /^[0-9]+\$/ && \$5 ~ /^[0-9a-f]{64}\$/' images/box/browser.tsv | wc -l"
+  exact "box/browser.tsv names a Chrome, its size and sha256 for every T3 it has, for $p" "0" sh -c "awk -F'\t' -v p='$p' '\$3 == p && !(\$4 ~ /^[0-9]+\$/ && \$5 ~ /^[0-9a-f]{64}\$/)' images/box/browser.tsv | wc -l; cut -f1 images/box/browser.tsv | sort -u | while read -r t; do awk -F'\t' -v t=\"\$t\" -v p='$p' '\$1 == t && \$3 == p' images/box/browser.tsv | grep -c . | grep -vx 1; done"
 done
 echo 0.1.17 > "$lb/t3-installed"
 rm -f "$note"
@@ -1869,7 +1906,17 @@ check "a download that is not the pinned Chrome stops the build" "is not the Chr
 exact "and leaves no Chrome" "0" sh -c "ls -A '$lb/.t3/tools/chrome-headless-shell/$plat' 2>/dev/null | wc -l"
 exact "and exits 1" "rc=1" tail -1 <<<"$image"
 : > "$lb/.kitchen-setup/box/browser.tsv"
-check "a T3 that box/browser.tsv pins no Chrome for stops the build" "box/browser.tsv pins no Chrome for T3 0.1.17 on $(uname -m)" sh -c "env -i HOME='$lb' USER=tester PATH='$lb/stub:/usr/bin:/bin:$(dirname "$(command -v node)")' XDG_RUNTIME_DIR='$lb/run' KITCHEN_SELF_CGROUP='$lb/cgroup' bash '$lb/.kitchen-setup/box/box.sh' tools 2>&1"
+rm -rf "$lb/.t3/tools"
+image=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+check "a T3 newer than box/browser.tsv, whose runtime names no Chrome either, downloads its own on first use" "!! neither box/browser.tsv nor T3 0.1.17's runtime names its Chrome: T3 downloads it on first use" echo "$image"
+exact "and the build ends well" "rc=0" tail -1 <<<"$image"
+# A T3 newer than box/browser.tsv: its runtime names its Chrome, as T3 keeps it.
+cp "$lb/.t3/runtime/versions/0.1.17/t3" "$lb/runtime.saved"
+printf '%s\n' "chromium=\`158.0.8127.88\`,pins={linux64:{bytes:0x$(printf %x "$(stat -c %s "$lb/chrome.zip")"),sha256:\`$(sha256sum "$lb/chrome.zip" | cut -c1-64)\`},\"linux-arm64\":{bytes:0x$(printf %x "$(stat -c %s "$lb/chrome.zip")"),sha256:\`$(sha256sum "$lb/chrome.zip" | cut -c1-64)\`}}" >> "$lb/.t3/runtime/versions/0.1.17/t3"
+image=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+check "a T3 newer than box/browser.tsv gets the Chrome its runtime names" "Chrome 158.0.8127.88 for T3 0.1.17 in ~/.t3/tools" echo "$image"
+exact "and the build ends well" "rc=0" tail -1 <<<"$image"
+mv "$lb/runtime.saved" "$lb/.t3/runtime/versions/0.1.17/t3"
 chrome_row > "$lb/.kitchen-setup/box/browser.tsv"
 touch "$lb/browser-apt-missing" "$lb/apt-fails"
 image=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
@@ -2214,7 +2261,7 @@ on_lb bash -c "echo ghcr.io | '$helper' erase"
 : > "$lb/.kitchen-setup/env"
 check "without a login or a pull token Docker pulls without credentials" "credentials not found in native keychain" on_lb bash -c "printf ghcr.io | '$helper' get"
 check "box.sh tools needs no secrets" "rc=0" echo "$tools"
-check "box.sh tools ends on the check of every pinned tool" "-- check: git curl jq make python3 mise gh claude codex agy node t3 msb jot docker incus sc sc-adm op" echo "$tools"
+check "box.sh tools ends on the check of every pinned tool" "-- check: git curl jq make python3 mise gh claude codex agy node t3 msb jot docker incus sc sc-adm op herdr" echo "$tools"
 if [ -n "$real_sshd" ]; then
   # A Box launched by an earlier version has the exempt list in the drop-in. The same file is written again.
   echo "PerSourcePenaltyExemptList 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fc00::/7" > "$dropin"
@@ -2295,31 +2342,218 @@ touch "$lb/has-setup"
 : > "$lb/calls"
 : > "$lb/.kitchen-setup/env"
 bundled=$(launch https://proxy.test)
-check "a Launch with a tool bundle runs the same steps in the same order" "-- packages -- kvm -- docker -- dhcp -- sshd -- tools -- check -- github -- repo -- kitchen-setup.toml -- plugins -- setup -- proxy -- shells -- skill -- instructions -- compaction -- t3 -- browser -- ports -- project" echo "$(grep -E '^-- [a-z0-9.-]+: ' <<<"$bundled" | cut -d: -f1 | xargs)"
-check "its step tools installs the bundle" "-- tools: the tool bundle v9.9.9 for linux-amd64, offline" echo "$bundled"
+check "a Launch with a tool bundle runs the same steps in the same order, the bundle first" "-- packages -- kvm -- docker -- dhcp -- sshd -- tools -- tools -- check -- github -- repo -- kitchen-setup.toml -- plugins -- setup -- proxy -- shells -- skill -- instructions -- compaction -- herdr -- t3 -- browser -- ports -- project" echo "$(grep -E '^-- [a-z0-9.-]+: ' <<<"$bundled" | cut -d: -f1 | xargs)"
+check "its first step tools installs the bundle, on a Box without one" "-- tools: the tool bundle v9.9.9 for linux-amd64, offline, on a Box without one" echo "$bundled"
 check "with the manifest the Launch sent" "install-bundle install $lb/.kitchen-setup/tool-bundle/manifest.json" cat "$lb/calls"
-exact "and no installer of mise's for the box's pins" "0" sh -c "grep -c -x -e 'mise install in $lb' -e '.*mise.run.*' '$lb/calls'"
+check "then each tool moves by mise, as on a Box without a bundle" "-- tools: box/mise.toml's tools at their latest releases, each on its own" echo "$bundled"
+exact "and mise.run installs no mise" "0" grep -c 'mise.run' "$lb/calls"
 check "the repo's own mise tools still install, in its clone" "mise install in $lb/foo" cat "$lb/calls"
-check "the check runs as without a bundle" "-- check: git curl jq make python3 mise gh claude codex agy node t3 msb jot docker incus sc sc-adm op" echo "$bundled"
+check "the check runs as without a bundle" "-- check: git curl jq make python3 mise gh claude codex agy node t3 msb jot docker incus sc sc-adm op herdr" echo "$bundled"
 exact "a Launch with a tool bundle exits 0" "rc=0" tail -1 <<<"$bundled"
 order=$(grep -n -e '^install-bundle' -e '^gh repo clone' -e '^setup ran' -e 'restart kitchen-t3' "$lb/calls" | cut -d: -f2- | cut -c1-20 | xargs)
 check "the bundle comes before the setup and T3's start, in that order" "install-bundle insta setup ran, T3 stoppe systemctl --user res" echo "$order"
 check "the setup runs while T3 is stopped" "setup ran, T3 stopped" cat "$lb/calls"
 echo 10 > "$lb/bundle-rc"
 same=$(launch https://proxy.test)
-check "a bundle the Box has as it is closes the step as already" "$(printf -- '-- tools: the tool bundle v9.9.9 for linux-amd64, offline\n   already')" echo "$same"
+check "a Box that has a bundle closes the step as already" "$(printf -- '-- tools: the tool bundle v9.9.9 for linux-amd64, offline, on a Box without one\n   already')" echo "$same"
 echo 1 > "$lb/bundle-rc"
 : > "$lb/calls"
 broken=$(launch https://proxy.test)
-check "a bundle that does not install stops the Launch, naming the release" "box.sh: the tool bundle v9.9.9 did not install (above); the Box goes no further" echo "$broken"
-exact "with exit 1" "rc=1" tail -1 <<<"$broken"
-exact "before the step github, the clone and the setup" "0" sh -c "printf '%s\n' \"\$1\" | grep -c -e '^-- github' -e '^-- repo' -e '^-- setup'" sh "$broken"
+check "a bundle that does not install is a line, naming the release" "$(printf -- "!! the tool bundle v9.9.9 did not install (above): mise installs the tools\n   failed")" echo "$broken"
+exact "and the Launch goes on with mise, and ends well" "rc=0" tail -1 <<<"$broken"
+exact "through the step github, the clone and the setup" "3" sh -c "printf '%s\n' \"\$1\" | grep -c -e '^-- github' -e '^-- repo' -e '^-- setup'" sh "$broken"
 : > "$lb/calls"
 image=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
-check "box.sh tools, the image build, takes no bundle" "-- tools: what box/mise.toml pins, by mise" echo "$image"
+check "box.sh tools, the image build, takes no bundle" "-- tools: box/mise.toml's tools at their latest releases, each on its own" echo "$image"
 exact "and does not call the installer" "0" grep -c install-bundle "$lb/calls"
 rm -rf "$lb/.kitchen-setup/tool-bundle" "$lb/bundle-rc" "$lb/has-setup"
 mv "$lb/install-bundle.saved" "$lb/.kitchen-setup/box/install-bundle.sh"
+mv "$lb/mise.saved" "$lb/.local/bin/mise"
+# The latest release of every tool (#574, README.md "The tools"): images/boxtest/fake-mise plays mise against installs in
+# the test's home, the step tools moves each tool from the version config.toml names to the one ~/.kitchen-setup/latest.tsv
+# names, and T3 waits in t3-next until the step t3 moves it, with its userdata kept for a rollback.
+cp "$lb/.local/bin/mise" "$lb/mise.saved"
+cp images/boxtest/fake-mise "$lb/.local/bin/mise"
+chmod +x "$lb/.local/bin/mise"
+rm -f "$lb/.kitchen-setup/t3-next"
+# A Box of the pins before: these versions installed, and config.toml naming them.
+old_tools=(claude=2.1.336 codex=0.174.0 gh=2.106.0 github:moyn-dev/homebrew-jot=0.7.1 github:superradcompany/microsandbox=0.8.4
+  github:google-antigravity/antigravity-cli=1.5.31 node=24.23.0 npm:t3=0.1.17 github:moyn-dev/sandcastle-incus=0.54.0
+  aqua:1password/cli=2.43.0)
+# op is signed by a key made for the test, which the test's box has as 1password.asc.
+gk=$(mktemp -d)
+GNUPGHOME=$gk gpg --batch -q --passphrase '' --quick-gen-key 'test signing <t@t>' ed25519 sign never 2>/dev/null
+GNUPGHOME=$gk gpg --batch -q --armor --export > "$lb/.kitchen-setup/box/1password.asc"
+mkdir -p "$lb/op-signed"
+printf '#!/bin/sh\necho op\n' > "$lb/op-signed/op"
+GNUPGHOME=$gk gpg --batch -q --detach-sign -o "$lb/op-signed/op.sig" "$lb/op-signed/op"
+rm -rf "$gk"
+for tv in "${old_tools[@]}" codex=0.170.0 codex=0.160.0; do on_lb bash -c "cd && '$lb/.local/bin/mise' install --quiet '${tv%=*}@${tv##*=}'"; done
+python3 -c 'import json, sys
+print("[tools]")
+for a in sys.argv[1:]:
+    k, v = a.rsplit("=", 1)
+    print(json.dumps(k) + " = " + json.dumps(v))' "${old_tools[@]}" > "$lb/.config/mise/config.toml"
+# latest <tool>=<version>... : the Kitchen's table, every other tool at the version the Box has.
+latest() {
+  python3 -c 'import sys
+given = dict(a.rsplit("=", 1) for a in sys.argv[2:])
+print("# the newest stable release of each tool, by the Kitchen")
+for a in sys.argv[1].split():
+    k, v = a.rsplit("=", 1)
+    v = given.get(k, v)
+    print(k + "\t" + v.replace(":", "\t") if v.startswith("-") else k + "\t" + v)' "${old_tools[*]} aqua:herdrdev/herdr=0.9.5" "$@" > "$lb/.kitchen-setup/latest.tsv"
+}
+cfg_has() { check "$1" "\"$2\" = \"$3\"" grep -F "\"$2\" = " "$lb/.config/mise/config.toml"; }
+mkdir -p "$lb/.t3/userdata"
+echo '{"serverVersion":"0.1.17"}' > "$lb/t3-runs"
+latest codex=9.9.9
+: > "$lb/calls"
+moved=$(launch https://proxy.test)
+check "a release newer than anything in the repository reaches the Box through latest.tsv alone" "codex 0.174.0 -> 9.9.9" echo "$moved"
+cfg_has "and config.toml names it" codex 9.9.9
+check "it is what the Box runs" "codex 9.9.9" on_lb bash -c "cd && \"\$('$lb/.local/bin/mise' where codex)/bin/codex\" --version"
+check "it was checked by its own command, run from its install" "mise install codex@9.9.9" cat "$lb/calls"
+check "a tool the Box lacks, herdr, is installed" "aqua:herdrdev/herdr none -> 0.9.5" echo "$moved"
+check "config.toml keeps the options of box/mise.toml" '"github:google-antigravity/antigravity-cli" = { version = "1.5.31", rename_exe = "agy" }' cat "$lb/.config/mise/config.toml"
+exact "of codex's installs, the one before and the new one stay; older ones go" "0.174.09.9.9" sh -c "ls '$lb/.local/share/mise/installs/codex' | xargs | tr -d ' '"
+check "and the Launch says so" "removed codex 0.160.0" echo "$moved"
+exact "a Launch that moves a tool ends well" "rc=0" tail -1 <<<"$moved"
+again=$(launch https://proxy.test)
+check "a second Launch with the same table changes no tool" "$(printf -- "-- tools: box/mise.toml's tools at their latest releases, each on its own\n   already")" echo "$again"
+# An install a process runs from stays, and no command line is printed: it can hold a secret.
+mkdir -p "$lb/proc/4242"
+printf '%s\0%s\0' "$lb/.local/share/mise/installs/codex/0.174.0/bin/codex" "--token=SECRET-IN-ARGV" > "$lb/proc/4242/cmdline"
+latest codex=9.9.10
+inuse=$(launch https://proxy.test)
+exact "an install a process runs from stays, beside the one before and the new one" "0.174.09.9.109.9.9" sh -c "ls '$lb/.local/share/mise/installs/codex' | xargs | tr -d ' '"
+exact "and no command line is printed" "0" grep -c SECRET-IN-ARGV <<<"$inuse"
+rm -rf "$lb/proc/4242"
+# Lookups and downloads that fail keep the version the Box has, with a line, and the Launch ends well.
+mkdir -p "$lb/download-fails" "$lb/answers-wrong"
+touch "$lb/download-fails/gh@9.0.0" "$lb/answers-wrong/node@24.99.0"
+latest "claude=-:GitHub did not answer" gh=9.0.0 node=24.99.0 github:moyn-dev/homebrew-jot=
+sed -i '/homebrew-jot/d' "$lb/.kitchen-setup/latest.tsv"
+failing=$(launch https://proxy.test)
+check "a failed lookup keeps the version there, with a line" "!! claude: no release known (GitHub did not answer); keeps 2.1.336" echo "$failing"
+check "a tool the table does not name too" "!! github:moyn-dev/homebrew-jot: no release known (the Kitchen's table of releases does not name it); keeps 0.7.1" echo "$failing"
+check "a failed download keeps the version there, with a line" "!! gh: 9.0.0 did not install: mise ERROR failed to download gh@9.0.0: connection reset; keeps 2.106.0" echo "$failing"
+check "a download whose command answers with another version is no update" "!! node: 24.99.0 answers node --version with v0.0.0; keeps 24.23.0" echo "$failing"
+exact "and is removed" "0" sh -c "ls -d '$lb/.local/share/mise/installs/node/24.99.0' 2>/dev/null | wc -l"
+cfg_has "config.toml keeps gh" gh 2.106.0
+cfg_has "and node" node 24.23.0
+exact "the Launch ends well" "rc=0" tail -1 <<<"$failing"
+latest node=25.0.0
+check "a release of another major line is not taken" "!! node: 25.0.0 is not of the line 24 of box/mise.toml; keeps 24.23.0" echo "$(launch https://proxy.test)"
+cp "$lb/op-signed/op.sig" "$lb/op.sig.saved"
+printf 'not a signature' > "$lb/op-signed/op.sig"
+latest aqua:1password/cli=2.44.0
+check "an op without 1Password's signature is no update" "!! aqua:1password/cli: 2.44.0 does not carry 1Password's signature (op.sig); keeps 2.43.0" echo "$(launch https://proxy.test)"
+mv "$lb/op.sig.saved" "$lb/op-signed/op.sig"
+check "an op with it is" "aqua:1password/cli 2.43.0 -> 2.44.0" echo "$(launch https://proxy.test)"
+# Without latest.tsv, as at an image build, box.sh asks mise and 1Password itself.
+rm "$lb/.kitchen-setup/latest.tsv"
+mkdir -p "$lb/mise-latest"
+echo 9.9.11 > "$lb/mise-latest/codex"
+check "without latest.tsv box.sh looks the release up itself" "codex 9.9.10 -> 9.9.11" echo "$(launch https://proxy.test)"
+check "and a tool mise knows no release of is a line" "!! claude: no release known (the lookup gave no version); keeps 2.1.336" echo "$(launch https://proxy.test)"
+rm -rf "$lb/mise-latest"
+# T3: a relaunch installs the newest beside the one that serves, and does not restart it.
+touch "$lb/t3-follows"
+mkdir -p "$lb/.t3/userdata"
+echo "threads of 0.1.17" > "$lb/.t3/userdata/state.sqlite"
+latest npm:t3=0.1.18 codex=9.9.11
+restarts_before=$(t3_restarts)
+plain=$(launch https://proxy.test)
+check "a new T3 waits beside the one that serves" "npm:t3 0.1.18 installed beside 0.1.17, which serves" echo "$plain"
+exact "named in t3-next" "0.1.18" cat "$lb/.kitchen-setup/t3-next"
+cfg_has "config.toml still names the T3 that serves" npm:t3 0.1.17
+check "the step t3 says which runs and which is installed" "T3 0.1.17 runs and 0.1.18 is installed: it runs from T3's next start, or from Update on the Kitchen's Dashboard" echo "$plain"
+exact "a plain relaunch with T3 running does not restart it" "$restarts_before" t3_restarts
+exact "and ends well" "rc=0" tail -1 <<<"$plain"
+updated=$(update_t3 1)
+check "Update T3 moves to it" "T3 0.1.18 answers; T3 0.1.17's userdata is kept in $lb/.t3/userdata.before-0.1.17 until the next update" echo "$updated"
+cfg_has "config.toml names it" npm:t3 0.1.18
+check "with the userdata as it was before, kept" "threads of 0.1.17" cat "$lb/.t3/userdata.before-0.1.17/state.sqlite"
+exact "t3-next is gone" "0" sh -c "ls '$lb/.kitchen-setup/t3-next' 2>/dev/null | wc -l"
+check "the unit and its keeper stopped in one job first" "systemctl --user stop kitchen-t3-keep.target kitchen-t3.service" cat "$lb/calls"
+exact "and it ends well" "rc=0" tail -1 <<<"$updated"
+# A new T3 that does not answer: the old one comes back, with its userdata whole.
+latest npm:t3=0.1.19 codex=9.9.11
+launch https://proxy.test >/dev/null
+mkdir -p "$lb/t3-broken" "$lb/.t3/userdata/attachments"
+touch "$lb/t3-broken/0.1.19"
+echo "threads of 0.1.18" > "$lb/.t3/userdata/state.sqlite"
+echo "a picture" > "$lb/.t3/userdata/attachments/a.png"
+echo "wal of 0.1.18" > "$lb/.t3/userdata/state.sqlite-wal"
+echo ended > "$lb/t3-unit"
+back=$(update_t3 1)
+rm -f "$lb/t3-unit" "$lb/t3-shows"
+check "a T3 that does not start leaves the previous T3 running, and says so" "!! T3 0.1.19 did not answer (kitchen-t3.service is inactive: it ended): back on T3 0.1.18, with its threads as before the update" echo "$back"
+cfg_has "config.toml names the previous T3" npm:t3 0.1.18
+check "its threads are as before the update" "threads of 0.1.18" cat "$lb/.t3/userdata/state.sqlite"
+check "and no -wal of the new T3 meets its database" "wal of 0.1.18" cat "$lb/.t3/userdata/state.sqlite-wal"
+check "the new T3's userdata is kept aside" "wal of 0.1.19" cat "$lb/.t3/userdata.failed-0.1.19/state.sqlite-wal"
+exact "the copy kept the attachments as hard links" "2" stat -c %h "$lb/.t3/userdata/attachments/a.png"
+exact "the copy before the update went back in, and the one of the update before is gone" "0" sh -c "ls -d '$lb'/.t3/userdata.before-* 2>/dev/null | wc -l"
+exact "the Launch ends well" "rc=0" tail -1 <<<"$back"
+exact "the new T3 stays installed, in t3-next, for the next Update T3" "0.1.19" cat "$lb/.kitchen-setup/t3-next"
+touch "$lb/t3-broken/0.1.18"
+echo ended > "$lb/t3-unit"
+neither=$(update_t3 1)
+rm -f "$lb/t3-unit" "$lb/t3-shows" "$lb/t3-broken/0.1.18"
+exact "when neither T3 answers the Launch exits 1" "rc=1" tail -1 <<<"$neither"
+rm -f "$lb/t3-broken/0.1.19"
+cfg_has "and config.toml names the T3 before" npm:t3 0.1.18
+# A T3 that does not answer at a Launch moves to the one installed.
+touch "$lb/t3-broken/0.1.18"
+moved_down=$(launch https://proxy.test)
+rm -f "$lb/t3-broken/0.1.18"
+check "a T3 that does not answer moves to the one installed" "T3 does not answer, and 0.1.19 is installed: T3 starts on it" echo "$moved_down"
+cfg_has "which serves" npm:t3 0.1.19
+exact "and the Launch ends well" "rc=0" tail -1 <<<"$moved_down"
+# A new Box, where no T3 has served, starts on the newest T3 at once.
+mv "$lb/.t3/userdata" "$lb/userdata.saved"
+latest npm:t3=0.1.20 codex=9.9.11
+launch https://proxy.test >/dev/null
+cfg_has "a Box where no T3 ever served starts on the newest" npm:t3 0.1.20
+exact "with nothing waiting in t3-next" "0" sh -c "ls '$lb/.kitchen-setup/t3-next' 2>/dev/null | wc -l"
+rm -rf "$lb/.t3/userdata"
+mv "$lb/userdata.saved" "$lb/.t3/userdata"
+rm -f "$lb/t3-follows"
+# T3 starts from its real paths, and an agent it starts goes through its shim: a version moved after T3 started is what
+# that agent runs. $HOME/t3-serve is the T3 the fake node runs.
+cat > "$lb/t3-serve" <<'SH'
+echo "T3 $1 serves"
+sed -i 's/^"codex" = .*/"codex" = "9.9.10"/' "$HOME/.config/mise/config.toml"
+echo "PATH ${PATH%%:/usr/bin*}"
+codex --version
+SH
+mkdir -p "$lb/.local/share/mise/shims"
+# shellcheck disable=SC2016 # the shim's own expansions
+printf '#!/bin/sh\nexec "$(mise where codex)/bin/codex" "$@"\n' > "$lb/.local/share/mise/shims/codex"
+chmod +x "$lb/.local/share/mise/shims/codex"
+served=$(serve_t3)
+rm -rf "$lb/.local/share/mise/shims"
+check "T3 starts from the node and the T3 config.toml names" "T3 0.1.20 serves" echo "$served"
+check "with box/bin and mise's shims first on its PATH, no tool's install" "PATH $lb/.kitchen-setup/box/bin:$lb/.local/bin:$lb/.local/share/mise/shims" echo "$served"
+check "an agent T3 starts runs the version config.toml names when it starts" "codex 9.9.10" echo "$served"
+# herdr: its config seeded once, its integrations beside the Launch's hooks and a person's own.
+rm -rf "$lb/.config/herdr"
+launch https://proxy.test >/dev/null
+check "herdr's config is seeded from the platform's" "onboarding = false" cat "$lb/.config/herdr/config.toml"
+check "herdr's integrations are installed for Claude Code, Codex and agy" "$(printf 'herdr integration install claude\nherdr integration install codex\nherdr integration install antigravity-cli')" cat "$lb/calls"
+echo 'theme = "mine"' > "$lb/.config/herdr/config.toml"
+jq '.hooks.Stop += [{hooks: [{type: "command", command: "my-own-stop"}]}] | .model = "mine"' "$lb/.claude/settings.json" > "$lb/settings.new" && mv "$lb/settings.new" "$lb/.claude/settings.json"
+herdr_second=$(launch https://proxy.test)
+check "a second Launch changes nothing of herdr's" "$(printf -- '-- herdr: its config, and its integrations for Claude Code, Codex and agy\n   already')" echo "$herdr_second"
+check "a person's own herdr config survives it" 'theme = "mine"' cat "$lb/.config/herdr/config.toml"
+check "Claude Code keeps the Kitchen's compaction hook, herdr's hook once and the person's own" "1 1 1 mine" sh -c "jq -r '[([.hooks[][].hooks[].command] | map(select(endswith(\"/box/bin/compact-handoff\"))) | length), ([.hooks[][].hooks[].command] | map(select(contains(\"herdr-agent-state\"))) | length), ([.hooks[][].hooks[].command] | map(select(. == \"my-own-stop\")) | length), .model] | join(\" \")' '$lb/.claude/settings.json'"
+check "Codex keeps the model proxy beside herdr's hooks" "[model_providers.proxy]" cat "$lb/.codex/config.toml"
+mv "$lb/stub/herdr" "$lb/herdr.off"
+check "a Box without herdr says so and goes on" "$(printf -- "!! herdr is not on this Box: the next Launch installs it again\n   skipped")" echo "$(launch https://proxy.test)"
+mv "$lb/herdr.off" "$lb/stub/herdr"
+rm -rf "$lb/.local/share/mise/installs" "$lb/.kitchen-setup/latest.tsv" "$lb/.kitchen-setup/t3-next" "$lb/download-fails" "$lb/answers-wrong" "$lb/t3-broken"
 mv "$lb/mise.saved" "$lb/.local/bin/mise"
 rm "$lb/.kitchen-setup/env" 2>/dev/null
 paired=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" pair 2>&1; echo "rc=$?")

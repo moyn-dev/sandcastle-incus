@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# The Box's tool bundle: what images/box/mise.toml pins, installed once per Kitchen release and Linux architecture
-# into a clean home, packed as one relocatable payload and described by a signed manifest. A Box installs it after
-# boot in place of a live mise install (issue 472). This script builds, signs, checks, stores and smoke-tests it;
-# it never installs on a Box.
+# The Box's tool bundle: the latest release of every tool images/box/mise.toml names, resolved at build time, installed
+# once per Kitchen release and Linux architecture into a clean home, packed as one relocatable payload and described by
+# a signed manifest. A Box without a bundle installs it after boot as its starting tools (issues 472 and 574); after
+# that mise moves each tool at every Launch. This script builds, signs, checks, stores and smoke-tests it; it never
+# installs on a Box.
 #
 #   scripts/box-tools.sh lock-check [--box DIR]
 #   scripts/box-tools.sh pins-digest [--box DIR]
@@ -13,23 +14,31 @@
 #   scripts/box-tools.sh fetch --store STORE --release R --arch A --out DIR
 #   scripts/box-tools.sh smoke DIR [--box DIR]
 #
-# lock-check   every pin of mise.toml has its version in mise.lock, for linux-x64, linux-arm64 and macos-arm64, and
-#              a smoke command in tool-commands.tsv. An npm pin has its dependency lock where mise.lock names it
-# pins-digest  sha256:<hex> over mise.toml, mise.lock and .mise/locks: the pins a bundle was built from
-# build        installs the pins with the mise on PATH into a new empty home, on this machine's architecture only,
-#              and writes DIR/<name>.tar.zst and DIR/<name>.json, the unsigned manifest. Caches, shims, state and
-#              the builder's paths stay out; a payload that names the builder's home or holds a token is refused
+# lock-check   DIR is a directory with config.toml (else mise.toml) and mise.lock, such as the build's own config: every
+#              tool is locked at its version for linux-x64, linux-arm64 and macos-arm64, an npm tool has its
+#              dependency lock where mise.lock names it, and every tool has a smoke command in tool-commands.tsv.
+#              Without a mise.lock in DIR, which images/box (the default) no longer has, it checks only the smoke
+#              commands and says so: build locks the releases it resolved and checks that lock
+# pins-digest  sha256:<hex> over those of mise.toml, mise.lock and the files under .mise/ that exist (now mise.toml
+#              alone): the tool specs a bundle was built from. kitchen/build.rs computes the same
+# build        resolves each tool of mise.toml to its newest release inside its spec (mise latest, with mise's
+#              versions host off; 1Password's CLI from 1Password's update endpoint), writes them as exact versions
+#              into a new config.toml, locks them with mise lock for the three platforms, checks that lock
+#              (lock-check), installs it with the mise on PATH into a new empty home on this machine's architecture
+#              only, and writes DIR/<name>.tar.zst and DIR/<name>.json, the unsigned manifest, whose tools are the
+#              resolved versions. Caches, shims, state and the builder's paths stay out; a payload that names the
+#              builder's home or holds a token is refused
 # sign         checks the payload against the manifest, then signs the manifest: DIR/<name>.json.sig
 # verify       the signature, release, architecture, pins, size, digest and every path of the payload
 # publish      stores a verified bundle once. The same bytes again change nothing; other bytes under the same
 #              release and architecture are refused. STORE is file:///dir, or gh:<owner>/<repo>@<tag>, a release
 # fetch        copies a release's bundle for one architecture out of STORE into DIR
-# smoke        unpacks DIR's payload into a new directory, makes the shims, and runs every pinned command with mise
+# smoke        unpacks DIR's payload into a new directory, makes the shims, and runs every tool's command with mise
 #              offline, each of which must print its exact version
 #
 # <name> is sandcastle-tools-<release>-linux-<arch>. The payload is one directory, sandcastle-tools/:
 #   bin/mise              the mise that built it, which the shims run
-#   config/mise/          mise.toml as config.toml, mise.lock, .mise/locks
+#   config/mise/          config.toml with the resolved versions, its mise.lock, and locks/ (npm dependency locks)
 #   data/installs/        what mise installed: MISE_DATA_DIR without downloads/ and shims/
 #   t3/runtime/versions/  T3's runtime, which the npm launcher t3 otherwise downloads on first use; it belongs in
 #                         $T3CODE_HOME/runtime/versions/ (default ~/.t3)
@@ -45,12 +54,14 @@ platforms='linux-x64 linux-arm64 macos-arm64'
 die() { echo "box-tools: $*" >&2; exit 1; }
 
 # The command that proves each pin, and prints its exact version: images/box/tool-commands.tsv, which the Box's
-# installer (images/box/install-bundle.sh) reads too. A pin without one fails lock-check.
+# installer (images/box/install-bundle.sh) reads too. A tool without one fails lock-check. A directory without the
+# file, such as a build's config, takes images/box's.
 declare -A smoke_commands=()
 load_commands() {
-  local key cmd
+  local key cmd file=$1/tool-commands.tsv
+  [ -f "$file" ] || file=$repo/images/box/tool-commands.tsv
   smoke_commands=()
-  while IFS=$'\t' read -r key cmd; do [ -z "$key" ] || smoke_commands[$key]=$cmd; done < "$1/tool-commands.tsv"
+  while IFS=$'\t' read -r key cmd; do [ -z "$key" ] || smoke_commands[$key]=$cmd; done < "$file"
 }
 
 linux_arch() {
@@ -69,39 +80,44 @@ size_of() { wc -c < "$1" | tr -d ' '; }
 # The python below reads TOML, JSON and tar streams; each call names what it does.
 py() { python3 -c "$1" "${@:2}"; }
 
-# pins <box>   prints "<key>\t<locked version>" for every pin, sorted, from mise.toml and mise.lock
+# config_of <dir>   the tool file of a directory: config.toml (a home's or a build's), else mise.toml (images/box's)
+config_of() { if [ -f "$1/config.toml" ]; then echo "$1/config.toml"; else echo "$1/mise.toml"; fi; }
+
+# pins <dir>   prints "<key>\t<locked version>" for every tool, sorted, from its tool file and mise.lock; the version
+# is empty without a lock
 pins() {
   py '
-import sys, tomllib
-box = sys.argv[1]
-pins = tomllib.load(open(box + "/mise.toml", "rb"))["tools"]
-lock = tomllib.load(open(box + "/mise.lock", "rb")).get("tools", {})
+import os, sys, tomllib
+config, lockfile = sys.argv[1], sys.argv[2]
+pins = tomllib.load(open(config, "rb"))["tools"]
+lock = tomllib.load(open(lockfile, "rb")).get("tools", {}) if os.path.isfile(lockfile) else {}
 for key in sorted(pins):
     entries = lock.get(key) or [{}]
     version = entries[0].get("version", "")
     print(f"{key}\t{version}")
-' "$1"
+' "$(config_of "$1")" "$1/mise.lock"
 }
 
 lock_check() {
-  local dir=$1 key bad=0
-  load_commands "$dir"
-  py '
+  local dir=$1 key bad=0 locked=1
+  load_commands "$box"
+  [ -f "$dir/mise.lock" ] || locked=''
+  [ -z "$locked" ] || py '
 import os, sys, tomllib
-box, platforms = sys.argv[1], sys.argv[2].split()
-pins = tomllib.load(open(box + "/mise.toml", "rb"))["tools"]
+config, box, platforms = sys.argv[1], sys.argv[2], sys.argv[3].split()
+pins = tomllib.load(open(config, "rb"))["tools"]
 lock = tomllib.load(open(box + "/mise.lock", "rb")).get("tools", {})
 bad = []
 for key, pin in sorted(pins.items()):
     want = pin["version"] if isinstance(pin, dict) else pin
     entries = lock.get(key)
     if not entries:
-        bad.append(f"{key} is pinned in mise.toml but not locked in mise.lock")
+        bad.append(f"{key} is in {os.path.basename(config)} but not locked in mise.lock")
         continue
     entry = entries[0]
     got = entry.get("version", "")
     if got != want and not got.startswith(want + "."):
-        bad.append(f"{key} is pinned to {want} but locked at {got}")
+        bad.append(f"{key} wants {want} but is locked at {got}")
     if key.startswith("npm:"):
         aube = entry.get("aube") or {}
         path = aube.get("path", "")
@@ -115,19 +131,23 @@ for key, pin in sorted(pins.items()):
 for line in bad:
     print(line)
 sys.exit(1 if bad else 0)
-' "$dir" "$platforms" >&2 || bad=1
+' "$(config_of "$dir")" "$dir" "$platforms" >&2 || bad=1
   while IFS=$'\t' read -r key _; do
     [ -n "${smoke_commands[$key]:-}" ] || { echo "$key has no smoke command in tool-commands.tsv" >&2; bad=1; }
   done < <(pins "$dir")
-  [ "$bad" = 0 ] || die "images/box's locks are incomplete (above)"
-  echo "lock-check: every pin is locked for $platforms and has a smoke command"
+  [ "$bad" = 0 ] || die "the tools of $dir are not ready to bundle (above)"
+  if [ -n "$locked" ]; then
+    echo "lock-check: every tool is locked for $platforms and has a smoke command"
+  else
+    echo "lock-check: $dir has no mise.lock, so only the smoke commands were checked: every tool has one. build locks the releases it resolves and checks that lock"
+  fi
 }
 
 pins_digest() {
   py '
 import hashlib, os, sys
 box = sys.argv[1]
-files = ["mise.toml", "mise.lock"]
+files = [f for f in ("mise.toml", "mise.lock") if os.path.isfile(os.path.join(box, f))]
 for root, dirs, names in os.walk(os.path.join(box, ".mise")):
     dirs.sort()
     files += sorted(os.path.relpath(os.path.join(root, n), box) for n in names)
@@ -141,7 +161,7 @@ print("sha256:" + h.hexdigest())
 
 # check_payload <tar.zst> <manifest>   every entry of the payload: one top directory, only bin/mise, config/mise/
 # and data/installs/, regular files, directories and links that stay inside, no setuid, no caches, VCS data, user
-# state or credentials, and each pinned tool installed at its version.
+# state or credentials, and each tool installed at its manifest's version.
 check_payload() {
   zstd -q -dc -- "$1" | py '
 import json, posixpath, re, sys, tarfile
@@ -261,22 +281,63 @@ build() {
   trap "rm -rf '$work'" EXIT
   local home=$work/home cfg=$work/home/.config/mise data=$work/data
   mkdir -p "$cfg" "$data"
-  cp "$box/mise.toml" "$cfg/config.toml"
-  cp "$box/mise.lock" "$cfg/mise.lock"
-  cp -R "$box/.mise" "$cfg/.mise"
-  echo "build: $name from the pins $(pins_digest "$box"), mise $(mise --version | cut -d' ' -f1), in a new home"
+  echo "build: $name from the tools $(pins_digest "$box"), mise $(mise --version | cut -d' ' -f1), in a new home"
   # A clean environment: no ~/.config, cache or token of the builder. GITHUB_TOKEN only raises GitHub's rate limit.
-  (cd "$home" && env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$home" LANG=C.UTF-8 \
-    ${GITHUB_TOKEN:+GITHUB_TOKEN="$GITHUB_TOKEN"} MISE_YES=1 MISE_LOCKED=1 MISE_CONFIG_DIR="$cfg" \
-    MISE_DATA_DIR="$data" MISE_CACHE_DIR="$work/cache" MISE_STATE_DIR="$work/state" \
-    "$(command -v mise)" install --quiet)
+  local clean=(env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$home" LANG=C.UTF-8
+    ${GITHUB_TOKEN:+GITHUB_TOKEN="$GITHUB_TOKEN"} MISE_YES=1 MISE_CONFIG_DIR="$cfg"
+    MISE_DATA_DIR="$data" MISE_CACHE_DIR="$work/cache" MISE_STATE_DIR="$work/state")
+  local mise
+  mise=$(command -v mise)
+  # The newest release of each tool inside its spec. mise's versions host lags GitHub, so it is off. 1Password's CLI
+  # has no version list in mise; 1Password's update endpoint names its newest release.
+  local key spec version resolved=''
+  while IFS=$'\t' read -r key spec; do
+    if [ "$key" = aqua:1password/cli ]; then
+      version=$(curl -fsS https://app-updates.agilebits.com/check/1/0/CLI2/en/2.0.0/N | jq -r '.version // empty') ||
+        die "1Password's update endpoint did not answer"
+    elif [ "$spec" = latest ]; then
+      version=$(cd "$home" && "${clean[@]}" MISE_USE_VERSIONS_HOST=false "$mise" latest "$key") ||
+        die "mise found no release of $key"
+    else
+      version=$(cd "$home" && "${clean[@]}" MISE_USE_VERSIONS_HOST=false "$mise" latest "$key@$spec") ||
+        die "mise found no release of $key@$spec"
+    fi
+    [[ $version =~ ^[0-9A-Za-z][0-9A-Za-z.+_-]*$ ]] || die "$key: '$version' is no version"
+    echo "build: $key $spec is $version"
+    resolved+="$key"$'\t'"$version"$'\n'
+  done < <(py '
+import sys, tomllib
+for key, pin in tomllib.load(open(sys.argv[1], "rb"))["tools"].items():
+    print(key + "\t" + str(pin["version"] if isinstance(pin, dict) else pin))
+' "$box/mise.toml")
+  # The build's config: each tool at its exact version, with the options mise.toml gives it.
+  py '
+import json, sys, tomllib
+tools = tomllib.load(open(sys.argv[1], "rb"))["tools"]
+versions = dict(line.split("\t") for line in sys.argv[2].splitlines() if line)
+def value(v):
+    return ("true" if v else "false") if isinstance(v, bool) else json.dumps(v)
+print("# Written by scripts/box-tools.sh build: the release of each tool of images/box/mise.toml at build time.")
+print("[tools]")
+for key, pin in tools.items():
+    if isinstance(pin, dict):
+        pin = dict(pin, version=versions[key])
+        print(f"{json.dumps(key)} = {{ " + ", ".join(f"{k} = {value(v)}" for k, v in pin.items()) + " }")
+    else:
+        print(f"{json.dumps(key)} = {json.dumps(versions[key])}")
+' "$box/mise.toml" "$resolved" > "$cfg/config.toml"
+  # The payload's own lock: mise.lock beside config.toml, an npm tool's dependency lock under locks/.
+  (cd "$home" && "${clean[@]}" "$mise" lock --global --platform linux-x64,linux-arm64,macos-arm64 >/dev/null) ||
+    die "mise could not lock the resolved tools"
+  lock_check "$cfg"
+  (cd "$home" && "${clean[@]}" MISE_LOCKED=1 "$mise" install --quiet)
 
   # The npm package t3 is a launcher: its first run downloads T3's runtime, checked against the release's
   # SHA256SUMS, into $T3CODE_HOME/runtime/versions/<version>. A Box would do that on first use, online. The bundle
   # carries it: one run here with a scratch T3 home, of which only that version's directory is kept.
   local t3_version
-  t3_version=$(pins "$box" | awk -F'\t' '$1 == "npm:t3" { print $2 }')
-  [ -n "$t3_version" ] || die "images/box/mise.toml pins no npm:t3"
+  t3_version=$(pins "$cfg" | awk -F'\t' '$1 == "npm:t3" { print $2 }')
+  [ -n "$t3_version" ] || die "images/box/mise.toml names no npm:t3"
   (cd "$home" && env -i PATH="$data/shims:/usr/local/bin:/usr/bin:/bin" HOME="$home" LANG=C.UTF-8 \
     MISE_CONFIG_DIR="$cfg" MISE_DATA_DIR="$data" MISE_CACHE_DIR="$work/cache" MISE_STATE_DIR="$work/state" \
     T3CODE_HOME="$work/t3home" "$(command -v mise)" exec -- t3 --version) >/dev/null
@@ -309,7 +370,7 @@ build() {
     --pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime \
     -C "$work/stage" -cf - sandcastle-tools | zstd -q -T0 "-${BOX_TOOLS_ZSTD_LEVEL:-9}" -o "$work/$name.tar.zst"
   local tools
-  tools=$(pins "$box" | jq -R 'split("\t") | {name: .[0], version: .[1]}' | jq -s --arg m "$(mise --version | cut -d' ' -f1)" '. + [{name: "mise", version: $m}]')
+  tools=$(pins "$cfg" | jq -R 'split("\t") | {name: .[0], version: .[1]}' | jq -s --arg m "$(mise --version | cut -d' ' -f1)" '. + [{name: "mise", version: $m}]')
   jq -n --arg schema "$schema" --arg release "$release" --arg arch "$arch" --arg pins "$(pins_digest "$box")" \
     --argjson tools "$tools" --arg uri "$name.tar.zst" --argjson size "$(size_of "$work/$name.tar.zst")" \
     --arg sha "$(sha256 "$work/$name.tar.zst")" \
@@ -477,7 +538,7 @@ smoke() {
   fi
   [ "$bad" = 0 ] || { echo "smoke: the payload stays at $tmp, to look into" >&2; exit 1; }
   rm -rf "$tmp"
-  echo "smoke: every pinned command answers with its version, offline"
+  echo "smoke: every tool's command answers with its version, offline"
 }
 
 usage="usage: scripts/box-tools.sh lock-check|pins-digest [--box DIR]

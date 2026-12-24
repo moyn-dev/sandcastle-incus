@@ -8,3 +8,4 @@ node	node --version
 npm:t3	t3 --version
 github:moyn-dev/sandcastle-incus	sandcastle version
 aqua:1password/cli	op --version
+aqua:herdrdev/herdr	herdr --version

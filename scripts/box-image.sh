@@ -7,18 +7,16 @@
 #   scripts/box-image.sh update  [--dry-run]
 #
 # build     creates a machine from IMAGE (images:ubuntu/26.04/cloud), sends it images/box, runs `box.sh tools` there:
-#           the packages and what images/box/mise.toml pins, then a check that every tool answers. It saves the
+#           the packages and the latest release of each tool of images/box/mise.toml, then a check that every tool answers. It saves the
 #           machine as kitchen-box-<UTC time>, then deletes the machine. Launches go on using kitchen-box-latest.
 # promote   points kitchen-box-latest at <image>, a kitchen-box-<UTC time> in the project; without one, at the
 #           newest. An older one is a rollback. First it creates a throwaway machine from <image> and deletes it, so
 #           the storage pool unpacks the image now and not at the first Launch from it. When that fails, the alias
 #           moves anyway, after a line that starts with !!.
-# update    moves every exact pin in images/box/mise.toml to its latest release, and images/box/mise.lock with it,
-#           locked for linux-x64, linux-arm64 and macos-arm64, then checks that every pin has all three
-#           (scripts/box-tools.sh lock-check).
-#           A pin of a major version, node = "24", stays, and its lock takes the newest of it. Nothing is installed
-#           or committed. It moves the pins of images/box/plugins.toml to the latest GitHub release of each plugin too,
-#           and the commit of each set of skills (tstack) to the head of its branch.
+# update    prints what a build would install today: the latest release of each tool of images/box/mise.toml, which
+#           names no version (node within its major line). It changes no file for them. It moves the pins of
+#           images/box/plugins.toml to the latest GitHub release of each plugin, and the commit of each set of skills
+#           (tstack) to the head of its branch. Nothing is installed or committed.
 #
 # The project is --project, else SANDCASTLE_BOX_PROJECT, else the one `sc` is on. Build and promote in the
 # Launch Project: an image belongs to one project, and `sc create --image` looks for it there.
@@ -55,37 +53,33 @@ done
 
 if [ "$command" = update ]; then
   cd images/box
-  # A pin is a version, or a table whose version is one: { version = "1.2.3", rename_exe = "agy" }.
-  pinned=$(sed -nE 's/^"?([^" =]+)"? = (\{ *version = )?"([0-9]+\.[0-9]+\.[0-9]+)"( *,.*\})?$/\1 \3/p' mise.toml)
+  tools=$(python3 -c 'import sys, tomllib
+for k, v in tomllib.load(open(sys.argv[1], "rb"))["tools"].items():
+    print(k + " " + (v["version"] if isinstance(v, dict) else v))' mise.toml)
   indent='               '
   cat <<PLAN
 plan
-  1. update    in images/box/mise.toml and images/box/mise.lock, to mise latest:
-$indent${pinned//$'\n'/$'\n'$indent}
-               and the lock of every other pin, within it
+  1. tools     what a build installs today, the latest release of each tool of images/box/mise.toml. No file changes:
+               mise.toml pins no version, and every Launch moves a Box on to the latest
+$indent${tools//$'\n'/$'\n'$indent}
   2. plugins   in images/box/plugins.toml, to the latest GitHub release of each: $(python3 kitchen.py plugins plugins.toml /dev/null | cut -f1 | xargs)
   3. skills    in images/box/plugins.toml, to the head of its branch: $(python3 kitchen.py skills plugins.toml /dev/null | cut -f1 | xargs)
 PLAN
   [ -z "$dry" ] || exit 0
   command -v mise >/dev/null || die "needs mise"
-  [ -n "$pinned" ] || die "images/box/mise.toml pins no tool to an exact version"
-  step "1. update"
-  moves=()
-  while read -r tool version; do
-    newest=$(mise latest "$tool") || die "mise knows no latest $tool"
-    if [ "$newest" = "$version" ]; then
-      echo "$tool $version"
+  step "1. tools"
+  # As box.sh tools looks them up (images/box/box.sh, tool_latest): mise's versions host lags behind GitHub, and mise
+  # lists no versions of 1Password's CLI.
+  while read -r tool spec; do
+    if [ "$tool" = aqua:1password/cli ]; then
+      newest=$(curl -fsS -m 20 https://app-updates.agilebits.com/check/1/0/CLI2/en/2.0.0/N | jq -r '.version // empty') || newest=''
     else
-      echo "$tool $version -> $newest"
-      moves+=("$tool@$newest")
+      q=$tool
+      [ "$spec" = latest ] || q=$tool@$spec
+      newest=$(MISE_USE_VERSIONS_HOST=false mise latest "$q" 2>/dev/null) || newest=''
     fi
-  done <<<"$pinned"
-  # Without a tool, mise lock would lock every tool: only the moves are named here.
-  [ ${#moves[@]} -eq 0 ] || mise lock --platform linux-x64,linux-arm64,macos-arm64 "${moves[@]}"
-  mise lock --bump --platform linux-x64,linux-arm64,macos-arm64
-  # A tool bundle is built for Linux x64 and arm64 from this lock, and a Mac runs it: no pin may lose a platform.
-  bash ../../scripts/box-tools.sh lock-check
-  [ ${#moves[@]} -gt 0 ] || outcome=already
+    if [ -n "$newest" ]; then echo "$tool $newest"; else echo "!! $tool: no release known"; outcome=failed; fi
+  done <<<"$tools"
   end
 
   # A release's tag is the plugin's version after the tag prefix of plugins.toml. gh when there is one, else curl.
@@ -170,7 +164,7 @@ if [ "$command" = build ]; then
 plan for the Box image $image in the project $project
   1. machine   $machine, created from $from with nesting, as a Box has it. It must not exist
   2. files     images/box goes to ~/.kitchen-setup/box on the machine
-  3. tools     box.sh tools: the packages and what images/box/mise.toml pins, then a check. No secrets, no repo
+  3. tools     box.sh tools: the packages and the latest release of each tool of images/box/mise.toml, then a check. No secrets, no repo
   4. image     sc image save $machine $image
   5. remove    sc delete $machine${keep:+, skipped: --keep}
 Launches go on using $latest until: mise run image:box:promote -- $image
@@ -195,7 +189,7 @@ PLAN
   step "2. files"
   # The same command a Launch sends the files with (images/box/README.md).
   tar --no-xattrs -C images -c box |
-    "$SC" connect "$machine" -- 'mkdir -p ~/.kitchen-setup && rm -rf ~/.kitchen-setup/kitchen-setup.toml ~/.kitchen-setup/tool-bundle && tar -x -C ~/.kitchen-setup'
+    "$SC" connect "$machine" -- 'mkdir -p ~/.kitchen-setup && rm -rf ~/.kitchen-setup/kitchen-setup.toml ~/.kitchen-setup/tool-bundle ~/.kitchen-setup/latest.tsv && tar -x -C ~/.kitchen-setup'
 
   step "3. tools"
   "$SC" connect "$machine" -- 'bash ~/.kitchen-setup/box/box.sh tools' </dev/null

@@ -15169,3 +15169,43 @@ thieso2: "the browser should be part of the base image and not make launches slo
   installed release prints it; the Go side moves to `latest`.
 - **`build.rs`'s pins digest covers the files that exist**: `mise.lock` and `.mise/` are gone, so it is the digest of
   `mise.toml` alone, as `scripts/box-tools.sh pins-digest` computes it (`tests/tool_bundle.rs`).
+
+## 2026-12-24: the Box moves each tool to its latest release (#574)
+
+- **The tool state lives in four arrays of `tool_step` (`tool_ver`, `tool_want`, `tool_whynot`, `tool_specs`), named
+  with a `tool_` prefix** because `tools()` has a `local want` (the DHCP setting) that shadowed a global `want` and
+  made bash read `want[codex]` as an indexed array. `config.toml` is always written whole from `tool_ver` by
+  `tool_config` (python's `tomllib` reads `box/mise.toml` for the order and the options), never edited in place.
+- **have is `mise ls --current --json` in `$HOME`**, not a parse of `config.toml`: an older Box's copy of the old pins
+  has `node = "24"`, which only mise resolves to the installed `24.23.0`.
+- **A tool new to the Box is named in `config.toml` before `mise install <tool>@<want>`**, then taken out again when
+  the install fails: mise takes a tool's options (`rename_exe = "agy"`) from the config only when the config names
+  the tool. Checked with mise 2026.12.15 in a scratch home: `mise install github:google-antigravity/antigravity-cli@1.6.3`
+  installs `agy` when the config names the tool at another version with the option.
+- **"T3 has served on this Box" is `~/.t3/userdata` existing.** `t3 --version` (the runtime download) makes only
+  `~/.t3/runtime`; `generalize` removes `userdata`, so a Box from the image counts as new and starts on the newest T3.
+- **The step `herdr` comes after `compaction`, and the compaction's jq now adds its `PreCompact` hook back before it
+  drops empty events.** It used to drop `PreCompact` and append it again, which moved it after herdr's `SessionStart`
+  at every second Launch and made the step `done` for ever. Rejected: running `herdr` before `compaction`, which hides
+  the same reorder from any other tool that adds an event.
+- **herdr's agy integration is `antigravity-cli`** (`herdr integration install --help` of herdr 0.9.5). Checked in a
+  scratch home with the real herdr: the three integrations keep a user's and the Kitchen's hooks, the proxy table of
+  `~/.codex/config.toml` (herdr adds `[features] hooks = true` after it), and a second run changes no byte. The tests
+  use a stub that writes the same shapes.
+- **A T3 newer than `browser.tsv` reads its Chrome pins from its runtime** (the pattern of `scripts/t3-chrome-pins.sh`,
+  inlined in `browser_pin`), and a T3 whose runtime names none is a `!!` line in the image build, not its end. With no
+  T3 pin, the first T3 release after a build would otherwise stop every image build until someone added rows.
+- **The bundle step stays a step of its own**, before the mise step, so a Launch in bundle mode prints `tools` twice.
+  A bundle that fails is `!!` and `failed`, and the Launch goes on with mise (design 5), where it used to stop.
+- **`box.sh tools` (the image build) still fails on any missing command; a Launch fails only on a base command or
+  T3** (`base_commands`). An image without codex is no image; a Box without herdr still serves its agents.
+- **`scripts/box-image.sh update` keeps moving `plugins.toml`.** The design says it "changes no file"; that holds for
+  the tools, which have no pins any more. The plugin and tstack pins are another feature (#468) that the issue does
+  not touch, so the command keeps them (CLAUDE.md, "Compatibility").
+- **`tool_prune` reads `/proc/*/exe` and `/proc/*/cmdline` into a variable and never prints it.** `KITCHEN_PROC`
+  names another directory, for the tests, which put a secret in a fake command line and check it is not printed.
+- **The e2e step `472-tools` (Phase 8m) no longer expects a switch to bundle B.** With a bundle only on a Box
+  without one, the Launch with B's good bytes logs `already` and keeps A; the Dockerfile Box, a new one, gets B. The
+  step `61-plugins` takes agy's version from the image's `config.toml` (`mise current`), as `mise.toml` says `latest`.
+- **Measured with the real mise in a scratch home** (`tool_step launch` alone, 11 tools): a new Box 55 s; no update
+  4.2 s with lookups, 0.7 s with `latest.tsv`; one update (codex 0.179.0 to 0.180.0) 8.4 to 12.2 s.
