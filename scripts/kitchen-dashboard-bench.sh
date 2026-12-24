@@ -56,7 +56,7 @@ silent_s="${BENCH_SILENT_S:-120}"
 # Stream phases run only in modes the bench runs at all.
 stream_modes=""
 for m in ${BENCH_STREAM_MODES-fast}; do
-  case " $modes " in *" $m "*) stream_modes="$stream_modes $m" ;; esac
+  for n in $modes; do [ "$m" = "$n" ] && stream_modes="$stream_modes $m"; done
 done
 stream_s="${BENCH_STREAM_S:-180}"
 out="${BENCH_OUT:-$(mktemp -d /tmp/kitchen-dashboard-bench.XXXXXX)}"
@@ -73,6 +73,7 @@ dir="$(mktemp -d /tmp/kitchen-dashboard-bench-run.XXXXXX)"
 server=""
 sampler=""
 curl_pid=""
+settle_pid=""
 kill_sampler() { # at the bench's exit: at once, whatever it is doing
   [ -n "$sampler" ] || return 0
   # The loop leads its own process group once setsid ran; before that it is one process.
@@ -83,6 +84,7 @@ kill_sampler() { # at the bench's exit: at once, whatever it is doing
 
 cleanup() {
   [ -z "$curl_pid" ] || kill "$curl_pid" 2>/dev/null || true
+  [ -z "$settle_pid" ] || kill "$settle_pid" 2>/dev/null || true
   kill_sampler
   [ -z "$server" ] || kill "$server" 2>/dev/null || true
   # A silent stand-in sleeps on after the Kitchen gave up on it.
@@ -190,10 +192,12 @@ echo "bench: $(snapshots) T3 snapshots, $(sqlite3 "$dir/database.sqlite" 'select
 stop_server
 
 # A Kitchen's scheduler runs the usage and activity samplers every minute; the bench runs none.
-# The loop starts schedule:run every 60 s and checks <dir>/sampler.stop every second between runs.
+# The loop starts schedule:run every 60 s and checks <dir>/sampler.stop before each run and every
+# second between runs, so a stop waits for one run at most.
 start_sampler() {
   rm -f "$dir/sampler.stop"
   setsid bash -c 'while :; do
+      [ -e "'"$dir"'/sampler.stop" ] && exit 0
       started=$(date +%s)
       "$@" schedule:run >>"'"$dir"'/schedule.log" 2>&1 || echo "bench: schedule:run failed" >>"'"$dir"'/schedule.log"
       while [ $(($(date +%s) - started)) -lt 60 ]; do
@@ -221,9 +225,15 @@ stream_phase() { # <mode> <activity: idle | working>
   # leaves the phase unsettled, and the report says so.
   local before settled=true
   before="$(activity_samples)"
-  "${clean[@]}" "$bin" schedule:run >>"$dir/schedule.log" 2>&1 & wait $! || settled=false
-  [ "$(activity_samples)" -gt "$before" ] || settled=false
-  sleep 30 & wait $!
+  "${clean[@]}" "$bin" schedule:run >>"$dir/schedule.log" 2>&1 &
+  settle_pid=$!
+  wait "$settle_pid" || settled=false
+  # Every running Box needs its sample with the new answers, the working one included.
+  [ "$(activity_samples)" -ge $((before + running)) ] || settled=false
+  sleep 30 &
+  settle_pid=$!
+  wait "$settle_pid"
+  settle_pid=""
   start_sampler
   local file="$dir/stream-$1-$2.txt" code=0
   # In the background with a wait, which a signal interrupts at once. curl ends at its --max-time
