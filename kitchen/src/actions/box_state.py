@@ -12,6 +12,7 @@ separated, so a skill this Box was never sent is reported as absent.
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -220,7 +221,13 @@ def t3_agents():
         parts = entry[len(installs):].split("/")
         for tool, folder in T3_AGENTS.items():
             if len(parts) >= 2 and parts[0] == folder and parts[1] and tool not in found:
-                found[tool] = parts[1]
+                version = parts[1]
+                # mise's aliases (latest, 0.174) are links to a version's directory: that version is what T3 keeps.
+                link = f"{installs}{folder}/{version}"
+                if os.path.islink(link):
+                    version = os.path.basename(os.path.realpath(link))
+                if re.fullmatch(r"\d+(\.\d+)+", version):
+                    found[tool] = version
     return found
 
 

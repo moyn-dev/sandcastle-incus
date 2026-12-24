@@ -277,8 +277,11 @@ t3_pinned_agents() {
     tool=${rest%%/*} v=${rest#*/}
     v=${v%%/*}
     [ "$rest" != "$entry" ] && [ "$rest" != "$tool" ] && [ -n "$v" ] || continue
+    # mise's aliases (latest, 0.174) are links to a version's directory: that version is what T3 keeps.
+    [ ! -L "$mise_data/installs/$tool/$v" ] || v=$(basename "$(readlink -f "$mise_data/installs/$tool/$v")")
+    [[ $v =~ ^[0-9]+(\.[0-9]+)+$ ]] || continue
     case $tool in codex | claude | github-google-antigravity-antigravity-cli) echo "$tool $v" ;; esac
-  done < <(tr '\0' '\n' < "$proc/$t3/environ" 2>/dev/null | sed -n 's/^PATH=//p' | sed -n 1p | tr -d '\n'; printf ':') |
+  done < <(grep -z '^PATH=' "$proc/$t3/environ" 2>/dev/null | head -zn1 | tr -d '\0' | sed 's/^PATH=//'; printf ':') |
     awk '!seen[$1]++'
 }
 # t3_older_agents   "Codex 0.174.0 (0.180.0 installed)" for each agent CLI T3 keeps at another version than

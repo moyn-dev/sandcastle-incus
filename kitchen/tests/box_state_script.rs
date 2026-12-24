@@ -255,7 +255,8 @@ impl Home {
             .unwrap();
             fs::write(
                 proc.join(pid).join("environ"),
-                format!("PROXY_API_KEY=sk-secret-proxy\0PATH={path}\0HOME=/home/x\0"),
+                // A value with a line that looks like PATH is no PATH.
+                format!("PROXY_API_KEY=sk-secret-proxy\0NOTE=x\nPATH=/evil/installs/codex/9.9.9/bin\0PATH={path}\0HOME=/home/x\0"),
             )
             .unwrap();
         }
@@ -348,4 +349,33 @@ fn a_t3_box_sh_serve_started_keeps_no_agent_cli_and_no_t3_says_nothing() {
     let (state, raw) = home.state();
     assert_eq!(raw["t3_agents"], serde_json::Value::Null, "no T3 server: not known");
     assert!(state.t3_older_agents().is_empty());
+}
+
+#[test]
+fn a_mise_alias_on_t3_s_path_counts_as_the_version_it_links_to() {
+    use std::os::unix::fs::symlink;
+    let home = Home::new("t3-alias");
+    let mise = home.0.join(".local/share/mise");
+    let m = mise.display();
+    fs::create_dir_all(mise.join("installs/codex/0.180.0/bin")).unwrap();
+    fs::create_dir_all(mise.join("installs/claude/2.1.336")).unwrap();
+    symlink("0.180.0", mise.join("installs/codex/latest")).unwrap();
+    symlink("2.1.336", mise.join("installs/claude/2.1")).unwrap();
+    home.t3_tree(&format!(
+        "{m}/installs/codex/latest/bin:{m}/installs/claude/2.1:{m}/installs/node/latest/bin:{m}/shims:/usr/bin"
+    ));
+
+    let (state, raw) = home.state();
+    assert_eq!(
+        raw["t3_agents"],
+        serde_json::json!({"codex": "0.180.0", "claude": "2.1.336"}),
+        "the versions the aliases link to"
+    );
+    assert!(
+        state.t3_older_agents().is_empty(),
+        "the installed versions: no restart is offered"
+    );
+    let (pinned, older) = home.box_sh_pinned();
+    assert_eq!(pinned, "codex 0.180.0\nclaude 2.1.336\n");
+    assert_eq!(older, "");
 }
