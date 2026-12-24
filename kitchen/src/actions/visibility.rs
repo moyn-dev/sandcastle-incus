@@ -14,6 +14,7 @@ use laravel::auth::social::Token;
 use laravel::cache;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::actions::boxes::{self, Access, Audience};
@@ -223,6 +224,30 @@ pub async fn stored(user_id: u64, repository: &Repository) -> laravel::Result<Op
         .get(&stored_key(user_id, repository))
         .await
         .unwrap_or(None))
+}
+
+/// [`stored`] for each of `repositories`, in their order, from one read of the cache.
+pub async fn stored_all(user_id: u64, repositories: &[Repository]) -> laravel::Result<Vec<Option<Stored>>> {
+    if repositories.is_empty() {
+        return Ok(Vec::new());
+    }
+    let keys = repositories.iter().map(|repository| stored_key(user_id, repository));
+    Ok(each(cache::store(STORE)?.many(keys).await, repositories.len()))
+}
+
+/// The values of a read of many keys, each `None` that is missing or of another shape, as a read
+/// of one key answers: an answer from before a deploy is no answer, and hides no other.
+pub(crate) fn each<T: DeserializeOwned>(
+    read: laravel::Result<Vec<Option<serde_json::Value>>>,
+    keys: usize,
+) -> Vec<Option<T>> {
+    match read {
+        Ok(values) => values
+            .into_iter()
+            .map(|value| value.and_then(|value| serde_json::from_value(value).ok()))
+            .collect(),
+        Err(_) => (0..keys).map(|_| None).collect(),
+    }
 }
 
 /// Whether GitHub's last answer for the person and repository refused them the repository,

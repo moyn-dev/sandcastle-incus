@@ -7,7 +7,7 @@
 //! marked stale. No answer waits for GitHub: one older than 20 seconds comes back at once, marked
 //! `refreshing`, while GitHub is asked behind it (#567).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use laravel::auth::social::Token;
 use laravel::cache;
@@ -20,7 +20,7 @@ use crate::actions::github::pulls::{self, CheckAnswer, PullAnswer, ReviewAnswer}
 use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, IssueState, Repository, RepositoryAccess};
 use crate::actions::launch::TargetKind;
 use crate::actions::task_outcomes::{self, Learned};
-use crate::actions::visibility::{self, Viewer};
+use crate::actions::visibility::{self, Stored, Viewer};
 use crate::models::{BoxRecord, TargetState, User};
 
 /// The server and the queue worker share it, as they share the database.
@@ -140,53 +140,19 @@ pub struct BoxStatus {
 /// GitHub's fields out says so (`github_hidden`), and one that leaves them out for a refusal says
 /// that too (`github_refused`).
 pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<BoxStatus> {
-    gated(viewer.user, record, Some(viewer)).await
-}
-
-/// [`of`] without asking GitHub, for the Dashboard's stream (#567), with the same gate: a
-/// launcher's cached answer shows only while it is younger than 20 seconds or their stored allow
-/// younger than five minutes, and nothing of GitHub's shows after a refusal. The stream keeps the
-/// stored answer current by asking the repository again every recheck.
-pub async fn kept(user: &User, record: &BoxRecord) -> laravel::Result<BoxStatus> {
-    gated(user, record, None).await
-}
-
-/// The status `user` may see now. With `ask`, GitHub is asked behind an old one.
-async fn gated(user: &User, record: &BoxRecord, ask: Option<&mut Viewer<'_>>) -> laravel::Result<BoxStatus> {
-    let store = cache::store(STORE)?;
-    let key = key(record)?;
-    let answer = match record.user_id == user.id {
+    let user = viewer.user;
+    let own = record.user_id == user.id;
+    let answer = match own {
         true => visibility::stored(user.id, &record.target()?.repository).await?,
         false => None,
     };
-    let denied = answer.is_some_and(|answer| answer.refuses());
-    // An answer of another shape, from before a deploy, is no answer...
+    let store = cache::store(STORE)?;
+    let key = key(record)?;
     let last: Option<BoxStatus> = store.get(&key).await.unwrap_or(None);
-    if !denied
-        && let Some(last) = &last
-        && last
-            .checked_at
-            .is_some_and(|at| now().duration_since(at).as_secs() < FRESH_SECONDS)
-    {
-        return Ok(last.clone());
-    }
-    let failed_at: Option<Timestamp> = store.get(&failed_key(&key)).await.unwrap_or(None);
-    // An older answer is never shown to the launcher, failed or not: only their own ask, which is
-    // behind it, may say they still read the repository.
-    let shown = record.user_id != user.id;
-    let denied_lately =
-        denied && answer.is_some_and(|answer| now().duration_since(answer.at).as_secs() < RETRY_SECONDS);
-    let shown_last = if shown { last.clone() } else { None };
-    let Some(viewer) = ask else {
-        return Ok(hidden_if(
-            denied,
-            !shown,
-            BoxStatus {
-                stale: failed_at.is_some(),
-                refreshing: false,
-                ..shown_last.unwrap_or_else(|| stale(None, record))
-            },
-        ));
+    let failed_at = store.get(&failed_key(&key)).await.unwrap_or(None);
+    let gate = match Gate::of(own, answer, last.clone(), failed_at) {
+        Gate::Fresh(last) => return Ok(last),
+        Gate::Old(gate) => gate,
     };
 
     // The session's token is at hand. Without it the MCP tools' token is used, which may renew a
@@ -197,24 +163,114 @@ async fn gated(user: &User, record: &BoxRecord, ask: Option<&mut Viewer<'_>>) ->
         Err(error) => {
             tracing::info!(machine = %record.machine, %error, "a Box's pull request status is stale");
             // Their own token failed now, which shows the last answer, as it did before.
-            let shown = !denied;
+            let shown = !gate.denied;
             let last = if shown { last } else { None };
-            return Ok(hidden_if(denied, !shown, stale(last, record)));
+            return Ok(hidden_if(gate.denied, !shown, stale(last, record)));
         }
     };
-    let refreshing = !denied_lately && failed_at.is_none_or(|at| now().duration_since(at).as_secs() >= RETRY_SECONDS);
+    let refreshing = !gate.denied_lately
+        && gate
+            .failed_at
+            .is_none_or(|at| now().duration_since(at).as_secs() >= RETRY_SECONDS);
     if refreshing {
         refresh_behind(token, user.clone(), record.clone(), key)?;
     }
-    Ok(hidden_if(
-        denied,
-        !shown,
-        BoxStatus {
-            stale: failed_at.is_some(),
-            refreshing,
-            ..shown_last.unwrap_or_else(|| stale(None, record))
-        },
-    ))
+    Ok(gate.status(record, refreshing))
+}
+
+/// [`of`] without asking GitHub, for each Box of `records`, by its id: for the Dashboard's
+/// stream (#567), with the same gate. A launcher's cached answer shows only while it is younger
+/// than 20 seconds, and nothing of GitHub's shows after a refusal. The cache is read three times
+/// for all of them, not three times per Box.
+pub async fn kept(user: &User, records: &[BoxRecord]) -> laravel::Result<HashMap<u64, BoxStatus>> {
+    let own: Vec<&BoxRecord> = records.iter().filter(|record| record.user_id == user.id).collect();
+    let repositories = own
+        .iter()
+        .map(|record| Ok(record.target()?.repository))
+        .collect::<laravel::Result<Vec<Repository>>>()?;
+    let answers: HashMap<u64, Stored> = own
+        .iter()
+        .map(|record| record.id)
+        .zip(visibility::stored_all(user.id, &repositories).await?)
+        .filter_map(|(id, answer)| Some((id, answer?)))
+        .collect();
+
+    let keys = records.iter().map(key).collect::<laravel::Result<Vec<String>>>()?;
+    let store = cache::store(STORE)?;
+    let lasts: Vec<Option<BoxStatus>> = visibility::each(store.many(&keys).await, keys.len());
+    let failed: Vec<Option<Timestamp>> =
+        visibility::each(store.many(keys.iter().map(|key| failed_key(key))).await, keys.len());
+
+    Ok(records
+        .iter()
+        .zip(lasts.into_iter().zip(failed))
+        .map(|(record, (last, failed_at))| {
+            let answer = answers.get(&record.id).copied();
+            let status = match Gate::of(record.user_id == user.id, answer, last, failed_at) {
+                Gate::Fresh(last) => last,
+                Gate::Old(gate) => gate.status(record, false),
+            };
+            (record.id, status)
+        })
+        .collect())
+}
+
+/// What the cache lets a person see of one Box's status.
+enum Gate {
+    /// An answer younger than 20 seconds, and no refusal: given again as it is.
+    Fresh(BoxStatus),
+    Old(OldAnswer),
+}
+
+struct OldAnswer {
+    /// The launcher's newest answer for the repository is a refusal, of any age.
+    denied: bool,
+    /// GitHub's fields may show: the person is not the launcher.
+    shown: bool,
+    /// The refusal is younger than the retry interval, so GitHub is not asked again yet.
+    denied_lately: bool,
+    last: Option<BoxStatus>,
+    failed_at: Option<Timestamp>,
+}
+
+impl Gate {
+    /// `answer` is the launcher's stored answer, `None` for another viewer.
+    fn of(own: bool, answer: Option<Stored>, last: Option<BoxStatus>, failed_at: Option<Timestamp>) -> Gate {
+        let denied = answer.is_some_and(|answer| answer.refuses());
+        if !denied
+            && let Some(last) = &last
+            && last
+                .checked_at
+                .is_some_and(|at| now().duration_since(at).as_secs() < FRESH_SECONDS)
+        {
+            return Gate::Fresh(last.clone());
+        }
+        // An older answer is never shown to the launcher, failed or not: only their own ask,
+        // which is behind it, may say they still read the repository.
+        let shown = !own;
+        Gate::Old(OldAnswer {
+            denied,
+            shown,
+            denied_lately: denied
+                && answer.is_some_and(|answer| now().duration_since(answer.at).as_secs() < RETRY_SECONDS),
+            last: if shown { last } else { None },
+            failed_at,
+        })
+    }
+}
+
+impl OldAnswer {
+    fn status(self, record: &BoxRecord, refreshing: bool) -> BoxStatus {
+        hidden_if(
+            self.denied,
+            !self.shown,
+            BoxStatus {
+                stale: self.failed_at.is_some(),
+                refreshing,
+                ..self.last.unwrap_or_else(|| stale(None, record))
+            },
+        )
+    }
 }
 
 /// The status as `withheld` leaves it, marked `github_hidden`, and without the title and issue

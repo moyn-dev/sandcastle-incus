@@ -373,12 +373,16 @@ pub async fn frame(
         .await
         .inspect_err(|error| tracing::warn!(%error, "what a relaunch changes was not read"))
         .unwrap_or_default();
+    let mut kept_statuses = match statuses {
+        Statuses::AskBehind(_) => HashMap::new(),
+        Statuses::Kept => pull_status::kept(user, &shown).await?,
+    };
     let mut cards = Vec::with_capacity(rows.len());
     for mut row in rows {
         let record = &records[&row.machine];
         let status = match &mut statuses {
             Statuses::AskBehind(viewer) => pull_status::of(viewer, record).await?,
-            Statuses::Kept => pull_status::kept(user, record).await?,
+            Statuses::Kept => kept_statuses.remove(&record.id).expect("a status for every shown Box"),
         };
         let status = RowStatus::of(
             record,

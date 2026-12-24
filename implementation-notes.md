@@ -15180,4 +15180,8 @@ records the shape; these are the details the design left open.
   relaunch changes for all cards at once (`box_changes::summaries`: one read of the recorded states and one of the
   upstream caches, where each card read them all): 26 ms (max 62 ms), five at once 104 ms. Of those 26 ms, the
   gate's three cache reads per card took 8.5 ms, the T3 parts 5 ms, the attention panel 5 ms, the rows, the threads
-  and the changes 2 to 3 ms each, the rest hashing and serializing.
+  and the changes 2 to 3 ms each, the rest hashing and serializing. After reading the gate's answers, statuses and
+  failures for all cards at once (`pull_status::kept` over the frame's Boxes, three `many` reads where each card
+  made three reads; a value of another shape is `None` for that key alone, as a read of one key answers): one pass
+  median 12 to 25 ms over four runs (max 17 to 42 ms), five at once 92 to 139 ms. The load of the Box (70 to 75)
+  moves these numbers more than the change did, so five at once shows no gain that the runs can tell apart.
