@@ -6,10 +6,15 @@
 //! The stable alias moves in one change at the end. Every failure before that leaves it as it was.
 //! The bake Machine holds the Repository secrets, so it is deleted whenever a bake ends, and one
 //! that could not be deleted is deleted first by the next bake.
+//!
+//! Before the alias moves, a throwaway Machine of the bake Machine's name is created from the new
+//! build (#570): the storage pool unpacks an image the first time a Machine is created from it,
+//! and that took minutes at the first Launch. The same two deletes remove it.
 
 use std::time::Duration;
 
 use laravel::prelude::*;
+use tokio::time::Instant;
 
 use super::run::{self, Failure, FromImage, Stopped, UNREADABLE_VALUE, stop};
 use super::{BoxName, BoxSecrets, KitchenSetup};
@@ -29,6 +34,13 @@ use crate::models::{Job, PhaseOutcome};
 /// and a half minutes at most), it is under the queued job's own limit (`jobs::BakeRepositoryImage`).
 const DEADLINE: Duration = Duration::from_secs(24 * 60);
 
+/// What the warm-up leaves of the deadline for the phases after it: the alias (two and a half
+/// minutes at most) and the removal of old builds.
+const AFTER_READY: Duration = Duration::from_secs(5 * 60);
+
+/// The least time worth starting a step of the warm-up with.
+const READY_LEAST: Duration = Duration::from_secs(60);
+
 /// Who a bake's commits would be by. `box.sh` sets git's identity only when none is set, and
 /// `generalize` removes it, so no Box from the image commits under it.
 const GIT_NAME: &str = "Kitchen";
@@ -46,7 +58,8 @@ pub async fn bake(job: Job) -> laravel::Result<()> {
             .await?;
     }
 
-    let baked = match tokio::time::timeout(DEADLINE, phases(&job, &mut log)).await {
+    let deadline = Instant::now() + DEADLINE;
+    let baked = match tokio::time::timeout_at(deadline, phases(&job, &mut log, deadline)).await {
         Ok(baked) => baked,
         Err(_) => {
             log.say("!! the bake ran out of time and was stopped").await?;
@@ -78,7 +91,7 @@ pub async fn bake(job: Job) -> laravel::Result<()> {
     }
 }
 
-async fn phases(job: &Job, log: &mut JobLog) -> Result<(), Failure> {
+async fn phases(job: &Job, log: &mut JobLog, deadline: Instant) -> Result<(), Failure> {
     let repository = job.repository()?;
     let name: BoxName = job.machine.parse()?;
     match Redactor::of_repository(&repository).await {
@@ -138,7 +151,10 @@ async fn phases(job: &Job, log: &mut JobLog) -> Result<(), Failure> {
         ));
     }
 
-    log.begin(7, "alias").await?;
+    log.begin(7, "ready").await?;
+    make_ready(&name, &build, deadline, log).await?;
+
+    log.begin(8, "alias").await?;
     let aliases = aliases(log).await?;
     let Some(target) = fingerprint(&aliases, &build) else {
         return stop(format!(
@@ -179,7 +195,7 @@ async fn phases(job: &Job, log: &mut JobLog) -> Result<(), Failure> {
     })
     .await?;
 
-    log.begin(8, "remove").await?;
+    log.begin(9, "remove").await?;
     for old in aliases
         .iter()
         .filter(|found| repository_image::is_build_of(&found.name, &alias))
@@ -192,6 +208,64 @@ async fn phases(job: &Job, log: &mut JobLog) -> Result<(), Failure> {
     }
 
     Ok(())
+}
+
+/// Creates a throwaway Machine from `build` under the bake Machine's name, so the storage pool
+/// unpacks the image now and not at the first Launch from it. The delete at the end of the bake,
+/// and the next bake's delete of a Machine left from an earlier one, remove it, and no Launch names
+/// it. Whatever goes wrong is a `!!` line and the bake goes on: a slow first Launch is better than
+/// an old image.
+async fn make_ready(name: &BoxName, build: &str, deadline: Instant, log: &mut JobLog) -> laravel::Result<()> {
+    let started = Instant::now();
+    let why = match ready(name, build, deadline, log).await {
+        Ok(None) => {
+            return log
+                .say(format!(
+                    "{build} is ready: a Machine from it was created in {}s",
+                    started.elapsed().as_secs()
+                ))
+                .await;
+        }
+        Ok(Some(why)) => why,
+        Err(Failure::Stopped(stopped)) => stopped.failure,
+        Err(Failure::Error(error)) => error.to_string(),
+    };
+    log.say(format!(
+        "!! {build} is not ready: {why}. The first Launch from it unpacks it"
+    ))
+    .await
+}
+
+/// `None` when a Machine was created from `build`, else why not.
+async fn ready(name: &BoxName, build: &str, deadline: Instant, log: &mut JobLog) -> Result<Option<String>, Failure> {
+    let Some(left) = left_for_ready(deadline) else {
+        return Ok(Some("too little of the bake's time is left".to_owned()));
+    };
+    if run::run_logged(sc::delete(name)?.timeout(left.min(Duration::from_secs(5 * 60))), log).await? != Some(0) {
+        return Ok(Some(format!("{name} could not be deleted first")));
+    }
+    let Some(left) = left_for_ready(deadline) else {
+        return Ok(Some("too little of the bake's time is left".to_owned()));
+    };
+    if run::run_logged(
+        sc::create_throwaway(name, build)?.timeout(left.min(Duration::from_secs(10 * 60))),
+        log,
+    )
+    .await?
+        != Some(0)
+    {
+        return Ok(Some("no Machine could be created from it".to_owned()));
+    }
+
+    Ok(None)
+}
+
+/// The time a step of the warm-up may take, so that the phases after it keep `AFTER_READY`.
+fn left_for_ready(deadline: Instant) -> Option<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())?
+        .checked_sub(AFTER_READY)
+        .filter(|left| *left >= READY_LEAST)
 }
 
 /// Deletes the bake Machine when it is there, after a bake that went well or not: it holds the

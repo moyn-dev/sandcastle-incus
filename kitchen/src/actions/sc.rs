@@ -316,6 +316,21 @@ pub fn create(name: &BoxName, image: &str, access: HostAccess) -> laravel::Resul
     Ok(sc(arguments).timeout(10.minutes()))
 }
 
+/// `sc create --bare --no-scratch`: a Machine from an image that nothing connects to, made only
+/// so that the storage pool unpacks the image before the first Launch from it does (#570). Bare,
+/// `sc` waits for no cloud-init and no sshd.
+pub fn create_throwaway(name: &BoxName, image: &str) -> laravel::Result<Process> {
+    Ok(sc([
+        "create".to_owned(),
+        path(name)?,
+        "--image".to_owned(),
+        image.to_owned(),
+        "--bare".to_owned(),
+        "--no-scratch".to_owned(),
+    ])
+    .timeout(10.minutes()))
+}
+
 /// `sc start`: starts a stopped Machine.
 pub fn start(name: &BoxName) -> laravel::Result<Process> {
     Ok(sc(["start".to_owned(), path(name)?]).timeout(5.minutes()))
