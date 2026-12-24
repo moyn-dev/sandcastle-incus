@@ -37,6 +37,9 @@ const (
 	// KeyV2Prefix is where v2 stores the installation prefix, on the kind=infra
 	// project — several sandcastles can share one Incus host (--prefix).
 	KeyV2Prefix = Prefix + "v2.prefix"
+	// KeyV2Pool is the storage pool of a v2 tenant's volumes, on the kind=infra
+	// project. A re-converge keeps it; moving volumes is not supported (#227).
+	KeyV2Pool = Prefix + "v2.pool"
 	// KeyV2User is where v2 stores the profile login (Unix) user, on the
 	// kind=infra project. It is the actual user@host for SSH — NOT the tenant
 	// name. Must match incusx's keyV2User.

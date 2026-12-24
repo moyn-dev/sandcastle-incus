@@ -53,6 +53,15 @@ func (c TenantCreator) CreateTenantV2(ctx context.Context, plan tenant.CreatePla
 	if err != nil {
 		return err
 	}
+	// The pool must exist before anything is written: the infra project
+	// records it, and a converge that failed later on a missing pool left the
+	// wrong name behind for every later command (#227).
+	if _, _, err := server.GetStoragePool(plan.StoragePool); err != nil {
+		if api.StatusErrorCheck(err, http.StatusNotFound) {
+			return fmt.Errorf("storage pool %q not found on this host (set --storage-pool or SANDCASTLE_STORAGE_POOL)", plan.StoragePool)
+		}
+		return fmt.Errorf("read storage pool %q: %w", plan.StoragePool, err)
+	}
 	sidecarImage := strings.TrimSpace(opts.SidecarImage)
 	if sidecarImage == "" {
 		sidecarImage = plan.SidecarImage
@@ -369,7 +378,7 @@ func (c TenantCreator) EnsureApplianceBridge(ctx context.Context, name string, i
 // project + profile without the operator re-supplying them.
 const (
 	keyV2Bridge         = "user.sandcastle.v2.bridge"
-	keyV2Pool           = "user.sandcastle.v2.pool"
+	keyV2Pool           = meta.KeyV2Pool
 	keyV2Suffix         = meta.KeyV2Suffix
 	keyV2CIDR           = "user.sandcastle.v2.cidr"
 	keyV2User           = meta.KeyV2User

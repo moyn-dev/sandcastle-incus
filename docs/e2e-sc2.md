@@ -180,6 +180,27 @@ default prefix; inverted by `installPrefixFromRemoteName`, regression test
 `TestInstallPrefixFromRemoteName`). Without that scoping, `sc incus`,
 `sc create`, and `sc connect` matched the first same-named tenant on the daemon
 and silently operated on the *other* install's project.
+- **Pools of a second install (#316, #227).** On a host carrying two installs
+  (distinct `--prefix` and `--cidr-pool`, and a storage pool not named
+  `default`), run `sc-adm tenant create <new> --dry-run -o json` against the
+  second install with neither `--cidr-pool`/`--storage-pool` nor
+  `SANDCASTLE_CIDR_POOL`/`SANDCASTLE_STORAGE_POOL`. **PASS:** stderr prints
+  `CIDR pool: <second install's pool> (from <prefix>-auth-app:…)` and
+  `Storage pool: <pool> (from …)`, and the plan's `privateCIDR` lies in the
+  second install's pool and is no /24 of the first. Re-run `tenant create` for
+  an existing tenant: it prints `Storage pool: <recorded> (from tenant …)` and
+  leaves `user.sandcastle.v2.pool` unchanged; with a different
+  `--storage-pool` it is refused naming both pools and writes nothing; a pool
+  the host lacks fails before any project is written. Go tests:
+  `TestFirstTenantOfASecondInstallTakesItsOwnPools`,
+  `TestSecondInstallWithoutRecordFollowsItsTenants`,
+  `TestNoSubnetOfAnotherInstallIsAllocated`,
+  `TestStoragePoolFlagAndEnvironmentWinOverTheRecord`,
+  `TestRepeatedCreateKeepsTheTenantsPool`,
+  `TestCreateTenantV2ChecksTheStoragePoolBeforeAnyWrite`,
+  `TestRepeatedLoginKeepsTheRecordedStoragePool`,
+  `TestBrokerCreateKeepsTheRecordedStoragePool`. The live run on a host without
+  a `default` pool is open (needs a person).
 - **Protocol:** install two sandcastles on one Incus host with distinct
   `--prefix`, distinct `--auth-hostname`, distinct `--cidr-pool`, and log the
   same GitHub user into BOTH from one client machine, choosing a different

@@ -208,6 +208,12 @@ the plan first — use it.
 stored values with defaults**, breaking login for that tenant. Repair through the
 product path: an `sc login` against the auth-app re-renders the profile.
 
+`sc-adm tenant create` takes its CIDR and storage pools from the flags
+(`--cidr-pool`, `--storage-pool`), then `SANDCASTLE_CIDR_POOL` /
+`SANDCASTLE_STORAGE_POOL`, then the targeted install's Auth App environment,
+then that install's tenants; it prints each pool and its source on stderr. An
+existing tenant keeps its recorded storage pool; a different one is refused.
+
 `--purge` on delete removes durable tenant volumes and the Incus project. Without
 it the volumes survive. The Tenant DNS Suffix is immutable, so a tenant
 provisioned before a fix keeps its original suffix — use a fresh tenant name to

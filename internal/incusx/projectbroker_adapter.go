@@ -186,6 +186,9 @@ func (a TenantProvisionerAdapter) CreateTenant(ctx context.Context, req projectb
 		ExistingUnixUser:       reuse.UnixUser,
 		ExistingSSHKey:         reuse.SSHPublicKey,
 		ExistingProjects:       reuse.Projects,
+		// A re-login keeps the pool the tenant records, whatever this
+		// service's environment names (#227).
+		ExistingStoragePool: reuse.StoragePool,
 	})
 	if err != nil {
 		return projectbroker.TenantResult{}, err

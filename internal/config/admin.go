@@ -54,10 +54,15 @@ type Admin struct {
 	// explicitly. Admin commands use it to act on the install the user is
 	// looking at rather than on whichever one the ambient Incus default remote
 	// happens to host.
-	ActiveInstall          string
-	ConfigPath             string // path to per-remote Incus config dir; empty = use default ~/.config/incus
-	StoragePool            string
-	CIDRPool               string
+	ActiveInstall string
+	ConfigPath    string // path to per-remote Incus config dir; empty = use default ~/.config/incus
+	StoragePool   string
+	CIDRPool      string
+	// StoragePoolSet and CIDRPoolSet say the pool was configured (env or a
+	// caller's override), not taken from AdminDefaults: the built-in values
+	// must not pass for the targeted install's choice (#316).
+	StoragePoolSet         bool
+	CIDRPoolSet            bool
 	IncusProjectPrefix     string
 	InfrastructureProject  string
 	InfrastructureHost     string
@@ -202,9 +207,11 @@ func MergeAdmin(base Admin, overrides Admin) Admin {
 	}
 	if strings.TrimSpace(overrides.StoragePool) != "" {
 		out.StoragePool = strings.TrimSpace(overrides.StoragePool)
+		out.StoragePoolSet = true
 	}
 	if strings.TrimSpace(overrides.CIDRPool) != "" {
 		out.CIDRPool = strings.TrimSpace(overrides.CIDRPool)
+		out.CIDRPoolSet = true
 	}
 	if strings.TrimSpace(overrides.IncusProjectPrefix) != "" {
 		out.IncusProjectPrefix = strings.TrimSpace(overrides.IncusProjectPrefix)
