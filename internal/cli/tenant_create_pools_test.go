@@ -157,3 +157,22 @@ func TestRepeatedCreateKeepsTheTenantsPool(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// An existing tenant outside the range its install records still converges:
+// installs set up without --cidr-pool record 10.248.0.0/16 while this command
+// used to give admin-created tenants 10.249.0.0/16.
+func TestRepeatedCreateKeepsATenantOutsideTheRecordedRange(t *testing.T) {
+	files := map[string]string{"sh-infra/sh-auth-app:" + incusx.AuthAppEnvPath: "SANDCASTLE_CIDR_POOL='10.248.0.0/16'\n"}
+	sh := []tenant.IncusProject{poolTestInfra("sh", "thies", "10.249.4.0/24", "local")}
+	plan, stderr, err := createPlanForPoolTest(t, sh, files, nil, "thies")
+	if err != nil || plan.PrivateCIDR != "10.249.4.0/24" {
+		t.Fatalf("plan = %+v, err = %v", plan, err)
+	}
+	if !strings.Contains(stderr, "CIDR pool: 10.249.0.0/16 (from tenant thies)") {
+		t.Fatalf("stderr = %q", stderr)
+	}
+	// A pool the operator names is still enforced.
+	if _, _, err := createPlanForPoolTest(t, sh, files, nil, "thies", "--cidr-pool", "10.248.0.0/16"); err == nil || !strings.Contains(err.Error(), "outside the tenant CIDR pool") {
+		t.Fatalf("explicit pool: err = %v", err)
+	}
+}

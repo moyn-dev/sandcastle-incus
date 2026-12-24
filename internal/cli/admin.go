@@ -233,6 +233,15 @@ func newAdminTenantCreateV2Command(config commandConfig, opts *rootOptions) *cob
 			})
 			var cidrSource string
 			admin.CIDRPool, cidrSource = resolveTenantCIDRPool(cidrPool, admin, readRecord, reuse.InstallCIDRs)
+			// An existing tenant keeps its network. Unless the operator named
+			// a pool, its own /16 is the pool its /24 is checked against: an
+			// install's record may name another range than the one this
+			// command used to pick for it, and a re-run must still converge.
+			if own := strings.TrimSpace(reuse.OwnCIDR); own != "" && strings.TrimSpace(cidrPool) == "" && !admin.CIDRPoolSet {
+				if pool, ok := cidrSixteen(own); ok {
+					admin.CIDRPool, cidrSource = pool, "tenant "+args[0]
+				}
+			}
 			fmt.Fprintf(config.stderr, "CIDR pool: %s (from %s)\n", admin.CIDRPool, cidrSource)
 			requestedPool, requestedPoolSource := explicitStoragePool(storagePool, admin)
 			if strings.TrimSpace(reuse.StoragePool) != "" {
@@ -1634,14 +1643,21 @@ func resolveTenantCIDRPool(flag string, admin config.Admin, record func() incusx
 	sorted := append([]string{}, installCIDRs...)
 	sort.Strings(sorted)
 	for _, cidr := range sorted {
-		ip, _, err := net.ParseCIDR(strings.TrimSpace(cidr))
-		if err != nil || ip.To4() == nil {
-			continue
+		if pool, ok := cidrSixteen(cidr); ok {
+			return pool, "this install's tenants"
 		}
-		v4 := ip.To4()
-		return fmt.Sprintf("%d.%d.0.0/16", v4[0], v4[1]), "this install's tenants"
 	}
 	return defaultTenantCIDRPool, "built-in default"
+}
+
+// cidrSixteen is the IPv4 /16 containing cidr.
+func cidrSixteen(cidr string) (string, bool) {
+	ip, _, err := net.ParseCIDR(strings.TrimSpace(cidr))
+	if err != nil || ip.To4() == nil {
+		return "", false
+	}
+	v4 := ip.To4()
+	return fmt.Sprintf("%d.%d.0.0/16", v4[0], v4[1]), true
 }
 
 // explicitStoragePool is the storage pool the operator named for this
