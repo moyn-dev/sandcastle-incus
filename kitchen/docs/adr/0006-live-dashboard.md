@@ -104,12 +104,19 @@ poll of its card.
 10. **The page reconnects itself** (`useDashboardStream`), with a backoff of 1,
     2, 5, 10 and 30 s and a number per connection, and drops events of an
     older one and a reload that answers after a newer event or ping. A timer
-    opens a new connection when a visible tab heard nothing for 40 s. A hidden
+    opens a new connection when a visible tab heard nothing for 40 s, and
+    counts it as a failed connection, so a stream that a proxy holds back
+    reaches the fallback. Only a frame resets the failures: a reopen on a
+    resume or after `reauth` does not. A hidden
     tab closes its stream after a minute, with any retry it had queued, and
     opens it again when it is visible; a tab opened in the background does the
     same. Without a stream (the 30 s retry failed too, or no `EventSource`) it
-    reloads the frame every minute and tries the stream again. One reload runs
-    at a time. An end other than `reauth`, or a `reauth` whose new connection
+    reloads the frame every 30 s, sooner than the T3 parts expire (11), and
+    tries the stream again. That reload sends `X-Dashboard-Fallback: 1`, and
+    its response settles the membership itself, as the Others view's does, so
+    no card waits at `checking` for a stream that is not there. One reload runs
+    at a time. A view without a stream reloads its frame every 3 s, 12 times
+    at most, while its load says `states_refreshing`, as v0.92.0 did. An end other than `reauth`, or a `reauth` whose new connection
     fails before its frame, first hides the T3 parts. Then the page reloads,
     once a minute per reason in session storage; the same end again within the
     minute is retried like a failed connection, so a page that meets it again
@@ -128,7 +135,10 @@ poll of its card.
 12. **Unchanged cards keep their object** in the page's state and the card is
     `memo`ized, so an update redraws only the cards it carries.
 13. **Stop, relaunch and delete name their job.** A list's button gets the
-    started job's id in the flash (`started_job`); the card is busy from the
+    started job's id and Box in the flash (`started_job`, `{job, machine}`).
+    Two tabs share the session, so a tab can get the other's flash: a card
+    follows the job only when the Box is its own, and otherwise stops waiting
+    as for a cancelled visit. The card is busy from the
     click and follows that job through `/jobs/{id}/state`, which now carries
     the job's redacted failure, so a newer job of the Box cannot hide how it
     ended. A refusal, a failed job and a request that did not arrive each leave

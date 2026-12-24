@@ -6,7 +6,7 @@ import BoxList from '@/components/BoxList';
 import DashboardAttention from '@/components/DashboardAttention';
 import DeletedArchives from '@/components/DeletedArchives';
 import { othersExpired, runningJobs } from '@/hooks/dashboardState';
-import useDashboardStream from '@/hooks/useDashboardStream';
+import useDashboardStream, { useStatesFollowUp } from '@/hooks/useDashboardStream';
 import useNow from '@/hooks/useNow';
 import AppLayout from '@/layouts/AppLayout';
 import type { ArchiveSummary, ListPage } from '@/types/boxes';
@@ -37,6 +37,8 @@ interface Props extends SharedProps {
     sandcastle_error: string | null;
     /** When Sandcastle gave the states; `null` before it ever did. */
     states_as_of: string | null;
+    /** Set while the Kitchen asks Sandcastle for the states behind the page. */
+    states_refreshing: boolean;
     github_error: string | null;
     /** Whether herdr links are on. */
     herdr: boolean;
@@ -124,6 +126,7 @@ export default function Dashboard(props: Props) {
     const { view, herdr } = props;
     const frame = useMemo(() => frameOf(props), [props]);
     const live = useDashboardStream(view, frame);
+    useStatesFollowUp(view, props.states_refreshing);
     const boxes = useMemo(() => live.order.map((machine) => live.cards[machine]), [live]);
     const { panels } = live;
     const { counts, counts_as_of, attention, banners, archives } = panels;

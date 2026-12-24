@@ -37,8 +37,13 @@ export const FRAME_PROPS = [
 
 /** Waits before each new connection after one failed: 1, 2, 5, 10, then 30 seconds. */
 const BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
-/** When the 30-second retry fails too, the page reloads its frame this often and tries the stream again. */
-const FALLBACK_MS = 60_000;
+/**
+ * When the 30-second retry fails too, the page reloads its frame this often and tries the stream again: with the
+ * membership's 10 seconds to answer, sooner than the T3 parts expire (`AUTHORIZED_FOR_MS`).
+ */
+const FALLBACK_MS = 30_000;
+/** The header of the fallback's reload: no stream brings that page the T3 part, so the Kitchen decides it itself. */
+const FALLBACK_HEADERS = { 'X-Dashboard-Fallback': '1' };
 /** The Kitchen pings every 15 seconds: a visible tab whose connection is quiet for longer than this opens a new one. */
 const WATCHDOG_MS = 40_000;
 /** How often the page checks its deadlines. */
@@ -84,13 +89,48 @@ function parsed(event: MessageEvent): unknown {
     }
 }
 
+/** The props a follow-up reloads: the frame, and whether `sc ls` still runs behind the page. */
+const FOLLOWED_PROPS = [...FRAME_PROPS, 'states_refreshing'];
+/** A follow-up reloads every 3 seconds, 12 times at most: 36 seconds, past `sc ls`'s 30-second timeout. */
+const FOLLOW_UP_MS = 3_000;
+const FOLLOW_UPS = 12;
+
+/**
+ * While the Kitchen asks `sc ls` behind a view without a stream (`states_refreshing`), the page reloads its frame every
+ * 3 seconds, 12 times at most, until the answer is in. A view with a stream has the answer from its stream.
+ */
+export function useStatesFollowUp(view: View, refreshing: boolean) {
+    const follows = refreshing && !STREAMED.includes(view);
+    useEffect(() => {
+        if (!follows) return;
+        let left = FOLLOW_UPS;
+        let timer: number | undefined;
+        const follow = () => {
+            timer = window.setTimeout(
+                () =>
+                    router.reload({
+                        only: FOLLOWED_PROPS,
+                        onSuccess: (page) => {
+                            left -= 1;
+                            if (page.props.states_refreshing && left > 0) follow();
+                        },
+                    }),
+                FOLLOW_UP_MS,
+            );
+        };
+        follow();
+        return () => window.clearTimeout(timer);
+    }, [follows]);
+}
+
 /**
  * The Dashboard's cards and panels: the page's frame, then what its stream sends (#567). Only the person's own views
  * (`STREAMED`) have a stream, which sends nothing of others: Others' Boxes and the Deleted view show what the page
- * loaded until the next load, and others' numbers stay as the load gave them. One stream per tab, which the
+ * loaded until the next load (`useStatesFollowUp` brings `sc ls`'s answer), and others' numbers stay as the load gave them. One stream per tab, which the
  * page reconnects itself after 1, 2, 5, 10 and 30 seconds, and whose first event is a complete frame. Events of an older
- * connection are dropped. A visible tab whose connection is quiet for 40 seconds opens a new one. Without a stream (the
- * 30-second retry failed too, or no `EventSource`) the page reloads its frame every minute and tries the stream again;
+ * connection are dropped. A visible tab whose connection is quiet for 40 seconds opens a new one, which counts as a
+ * failed connection, so a stream that a proxy holds back ends in the fallback. Without a stream (the
+ * 30-second retry failed too, or no `EventSource`) the page reloads its frame every 30 seconds and tries the stream again;
  * one reload runs at a time, and its response is dropped when a stream event or ping arrived after it started. A
  * stream that ends for any reason but `reauth`, or whose `reauth` connection fails before its frame, first hides the T3
  * parts (`withheld`), then reloads the page, once a minute per reason, or retries the stream; where the browser refuses session storage it
@@ -140,13 +180,14 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
         // The stream ended for `reauth` and its new connection brought no frame yet.
         let renewing = false;
 
-        const reload = () => {
+        const reload = (fallback = false) => {
             if (reloadRunning.current) return;
             reloadRunning.current = true;
             reloading.current = applied.current;
             let answered = false;
             router.reload({
                 only: FRAME_PROPS,
+                headers: fallback ? FALLBACK_HEADERS : {},
                 onSuccess: () => {
                     answered = true;
                 },
@@ -179,7 +220,7 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
             if (fallback !== undefined) return;
             fallback = window.setInterval(() => {
                 if (document.visibilityState !== 'visible') return;
-                reload();
+                reload(true);
                 if (!source) open();
             }, FALLBACK_MS);
         };
@@ -241,7 +282,6 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
                 const end = parsed(event as MessageEvent);
                 // The connection lasted its time: a new one passes the sign-in check again and renews the cookie.
                 if (record(end) && end.reason === 'reauth') {
-                    failures = 0;
                     renewing = true;
                     open();
                     return;
@@ -266,10 +306,7 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
         const check = () => {
             if (Date.now() - authorized.current > AUTHORIZED_FOR_MS && !expired.current) dispatch({ type: 'expire' });
             if (document.visibilityState !== 'visible' || asleep || fallback !== undefined) return;
-            if (source && Date.now() - lastEvent > WATCHDOG_MS) {
-                failures = 0;
-                open();
-            }
+            if (source && Date.now() - lastEvent > WATCHDOG_MS) fail();
         };
         /** On a resume: reload an old frame, and reopen a closed or quiet stream. */
         const resume = () => {
@@ -278,8 +315,8 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
             asleep = false;
             check();
             if (Date.now() - authorized.current > RELOAD_AFTER_MS) reload();
+            // Only a frame resets the failures: a stream that a resume reopens has delivered nothing yet.
             if (!source || Date.now() - lastEvent > WATCHDOG_MS) {
-                failures = 0;
                 stopFallback();
                 open();
             }

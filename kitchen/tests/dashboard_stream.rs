@@ -506,7 +506,8 @@ async fn the_stream_asks_github_about_the_membership_alone(app: Application) -> 
 
 /// The Others view has no stream, so its first response settles the T3 part itself (#567): with
 /// a membership too old to serve from what is stored, the page asks GitHub, as each card's `/t3`
-/// did before, and no card says "checking". A view with a stream leaves it to the stream.
+/// did before, and no card says "checking". A view with a stream leaves it to the stream, but
+/// for the fallback's reload of a page whose stream failed, which settles it too.
 #[laravel::test(app = live_ticking_app)]
 async fn the_others_view_settles_the_t3_part_in_its_first_response(app: Application) -> laravel::Result<()> {
     let access = Arc::new(AtomicU16::new(2));
@@ -525,6 +526,20 @@ async fn the_others_view_settles_the_t3_part_in_its_first_response(app: Applicat
         Some("checking")
     );
 
+    let reloaded = app
+        .get("/")
+        .header("x-dashboard-fallback", "1")
+        .with_cookies_from(&alice)
+        .await;
+    let reloaded = reloaded.assert_inertia();
+    let t3 = reloaded.prop("boxes").map(|boxes| boxes[0]["t3"]["state"].clone());
+    assert!(
+        t3.as_ref()
+            .is_some_and(|state| state.is_string() && state != "checking"),
+        "{t3:?}"
+    );
+
+    app.travel(6.minutes());
     let others = app.get("/?view=others").with_cookies_from(&alice).await;
     let others = others.assert_inertia();
     let cards = others.prop("boxes").and_then(Value::as_array).expect("cards").clone();
@@ -688,7 +703,8 @@ async fn a_stopping_kitchen_ends_its_streams(app: Application) -> laravel::Resul
     Ok(())
 }
 
-/// A stop from the Dashboard names its job in the flash, which the card follows; a refusal names
+/// A stop from the Dashboard names its job and its Box in the flash, which that Box's card alone
+/// follows; a refusal names
 /// none and says why, and a failed job says why it failed.
 #[laravel::test(app = quick_app)]
 async fn a_cards_action_names_its_job_or_says_why_not(app: Application) -> laravel::Result<()> {
@@ -708,7 +724,7 @@ async fn a_cards_action_names_its_job_or_says_why_not(app: Application) -> larav
         .with_cookies_from(&lena)
         .await
         .assert_inertia()
-        .equals("started_job", stop.id)
+        .equals("started_job", json!({ "job": stop.id, "machine": "lena-kitchen-7" }))
         .etc();
 
     app.post("/boxes/lena-kitchen-7/stop")

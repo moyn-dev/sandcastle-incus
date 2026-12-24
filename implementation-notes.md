@@ -15442,3 +15442,26 @@ Read in T3 0.1.17's runtime, `~/.t3/runtime/versions/0.1.17/t3` (a Bun binary; t
   models only after a restart or a Refresh (README.md, "When T3 reads a new Codex's models").
 - **Rejected:** a scratch T3 on another port to watch it happen. The code paths above are unambiguous, and a scratch T3
   would need its own Codex sign-in to reach `ready`.
+
+## 2026-12-24: four fixes to the live Dashboard (#567 step 2, review of #572)
+
+- **Others' follow-up.** `useStatesFollowUp` (in `useDashboardStream.ts`) brings back v0.92.0's reload every 3 seconds,
+  12 times at most, while `states_refreshing` holds, on views without a stream only. It reloads `FRAME_PROPS` plus
+  `states_refreshing`, so the answer goes through the same `props` path as any reload. The server is unchanged.
+- **The fallback and the T3 deadline.** `FALLBACK_MS` is 30 seconds: with the membership's 10 seconds to answer, a
+  reload lands within the 45-second `AUTHORIZED_FOR_MS`. The fallback's reload sends `X-Dashboard-Fallback: 1`, and
+  `home::show` then asks the membership itself, as for Others. Rejected: settling the membership on every partial
+  reload (the resume reload of a page with a live stream would then wait on GitHub for nothing) and a query
+  parameter (Inertia writes a reload's data into the page's URL). The Deleted view is left as it was: it shows no
+  T3 part.
+- **A quiet stream.** The watchdog calls `fail()`, so a reopen counts toward the backoff and the sixth quiet open
+  falls back. Only a frame resets the failures: the resets on a resume (`focus`, `online`, visible) and after
+  `reauth` are gone. A resume still stops the fallback and tries the stream, so a person who focuses the tab more
+  often than every 30 seconds or so keeps cancelling the fallback's reload; that is left as it was. A stream that was healthy and then goes quiet now waits 1 second before its reopen instead of none.
+- **Two tabs, one flash.** `started_job` is `{job, machine}` (`list_page::StartedJob`). A card whose answer names
+  another Box's job clears its busy state, as for a cancelled visit, and the next frame shows its own job. Rejected:
+  the "did not start it" line, which would be false, and waiting on, which has no end.
+- **Testing the hook in Node.** `tests/js/support/` registers a resolve hook (`module.registerHooks`) that maps `@/`
+  and extensionless imports to `.ts` files, and fakes React (one render, effects run, actions kept) and Inertia's
+  router. That tests `useDashboardStream` itself on `mock.timers`, without extracting its effect into a module of
+  its own only to test it.

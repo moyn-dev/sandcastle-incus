@@ -61,11 +61,25 @@ pub struct FromList {
 /// The flash that names the job a list's button started, so the card follows it (#567).
 pub const STARTED_JOB: &str = "started_job";
 
+/// The [`STARTED_JOB`] flash: the job and its Box. Two tabs share the session, so a tab's next
+/// page can carry the other tab's flash; a card follows the job only when the Box is its own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartedJob {
+    pub job: u64,
+    pub machine: String,
+}
+
 /// Where a request that started `job`, or found it `busy` in the way, goes: back to the list
-/// with the job's id or the busy sentence as its flash, or else to the job's page.
+/// with the job and its Box or the busy sentence as its flash, or else to the job's page.
 pub fn after_start(back: Option<ListPage>, job: &Job, busy: Option<String>) -> Redirect {
     match (back, busy) {
-        (Some(page), None) => page.back().with(STARTED_JOB, job.id),
+        (Some(page), None) => page.back().with(
+            STARTED_JOB,
+            StartedJob {
+                job: job.id,
+                machine: job.machine.clone(),
+            },
+        ),
         (Some(page), Some(busy)) => page.back().with("status", busy),
         (None, None) => redirect!(job_pages::show, job.id),
         (None, Some(busy)) => redirect!(job_pages::show, job.id).with("status", format!("{busy} This is it.")),
