@@ -146,7 +146,6 @@ jobs:
         run: |
           npm run types:check
           npm run check
-          npm run test:js
 
       - name: The binary runs alone, without Node or a source tree
         run: scripts/kitchen-smoke.sh bin/kitchen "$(git rev-parse HEAD)"

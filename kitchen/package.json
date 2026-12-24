@@ -9,7 +9,7 @@
         "build": "vp build",
         "types:check": "tsc --noEmit",
         "test:js": "node --test tests/js/*.test.mjs",
-        "check": "vp check",
+        "check": "vp check && npm run test:js",
         "check:fix": "vp check --fix"
     },
     "dependencies": {
