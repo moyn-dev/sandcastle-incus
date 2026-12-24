@@ -5,7 +5,7 @@ It answers what the Dashboard and its background readers ask Sandcastle:
   sc ls --json <project>                     20 Machines, 17 running (fleet.py)
   sc stats --project <p> --json              CPU, memory and counters per running Machine
   sc connect -q <path> -- bash -s            the T3 read (actions/t3.sh): pairings, devices, threads
-  sc connect -q <path> -- python3 -          the activity read (actions/activity.py)
+  sc connect -q <path> -- python3 -          the activity read (actions/activity.py), see activity_clock
 Anything else answers exit 2, logged as `other`.
 
 The mode is the file <dir>/mode: `fast` answers at once, `slow` sleeps 5 s first and `silent`
@@ -122,8 +122,23 @@ def iso(epoch):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
 
 
+# A fixed moment for agents that do nothing: their reads answer the same as the read before.
+QUIET_AT = 1_766_900_000
+
+
+def activity_clock(index):
+    """<dir>/activity: absent, every Box's agents work (each read finds more); `idle`, no agent
+    works; `working`, only Box 0's (ada's first) works. The bench's stream phase sets it."""
+    try:
+        with open(os.path.join(DIR, "activity")) as f:
+            state = f.read().strip()
+    except FileNotFoundError:
+        return time.time()
+    return time.time() if state == "working" and index == 0 else QUIET_AT
+
+
 def activity(index):
-    now = time.time()
+    now = activity_clock(index)
     grown = int(now - 1_766_000_000)  # grows every second, so each sample adds tokens
     tokens = 1_000_000 * (index + 1) + grown * (50 + index)
     calls = 100 * (index + 1) + grown // 7
