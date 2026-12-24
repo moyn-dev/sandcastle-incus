@@ -1,4 +1,4 @@
-import type { CardData, Frame, HeldCard, Panels, Update } from '@/types/dashboard';
+import type { CardData, Frame, HeldCard, Panels, Reads, Update } from '@/types/dashboard';
 
 /**
  * The Kitchen asks again about the session and the membership every 30 seconds, the membership with 10 seconds to
@@ -90,17 +90,23 @@ export type Action =
     | { type: 'withhold' }
     | { type: 'prompt' };
 
-/** When the Kitchen last read the card's T3: its T3 part's time, else its threads' (`actions::cards::Card::read_at`). */
-function readAt(card: CardData): string | null {
-    return card.t3?.state === 'read' ? card.t3.observed_at : (card.status.threads?.observed_at ?? null);
+/** When the Kitchen last read the card's T3 part and its threads (`actions::cards::Reads`), each on its own. */
+function readsOf(card: CardData): Reads {
+    return {
+        t3: card.t3?.state === 'read' ? card.t3.observed_at : null,
+        threads: card.status.threads?.observed_at ?? null,
+    };
 }
 
-/** The card with its T3 read at `at`, aged from it by the Kitchen's clock at `now`, as it arrives. */
-function readAgain(card: CardData, at: string | null, now: string): HeldCard {
+function sameReads(a: Reads, b: Reads): boolean {
+    return a.t3 === b.t3 && a.threads === b.threads;
+}
+
+/** The card with its T3 part and threads read at `reads`, each its own, aged from the T3 part's by the Kitchen's clock at `now`. */
+function readAgain(card: CardData, reads: Reads, now: string): HeldCard {
     const kitchenNow = Date.parse(now);
-    const t3 = card.t3?.state === 'read' && at !== null ? { ...card.t3, observed_at: at } : card.t3;
-    const threads =
-        card.status.threads && at !== null ? { ...card.status.threads, observed_at: at } : card.status.threads;
+    const t3 = card.t3?.state === 'read' && reads.t3 !== null ? { ...card.t3, observed_at: reads.t3 } : card.t3;
+    const threads = card.status.threads && { ...card.status.threads, observed_at: reads.threads };
     const observed = t3?.state === 'read' ? Date.parse(t3.observed_at) : kitchenNow;
     return {
         ...card,
@@ -113,12 +119,12 @@ function readAgain(card: CardData, at: string | null, now: string): HeldCard {
 
 /**
  * A card as it arrives. A card's `v` leaves out when T3 was read, which the Kitchen sends alone (`reads`) while the
- * card does not change: an unchanged card keeps its object unless that time is new.
+ * card does not change: an unchanged card keeps its object unless those times are new.
  */
 function held(card: CardData, now: string, kept: HeldCard | undefined): HeldCard {
-    if (!kept || kept.v !== card.v) return readAgain(card, readAt(card), now);
-    const at = readAt(card);
-    return at === readAt(kept) ? kept : readAgain(kept, at, now);
+    const reads = readsOf(card);
+    if (!kept || kept.v !== card.v) return readAgain(card, reads, now);
+    return sameReads(reads, readsOf(kept)) ? kept : readAgain(kept, reads, now);
 }
 
 /** The page's offset from the Kitchen's clock, from an event's `now` as it arrives. */
@@ -167,9 +173,9 @@ export function reduce(state: DashboardState, action: Action): DashboardState {
             const cards = { ...state.cards };
             for (const card of update.cards) cards[card.machine] = held(card, update.now, state.cards[card.machine]);
             // Cards that did not change, read again: the page ages their T3 parts from the new read.
-            for (const [machine, at] of Object.entries(update.reads)) {
+            for (const [machine, reads] of Object.entries(update.reads)) {
                 const card = cards[machine];
-                if (card && readAt(card) !== at) cards[machine] = readAgain(card, at, update.now);
+                if (card && !sameReads(readsOf(card), reads)) cards[machine] = readAgain(card, reads, update.now);
             }
             const order = (update.order ?? state.order).filter((machine) => machine in cards);
             for (const machine of Object.keys(cards)) if (!order.includes(machine)) delete cards[machine];

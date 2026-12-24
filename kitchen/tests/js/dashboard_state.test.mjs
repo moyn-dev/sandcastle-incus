@@ -226,3 +226,42 @@ test('a frame with an unchanged card read again renews its T3 age', () => {
         'a card read at the same time keeps its object',
     );
 });
+
+// The Kitchen reads a card's threads and its T3 part apart (#567). When T3 answers again between the two, the threads
+// are still those of the failed read: the page must keep their own time and stale flag, never date them by the T3
+// part's new read.
+test('an unchanged card read again keeps each part’s own read time', () => {
+    const before = new Date(Date.parse(now) - 100_000).toISOString();
+    const failed = new Date(Date.parse(now) - 60_000).toISOString();
+    const read = (t3At, threadsAt) => ({
+        ...card('ada-kitchen-1', true),
+        t3: {
+            state: 'read',
+            devices: [],
+            threads: [],
+            unused_link: false,
+            expires_at: null,
+            observed_at: t3At,
+            stale: false,
+        },
+        status: { threads: { observed_at: threadsAt, stale: true, threads: [], t3: null } },
+    });
+    const state = initial(frame([read(before, failed)]));
+
+    const reads = { 'ada-kitchen-1': { t3: now, threads: failed } };
+    const update = reduce(state, {
+        type: 'update',
+        update: { now, authorized_at: now, cards: [], reads, order: null, panels: {} },
+        offset: 0,
+    });
+    const held = update.cards['ada-kitchen-1'];
+    assert.equal(held.t3.observed_at, now, 'the T3 part is read again');
+    assert.equal(held.t3_age_seconds, 0);
+    assert.equal(held.status.threads.observed_at, failed, 'the threads keep the time of their own read');
+    assert.equal(held.status.threads.stale, true);
+
+    const again = reduce(update, { type: 'frame', frame: frame([read(now, failed)]), offset: 0 });
+    assert.equal(again.cards['ada-kitchen-1'], held, 'a frame of the same reads keeps the card');
+    const later = reduce(again, { type: 'frame', frame: frame([read(now, now)]), offset: 0 });
+    assert.equal(later.cards['ada-kitchen-1'].status.threads.observed_at, now, 'a frame brings the threads’ own time');
+});

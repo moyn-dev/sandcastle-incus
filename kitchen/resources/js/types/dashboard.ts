@@ -87,6 +87,15 @@ export interface Frame {
 }
 
 /**
+ * When the Kitchen last read a card's T3 part (`t3.observed_at`, `null` but for a part that was read) and its threads
+ * (`status.threads.observed_at`). The two are read apart, so each keeps its own (`actions::cards::Reads`).
+ */
+export interface Reads {
+    t3: string | null;
+    threads: string | null;
+}
+
+/**
  * What changed since the last event: changed cards, the order when it changed, changed panels, and when T3 was read
  * again for cards that did not change otherwise.
  */
@@ -94,8 +103,8 @@ export interface Update {
     now: string;
     authorized_at: string;
     cards: CardData[];
-    /** The new time of the last T3 read, by machine, of each card not in `cards` (#567). */
-    reads: Record<string, string>;
+    /** The new times of the two T3 reads, by machine, of each card not in `cards` (#567). */
+    reads: Record<string, Reads>;
     order: string[] | null;
     panels: Partial<Panels>;
 }

@@ -259,7 +259,7 @@ function readCard(at) {
     };
 }
 
-// The tick reads every Box's T3 every 15 seconds; a card that did not change is not sent again, its read's time
+// The tick reads every Box's T3 every 15 seconds; a card that did not change is not sent again, its reads' times
 // comes alone (#567). The page must age the T3 part from that time, or it would call a healthy Box's T3
 // unavailable two minutes after the card last came.
 test('a read time renews the T3 part of a card that is not sent again', () => {
@@ -283,7 +283,7 @@ test('a read time renews the T3 part of a card that is not sent again', () => {
             now,
             authorized_at: now,
             cards: [],
-            reads: { 'lena-kitchen-7': now },
+            reads: { 'lena-kitchen-7': { t3: now, threads: now } },
             order: null,
             panels: {},
         });
@@ -298,4 +298,30 @@ test('a read time renews the T3 part of a card that is not sent again', () => {
     assert.equal(state.expired, false);
     assert.equal(fallbackReloads().length, 0);
     unmount();
+});
+
+// `reads` holds times the page ages the T3 parts from: an array, or a time that does not parse, would turn the age NaN
+// and the two-minute check off, so such an update counts as a bad event, as others do.
+test('an update with reads that are not times is refused', () => {
+    for (const reads of [
+        [],
+        { 'lena-kitchen-7': 'never' },
+        { 'lena-kitchen-7': { t3: 'never', threads: null } },
+        { 'lena-kitchen-7': { t3: null, threads: 12 } },
+        { 'lena-kitchen-7': [] },
+    ]) {
+        const loaded = frame();
+        loaded.cards = [readCard(loaded.now)];
+        loaded.order = ['lena-kitchen-7'];
+        const unmount = render(() => useDashboardStream('active', loaded));
+        const stream = opened.at(-1);
+        stream.send('frame', loaded);
+        dispatched.splice(0);
+        const now = new Date().toISOString();
+        stream.send('update', { now, authorized_at: now, cards: [], reads, order: null, panels: {} });
+        const updates = dispatched.splice(0).filter((action) => action.type === 'update');
+        assert.equal(updates.length, 0, `reads ${JSON.stringify(reads)} applied`);
+        assert.equal(stream.closed, true, `reads ${JSON.stringify(reads)} did not fail the stream`);
+        unmount();
+    }
 });

@@ -291,6 +291,31 @@ impl EventReader {
         }
     }
 
+    /// The updates up to the one by which every card of `machines` came read at `at`, in full
+    /// or in `reads`, within `limit`. A tick's `sc ls` can publish before its T3 reads finish,
+    /// and staggered reads can bring several updates, so the first update is not the read.
+    async fn read_at(&mut self, machines: &[&str], at: &str, limit: Duration) -> Vec<Value> {
+        let deadline = Instant::now() + limit;
+        let mut left: Vec<&str> = machines.to_vec();
+        let mut seen = Vec::new();
+        while !left.is_empty() {
+            let wait = deadline.saturating_duration_since(Instant::now());
+            let update = self.next_named("update", wait).await;
+            left.retain(|machine| {
+                let read = |time: &Value| time == at;
+                let in_reads = read(&update["reads"][machine]["t3"]);
+                let in_cards = update["cards"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|card| card["machine"] == *machine && read(&card["t3"]["observed_at"]));
+                !(in_reads || in_cards)
+            });
+            seen.push(update);
+        }
+        seen
+    }
+
     /// The `end` event within `limit`, skipping pings and the updates a clock that moved brings.
     async fn end_within(&mut self, limit: Duration) -> Value {
         let deadline = Instant::now() + limit;
@@ -975,9 +1000,18 @@ async fn an_unchanged_card_is_not_sent_again_while_the_tick_reads_it(app: Applic
         app.travel(15.seconds());
         app.tick("t3-attention").await?;
         let read_at = Timestamp::from(laravel::now()).to_string();
-        let update = stream.next_named("update", Duration::from_secs(2)).await;
-        assert_eq!(update["cards"], json!([]), "no card again: {update}");
-        assert_eq!(update["reads"], json!({ "lena-kitchen-7": read_at }), "{update}");
+        let updates = stream
+            .read_at(&["lena-kitchen-7"], &read_at, Duration::from_secs(5))
+            .await;
+        for update in &updates {
+            assert_eq!(update["cards"], json!([]), "no card again: {update}");
+        }
+        let read = updates.last().map(|update| update["reads"].clone());
+        assert_eq!(
+            read,
+            Some(json!({ "lena-kitchen-7": { "t3": read_at, "threads": read_at } })),
+            "each part with its own read: {updates:?}"
+        );
     }
     let page = app.get("/").with_cookies_from(&browser).await;
     let page = page.assert_inertia();
@@ -1125,13 +1159,10 @@ async fn idle_stream_cost(app: Application) -> laravel::Result<()> {
                 }
             }
             app.tick("t3-attention").await?;
-            // Each tick reads every Box again, so an update follows; then whatever else comes.
-            let mut events = vec![(
-                "update".to_owned(),
-                stream.next_named("update", Duration::from_secs(10)).await,
-            )];
-            events.extend(stream.quiet_for(Duration::from_millis(500)).await);
-            for (_, data) in events.into_iter().filter(|(name, _)| name == "update") {
+            // Every Box's read of this tick arrives before the next tick, so each minute counts its
+            // own reads; whatever comes after them counts in the next.
+            let at = Timestamp::from(laravel::now()).to_string();
+            for data in stream.read_at(&names, &at, Duration::from_secs(10)).await {
                 updates += 1;
                 for card in data["cards"].as_array().into_iter().flatten() {
                     cards_sent += 1;
