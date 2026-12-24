@@ -112,13 +112,22 @@ poll of its card.
     fallback, and opens it again when it is visible; a tab opened in the
     background does the same. From a stream's first failure until its next
     frame (or without `EventSource`, from the start) the page reloads the
-    frame, at once on the failure and then every 30 s, so a response lands
-    before the T3 parts expire (11), while the stream keeps retrying on its
-    backoff, a quiet retry counted as failed by the same 40 s timer. That reload sends `X-Dashboard-Fallback: 1`, and
+    frame, at once on the failure and then every 30 s, while the stream keeps
+    retrying on its backoff, a quiet retry counted as failed by the same 40 s
+    timer. Nothing makes that response land before the T3 parts expire (11):
+    a stream that goes quiet right after a ping with an older `authorized_at`
+    is found only by the 40 s timer, so its first reload can start after the
+    deadline. The T3 parts are then hidden until that reload's authorized
+    response brings them back. That reload sends `X-Dashboard-Fallback: 1`, and
     its response settles the membership itself, as the Others view's does, so
     no card waits at `checking` for a stream that is not there. One reload runs
     at a time. A view without a stream reloads its frame every 3 s, 12 times
-    at most, while its load says `states_refreshing`, as v0.92.0 did. An end other than `reauth`, or a `reauth` whose new connection
+    at most, while its load says `states_refreshing`, as v0.92.0 did. No
+    reload of the page's own applies after a change of view: Inertia accepts
+    a late answer of the same page and path, which would put the old view's
+    Boxes and URL back. A navigation cancels the reload that runs and starts
+    none until it finishes, and a change of view (back and forward too)
+    cancels what still runs; a follow-up counts a cancelled try among its 12. An end other than `reauth`, or a `reauth` whose new connection
     fails before its frame, first hides the T3 parts; a failed renewal hides
     them once, so a later fallback reload that brings them back keeps them. Then the page reloads,
     once a minute per reason in session storage; the same end again within the

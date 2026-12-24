@@ -6,7 +6,7 @@ import { beforeEach, mock, test } from 'node:test';
 import './support/register.mjs';
 
 const { dispatched, render } = await import('react');
-const { answer, reloads } = await import('@inertiajs/react');
+const { answer, answerAll, applied, navigate, reloads, resetRouter } = await import('@inertiajs/react');
 const { default: useDashboardStream, useStatesFollowUp } =
     await import('../../resources/js/hooks/useDashboardStream.ts');
 const { AUTHORIZED_FOR_MS } = await import('../../resources/js/hooks/dashboardState.ts');
@@ -80,9 +80,8 @@ beforeEach((context) => {
     mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.parse('2026-12-24T12:00:00Z') });
     context.after(() => mock.timers.reset());
     opened.length = 0;
-    reloads.length = 0;
+    resetRouter();
     dispatched.length = 0;
-    answer.props = {};
     globalThis.EventSource = QuietEventSource;
 });
 
@@ -197,4 +196,46 @@ test('a view with a stream has no follow-up: its stream brings the answer', () =
     seconds(30);
     assert.equal(reloads.length, 0);
     unmount();
+});
+
+// Inertia accepts a late reload of the same component and path: one that answers after the person changed the view
+// would put the old view's Boxes and URL back. A navigation's `finish` comes once its page is shown, before React
+// cleans up the effects of the old view.
+test('a reload never applies after a change of view', () => {
+    answer.later = true;
+    const unmount = render(() => useDashboardStream('active', frame()));
+
+    // The stream fails and the page asks for its frame; then the person picks another view.
+    opened.at(-1).onerror();
+    navigate('start');
+    // The fallback's next reload falls while the navigation runs.
+    seconds(31);
+    navigate('finish');
+    answerAll();
+    // Back or forward fires no navigation: the reload that runs when the view changes is cancelled too.
+    opened.at(-1).onerror();
+    seconds(31);
+    unmount();
+    answerAll();
+    assert.ok(reloads.length >= 2, `the page asked for its frame ${reloads.length} times`);
+    assert.equal(applied.length, 0, `${applied.length} of ${reloads.length} reloads applied`);
+});
+
+test('a follow-up never applies after a change of view', () => {
+    answer.later = true;
+    answer.props = { states_refreshing: true };
+    const unmount = render(() => useStatesFollowUp('others', true));
+
+    // A follow-up runs when the person picks another view, and the next one falls while the navigation runs.
+    seconds(3);
+    navigate('start');
+    seconds(3);
+    navigate('finish');
+    answerAll();
+    // Back or forward fires no navigation: the follow-up that runs when the view changes is cancelled too.
+    seconds(3);
+    unmount();
+    answerAll();
+    assert.ok(reloads.length >= 2, `the page followed up ${reloads.length} times`);
+    assert.equal(applied.length, 0, `${applied.length} of ${reloads.length} follow-ups applied`);
 });

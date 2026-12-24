@@ -90,6 +90,40 @@ function parsed(event: MessageEvent): unknown {
     }
 }
 
+type ReloadOptions = NonNullable<Parameters<typeof router.reload>[0]>;
+
+/**
+ * The reloads of one of the page's effects, which never apply after a change of view. Inertia accepts a late reload of
+ * the same component and path, so one that answers after the person chose another view would put the old view's Boxes
+ * and URL back. A navigation cancels the reload that runs and starts none until it finishes; `stop`, the effect's
+ * cleanup, cancels what still runs, also on back and forward, which fire no navigation. `reload` returns whether it
+ * started one.
+ */
+function ownReloads() {
+    let cancel: (() => void) | undefined;
+    let navigating = false;
+    const offStart = router.on('start', ({ detail: { visit } }) => {
+        if (visit.async) return;
+        navigating = true;
+        cancel?.();
+    });
+    const offFinish = router.on('finish', ({ detail: { visit } }) => {
+        if (!visit.async) navigating = false;
+    });
+    return {
+        reload(options: ReloadOptions) {
+            if (navigating) return false;
+            router.reload({ ...options, onCancelToken: (token) => (cancel = token.cancel) });
+            return true;
+        },
+        stop() {
+            offStart();
+            offFinish();
+            cancel?.();
+        },
+    };
+}
+
 /** The props a follow-up reloads: the frame, and whether `sc ls` still runs behind the page. */
 const FOLLOWED_PROPS = [...FRAME_PROPS, 'states_refreshing'];
 /** A follow-up reloads every 3 seconds, 12 times at most: 36 seconds, past `sc ls`'s 30-second timeout. */
@@ -104,24 +138,35 @@ export function useStatesFollowUp(view: View, refreshing: boolean) {
     const follows = refreshing && !STREAMED.includes(view);
     useEffect(() => {
         if (!follows) return;
+        const reloads = ownReloads();
         let left = FOLLOW_UPS;
         let timer: number | undefined;
+        // Each try counts, also one that a navigation cancelled or held back: a navigation that keeps the view, such
+        // as a card's action, does not run this effect again.
+        const next = (more: boolean) => {
+            left -= 1;
+            if (more && left > 0) follow();
+        };
         const follow = () => {
-            timer = window.setTimeout(
-                () =>
-                    router.reload({
-                        only: FOLLOWED_PROPS,
-                        onSuccess: (page) => {
-                            left -= 1;
-                            if (page.props.states_refreshing && left > 0) follow();
-                        },
-                    }),
-                FOLLOW_UP_MS,
-            );
+            timer = window.setTimeout(() => {
+                let more = true;
+                const started = reloads.reload({
+                    only: FOLLOWED_PROPS,
+                    onSuccess: (page) => {
+                        more = Boolean(page.props.states_refreshing);
+                    },
+                    onFinish: () => next(more),
+                });
+                if (!started) next(true);
+            }, FOLLOW_UP_MS);
         };
         follow();
-        return () => window.clearTimeout(timer);
-    }, [follows]);
+        return () => {
+            // The cancelled reload's `onFinish` sets a new timer, which the next line clears.
+            reloads.stop();
+            window.clearTimeout(timer);
+        };
+    }, [follows, view]);
 }
 
 /**
@@ -132,7 +177,8 @@ export function useStatesFollowUp(view: View, refreshing: boolean) {
  * older connection are dropped. A visible tab whose connection is quiet for 40 seconds opens a new one, which counts as
  * a failed connection, so a stream that a proxy holds back ends in the fallback. From the first failure until a frame
  * arrives (or without `EventSource`, from the start) the page reloads its frame, at once on a failure and then every
- * 30 seconds, while the stream retries; one reload runs at a time, and its response is dropped when a stream event or ping arrived after it started. A
+ * 30 seconds, while the stream retries; one reload runs at a time, none applies after a change of view (`ownReloads`), and its response is dropped when a
+ * stream event or ping arrived after it started. A
  * stream that ends for any reason but `reauth`, or whose `reauth` connection fails before its frame (once per renewal), first
  * hides the T3 parts (`withheld`), then reloads the page, once a minute per reason, or retries the stream; where the browser refuses session storage it
  * never reloads itself and offers a Reload button. A hidden tab, also one
@@ -180,13 +226,14 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
         let asleep = false;
         // The stream ended for `reauth` and its new connection brought no frame yet.
         let renewing = false;
+        const reloads = ownReloads();
 
         const reload = (fallback = false) => {
             if (reloadRunning.current) return;
             reloadRunning.current = true;
             reloading.current = applied.current;
             let answered = false;
-            router.reload({
+            const started = reloads.reload({
                 only: FRAME_PROPS,
                 headers: fallback ? FALLBACK_HEADERS : {},
                 onSuccess: () => {
@@ -198,6 +245,9 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
                     if (!answered) reloading.current = undefined;
                 },
             });
+            if (started) return;
+            reloadRunning.current = false;
+            reloading.current = undefined;
         };
         const close = () => {
             connection += 1;
@@ -342,6 +392,7 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
         return () => {
             closed = true;
             close();
+            reloads.stop();
             window.clearTimeout(reconnect);
             window.clearTimeout(hidden);
             window.clearInterval(checking);
