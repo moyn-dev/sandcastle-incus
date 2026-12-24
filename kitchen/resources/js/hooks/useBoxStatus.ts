@@ -263,7 +263,8 @@ function parse(value: unknown): BoxStatus | null {
         !(value.issue_state === null || oneOf(value.issue_state, ['open', 'closed', 'merged'])) ||
         !(value.title === null || typeof value.title === 'string') ||
         typeof value.stale !== 'boolean' ||
-        !(value.refreshing === undefined || typeof value.refreshing === 'boolean')
+        !(value.refreshing === undefined || typeof value.refreshing === 'boolean') ||
+        !(value.github_hidden === undefined || typeof value.github_hidden === 'boolean')
     )
         return null;
     return {
@@ -273,6 +274,7 @@ function parse(value: unknown): BoxStatus | null {
         threads: (value.threads ?? null) as BoxThreads | null,
         // Absent from a Kitchen before #567.
         refreshing: value.refreshing === true,
+        github_hidden: value.github_hidden === true,
         // Absent from a Kitchen before #548; a line the card cannot read is left out, not the whole status.
         changes: changes(value.changes) ? value.changes : null,
     };

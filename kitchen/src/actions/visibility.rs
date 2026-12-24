@@ -4,9 +4,10 @@
 //!
 //! Each live answer is also stored, per person and repository ([`stored`]), for a
 //! launcher's own Box alone: its cached GitHub fields are shown while the launcher's last answer
-//! is an allow younger than five minutes (#567), and while it is a refusal younger than that, the
-//! title and issue state the Kitchen recorded are hidden too. Every row of a list, `find_box`, `access` and
-//! the ways onto a Box ask GitHub live.
+//! is an allow younger than five minutes (#567). While it is a refusal, of any age, nothing GitHub
+//! said of the Box is shown, nor the title and issue state the Kitchen recorded, until a newer
+//! live ask with the launcher's token allows them again. Every row of a list, `find_box`, `access`
+//! and the ways onto a Box ask GitHub live.
 
 use std::collections::HashMap;
 
@@ -21,15 +22,30 @@ use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, Repository, 
 use crate::models::{BoxRecord, User};
 
 const STORE: &str = "database";
-/// A stored answer older than this shows nothing: it is the web terminal's `GITHUB_TOLERANCE`, as
+/// A stored allow older than this shows nothing: it is the web terminal's `GITHUB_TOLERANCE`, as
 /// far behind GitHub as the Kitchen lets anything be.
-const STORED_USABLE_SECONDS: i64 = 5 * 60;
+const ALLOW_USABLE_SECONDS: i64 = 5 * 60;
+/// How long an answer is stored: a refusal holds until a newer answer, so it outlives any idle
+/// stretch of a launcher's Dashboard.
+const STORED_DAYS: i64 = 7;
 
 /// GitHub's last answer to what a person may do with a repository.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Stored {
     pub access: RepositoryAccess,
     pub at: Timestamp,
+}
+
+impl Stored {
+    /// GitHub refused the person the repository. A refusal counts whatever its age.
+    pub fn refuses(&self) -> bool {
+        self.access < RepositoryAccess::Read
+    }
+
+    /// GitHub let the person read the repository less than five minutes ago.
+    pub fn allows(&self) -> bool {
+        !self.refuses() && Timestamp::from(laravel::now()).duration_since(self.at).as_secs() < ALLOW_USABLE_SECONDS
+    }
 }
 
 /// The signed-in person, asking what they may see. The token is read from its source only when a
@@ -164,37 +180,29 @@ fn stored_key(user_id: u64, repository: &Repository) -> String {
 }
 
 /// Keeps GitHub's answer to what the person may do with the repository, which a live ask just
-/// gave.
+/// gave with their token. It replaces the answer stored before, a refusal among them.
 pub async fn store(user_id: u64, repository: &Repository, access: RepositoryAccess) -> laravel::Result<()> {
     let stored = Stored {
         access,
         at: Timestamp::from(laravel::now()),
     };
     cache::store(STORE)?
-        .put(
-            &stored_key(user_id, repository),
-            &stored,
-            STORED_USABLE_SECONDS.seconds(),
-        )
+        .put(&stored_key(user_id, repository), &stored, STORED_DAYS.days())
         .await
 }
 
-/// GitHub's last answer for the person and repository while it is younger than five minutes.
-/// GitHub is not asked.
+/// GitHub's last answer for the person and repository, of any age. GitHub is not asked.
 pub async fn stored(user_id: u64, repository: &Repository) -> laravel::Result<Option<Stored>> {
-    let stored: Option<Stored> = cache::store(STORE)?
+    Ok(cache::store(STORE)?
         .get(&stored_key(user_id, repository))
         .await
-        .unwrap_or(None);
-
-    Ok(stored
-        .filter(|stored| Timestamp::from(laravel::now()).duration_since(stored.at).as_secs() < STORED_USABLE_SECONDS))
+        .unwrap_or(None))
 }
 
-/// Whether GitHub's last answer for the person and repository, younger than five minutes, refused
-/// them the repository. A missing or older answer is no refusal.
+/// Whether GitHub's last answer for the person and repository refused them the repository,
+/// however long ago. A missing answer is no refusal.
 pub async fn denied(user_id: u64, repository: &Repository) -> laravel::Result<bool> {
     Ok(stored(user_id, repository)
         .await?
-        .is_some_and(|stored| stored.access < RepositoryAccess::Read))
+        .is_some_and(|stored| stored.refuses()))
 }

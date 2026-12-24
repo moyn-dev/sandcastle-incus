@@ -112,6 +112,11 @@ pub struct BoxStatus {
     /// Within 30 seconds of a failed ask GitHub is not asked again, and this is `false`.
     #[serde(default)]
     pub refreshing: bool,
+    /// GitHub's fields are withheld from this viewer: their stored answer is a refusal, or no
+    /// allow younger than five minutes. The card then shows what this status holds and nothing of
+    /// its row's. Always `false` in a stored status.
+    #[serde(default)]
+    pub github_hidden: bool,
 }
 
 /// The Box's status for a person who sees the Box, at once: the last answer GitHub gave, and
@@ -124,9 +129,11 @@ pub struct BoxStatus {
 /// GitHub's last answer for them and the repository is an allow younger than five minutes
 /// ([`visibility::stored`]); otherwise the status leaves GitHub's fields out until the ask behind
 /// it, which asks the repository first, says they may read it. After a refusal the repository is
-/// asked again 30 seconds later. While that refusal is younger than five minutes, no status is
-/// shown however fresh, since another viewer may have just asked for it, and neither the title nor
-/// the issue state the Kitchen recorded, which a webhook keeps current.
+/// asked again 30 seconds later. While the launcher's newest answer is a refusal, of any age, no
+/// status is shown however fresh, since another viewer may have just asked for it, and neither the
+/// title nor the issue state the Kitchen recorded, which a webhook keeps current. Only a newer
+/// allow, from an ask behind with the launcher's token, lifts it. A status that leaves GitHub's
+/// fields out says so (`github_hidden`).
 pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<BoxStatus> {
     let store = cache::store(STORE)?;
     let key = key(record)?;
@@ -134,7 +141,7 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
         true => visibility::stored(viewer.user.id, &record.target()?.repository).await?,
         false => None,
     };
-    let denied = answer.is_some_and(|answer| answer.access < RepositoryAccess::Read);
+    let denied = answer.is_some_and(|answer| answer.refuses());
     // An answer of another shape, from before a deploy, is no answer...
     let last: Option<BoxStatus> = store.get(&key).await.unwrap_or(None);
     if !denied
@@ -145,8 +152,7 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
     {
         return Ok(last.clone());
     }
-    let shown =
-        record.user_id != viewer.user.id || answer.is_some_and(|answer| answer.access >= RepositoryAccess::Read);
+    let shown = record.user_id != viewer.user.id || answer.is_some_and(|answer| answer.allows());
     let denied_lately =
         denied && answer.is_some_and(|answer| now().duration_since(answer.at).as_secs() < RETRY_SECONDS);
     let last = if shown { last } else { None };
@@ -158,7 +164,7 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
         Err(error) if error.is::<GitHubTokenNeeded>() => None,
         Err(error) => {
             tracing::info!(machine = %record.machine, %error, "a Box's pull request status is stale");
-            return Ok(hidden_if(denied, stale(last, record)));
+            return Ok(hidden_if(denied, !shown, stale(last, record)));
         }
     };
     let failed_at: Option<Timestamp> = store.get(&failed_key(&key)).await.unwrap_or(None);
@@ -168,6 +174,7 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
     }
     Ok(hidden_if(
         denied,
+        !shown,
         BoxStatus {
             stale: failed_at.is_some(),
             refreshing,
@@ -176,9 +183,13 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
     ))
 }
 
-/// The status without the title and issue state the Kitchen recorded, for a launcher GitHub
-/// refused the repository.
-fn hidden_if(denied: bool, status: BoxStatus) -> BoxStatus {
+/// The status as `withheld` leaves it, marked `github_hidden`, and without the title and issue
+/// state the Kitchen recorded for a launcher GitHub refused the repository.
+fn hidden_if(denied: bool, withheld: bool, status: BoxStatus) -> BoxStatus {
+    let status = BoxStatus {
+        github_hidden: withheld,
+        ..status
+    };
     match denied {
         true => BoxStatus {
             issue_state: None,
@@ -260,6 +271,7 @@ fn stale(last: Option<BoxStatus>, record: &BoxRecord) -> BoxStatus {
         stale: true,
         checked_at: None,
         refreshing: false,
+        github_hidden: false,
     });
 
     BoxStatus {
@@ -344,6 +356,7 @@ async fn asked(token: &Token, person: u64, record: &BoxRecord) -> laravel::Resul
         stale: false,
         checked_at: Some(now()),
         refreshing: false,
+        github_hidden: false,
     })
 }
 

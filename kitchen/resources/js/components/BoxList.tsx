@@ -292,7 +292,8 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
     const old = !!state && (state.stale || t3.failures > 0);
     const github = useBoxStatus(box.machine);
     const issueState = github.status ? github.status.issue_state : box.issue_state;
-    const title = github.status?.title ?? box.title;
+    // A status that withholds GitHub's fields drops the row's title too: the attention poll never replaces it.
+    const title = github.status?.github_hidden ? github.status.title : (github.status?.title ?? box.title);
     const running = box.state === 'running';
     const usage = running ? github.status?.usage : null;
     const activity = running ? github.status?.activity : null;

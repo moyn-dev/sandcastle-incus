@@ -9,7 +9,7 @@ use crate::actions::archives;
 use crate::actions::box_list::{self, BoxRow, States, View};
 use crate::actions::dashboard::{self, Attention};
 use crate::actions::github::GitHubSource;
-use crate::actions::others_counts::{self, Others};
+use crate::actions::others_counts::{self, Listed, Others};
 use crate::actions::sc::{self, Machine, MachineState};
 use crate::actions::visibility::Viewer;
 use crate::config::github::GitHub;
@@ -97,18 +97,30 @@ pub async fn show(
         View::Deleted => (Vec::new(), None),
     };
     let mut archives = Vec::new();
+    let mut others_archives = 0;
     if view == View::Deleted {
         for (archive, access) in box_list::deleted(&mut viewer).await? {
+            others_archives += usize::from(archive.user_id != user.id);
             archives.push(summary(&archive, access).await?);
         }
     }
-    // A view that lists others' Boxes or archives counts its rows.
+    // A view that lists others' Boxes or archives counts its rows. With every row answered live,
+    // it stores the number it found, so the next poll does not bring back an older one.
     let listed = viewer.github_error().is_none();
     if others != Others::NoToken {
-        match view {
-            View::Others => counts.others = listed.then_some(boxes.len()),
-            View::Deleted => counts.deleted = listed.then_some(archives.len()),
-            View::Active | View::Mine => {}
+        let found = match view {
+            View::Others => {
+                counts.others = listed.then_some(boxes.len());
+                Some(Listed::Boxes(boxes.len()))
+            }
+            View::Deleted => {
+                counts.deleted = listed.then_some(archives.len());
+                Some(Listed::Deleted(others_archives))
+            }
+            View::Active | View::Mine => None,
+        };
+        if listed && let Some(found) = found {
+            others_counts::listed(&user, found).await?;
         }
     }
 

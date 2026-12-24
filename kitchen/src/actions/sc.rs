@@ -61,7 +61,11 @@ pub async fn running(machine: &str) -> laravel::Result<bool> {
 pub async fn machines() -> laravel::Result<Vec<Machine>> {
     let asked_at = Timestamp::from(laravel::now());
     let listed = listed().await;
-    if let Err(error) = keep(listed.as_deref().ok(), asked_at).await {
+    let ended = Ended {
+        asked_at,
+        finished_at: Timestamp::from(laravel::now()),
+    };
+    if let Err(error) = keep(listed.as_deref().ok(), ended).await {
         tracing::warn!(%error, "the Machines' listing was not kept");
     }
 
@@ -135,8 +139,10 @@ pub struct Kept {
     /// `None` before `sc ls` answered once.
     pub machines: Option<Vec<Machine>>,
     pub observed_at: Option<Timestamp>,
-    /// When `sc ls` last failed, if that was after `observed_at`.
+    /// When `sc ls` was last asked for a listing that failed, if that was after `observed_at`.
     pub failed_at: Option<Timestamp>,
+    /// When the newest of the kept listing and the last failure ended.
+    pub finished_at: Option<Timestamp>,
 }
 
 impl Kept {
@@ -145,20 +151,29 @@ impl Kept {
         self.observed_at.map(seconds_since)
     }
 
-    /// Whether a listing is worth asking for: the kept one is missing or older than
-    /// [`KEPT_FRESH_SECONDS`], and Sandcastle did not just fail to answer.
+    /// Whether a listing is worth asking for: no listing or failure ended in the last
+    /// [`KEPT_FRESH_SECONDS`]. It is measured from when they ended, since one `sc ls` may take
+    /// up to 30 seconds.
     pub fn due(&self) -> bool {
-        self.age().is_none_or(|age| age >= KEPT_FRESH_SECONDS)
-            && self.failed_at.is_none_or(|at| seconds_since(at) >= KEPT_FRESH_SECONDS)
+        self.finished_at
+            .is_none_or(|at| seconds_since(at) >= KEPT_FRESH_SECONDS)
     }
 }
 
 /// One answer of `sc ls`, as it is stored. `observed_at` is when it was asked for, so that of two
-/// listings that overlap the one asked for later is kept.
+/// listings that overlap the one asked for later is kept; `finished_at` is when it ended.
 #[derive(Serialize, Deserialize)]
 struct Listed {
     machines: Vec<Machine>,
     observed_at: Timestamp,
+    finished_at: Timestamp,
+}
+
+/// When one `sc ls` was asked for and when it ended. A failure is stored as this.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+struct Ended {
+    asked_at: Timestamp,
+    finished_at: Timestamp,
 }
 
 /// A kept listing younger than this is not asked for again.
@@ -185,28 +200,29 @@ fn seconds_since(at: Timestamp) -> i64 {
     Timestamp::from(laravel::now()).duration_since(at).as_secs()
 }
 
-/// Keeps a listing asked for at `asked_at`, or the time a listing failed. A failure is kept under
+/// Keeps a listing, or when a failed one was asked for and ended. A failure is kept under
 /// a key of its own, so it never writes back a listing it read, and a listing replaces the kept
 /// one only when it was asked for later. The read, compare and write hold a short lock, so of two
 /// listings that end together the older one never writes last. One that does not get the lock
 /// within [`KEEP_WAIT_SECONDS`] is not kept: another writer held it that long.
-async fn keep(listed: Option<&[Machine]>, asked_at: Timestamp) -> laravel::Result<()> {
+async fn keep(listed: Option<&[Machine]>, ended: Ended) -> laravel::Result<()> {
     let store = cache::store(STORE)?;
     let key = kept_key()?;
     let Some(machines) = listed else {
-        return store.put(&failed_key(&key), asked_at, 7.days()).await;
+        return store.put(&failed_key(&key), ended, 7.days()).await;
     };
     let kept = store
         .lock(&format!("{key}:keeping"), KEEP_LEASE_SECONDS.seconds())
         .block(KEEP_WAIT_SECONDS.seconds())
         .get(|| async {
             let kept: Option<Listed> = store.get(&key).await.unwrap_or(None);
-            if kept.is_some_and(|kept| kept.observed_at >= asked_at) {
+            if kept.is_some_and(|kept| kept.observed_at >= ended.asked_at) {
                 return Ok(());
             }
             let listed = Listed {
                 machines: machines.to_vec(),
-                observed_at: asked_at,
+                observed_at: ended.asked_at,
+                finished_at: ended.finished_at,
             };
             store.put(&key, &listed, 7.days()).await
         })
@@ -224,15 +240,22 @@ pub async fn kept() -> laravel::Result<Kept> {
         return Ok(Kept::default());
     };
     let store = cache::store(STORE)?;
-    // A listing of another shape, from before a deploy, is no listing.
+    // A listing or failure of another shape, from before a deploy, is none.
     let listed: Option<Listed> = store.get(&key).await.unwrap_or(None);
-    let failed_at: Option<Timestamp> = store.get(&failed_key(&key)).await.unwrap_or(None);
+    let failed: Option<Ended> = store.get(&failed_key(&key)).await.unwrap_or(None);
     let observed_at = listed.as_ref().map(|listed| listed.observed_at);
+    let finished_at = listed
+        .as_ref()
+        .map(|listed| listed.finished_at)
+        .max(failed.map(|failed| failed.finished_at));
 
     Ok(Kept {
         machines: listed.map(|listed| listed.machines),
         observed_at,
-        failed_at: failed_at.filter(|failed| observed_at.is_none_or(|observed| *failed > observed)),
+        failed_at: failed
+            .map(|failed| failed.asked_at)
+            .filter(|failed| observed_at.is_none_or(|observed| *failed > observed)),
+        finished_at,
     })
 }
 

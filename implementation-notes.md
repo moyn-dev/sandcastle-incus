@@ -158,6 +158,29 @@ decisions live in `docs/adr/`. Newest first.
 - **The card's `as of` comes from `checked_at` and the page's clock** (`StatusAge` with `useNow`), shown past 20
   seconds, in a component of its own so the clock re-renders the label and not the card.
 
+## 2026-12-24: what the fourth review of step 1 found (#567)
+
+- **A refusal stays in force until GitHub allows again.** A stored refusal lapsed after five minutes, and then a
+  coworker's fresh shared status reached the refused launcher. Answers are now stored for seven days; an allow still
+  counts for five minutes (`Stored::allows`), a refusal whatever its age (`Stored::refuses`). Only an ask behind with
+  the launcher's token, which stores a newer answer, lifts it. Seven days, not forever: past it the answer is missing,
+  which still withholds the cached GitHub fields (no allow), and shows only the record's own title. Rejected: a
+  separate refusal key, which would be a second answer to reconcile with the first.
+- **`github_hidden` on the status.** The card fell back to its row's title when the status had `title: null`, and the
+  attention poll never replaces the row. The flag is set whenever the gate withheld GitHub's fields (refusal or no
+  recent allow), and the card then never falls back. A stored status always has `false`; the flag is the viewer's.
+  No frontend test: the Kitchen has no frontend test setup, so the card is covered by typecheck and lint only.
+- **A live Others or Deleted view writes the number it found** (`others_counts::listed`). It keeps the stored `at`
+  rather than now, as the brief suggested: the record's other numbers are as old as their count, and `counts_as_of`
+  must not make them look newer. It records `listed_at`, and a count behind that began before it is not stored, so
+  a count started before the revocation cannot write the older, higher number back. Without stored numbers nothing
+  is written: there is nothing older to replace. The compare and write of a count take no extra lock; the window is
+  one cache read, and the next count corrects it.
+- **Whether `sc ls` is due is measured from when the last one ended.** The listing keeps `observed_at` (asked for,
+  for newer-wins and the age shown) and `finished_at`; a failure is stored as `{ asked_at, finished_at }`. `due` is
+  the later end of the two older than 15 seconds. A failure of the old shape (a bare time) reads as none after a
+  deploy, as a listing of an old shape already did.
+
 ## 2026-12-24: what the third review of step 1 found (#567)
 
 - **A confirmed refusal hides the recorded title and issue state too.** The webhook keeps a Box record's `title` and

@@ -1466,3 +1466,123 @@ async fn a_listing_is_kept_only_under_the_listing_lock(app: Application) -> lara
 
     Ok(())
 }
+
+/// Whether a new `sc ls` is due is measured from when the last one ended, success or failure
+/// (#567): a listing that took 25 seconds and ended just now is not asked for again, so a page
+/// that follows its refresh does not start a second one at once.
+#[laravel::test(app = simulated_app)]
+async fn a_listing_that_just_ended_is_not_due_however_long_it_took(app: Application) -> laravel::Result<()> {
+    let (bob, _, _) = everyones_boxes(&app).await?;
+    app.freeze_time();
+    let slow = |listed: Option<&'static [&'static str]>| {
+        let app = app.clone();
+        process::fake()
+            .with("sc ls --json *", move |_: &process::Invocation| {
+                app.travel(25.seconds());
+                match listed {
+                    Some(running) => process::result().output(listing(running)),
+                    None => process::result().exit_code(1),
+                }
+            })
+            .prevent_stray_processes()
+    };
+
+    let listed = slow(Some(&["bob-kitchen-7"]));
+    keep_listing().await;
+    drop(listed);
+    let kept = sc::kept().await?;
+    assert_eq!(kept.age(), Some(25));
+    assert!(!kept.due());
+    let processes = process::fake().prevent_stray_processes();
+    app.get("/?view=mine")
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .equals("boxes.0.state", "running")
+        .equals("states_refreshing", false)
+        .etc();
+    drop(processes);
+
+    app.travel(16.seconds());
+    assert!(sc::kept().await?.due());
+    let failing = slow(None);
+    keep_listing().await;
+    drop(failing);
+    let kept = sc::kept().await?;
+    assert!(kept.failed_at.is_some());
+    assert!(!kept.due());
+    let processes = process::fake().prevent_stray_processes();
+    app.get("/?view=mine")
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .equals("states_refreshing", false)
+        .etc();
+    processes.assert_nothing_ran();
+
+    Ok(())
+}
+
+/// A view that lists others' Boxes or archives with live answers stores the number it found
+/// (#567): once Alice's access went, the Others and Deleted views find none of Bob's, and the
+/// attention poll after them says 0, not the higher number counted before.
+#[laravel::test(app = live_app)]
+async fn a_live_others_or_deleted_view_stores_the_number_it_found(app: Application) -> laravel::Result<()> {
+    let _processes = sc_listing(&[]);
+    let kitchen = Arc::new(AtomicU16::new(200));
+    let _http = github_reading_kitchen(&kitchen);
+    let alice = alice_through_github(&app).await;
+    let bob = User::factory().create().await?;
+    launched(&bob.login, "kitchen", 9).await?;
+    create!(Archive {
+        file: "bob.tar.zst",
+        machine: format!("{}-kitchen-1", bob.login),
+        user_id: bob.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "issues",
+        number: 1_u64,
+        branch: "issues/1",
+        launched_at: laravel::now(),
+        bytes: 1_u64,
+        tar_sha256: "0".repeat(64),
+        tar_bytes: 1_u64,
+        deleted_at: laravel::now(),
+    })
+    .await?;
+    keep_listing().await;
+    counted_others(&app, &alice, json!(1))
+        .await
+        .assert_inertia()
+        .equals("counts.deleted", 1)
+        .etc();
+    let poll = ["attention", "counts", "counts_as_of"];
+
+    kitchen.store(404, Ordering::SeqCst);
+    let others = app.get("/?view=others").with_cookies_from(&alice).await;
+    assert!(machines_of(&others).is_empty());
+    others.assert_inertia().equals("counts.others", 0).etc();
+    others
+        .assert_inertia()
+        .reload_only(&poll)
+        .await
+        .equals("counts.others", 0)
+        .equals("counts.deleted", 1)
+        .etc();
+
+    let deleted = app.get("/?view=deleted").with_cookies_from(&alice).await;
+    deleted
+        .assert_inertia()
+        .has_count("archives", 0)
+        .equals("counts.deleted", 0)
+        .etc();
+    deleted
+        .assert_inertia()
+        .reload_only(&poll)
+        .await
+        .equals("counts.others", 0)
+        .equals("counts.deleted", 0)
+        .etc();
+
+    Ok(())
+}

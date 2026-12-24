@@ -37,6 +37,19 @@ pub struct OthersCounts {
     pub running: usize,
     /// When the count began.
     pub at: Timestamp,
+    /// When a view that lists others' Boxes or archives last wrote the number it found
+    /// ([`listed`]). A count that began before it is not stored.
+    #[serde(default)]
+    pub listed_at: Option<Timestamp>,
+}
+
+/// A number a view found, listing every row with live answers.
+#[derive(Debug, Clone, Copy)]
+pub enum Listed {
+    /// Others' Boxes, as the Others view lists them.
+    Boxes(usize),
+    /// Others' archives, as the Deleted view lists them.
+    Deleted(usize),
 }
 
 /// What a page knows of the numbers.
@@ -64,6 +77,7 @@ pub async fn of(source: GitHubSource<'_>, user: &User) -> laravel::Result<Others
             deleted: 0,
             running: 0,
             at: now(),
+            listed_at: None,
         }));
     }
     let stored: Option<OthersCounts> = cache::store(STORE)?.get(&key(user)).await.unwrap_or(None);
@@ -82,6 +96,32 @@ fn key(user: &User) -> String {
     format!("others-counts:{}", user.id)
 }
 
+/// Writes a number a view just found with live answers into the person's stored numbers, so a
+/// count stored before it, which may be higher, is not shown again. The numbers keep the time
+/// their count began, since the others are as old as that. Without stored numbers nothing is
+/// written: the next count finds them.
+pub async fn listed(user: &User, found: Listed) -> laravel::Result<()> {
+    let store = cache::store(STORE)?;
+    let Some(stored) = store.get::<OthersCounts>(&key(user)).await.unwrap_or(None) else {
+        return Ok(());
+    };
+    let listed_at = Some(now());
+    let counts = match found {
+        Listed::Boxes(boxes) => OthersCounts {
+            boxes,
+            listed_at,
+            ..stored
+        },
+        Listed::Deleted(deleted) => OthersCounts {
+            deleted,
+            listed_at,
+            ..stored
+        },
+    };
+
+    store.put(&key(user), &counts, USABLE_SECONDS.seconds()).await
+}
+
 async fn anything_of_others(user: &User) -> laravel::Result<bool> {
     Ok(BoxRecord::query()
         .filter(BoxRecord::user_id.ne(user.id))
@@ -95,9 +135,9 @@ async fn anything_of_others(user: &User) -> laravel::Result<bool> {
 }
 
 /// Counts in the background and stores the numbers, unless GitHub failed to answer for a
-/// repository: then the stored numbers stay as they were. One count per person runs at a time,
-/// across the Kitchen's processes, and its numbers are stored only within its deadline and while
-/// it still holds the lock.
+/// repository or a view wrote a number after the count began: then the stored numbers stay as
+/// they were. One count per person runs at a time, across the Kitchen's processes, and its
+/// numbers are stored only within its deadline and while it still holds the lock.
 fn count_behind(token: Token, user: User) -> laravel::Result<()> {
     task::background(async move {
         let lock = cache::store(STORE)?.lock(&format!("{}:counting", key(&user)), LEASE_SECONDS.seconds());
@@ -111,10 +151,13 @@ fn count_behind(token: Token, user: User) -> laravel::Result<()> {
                     );
                     return Ok(());
                 };
-                if lock.refresh().await? {
-                    cache::store(STORE)?
-                        .put(&key(&user), &counts, USABLE_SECONDS.seconds())
-                        .await?;
+                let store = cache::store(STORE)?;
+                let stored: Option<OthersCounts> = store.get(&key(&user)).await.unwrap_or(None);
+                let overtaken = stored
+                    .and_then(|stored| stored.listed_at)
+                    .is_some_and(|listed_at| listed_at > counts.at);
+                if !overtaken && lock.refresh().await? {
+                    store.put(&key(&user), &counts, USABLE_SECONDS.seconds()).await?;
                 }
                 Ok(())
             });
@@ -180,6 +223,7 @@ async fn counted(token: Token, user: &User) -> laravel::Result<Option<OthersCoun
         deleted,
         running,
         at,
+        listed_at: None,
     }))
 }
 

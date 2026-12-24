@@ -251,7 +251,10 @@ async fn revoked_bob(app: &Application, path: &str) -> laravel::Result<(TestResp
     let user = User::first_where(User::login.eq("bob")).await?.expect("signed in");
     let repository = "moyn-dev/kitchen".parse()?;
     for _ in 0..1000 {
-        if visibility::stored(user.id, &repository).await?.is_some() {
+        if visibility::stored(user.id, &repository)
+            .await?
+            .is_some_and(|stored| stored.refuses())
+        {
             break;
         }
         laravel::task::sleep(10.milliseconds()).await;
@@ -277,13 +280,13 @@ async fn a_launcher_who_lost_access_gets_no_cached_github_fields(app: Applicatio
     checking
         .assert_ok()
         .assert_json(json!({ "pull": null, "pulls": [], "title": "Recorded title 12", "checked_at": null }))
-        .assert_json(json!({ "refreshing": true }));
+        .assert_json(json!({ "refreshing": true, "github_hidden": true }));
     checking.assert_dont_see("Simulated pull request 12");
 
     let refused = app.get(&path).with_cookies_from(&bob_without).await;
     refused
         .assert_json(json!({ "pull": null, "pulls": [], "title": null, "issue_state": null, "checked_at": null }))
-        .assert_json(json!({ "refreshing": false }));
+        .assert_json(json!({ "refreshing": false, "github_hidden": true }));
     refused.assert_dont_see("Simulated pull request 12");
     refused.assert_dont_see("Recorded title 12");
 
@@ -329,7 +332,8 @@ async fn a_refused_launcher_sees_no_title_or_issue_state_a_webhook_recorded(app:
 }
 
 /// A refusal wins over a status another person asked GitHub for a moment ago: Carol, who writes
-/// to the repository, refreshes the status of Bob's Box, and Bob, refused, gets none of it.
+/// to the repository, refreshes the status of Bob's Box, and Bob, refused, gets none of it. The
+/// refusal holds past five minutes, until GitHub lets Bob read the repository again.
 #[laravel::test(app = simulated_app)]
 async fn a_refused_launcher_gets_no_status_a_coworker_just_refreshed(app: Application) -> laravel::Result<()> {
     let bob = sign_in(&app, "bob").await;
@@ -345,7 +349,27 @@ async fn a_refused_launcher_gets_no_status_a_coworker_just_refreshed(app: Applic
 
     let refused = app.get(&path).with_cookies_from(&bob_without).await;
     refused.assert_json(json!({ "pull": null, "pulls": [], "title": null, "issue_state": null, "checked_at": null }));
+    refused.assert_json(json!({ "github_hidden": true }));
     refused.assert_dont_see("Simulated pull request 12");
+
+    app.travel(6.minutes());
+    answered(&app, &carol, &path)
+        .await
+        .assert_json(json!({ "pull": { "number": 12 }, "stale": false, "github_hidden": false }));
+    let still = app.get(&path).with_cookies_from(&bob_without).await;
+    still.assert_json(json!({ "pull": null, "pulls": [], "title": null, "issue_state": null, "checked_at": null }));
+    still.assert_json(json!({ "github_hidden": true }));
+    still.assert_dont_see("Simulated pull request 12");
+    still.assert_dont_see("Recorded title 12");
+
+    // GitHub lets Bob read the repository again: the ask behind with his token lifts the refusal.
+    app.travel(31.seconds());
+    let bob_again = sign_in(&app, "bob").await;
+    answered(&app, &bob_again, &path).await.assert_json(json!({
+        "pull": { "number": 12 },
+        "title": "Simulated pull request 12",
+        "github_hidden": false,
+    }));
 
     Ok(())
 }
