@@ -1077,7 +1077,7 @@ async fn the_tick_asks_a_box_that_gives_no_state_again_only_after_a_while(app: A
 fn codex_and_sc(
     latest: impl Into<client::FakeHandler>,
     list: impl Into<client::FakeHandler>,
-    sc_latest: Value,
+    sc_latest: impl Into<client::FakeHandler>,
 ) -> client::HttpFake {
     publishers(client::fake())
         .with("api.github.com/repos/openai/codex/releases/latest", latest)
@@ -1126,12 +1126,12 @@ async fn a_list_that_answers_504_leaves_the_newest_release_from_releases_latest_
                 codex_release("0.179.0", false),
                 codex_release("0.178.0", false)
             ]),
-            json!({}),
+            404,
         );
         upstream::refresh().await?;
     }
     {
-        let _list_fails = codex_and_sc(codex_release("0.180.0", false), 504, json!({}));
+        let _list_fails = codex_and_sc(codex_release("0.180.0", false), 504, 404);
         upstream::refresh().await?;
     }
     assert_eq!(table_line("codex").await?, "codex\t0.180.0");
@@ -1163,7 +1163,7 @@ async fn a_failing_releases_latest_leaves_the_list_to_choose_as_before(_app: App
     let _latest_fails = codex_and_sc(
         client::failed_connection(),
         json!([codex_release("0.181.0-alpha.2", true), codex_release("0.180.0", false)]),
-        json!({}),
+        404,
     );
     upstream::refresh().await?;
     assert_eq!(table_line("codex").await?, "codex\t0.180.0");
@@ -1250,5 +1250,54 @@ async fn a_refresh_asks_each_repository_twice_and_an_unchanged_answer_is_a_304(
         "codex\t0.180.0",
         "a 304 keeps what was read"
     );
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_changed_first_page_that_reaches_a_kept_release_ends_the_list_there(
+    _app: Application,
+) -> laravel::Result<()> {
+    // A full page of 20, so only reaching a kept release can end the list after page 1.
+    let page = |newest: &str| {
+        let mut releases = vec![codex_release(newest, false)];
+        releases.extend((0..18).map(|n| codex_release(&format!("0.181.0-alpha.{n}"), true)));
+        releases.push(codex_release("0.179.0", false));
+        Value::Array(releases)
+    };
+    let codex_pages = |list: Value| {
+        publishers(client::fake())
+            .with("api.github.com/repos/openai/codex/releases/latest", 404)
+            .with("api.github.com/repos/openai/codex/releases?*", list)
+            .with("api.github.com/repos/*/releases/latest", 404)
+            .with("api.github.com/repos/*/releases?*", json!([]))
+            .with("api.github.com/*", 404)
+    };
+    {
+        let _first = codex_pages(json!([
+            codex_release("0.180.0", false),
+            codex_release("0.179.0", false)
+        ]));
+        upstream::refresh().await?;
+    }
+    let second = codex_pages(page("0.181.0"));
+    upstream::refresh().await?;
+    let pages = second
+        .sent()
+        .iter()
+        .filter(|request| request.url().contains("openai/codex/releases?"))
+        .count();
+    assert_eq!(pages, 1, "the first page held a kept release: no second page");
+    let known = upstream::Known::of_tools().await?;
+    let tags: Vec<&str> = known.releases["openai/codex"]
+        .items
+        .iter()
+        .map(|release| release.tag.as_str())
+        .collect();
+    assert_eq!(
+        tags,
+        ["rust-v0.181.0", "rust-v0.180.0", "rust-v0.179.0"],
+        "the new one and the ones kept"
+    );
+    assert_eq!(table_line("codex").await?, "codex\t0.181.0");
     Ok(())
 }

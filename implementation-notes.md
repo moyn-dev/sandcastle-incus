@@ -15462,3 +15462,14 @@ Read in T3 0.1.17's runtime, `~/.t3/runtime/versions/0.1.17/t3` (a Bun binary; t
   round and marks the rest, as before. Rejected: fewer pages (the changelog of a Box several Codex releases behind needs
   them) and stopping at the first release already cached (an edited or removed older release would never be read again).
 - **npm, Node, 1Password** errors already named their host (`app-updates.agilebits.com answered HTTP 503`); left as they are.
+
+## 2026-12-24 — The release list stops at a release it kept (#580)
+
+Pages of 20 in place of 100 mean up to 15 requests per repository when the
+first page changed, and Codex and T3 change it with every alpha or nightly.
+A Kitchen without its App's token asks unauthenticated (60 an hour, and a
+`304` counts there), so one refresh could take most of the hour. The list now
+stops at the first page that holds a stable release it kept from before, and
+the kept ones fill in the rest. A first refresh, or one after the cache was
+lost, still reads up to 40 stable releases. Considered: one page only without
+a token, which loses the notes of older releases on such a Kitchen.

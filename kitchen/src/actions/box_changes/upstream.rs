@@ -477,9 +477,14 @@ async fn releases(github: &GitHub, repo: &str, old: Releases) -> (Releases, Outc
             (old.latest_etag.clone(), old.latest.clone())
         }
     };
-    let (etag, items) = match listed(github, repo, old.etag.as_deref(), matching).await {
+    let (etag, items) = match listed(github, repo, old.etag.as_deref(), matching, &old.items).await {
         Listing::Unchanged => (old.etag, old.items),
-        Listing::Read { etag, items } => (etag, items),
+        Listing::Read {
+            etag,
+            items,
+            reached_known,
+        } if reached_known => (etag, items.into_iter().chain(old.items).collect()),
+        Listing::Read { etag, items, .. } => (etag, items),
         Listing::Stopped {
             read,
             why,
@@ -535,6 +540,8 @@ enum Listing {
     Read {
         etag: Option<String>,
         items: Vec<Release>,
+        /// The pages reached a release kept from before, so the older ones are those.
+        reached_known: bool,
     },
     /// A page failed; `read` is what the pages before it gave.
     Stopped {
@@ -544,8 +551,10 @@ enum Listing {
     },
 }
 
-/// The list of releases in pages of [`PER_PAGE`], until [`RELEASES_KEPT`] stable ones are read.
-async fn listed(github: &GitHub, repo: &str, etag: Option<&str>, matching: Option<&str>) -> Listing {
+/// The list of releases in pages of [`PER_PAGE`], until [`RELEASES_KEPT`] stable ones are read or a
+/// page reaches a release of `known`, the ones kept from before: Codex and T3 publish prereleases
+/// between two refreshes, and without a token each page counts against GitHub's 60 an hour.
+async fn listed(github: &GitHub, repo: &str, etag: Option<&str>, matching: Option<&str>, known: &[Release]) -> Listing {
     let source = format!("GitHub releases of {repo}");
     let mut items = Vec::new();
     let mut first_etag = None;
@@ -584,7 +593,21 @@ async fn listed(github: &GitHub, repo: &str, etag: Option<&str>, matching: Optio
             };
         };
         let last_page = page.len() < PER_PAGE;
-        items.extend(page.into_iter().filter_map(|release| release.stable(matching)));
+        let read: Vec<Release> = page
+            .into_iter()
+            .filter_map(|release| release.stable(matching))
+            .collect();
+        let reached_known = read
+            .iter()
+            .any(|release| known.iter().any(|kept| kept.version == release.version));
+        items.extend(read);
+        if reached_known {
+            return Listing::Read {
+                etag: first_etag,
+                items,
+                reached_known,
+            };
+        }
         if last_page || items.len() >= RELEASES_KEPT {
             break;
         }
@@ -592,6 +615,7 @@ async fn listed(github: &GitHub, repo: &str, etag: Option<&str>, matching: Optio
     Listing::Read {
         etag: first_etag,
         items,
+        reached_known: false,
     }
 }
 
