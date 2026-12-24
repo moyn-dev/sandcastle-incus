@@ -224,7 +224,11 @@ async fn read_note() -> ReadNote {
     let Ok(store) = cache::store("database") else {
         return ReadNote::default();
     };
-    store.get::<ReadNote>(READ_KEY).await.unwrap_or(None).unwrap_or_default()
+    store
+        .get::<ReadNote>(READ_KEY)
+        .await
+        .unwrap_or(None)
+        .unwrap_or_default()
 }
 
 async fn keep_note(note: &ReadNote) -> laravel::Result<()> {

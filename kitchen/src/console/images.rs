@@ -8,7 +8,7 @@ use crate::actions::box_images;
 pub async fn read(console: &mut Console) -> laravel::Result<()> {
     let builds = box_images::refresh().await?;
     let image = box_images::current().await?;
-    console.info(&format!(
+    console.info(format!(
         "Read {builds} builds of the Box image. {} names {}.",
         image.alias,
         image.build.as_deref().unwrap_or("no build the Kitchen knows")

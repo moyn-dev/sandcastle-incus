@@ -160,7 +160,16 @@ fn props(page: &TestResponse) -> Value {
     page.assert_ok();
     let inertia = page.assert_inertia();
     let page = inertia.component("Tools/Index");
-    let keys = ["scope", "tools", "boxes", "waiting", "image", "upstream", "failures", "states_as_of"];
+    let keys = [
+        "scope",
+        "tools",
+        "boxes",
+        "waiting",
+        "image",
+        "upstream",
+        "failures",
+        "states_as_of",
+    ];
     Value::Object(
         keys.iter()
             .map(|key| ((*key).to_owned(), page.prop(key).cloned().unwrap_or(Value::Null)))
@@ -264,7 +273,10 @@ async fn a_failed_lookup_is_named_on_its_own_tool_alone_and_in_the_failures(app:
             .collect::<Vec<_>>(),
         ["GitHub releases of cli/cli"]
     );
-    assert_eq!(overview["upstream"]["error"], "GitHub answered HTTP 502", "the refresh's own words");
+    assert_eq!(
+        overview["upstream"]["error"], "GitHub answered HTTP 502",
+        "the refresh's own words"
+    );
     Ok(())
 }
 
@@ -275,7 +287,11 @@ async fn an_entry_cached_before_answered_at_still_reads(app: Application) -> lar
         {"tag": "rust-v0.180.0", "version": "0.180.0", "name": null, "url": "https://github.com/openai/codex/releases/tag/rust-v0.180.0",
          "published_at": null, "notes": ""}]});
     cache::store("database")?
-        .put("upstream:releases-brief:openai/codex", &old, SignedDuration::from_secs(3600))
+        .put(
+            "upstream:releases-brief:openai/codex",
+            &old,
+            SignedDuration::from_secs(3600),
+        )
         .await?;
     let _processes = process::fake().prevent_stray_processes();
 
@@ -338,9 +354,7 @@ async fn others_boxes_come_only_with_others_and_a_launcher_alone_box_never_count
     assert_eq!(machines(&api.json()), machines(&others));
 
     drop_grant(&cli).await?;
-    get(&app, &cli, "/api/cli/tools?boxes=others")
-        .await
-        .assert_status(428);
+    get(&app, &cli, "/api/cli/tools?boxes=others").await.assert_status(428);
     get(&app, &cli, "/api/cli/tools").await.assert_ok();
     Ok(())
 }
@@ -446,7 +460,10 @@ async fn the_box_image_s_versions_are_read_from_its_build_alias_by_fingerprint(
     let read_at = overview["image"]["read_at"].clone();
     {
         let _failing = process::fake()
-            .with("sc image alias list *", process::result().exit_code(1).error_output("no remote"))
+            .with(
+                "sc image alias list *",
+                process::result().exit_code(1).error_output("no remote"),
+            )
             .prevent_stray_processes();
         assert!(box_images::refresh().await.is_err());
     }
@@ -454,12 +471,7 @@ async fn the_box_image_s_versions_are_read_from_its_build_alias_by_fingerprint(
     let overview = props(&app.get("/tools").with_cookies_from(&browser).await);
     assert_eq!(overview["image"]["read_at"], read_at, "the last read is kept");
     assert!(overview["image"]["failed_at"].is_string());
-    assert!(
-        overview["image"]["error"]
-            .as_str()
-            .unwrap()
-            .contains("image aliases")
-    );
+    assert!(overview["image"]["error"].as_str().unwrap().contains("image aliases"));
     assert_eq!(overview["image"]["build"], "kitchen-box-20261201-100000");
     Ok(())
 }

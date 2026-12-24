@@ -937,10 +937,13 @@ fn released_dates(lookup: &Lookup, body: &[u8]) -> BTreeMap<String, String> {
 fn is_date(text: &str) -> bool {
     let bytes = text.as_bytes();
     bytes.len() == 10
-        && bytes
-            .iter()
-            .enumerate()
-            .all(|(at, byte)| if at == 4 || at == 7 { *byte == b'-' } else { byte.is_ascii_digit() })
+        && bytes.iter().enumerate().all(|(at, byte)| {
+            if at == 4 || at == 7 {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_digit()
+            }
+        })
 }
 
 fn host(url: &str) -> &str {
@@ -1110,7 +1113,10 @@ mod tests {
             &Lookup::Node,
             br#"[{"version":"v24.24.0","date":"2026-12-01"},{"version":"v25.1.0","date":"<b>"},{"version":"v27.0.0-alpha.1","date":"2026-12-02"}]"#,
         );
-        assert_eq!(released, BTreeMap::from([("24.24.0".to_owned(), "2026-12-01".to_owned())]));
+        assert_eq!(
+            released,
+            BTreeMap::from([("24.24.0".to_owned(), "2026-12-01".to_owned())])
+        );
         assert!(released_dates(&Lookup::Npm("t3".into()), b"[]").is_empty());
         let node = dated(&[v("24.24.0")], &released, &again, later);
         assert_eq!(node["24.24.0"].kind, DateKind::Released);

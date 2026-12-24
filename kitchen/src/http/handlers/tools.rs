@@ -36,5 +36,7 @@ pub async fn cli_index(
     let token = cli_json::token(&request).await?;
     let mut viewer = Viewer::new(cli_json::source(&token), &user);
 
-    Ok(Json(tools::overview(&mut viewer, Scope::of(query.boxes.as_deref())).await?))
+    Ok(Json(
+        tools::overview(&mut viewer, Scope::of(query.boxes.as_deref())).await?,
+    ))
 }

@@ -417,7 +417,11 @@ fn the_models_t3_says_wait_for_an_update_are_said_with_nothing_else_of_t3_s_cach
     assert!(!text.contains("versionAdvisory") && !text.contains("auth"), "{text}");
     let waiting = state.waiting_models.unwrap();
     let providers: Vec<&str> = waiting.iter().map(|p| p.provider.as_str()).collect();
-    assert_eq!(providers, ["claudeAgent", "codex", "pi"], "a file that does not parse is left out alone");
+    assert_eq!(
+        providers,
+        ["claudeAgent", "codex", "pi"],
+        "a file that does not parse is left out alone"
+    );
     let claude = &waiting[0];
     assert!(claude.models.is_empty(), "no key: none waits");
     assert_eq!(claude.version.as_deref(), Some("2.1.358"));

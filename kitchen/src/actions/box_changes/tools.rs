@@ -188,8 +188,7 @@ pub async fn overview(viewer: &mut Viewer<'_>, scope: Scope) -> laravel::Result<
         seen.extend(box_list::seen(viewer, View::Others).await?);
     }
     let kept = sc::kept().await?;
-    let (rows, sandcastle_error) =
-        box_list::rows(viewer, seen.clone(), false, false, States::KeptOnly(&kept)).await?;
+    let (rows, sandcastle_error) = box_list::rows(viewer, seen.clone(), false, false, States::KeptOnly(&kept)).await?;
     let known = Known::of_tools().await?;
     let image = box_images::current().await?;
     let newest_t3 = latest::newest_t3(&known);
@@ -409,7 +408,10 @@ fn tool_cell(key: String, tool: &Tool, state: &BoxState, known: &Known) -> Cell 
     let installed = tools.get(&tool.mise).cloned();
     let is_t3 = tool.mise == sources::T3_MISE;
     let runs = if is_t3 {
-        state.t3_running.clone().filter(|running| Some(running) != installed.as_ref())
+        state
+            .t3_running
+            .clone()
+            .filter(|running| Some(running) != installed.as_ref())
     } else {
         state
             .t3_older_agents()
@@ -470,12 +472,17 @@ fn tool_newest(tool: &Tool, known: &Known) -> NewestRelease {
                 .and_then(|releases| releases.items.iter().find(|r| String::from(r.version) == version));
             (
                 release.and_then(|r| r.published_at.clone()),
-                release.and_then(|r| r.published_at.as_ref()).map(|_| DateKind::Released),
+                release
+                    .and_then(|r| r.published_at.as_ref())
+                    .map(|_| DateKind::Released),
                 release.map(|r| r.url.clone()),
             )
         }
         _ => {
-            let dated = known.listed.get(&tool.mise).and_then(|listed| listed.dates.get(&version));
+            let dated = known
+                .listed
+                .get(&tool.mise)
+                .and_then(|listed| listed.dates.get(&version));
             (
                 dated.map(|d| d.date.clone()),
                 dated.map(|d| d.kind),
@@ -507,7 +514,10 @@ fn plugin_newest(plugin: &Plugin, known: &Known) -> NewestRelease {
                     .releases
                     .get(&plugin.repo)
                     .and_then(|r| r.error.clone())
-                    .map_or_else(|| "not looked up yet".into(), |why| format!("the release lookup failed: {why}")),
+                    .map_or_else(
+                        || "not looked up yet".into(),
+                        |why| format!("the release lookup failed: {why}"),
+                    ),
             ),
             ..NewestRelease::default()
         },
@@ -527,7 +537,10 @@ fn set_newest(set: &SkillSet, known: &Known) -> NewestRelease {
                     .branches
                     .get(&(set.repo.clone(), set.branch.clone()))
                     .and_then(|b| b.error.clone())
-                    .map_or_else(|| "not looked up yet".into(), |why| format!("the branch lookup failed: {why}")),
+                    .map_or_else(
+                        || "not looked up yet".into(),
+                        |why| format!("the branch lookup failed: {why}"),
+                    ),
             ),
             ..NewestRelease::default()
         },
@@ -600,7 +613,9 @@ fn tool_lookup(tool: &Tool, known: &Known) -> Option<LookupState> {
 /// Every lookup whose last ask failed, by source, each once.
 fn failures(known: &Known) -> Vec<LookupState> {
     let tools = sources::tools().iter().filter_map(|tool| tool_lookup(tool, known));
-    let plugins = sources::plugins().iter().map(|plugin| releases_lookup(known, &plugin.repo));
+    let plugins = sources::plugins()
+        .iter()
+        .map(|plugin| releases_lookup(known, &plugin.repo));
     let sets = sources::skill_sets()
         .iter()
         .map(|set| branch_lookup(known, &set.repo, &set.branch));
@@ -644,7 +659,9 @@ fn waiting_of(shown: &BoxTools) -> Vec<Waiting> {
                 model: model.name.clone(),
                 needs: model.min_version.clone(),
                 has: provider.version.clone(),
-                installed_suffices: installed.as_deref().is_some_and(|have| at_least(have, &model.min_version)),
+                installed_suffices: installed
+                    .as_deref()
+                    .is_some_and(|have| at_least(have, &model.min_version)),
                 installed: installed.clone(),
                 checked_at: provider.checked_at.clone(),
             })
@@ -704,7 +721,11 @@ mod tests {
         assert_eq!(status(&state(Some("0.180.0")), &known), Status::UpToDate);
         assert_eq!(status(&state(None), &known), Status::Absent);
         assert_eq!(status(&state(Some("0.174.0")), &Known::default()), Status::Unknown);
-        assert_eq!(status(&BoxState::default(), &known), Status::Unknown, "mise did not say");
+        assert_eq!(
+            status(&BoxState::default(), &known),
+            Status::Unknown,
+            "mise did not say"
+        );
     }
 
     #[test]
@@ -720,16 +741,19 @@ mod tests {
     #[test]
     fn a_failed_lookup_is_named_by_the_cache_entry_it_came_from() {
         let mut known = known_codex("0.177.3");
-        let old: Releases = serde_json::from_str(
-            r#"{"etag":null,"checked_at":null,"error":"GitHub answered HTTP 502","items":[]}"#,
-        )
-        .unwrap();
+        let old: Releases =
+            serde_json::from_str(r#"{"etag":null,"checked_at":null,"error":"GitHub answered HTTP 502","items":[]}"#)
+                .unwrap();
         known.releases.insert("cli/cli".into(), old);
         let names: Vec<String> = failures(&known).into_iter().map(|l| l.source).collect();
         assert_eq!(names, ["GitHub releases of cli/cli"]);
         let t3 = sources::tools().iter().find(|t| t.mise == "npm:t3").unwrap();
         assert_eq!(tool_lookup(t3, &known).unwrap().source, "npm registry (t3)");
-        assert_eq!(releases_lookup(&known, "cli/cli").answered_at, None, "an entry from before reads");
+        assert_eq!(
+            releases_lookup(&known, "cli/cli").answered_at,
+            None,
+            "an entry from before reads"
+        );
     }
 
     #[test]
