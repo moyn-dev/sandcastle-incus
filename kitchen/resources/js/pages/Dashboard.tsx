@@ -21,6 +21,8 @@ interface Props extends SharedProps {
     version: string;
     /** The Kitchen's clock, which the T3 reads are aged from. */
     now: string;
+    /** When the Kitchen decided what the page may show: this request. */
+    authorized_at: string;
     /** How many Boxes each view holds; `others` and `deleted` are `null` without a GitHub token. */
     counts: Record<View, number | null>;
     /** When others' Boxes and archives were counted; `null` while their counts are the rows shown or not known. */
@@ -44,11 +46,13 @@ function frameOf(props: Props): Frame {
         protocol: props.protocol,
         version: props.version,
         now: props.now,
+        authorized_at: props.authorized_at,
         order: props.boxes.map((box) => box.machine),
         cards: props.boxes,
         panels: {
             counts: props.counts,
             counts_as_of: props.counts_as_of,
+            running_jobs: props.running_jobs ?? null,
             attention: props.attention,
             warnings: props.warnings_count ?? null,
             archives: props.archives,
@@ -152,7 +156,7 @@ export default function Dashboard(props: Props) {
     );
 
     return (
-        <AppLayout wide warnings={live.panels.warnings}>
+        <AppLayout wide warnings={live.panels.warnings} running={live.panels.running_jobs}>
             {view !== 'deleted' && attention && <DashboardAttention attention={attention} />}
             <BoxList
                 boxes={view === 'deleted' ? [] : boxes}
@@ -169,7 +173,7 @@ export default function Dashboard(props: Props) {
                 {banners.states_as_of && view !== 'deleted' && <StatesAge at={banners.states_as_of} />}
                 {banners.github_error && <p role="alert">{banners.github_error}</p>}
                 {view === 'deleted' ? (
-                    <DeletedArchives archives={archives} />
+                    <DeletedArchives archives={archives} expired={live.expired} />
                 ) : boxes.length === 0 ? (
                     <p className="rounded-xl border border-dashed border-border p-7 text-center text-muted">
                         {current.empty}

@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use crate::actions::cards::RowStatus;
 use crate::actions::github::GitHubSource;
 use crate::actions::visibility::Viewer;
-use crate::actions::{box_activity, box_usage, pull_status};
+use crate::actions::{box_activity, box_changes, box_usage, pull_status};
 use crate::models::User;
 
 /// Where a Box's issue and pull request stand on GitHub, and what the Box used and its agents
@@ -26,6 +26,11 @@ pub async fn show(
             status,
             box_usage::of(record.id).await?,
             box_activity::of(record.id).await?,
+            // What a relaunch changes is a line on the card: an error loses the line, not the status.
+            box_changes::summary(&record)
+                .await
+                .inspect_err(|error| tracing::warn!(machine, %error, "what a relaunch changes was not read"))
+                .ok(),
         )
         .await?,
     ))

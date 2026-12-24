@@ -1,7 +1,7 @@
 //! What a Box has, as `box_state.py` reports it, and the last report of each Box, kept in
 //! `box_states` so a stopped Box shows what it had and when.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use laravel::time::{SignedDuration, Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
@@ -185,6 +185,27 @@ pub async fn last(record: &BoxRecord) -> laravel::Result<Option<Observed>> {
         state,
         observed_at: row.observed_at,
     }))
+}
+
+/// [`last`] for many Boxes in one read, by record id (#567).
+pub async fn last_of(records: &[BoxRecord]) -> laravel::Result<HashMap<u64, Observed>> {
+    let ids: Vec<u64> = records.iter().map(|record| record.id).collect();
+    Ok(RecordedState::query()
+        .filter(RecordedState::box_id.is_in(ids))
+        .get()
+        .await?
+        .into_iter()
+        .filter_map(|row| {
+            let state = serde_json::from_str(&row.state).ok()?;
+            Some((
+                row.box_id,
+                Observed {
+                    state,
+                    observed_at: row.observed_at,
+                },
+            ))
+        })
+        .collect())
 }
 
 fn asked_key(record: &BoxRecord) -> String {

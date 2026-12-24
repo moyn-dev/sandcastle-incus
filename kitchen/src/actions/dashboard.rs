@@ -4,13 +4,15 @@
 //! only what the `t3-attention` tick and the activity sampler cached, so no page, prop or poll
 //! reaches a Box.
 
+use std::collections::HashMap;
+
 use laravel::time::{SignedDuration, Timestamp};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::actions::agent_sessions::context::{self, Context};
 use crate::actions::attention::{self, Snapshot, State};
-use crate::actions::box_activity::{self, Latest, Signals, Thread, ThreadTool};
+use crate::actions::box_activity::{self, BoxActivity, Latest, Signals, Thread, ThreadTool};
 use crate::actions::box_list::{self, View};
 use crate::actions::box_stats;
 use crate::actions::health::Health;
@@ -372,13 +374,13 @@ pub async fn reading(record: &BoxRecord, now: Timestamp) -> laravel::Result<Opti
 }
 
 /// The person's own Boxes, launcher-alone ones included: the threads waiting for them, and the
-/// totals.
-pub async fn attention(viewer: &mut Viewer<'_>) -> laravel::Result<Attention> {
+/// totals. `activity` is each Box's over the last hour, by record id, as the cards read it.
+pub async fn attention(viewer: &mut Viewer<'_>, activity: &HashMap<u64, BoxActivity>) -> laravel::Result<Attention> {
     let mut summary = Summary::default();
     let mut waiting = Vec::new();
     let now = Timestamp::from(laravel::now());
     for (record, access) in box_list::seen(viewer, View::Mine).await? {
-        if let Some(activity) = box_activity::of(record.id).await? {
+        if let Some(activity) = activity.get(&record.id) {
             summary.tokens_last_hour += activity.hour.tokens;
         }
         let Some(reading) = reading(&record, now).await? else {

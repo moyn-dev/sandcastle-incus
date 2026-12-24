@@ -31,7 +31,7 @@ function answer(value: unknown): JobAnswer | null {
 /**
  * A card's action: busy from the click until the job the Kitchen started for it ends, which it follows by its id through
  * `/jobs/{id}/state`, so a newer job of the Box cannot hide how this one ended. A refusal, a failed job and a request that
- * did not arrive each leave a line on the card.
+ * did not arrive each leave a line on the card; a cancelled one clears the busy state.
  */
 export default function useCardAction() {
     const [pending, setPending] = useState<Pending | null>(null);
@@ -77,6 +77,9 @@ export default function useCardAction() {
                             typeof page.props.status === 'string' ? page.props.status : 'The Kitchen did not start it.',
                     });
             },
+            // A visit that another one cancelled may or may not have reached the Kitchen: the card stops waiting, and the
+            // next frame shows the job if one started.
+            onCancel: () => setPending((now) => (now?.phase === 'sending' ? null : now)),
             onError: () => setPending({ phase: 'failed', message: 'The Kitchen refused it.' }),
             onHttpException: () => {
                 setPending({ phase: 'failed', message: 'The Kitchen could not do it. Try again.' });

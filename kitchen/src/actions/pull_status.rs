@@ -140,10 +140,23 @@ pub struct BoxStatus {
 /// GitHub's fields out says so (`github_hidden`), and one that leaves them out for a refusal says
 /// that too (`github_refused`).
 pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<BoxStatus> {
+    gated(viewer.user, record, Some(viewer)).await
+}
+
+/// [`of`] without asking GitHub, for the Dashboard's stream (#567), with the same gate: a
+/// launcher's cached answer shows only while it is younger than 20 seconds or their stored allow
+/// younger than five minutes, and nothing of GitHub's shows after a refusal. The stream keeps the
+/// stored answer current by asking the repository again every recheck.
+pub async fn kept(user: &User, record: &BoxRecord) -> laravel::Result<BoxStatus> {
+    gated(user, record, None).await
+}
+
+/// The status `user` may see now. With `ask`, GitHub is asked behind an old one.
+async fn gated(user: &User, record: &BoxRecord, ask: Option<&mut Viewer<'_>>) -> laravel::Result<BoxStatus> {
     let store = cache::store(STORE)?;
     let key = key(record)?;
-    let answer = match record.user_id == viewer.user.id {
-        true => visibility::stored(viewer.user.id, &record.target()?.repository).await?,
+    let answer = match record.user_id == user.id {
+        true => visibility::stored(user.id, &record.target()?.repository).await?,
         false => None,
     };
     let denied = answer.is_some_and(|answer| answer.refuses());
@@ -160,10 +173,21 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
     let failed_at: Option<Timestamp> = store.get(&failed_key(&key)).await.unwrap_or(None);
     // An older answer is never shown to the launcher, failed or not: only their own ask, which is
     // behind it, may say they still read the repository.
-    let shown = record.user_id != viewer.user.id;
+    let shown = record.user_id != user.id;
     let denied_lately =
         denied && answer.is_some_and(|answer| now().duration_since(answer.at).as_secs() < RETRY_SECONDS);
     let shown_last = if shown { last.clone() } else { None };
+    let Some(viewer) = ask else {
+        return Ok(hidden_if(
+            denied,
+            !shown,
+            BoxStatus {
+                stale: failed_at.is_some(),
+                refreshing: false,
+                ..shown_last.unwrap_or_else(|| stale(None, record))
+            },
+        ));
+    };
 
     // The session's token is at hand. Without it the MCP tools' token is used, which may renew a
     // grant at GitHub, so it is found behind the answer, never before it.
@@ -180,7 +204,7 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
     };
     let refreshing = !denied_lately && failed_at.is_none_or(|at| now().duration_since(at).as_secs() >= RETRY_SECONDS);
     if refreshing {
-        refresh_behind(token, viewer.user.clone(), record.clone(), key)?;
+        refresh_behind(token, user.clone(), record.clone(), key)?;
     }
     Ok(hidden_if(
         denied,
@@ -209,28 +233,6 @@ fn hidden_if(denied: bool, withheld: bool, status: BoxStatus) -> BoxStatus {
         },
         false => status,
     }
-}
-
-/// [`of`] without asking GitHub, for the Dashboard's stream (#567): the page load that opened it
-/// asked behind its statuses already.
-pub async fn kept(record: &BoxRecord) -> laravel::Result<BoxStatus> {
-    let store = cache::store(STORE)?;
-    let key = key(record)?;
-    let last: Option<BoxStatus> = store.get(&key).await.unwrap_or(None);
-    if let Some(last) = &last
-        && last
-            .checked_at
-            .is_some_and(|at| now().duration_since(at).as_secs() < FRESH_SECONDS)
-    {
-        return Ok(last.clone());
-    }
-    let failed_at: Option<Timestamp> = store.get(&failed_key(&key)).await.unwrap_or(None);
-
-    Ok(BoxStatus {
-        stale: failed_at.is_some(),
-        refreshing: false,
-        ..last.unwrap_or_else(|| stale(None, record))
-    })
 }
 
 /// Asks GitHub for the Box's status in the background and keeps the answer, with the session's

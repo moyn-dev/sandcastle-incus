@@ -250,25 +250,78 @@ pub async fn of(box_id: u64) -> laravel::Result<Option<BoxUsage>> {
     Ok(summarize(&samples, now))
 }
 
-/// [`of`] for many Boxes in one read, for the Dashboard's stream (#567).
-pub async fn of_boxes(box_ids: &[u64]) -> laravel::Result<std::collections::HashMap<u64, BoxUsage>> {
-    let now = Timestamp::from(laravel::now());
-    let rows = BoxUsageSample::query()
-        .filter(BoxUsageSample::box_id.is_in(box_ids.to_vec()) & BoxUsageSample::sampled_at.ge(now - HISTORY))
-        .order_by(BoxUsageSample::sampled_at)
-        .order_by(BoxUsageSample::id)
-        .get()
-        .await?;
-    let mut samples: std::collections::HashMap<u64, Vec<Sample>> = std::collections::HashMap::new();
-    for row in &rows {
-        if let Some(box_id) = row.box_id {
-            samples.entry(box_id).or_default().push(Sample::from(row));
+/// The last hour's samples of some Boxes, kept between the frames of one Dashboard stream (#567):
+/// they are read again only when a sample was stored since, or the Boxes changed. Which of them
+/// count, and what they show, is decided by the time of each frame.
+pub struct History<S> {
+    /// The Boxes read, and the newest sample id of the table then.
+    read: Option<(Vec<u64>, Option<i64>)>,
+    samples: HashMap<u64, Vec<S>>,
+}
+
+impl<S> Default for History<S> {
+    fn default() -> Self {
+        Self {
+            read: None,
+            samples: HashMap::new(),
         }
     }
+}
 
-    Ok(samples
-        .into_iter()
-        .filter_map(|(box_id, samples)| Some((box_id, summarize(&samples, now)?)))
+impl<S> History<S> {
+    /// The samples of `box_ids`, oldest first, from `read` when the table's newest id is not
+    /// the one they were read at, and those older than an hour left out.
+    pub async fn of<F>(
+        &mut self,
+        table: &str,
+        box_ids: &[u64],
+        read: impl FnOnce(Timestamp) -> F,
+        sampled_at: impl Fn(&S) -> Timestamp,
+    ) -> laravel::Result<&HashMap<u64, Vec<S>>>
+    where
+        F: Future<Output = laravel::Result<HashMap<u64, Vec<S>>>>,
+    {
+        let since = Timestamp::from(laravel::now()) - HISTORY;
+        let mut boxes = box_ids.to_vec();
+        boxes.sort_unstable();
+        let newest: Option<i64> = laravel::db::table(table).max("id").await?;
+        let at = Some((boxes, newest));
+        if self.read != at {
+            self.samples = read(since).await?;
+            self.read = at;
+        }
+        for samples in self.samples.values_mut() {
+            samples.retain(|sample| sampled_at(sample) >= since);
+        }
+
+        Ok(&self.samples)
+    }
+}
+
+/// [`of`] for many Boxes, from what `history` read of them.
+pub async fn of_boxes(history: &mut History<Sample>, box_ids: &[u64]) -> laravel::Result<HashMap<u64, BoxUsage>> {
+    let read = |since| async move {
+        let rows = BoxUsageSample::query()
+            .filter(BoxUsageSample::box_id.is_in(box_ids.to_vec()) & BoxUsageSample::sampled_at.ge(since))
+            .order_by(BoxUsageSample::sampled_at)
+            .order_by(BoxUsageSample::id)
+            .get()
+            .await?;
+        let mut samples: HashMap<u64, Vec<Sample>> = HashMap::new();
+        for row in &rows {
+            if let Some(box_id) = row.box_id {
+                samples.entry(box_id).or_default().push(Sample::from(row));
+            }
+        }
+        Ok(samples)
+    };
+    let now = Timestamp::from(laravel::now());
+
+    Ok(history
+        .of("box_usage_samples", box_ids, read, |sample| sample.sampled_at)
+        .await?
+        .iter()
+        .filter_map(|(box_id, samples)| Some((*box_id, summarize(samples, now)?)))
         .collect())
 }
 

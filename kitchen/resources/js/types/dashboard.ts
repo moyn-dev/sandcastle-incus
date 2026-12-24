@@ -52,6 +52,8 @@ export interface Panels {
     counts: Record<View, number | null>;
     /** When others' Boxes and archives were counted; `null` while their counts are the rows shown or not known. */
     counts_as_of: string | null;
+    /** How many unfinished jobs the person sees, for the navigation's badge; `null` while others' are not known. */
+    running_jobs: number | null;
     /** `null` on the Deleted view. */
     attention: DashboardAttention | null;
     /** The person's warnings not dismissed, for the navigation's badge. */
@@ -69,6 +71,8 @@ export interface Frame {
     protocol: number;
     version: string;
     now: string;
+    /** When the Kitchen last decided what the person may see: the page holds the frame for 45 seconds after it. */
+    authorized_at: string;
     order: string[];
     cards: CardData[];
     panels: Panels;
@@ -77,6 +81,7 @@ export interface Frame {
 /** What changed since the last event: changed cards, the order when it changed, changed panels. */
 export interface Update {
     now: string;
+    authorized_at: string;
     cards: CardData[];
     order: string[] | null;
     panels: Partial<Panels>;

@@ -91,7 +91,43 @@ pub async fn set_trouble(repository: &Repository, trouble: bool) -> laravel::Res
     Ok(())
 }
 
+/// From now on simulated GitHub never answers a question about the repository, as a GitHub that
+/// hangs: the question waits until whoever asked gives up (#567). `false` ends that.
+pub async fn set_hang(repository: &Repository, hang: bool) -> laravel::Result<()> {
+    let store = cache::store(ROSTER)?;
+    if hang {
+        store.put(&hang_key(repository), true, (10 * 365).days()).await?;
+    } else {
+        store.forget(&hang_key(repository)).await?;
+    }
+
+    Ok(())
+}
+
+/// From now on simulated GitHub answers that the login may do `access` with the repository, what
+/// their token says notwithstanding: how a test or the e2e takes access away while a page is open
+/// (#567). `None` gives the token's answer again.
+pub async fn set_answer(login: &str, repository: &Repository, access: Option<RepositoryAccess>) -> laravel::Result<()> {
+    let store = cache::store(ROSTER)?;
+    match access {
+        Some(access) => {
+            store
+                .put(&answer_key(login, repository), access, (10 * 365).days())
+                .await
+        }
+        None => store.forget(&answer_key(login, repository)).await.map(drop),
+    }
+}
+
+/// What [`set_answer`] said for the login and repository, if anything.
+pub(super) async fn answer(login: &str, repository: &Repository) -> laravel::Result<Option<RepositoryAccess>> {
+    cache::store(ROSTER)?.get(&answer_key(login, repository)).await
+}
+
 pub(super) async fn troubled(repository: &Repository) -> laravel::Result<()> {
+    if cache::store(ROSTER)?.has(&hang_key(repository)).await? {
+        std::future::pending::<()>().await;
+    }
     if cache::store(ROSTER)?.has(&trouble_key(repository)).await? {
         return Err(laravel::Error::msg(format!(
             "simulated GitHub answered HTTP 502 about {repository}"
@@ -125,6 +161,18 @@ fn trouble_key(repository: &Repository) -> String {
 
 fn reach_key(own: &Repository) -> String {
     format!("simulated-github:reach:{}", own.to_string().to_ascii_lowercase())
+}
+
+fn hang_key(repository: &Repository) -> String {
+    format!("simulated-github:hang:{}", repository.to_string().to_ascii_lowercase())
+}
+
+fn answer_key(login: &str, repository: &Repository) -> String {
+    format!(
+        "simulated-github:answer:{}:{}",
+        login.to_ascii_lowercase(),
+        repository.to_string().to_ascii_lowercase()
+    )
 }
 
 fn access_key(login: &str, repository: &Repository) -> String {

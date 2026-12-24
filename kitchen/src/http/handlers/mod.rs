@@ -69,6 +69,7 @@ pub mod repository_secrets;
 pub mod sc_connect;
 pub mod settings;
 pub mod sign_out;
+pub mod simulated_github_answers;
 pub mod simulated_sign_in;
 pub mod stats;
 pub mod stats_session_evaluations;

@@ -28,7 +28,8 @@ pub(crate) use self::rulesets::default_branch_for_app;
 pub use self::simulated::{
     SimulatedPerson, access as simulated_access, left as simulated_left, note_reach as note_simulated_reach,
     reach as simulated_reach, remember as remember_simulated, remembered as remembered_simulated,
-    set_access as set_simulated_access, set_member as set_simulated_member, set_trouble as set_simulated_trouble,
+    set_access as set_simulated_access, set_answer as set_simulated_answer, set_hang as set_simulated_hang,
+    set_member as set_simulated_member, set_trouble as set_simulated_trouble,
 };
 pub use self::source::GitHubSource;
 pub use self::target_state::target_state;
@@ -231,7 +232,8 @@ pub async fn repository_access(token: &Token, repository: &Repository) -> larave
     let api = match Source::of(token).await? {
         Source::Simulated(person) => {
             simulated::troubled(repository).await?;
-            return Ok(person.access(repository));
+            let answered = simulated::answer(&person.login, repository).await?;
+            return Ok(answered.unwrap_or_else(|| person.access(repository)));
         }
         Source::Live(api) => api,
     };

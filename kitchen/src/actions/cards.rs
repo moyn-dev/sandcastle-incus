@@ -20,7 +20,7 @@ use crate::actions::attention::{self, Kept};
 use crate::actions::box_activity::{self, BoxActivity};
 use crate::actions::box_changes;
 use crate::actions::box_list::{self, BoxRow, States, View};
-use crate::actions::box_usage::{self, BoxUsage};
+use crate::actions::box_usage::{self, BoxUsage, History};
 use crate::actions::boxes::Access;
 use crate::actions::dashboard::{self, Attention, BoxThreads};
 use crate::actions::others_counts::Others;
@@ -28,7 +28,7 @@ use crate::actions::pull_status::{self, BoxStatus};
 use crate::actions::visibility::Viewer;
 use crate::actions::{archives, pairing, sc, t3, warnings};
 use crate::http::handlers::archives::summary;
-use crate::models::{Archive, BoxRecord, User};
+use crate::models::{Archive, BoxRecord, Job, JobState, User};
 
 /// The shape of a frame. A page that reads another reloads.
 pub const PROTOCOL: u32 = 1;
@@ -129,19 +129,14 @@ impl RowStatus {
         status: BoxStatus,
         usage: Option<BoxUsage>,
         activity: Option<BoxActivity>,
+        changes: Option<box_changes::Summary>,
     ) -> laravel::Result<Self> {
         Ok(Self {
             status,
             usage,
             activity,
             threads: dashboard::threads(record).await?,
-            // What a relaunch changes is a line on the card: an error loses the line, not the status.
-            changes: box_changes::summary(record)
-                .await
-                .inspect_err(
-                    |error| tracing::warn!(machine = record.machine, %error, "what a relaunch changes was not read"),
-                )
-                .ok(),
+            changes,
         })
     }
 }
@@ -234,6 +229,9 @@ pub struct Panels {
     pub counts: Counts,
     /// When others' Boxes and archives were counted, for the age the page shows beside the counts.
     pub counts_as_of: Option<Timestamp>,
+    /// How many unfinished jobs the person sees, for the navigation's badge, as
+    /// `job_list::running` counts them.
+    pub running_jobs: Option<usize>,
     /// `None` on the Deleted view, which shows no threads.
     pub attention: Option<Attention>,
     /// The person's warnings not dismissed, for the navigation's badge.
@@ -248,6 +246,7 @@ impl Panels {
         Ok(BTreeMap::from([
             ("counts", serde_json::to_value(&self.counts)?),
             ("counts_as_of", serde_json::to_value(self.counts_as_of)?),
+            ("running_jobs", serde_json::to_value(self.running_jobs)?),
             ("attention", serde_json::to_value(&self.attention)?),
             ("warnings", serde_json::to_value(self.warnings)?),
             ("archives", serde_json::to_value(&self.archives)?),
@@ -272,6 +271,9 @@ pub struct Frame {
     pub version: String,
     /// The Kitchen's clock when it was built, which the page ages the T3 reads from.
     pub now: Timestamp,
+    /// When the Kitchen last decided what the person may see, which the page holds this frame
+    /// for at most 45 seconds after. A page load decides as it builds; a stream at its rechecks.
+    pub authorized_at: Timestamp,
     /// The cards' machines, in the order the page shows them.
     pub order: Vec<String>,
     pub cards: Vec<Card>,
@@ -279,6 +281,13 @@ pub struct Frame {
     /// `sc ls` is asked behind the page load: the stream brings what it answers.
     #[serde(skip)]
     pub states_refreshing: bool,
+}
+
+/// The samples a stream's frames read, kept between them so that an idle pass reads none.
+#[derive(Default)]
+pub struct Samples {
+    usage: History<box_usage::Sample>,
+    activity: History<box_activity::Sample>,
 }
 
 /// Where the pull request statuses of a frame come from.
@@ -296,6 +305,7 @@ pub async fn frame(
     decision: &Decision,
     herdr: bool,
     mut statuses: Statuses<'_, '_>,
+    samples: &mut Samples,
 ) -> laravel::Result<Frame> {
     let kept = sc::kept().await?;
     let states = match statuses {
@@ -314,6 +324,7 @@ pub async fn frame(
         .iter()
         .map(|record| (record.machine.clone(), record.clone()))
         .collect();
+    let own_ids: Vec<u64> = own.iter().map(|record| record.id).collect();
     let own = own.into_iter().map(|record| (record, Access::Launcher)).collect();
     let (mine, mine_error) = box_list::rows(&mut rows_viewer, own, herdr, false, states).await?;
     let (mut counts, counts_as_of) = counts(user, &mine, decision.others_counts).await?;
@@ -350,16 +361,33 @@ pub async fn frame(
     }
 
     let ids: Vec<u64> = rows.iter().map(|row| records[&row.machine].id).collect();
-    let mut usage = box_usage::of_boxes(&ids).await?;
-    let mut activity = box_activity::of_boxes(&ids).await?;
+    let usage = box_usage::of_boxes(&mut samples.usage, &ids).await?;
+    // The attention panel counts the activity of all the person's own Boxes, so it is read once
+    // for them and the cards.
+    let mut read = ids.clone();
+    read.extend(own_ids.iter().filter(|id| !ids.contains(id)));
+    let activity = box_activity::of_boxes(&mut samples.activity, &read).await?;
+    let shown: Vec<BoxRecord> = rows.iter().map(|row| records[&row.machine].clone()).collect();
+    // What a relaunch changes is a line on the card: an error loses the line, not the cards.
+    let mut changes = box_changes::summaries(&shown)
+        .await
+        .inspect_err(|error| tracing::warn!(%error, "what a relaunch changes was not read"))
+        .unwrap_or_default();
     let mut cards = Vec::with_capacity(rows.len());
     for mut row in rows {
         let record = &records[&row.machine];
         let status = match &mut statuses {
             Statuses::AskBehind(viewer) => pull_status::of(viewer, record).await?,
-            Statuses::Kept => pull_status::kept(record).await?,
+            Statuses::Kept => pull_status::kept(user, record).await?,
         };
-        let status = RowStatus::of(record, status, usage.remove(&record.id), activity.remove(&record.id)).await?;
+        let status = RowStatus::of(
+            record,
+            status,
+            usage.get(&record.id).cloned(),
+            activity.get(&record.id).cloned(),
+            changes.remove(&record.id),
+        )
+        .await?;
         let t3 = match (row.reach, decision.t3) {
             (false, _) | (true, T3Allowed::No) => None,
             (true, T3Allowed::Unsettled) => Some(T3Part::Checking),
@@ -378,8 +406,12 @@ pub async fn frame(
     }
     let attention = match decision.view {
         View::Deleted => None,
-        _ => Some(dashboard::attention(&mut Viewer::held(None, user)).await?),
+        _ => Some(dashboard::attention(&mut Viewer::held(None, user), &activity).await?),
     };
+    let own_running = Job::query()
+        .filter(Job::state.is_in(JobState::UNFINISHED) & Job::user_id.eq(user.id))
+        .count()
+        .await? as usize;
     states_listed |= !cards.is_empty();
     let states_refreshing = kept.due() && states_listed;
 
@@ -387,11 +419,17 @@ pub async fn frame(
         protocol: PROTOCOL,
         version: version(),
         now: Timestamp::from(laravel::now()),
+        authorized_at: Timestamp::from(laravel::now()),
         order: cards.iter().map(|card| card.machine().to_owned()).collect(),
         cards,
         panels: Panels {
             counts,
             counts_as_of,
+            running_jobs: match decision.others_counts {
+                Others::Known(others) => Some(own_running + others.running),
+                Others::NoToken | Others::Nobody => Some(own_running),
+                Others::NotKnown => None,
+            },
             attention,
             warnings: warnings::count(user).await?,
             archives,
@@ -414,6 +452,7 @@ async fn counts(user: &User, mine: &[BoxRow], others: Others) -> laravel::Result
             Some(own_deleted(user).await? + others.deleted),
             Some(others.at),
         ),
+        Others::Nobody => (Some(0), Some(own_deleted(user).await?), None),
         Others::NoToken | Others::NotKnown => (None, None, None),
     };
     let counts = Counts {

@@ -101,13 +101,17 @@ export default function AppLayout({
     children,
     wide = false,
     warnings: pushed,
+    running,
 }: {
     children: ReactNode;
     wide?: boolean;
     /** The count a page keeps current itself, as the Dashboard's stream does (#567): the layout then asks for none. */
     warnings?: number | null;
+    /** The running jobs a page keeps current itself, as the Dashboard's stream does, instead of the page's prop. */
+    running?: number | null;
 }) {
-    const { status, user, job_toast, running_jobs, warnings_count } = usePage<SharedProps>().props;
+    const { status, user, job_toast, running_jobs: shared, warnings_count } = usePage<SharedProps>().props;
+    const running_jobs = running === undefined ? shared : running;
     const { url } = usePage();
     const current = section(url);
     const counted = useWarningsCount(warnings_count, !!user && pushed === undefined);

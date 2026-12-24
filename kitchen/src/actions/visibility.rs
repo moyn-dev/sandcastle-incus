@@ -48,8 +48,15 @@ pub struct Viewer<'a> {
     /// The token is the one given, or none: the source is never read.
     held: bool,
     answers: HashMap<String, RepositoryAccess>,
+    /// GitHub is never asked: a repository without an answer is [`NotAnswered`].
+    answered_only: bool,
     unanswered: Vec<String>,
 }
+
+/// GitHub gave the Dashboard's stream no answer for the repository that still counts (#567).
+#[derive(Debug, thiserror::Error)]
+#[error("GitHub has not answered lately what the person may do with the repository")]
+pub struct NotAnswered;
 
 impl<'a> Viewer<'a> {
     pub fn new(source: GitHubSource<'a>, user: &'a User) -> Self {
@@ -59,6 +66,7 @@ impl<'a> Viewer<'a> {
             token: None,
             held: false,
             answers: HashMap::new(),
+            answered_only: false,
             unanswered: Vec::new(),
         }
     }
@@ -78,6 +86,17 @@ impl<'a> Viewer<'a> {
         }
     }
 
+    /// A viewer that knows GitHub's answers already and asks nothing: the Dashboard's stream asks
+    /// each repository on its own and decides with the answers that still count (#567). A
+    /// repository it has none for is GitHub not answering, which [`Self::lists`] hides.
+    pub fn answered(token: Option<Token>, user: &'a User, answers: HashMap<String, RepositoryAccess>) -> Self {
+        Self {
+            answers,
+            answered_only: true,
+            ..Self::held(token, user)
+        }
+    }
+
     /// [`Self::access`] for a row of a list: the row is shown when the answer
     /// [`Access::can_see`]. A GitHub that fails to answer hides the row, and
     /// [`Self::github_error`] says so, where `access` would fail the whole page. The repository
@@ -89,7 +108,7 @@ impl<'a> Viewer<'a> {
         audience: Audience,
         repository: &Repository,
     ) -> laravel::Result<Access> {
-        let key = repository.to_string().to_ascii_lowercase();
+        let key = answer_key(repository);
         if launcher != self.user.id && self.unanswered.contains(&key) {
             return Ok(Access::None);
         }
@@ -148,9 +167,12 @@ impl<'a> Viewer<'a> {
 
     async fn repository_access(&mut self, repository: &Repository) -> laravel::Result<RepositoryAccess> {
         // GitHub compares owner and name without case.
-        let key = repository.to_string().to_ascii_lowercase();
+        let key = answer_key(repository);
         if let Some(known) = self.answers.get(&key) {
             return Ok(*known);
+        }
+        if self.answered_only {
+            return Err(NotAnswered.into());
         }
         let answer = github::repository_access(self.token().await?, repository).await?;
         if let Err(error) = store(self.user.id, repository, answer).await {
@@ -174,11 +196,13 @@ impl<'a> Viewer<'a> {
     }
 }
 
+/// How a repository is named in the answers: GitHub compares owner and name without case.
+pub fn answer_key(repository: &Repository) -> String {
+    repository.to_string().to_ascii_lowercase()
+}
+
 fn stored_key(user_id: u64, repository: &Repository) -> String {
-    format!(
-        "repository-access:{user_id}:{}",
-        repository.to_string().to_ascii_lowercase()
-    )
+    format!("repository-access:{user_id}:{}", answer_key(repository))
 }
 
 /// Keeps GitHub's answer to what the person may do with the repository, which a live ask just

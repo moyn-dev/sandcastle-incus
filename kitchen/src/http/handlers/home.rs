@@ -5,7 +5,7 @@ use laravel::prelude::*;
 
 use crate::actions::box_list::View;
 use crate::actions::boxes::Access;
-use crate::actions::cards::{self, Panels, Statuses, T3Allowed};
+use crate::actions::cards::{self, Panels, Samples, Statuses, T3Allowed};
 use crate::actions::github::GitHubSource;
 use crate::actions::membership;
 use crate::actions::others_counts::{self, Listed, Others};
@@ -56,14 +56,25 @@ pub async fn show(
     let others = others_counts::of(GitHubSource::Session(&session), &user).await?;
     let decision = cards::decide(&mut viewer, view, t3, others).await?;
     // The states are those `sc ls` last gave: the page waits for no Sandcastle.
-    let frame = cards::frame(&user, &decision, herdr.links, Statuses::AskBehind(&mut viewer)).await?;
+    let frame = cards::frame(
+        &user,
+        &decision,
+        herdr.links,
+        Statuses::AskBehind(&mut viewer),
+        &mut Samples::default(),
+    )
+    .await?;
     // A view that lists others' Boxes or archives with every row answered live stores the
     // number it found, so the next count behind does not bring back an older one.
     if others != Others::NoToken && decision.github_error.is_none() {
         let found = match view {
             View::Others => Some(Listed::Boxes(frame.cards.len())),
             View::Deleted => Some(Listed::Deleted(
-                decision.archives.iter().filter(|(_, access)| *access != Access::Launcher).count(),
+                decision
+                    .archives
+                    .iter()
+                    .filter(|(_, access)| *access != Access::Launcher)
+                    .count(),
             )),
             View::Active | View::Mine => None,
         };
@@ -74,6 +85,7 @@ pub async fn show(
     let Panels {
         counts,
         counts_as_of,
+        running_jobs,
         attention,
         archives,
         banners,
@@ -87,6 +99,9 @@ pub async fn show(
             protocol => frame.protocol,
             version => frame.version,
             now => frame.now,
+            // Decided with this request's own answers: the page shows what it holds for as long
+            // after this as after a frame of its stream.
+            authorized_at => frame.authorized_at,
             counts => counts,
             // When others' Boxes and archives were counted, for the age the page shows beside
             // the counts.
@@ -102,6 +117,8 @@ pub async fn show(
             github_error => banners.github_error,
             herdr => herdr.links,
             attention => attention,
+            // The shared prop's count, as the frame has it, so the stream keeps it current.
+            running_jobs => running_jobs,
         },
     ))
 }

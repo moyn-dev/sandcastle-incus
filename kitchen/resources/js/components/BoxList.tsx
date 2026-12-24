@@ -308,8 +308,8 @@ const Card = memo(function Card({ box, from, expired }: { box: HeldCard; from: L
     const action = useCardAction();
     const busy = action.busy || box.job?.state === 'queued' || box.job?.state === 'running';
     const enabled = box.reach && box.state === 'running' && !busy;
-    // The sheet reads T3 itself while it is open.
-    const sheet = useT3(box.machine, enabled && open, open);
+    // The sheet reads T3 itself while it is open, and shows nothing past the page's authorization deadline.
+    const sheet = useT3(box.machine, enabled && open && !expired, open);
     const part = expired ? null : box.t3;
     const state = enabled && !expired ? t3State(box) : null;
     const down = !enabled || part?.state === 'unavailable' || unavailable(state, Date.now());
@@ -518,7 +518,7 @@ const Card = memo(function Card({ box, from, expired }: { box: HeldCard; from: L
                     </button>
                 </p>
             )}
-            {open && enabled && (
+            {open && enabled && !expired && (
                 <T3Sheet
                     id={box.id}
                     machine={box.machine}

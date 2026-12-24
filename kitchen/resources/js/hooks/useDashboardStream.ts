@@ -12,6 +12,8 @@ export const FRAME_PROPS = [
     'boxes',
     'counts',
     'counts_as_of',
+    'authorized_at',
+    'running_jobs',
     'attention',
     'archives',
     'sandcastle_error',
@@ -25,13 +27,18 @@ const BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
 /** Failed opens in a row after which the page polls slowly instead. */
 const FALLBACK_AFTER = 5;
 const FALLBACK_MS = 60_000;
-/** The Kitchen pings every 15 seconds: a connection quiet for longer than this is gone. */
+/** The Kitchen pings every 15 seconds: a visible tab whose connection is quiet for longer than this opens a new one. */
 const WATCHDOG_MS = 40_000;
+/** How often the page checks its deadlines. */
+const CHECK_MS = 1_000;
 /** A hidden tab closes its stream after this long. */
 const HIDDEN_CLOSES_AFTER_MS = 60_000;
-/** The Kitchen asks again who may see what every 30 seconds: what the page holds counts that long after the last event. */
-const AUTHORIZED_FOR_MS = 30_000;
-/** A page that resumes after this long without a frame reloads it before it shows anything. */
+/**
+ * The Kitchen asks again who may see what every 30 seconds, each ask with 10 seconds to answer: what the page holds
+ * counts this long after the Kitchen last decided (`authorized_at`), whatever arrived since.
+ */
+const AUTHORIZED_FOR_MS = 45_000;
+/** A page that resumes after this long without a decision reloads its frame before it shows anything. */
 const RELOAD_AFTER_MS = 5 * 60_000;
 
 export interface DashboardState {
@@ -40,15 +47,17 @@ export interface DashboardState {
     panels: Panels;
     /** How many frames and updates were applied, so a reload that started before one is dropped. */
     applied: number;
-    /** When the page last heard the Kitchen decide what it may show, by the page's clock. */
-    framedAt: number;
+    /** When the Kitchen last decided what the page may show, by the page's clock. */
+    authorizedAt: number;
     /** Past the authorization deadline: the page hides what GitHub says and the T3 parts until a frame. */
     expired: boolean;
 }
 
 type Action =
-    | { type: 'frame'; frame: Frame }
-    | { type: 'update'; update: Update }
+    /** `offset` is the page's clock minus the Kitchen's, as the connection's first frame found it. */
+    | { type: 'frame'; frame: Frame; offset: number }
+    | { type: 'update'; update: Update; offset: number }
+    | { type: 'authorized'; at: number }
     /** A response of the page: a navigation, or a partial reload that started at `applied`. */
     | { type: 'props'; frame: Frame; startedAt?: number }
     | { type: 'expire' };
@@ -64,50 +73,65 @@ function held(card: CardData, now: string, kept: HeldCard | undefined): HeldCard
     };
 }
 
+/** The page's offset from the Kitchen's clock, from an event's `now` as it arrives. */
+function offsetOf(now: string): number {
+    return Date.now() - Date.parse(now);
+}
+
+/** When the Kitchen decided, by the page's clock. A late event keeps the time it was decided at. */
+function authorizedAt(authorized: string, offset: number): number {
+    return Date.parse(authorized) + offset;
+}
+
 /** Replaces cards, order and panels with a complete frame, keeping each unchanged card's object. */
-function replace(state: DashboardState | null, frame: Frame): DashboardState {
+function replace(state: DashboardState | null, frame: Frame, offset: number): DashboardState {
     const cards: Record<string, HeldCard> = {};
     for (const card of frame.cards) cards[card.machine] = held(card, frame.now, state?.cards[card.machine]);
+    const at = authorizedAt(frame.authorized_at, offset);
     return {
         order: frame.order.filter((machine) => machine in cards),
         cards,
         panels: frame.panels,
         applied: (state?.applied ?? 0) + 1,
-        framedAt: Date.now(),
-        expired: false,
+        authorizedAt: at,
+        expired: Date.now() - at > AUTHORIZED_FOR_MS,
     };
 }
 
 function reduce(state: DashboardState, action: Action): DashboardState {
     switch (action.type) {
         case 'frame':
-            return replace(state, action.frame);
+            return replace(state, action.frame, action.offset);
         case 'props':
             // A reload answered after a stream event it would undo.
             if (action.startedAt !== undefined && state.applied > action.startedAt) return state;
-            return replace(state, action.frame);
+            return replace(state, action.frame, offsetOf(action.frame.now));
         case 'update': {
             const { update } = action;
             const cards = { ...state.cards };
             for (const card of update.cards) cards[card.machine] = held(card, update.now, state.cards[card.machine]);
             const order = (update.order ?? state.order).filter((machine) => machine in cards);
             for (const machine of Object.keys(cards)) if (!order.includes(machine)) delete cards[machine];
+            const at = authorizedAt(update.authorized_at, action.offset);
             return {
                 order,
                 cards,
                 panels: { ...state.panels, ...update.panels },
                 applied: state.applied + 1,
-                framedAt: Date.now(),
-                expired: false,
+                authorizedAt: at,
+                expired: Date.now() - at > AUTHORIZED_FOR_MS,
             };
         }
+        case 'authorized':
+            if (action.at <= state.authorizedAt) return state;
+            return { ...state, authorizedAt: action.at, expired: Date.now() - action.at > AUTHORIZED_FOR_MS };
         case 'expire':
             return state.expired ? state : { ...state, expired: true };
     }
 }
 
 function initial(frame: Frame): DashboardState {
-    return replace(null, frame);
+    return replace(null, frame, offsetOf(frame.now));
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -119,6 +143,7 @@ function frameOf(value: unknown): Frame | null {
         value.protocol === PROTOCOL &&
         typeof value.version === 'string' &&
         typeof value.now === 'string' &&
+        typeof value.authorized_at === 'string' &&
         Array.isArray(value.order) &&
         Array.isArray(value.cards) &&
         record(value.panels)
@@ -129,6 +154,7 @@ function frameOf(value: unknown): Frame | null {
 function updateOf(value: unknown): Update | null {
     return record(value) &&
         typeof value.now === 'string' &&
+        typeof value.authorized_at === 'string' &&
         Array.isArray(value.cards) &&
         (value.order === null || Array.isArray(value.order)) &&
         record(value.panels)
@@ -147,15 +173,19 @@ function parsed(event: MessageEvent): unknown {
 /**
  * The Dashboard's cards and panels: the page's frame, then what its stream sends (#567). One stream per tab, which the
  * page reconnects itself after 1, 2, 5, 10 and 30 seconds, and whose first event is a complete frame. Events of an older
- * connection are dropped. Without a stream (five failed opens, or no `EventSource`) the page reloads its frame every
- * minute and tries the stream again. A hidden tab closes its stream after a minute.
+ * connection are dropped. A visible tab whose connection is quiet for 40 seconds opens a new one. Without a stream (five
+ * failed opens, or no `EventSource`) the page reloads its frame every minute and tries the stream again. A hidden tab
+ * closes its stream after a minute and tries nothing until it is visible again. What the page holds counts 45 seconds
+ * after the Kitchen last decided what the person may see; past that the page hides GitHub's fields and the T3 parts.
  */
 export default function useDashboardStream(view: View, frame: Frame): DashboardState {
     const [state, dispatch] = useReducer(reduce, frame, initial);
     const applied = useRef(state.applied);
     applied.current = state.applied;
-    const framedAt = useRef(state.framedAt);
-    framedAt.current = state.framedAt;
+    const authorized = useRef(state.authorizedAt);
+    authorized.current = state.authorizedAt;
+    const expired = useRef(state.expired);
+    expired.current = state.expired;
     // A reload the page started, by the number of events applied when it started.
     const reloading = useRef<number | undefined>(undefined);
     // Every response of the page reconnects, so the stream's first frame follows what it showed.
@@ -181,6 +211,8 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
         let hidden: number | undefined;
         let fallback: number | undefined;
         let closed = false;
+        // A hidden tab whose stream closed: nothing is tried until it is visible.
+        let asleep = false;
 
         const reload = () => {
             reloading.current = applied.current;
@@ -193,6 +225,7 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
         };
         const fail = () => {
             close();
+            if (asleep) return;
             failures += 1;
             if (failures >= FALLBACK_AFTER) {
                 startFallback();
@@ -221,7 +254,8 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
             return true;
         };
         function open() {
-            if (closed) return;
+            if (closed || asleep) return;
+            window.clearTimeout(reconnect);
             if (typeof EventSource === 'undefined') {
                 startFallback();
                 return;
@@ -230,7 +264,8 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
             const mine = connection;
             const stream = new EventSource(`/dashboard/stream${view === 'active' ? '' : `?view=${view}`}`);
             source = stream;
-            let framed = false;
+            lastEvent = Date.now();
+            let offset: number | null = null;
             const current = () => mine === connection;
             stream.addEventListener('frame', (event) => {
                 if (!current()) return;
@@ -238,28 +273,37 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
                 if (!next) return fail();
                 lastEvent = Date.now();
                 if (versionChanged(next.version)) return;
-                framed = true;
+                offset = offsetOf(next.now);
                 failures = 0;
                 stopFallback();
-                dispatch({ type: 'frame', frame: next });
+                dispatch({ type: 'frame', frame: next, offset });
             });
             stream.addEventListener('update', (event) => {
-                if (!current() || !framed) return;
+                if (!current() || offset === null) return;
                 const next = updateOf(parsed(event as MessageEvent));
                 if (!next) return fail();
                 lastEvent = Date.now();
-                dispatch({ type: 'update', update: next });
+                dispatch({ type: 'update', update: next, offset });
             });
             stream.addEventListener('ping', (event) => {
                 if (!current()) return;
                 lastEvent = Date.now();
                 const ping = parsed(event as MessageEvent);
-                if (record(ping)) versionChanged(ping.version);
+                if (!record(ping) || versionChanged(ping.version)) return;
+                if (offset !== null && typeof ping.authorized_at === 'string')
+                    dispatch({ type: 'authorized', at: authorizedAt(ping.authorized_at, offset) });
             });
-            stream.addEventListener('end', () => {
+            stream.addEventListener('end', (event) => {
                 if (!current()) return;
-                // The session, the person or what GitHub says changed: the page asks again as a whole.
                 close();
+                const end = parsed(event as MessageEvent);
+                // The connection lasted its time: a new one passes the sign-in check again and renews the cookie.
+                if (record(end) && end.reason === 'reauth') {
+                    failures = 0;
+                    open();
+                    return;
+                }
+                // The session, the person or what GitHub says changed: the page asks again as a whole.
                 closed = true;
                 window.location.reload();
             });
@@ -268,26 +312,41 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
                 if (current()) fail();
             };
         }
-        /** On a resume: hide what may no longer be the person's, reload an old frame, and reopen a quiet stream. */
+        /** Hides what the page may no longer show, and opens a new connection for a visible tab whose stream is quiet. */
+        const check = () => {
+            if (Date.now() - authorized.current > AUTHORIZED_FOR_MS && !expired.current) dispatch({ type: 'expire' });
+            if (document.visibilityState !== 'visible' || asleep || fallback !== undefined) return;
+            if (source && Date.now() - lastEvent > WATCHDOG_MS) {
+                failures = 0;
+                open();
+            }
+        };
+        /** On a resume: reload an old frame, and reopen a closed or quiet stream. */
         const resume = () => {
             if (document.visibilityState !== 'visible') return;
             window.clearTimeout(hidden);
-            // Each event, a ping too, says the Kitchen still lets the person see what the page holds.
-            const quiet = Date.now() - Math.max(lastEvent, framedAt.current);
-            if (quiet > AUTHORIZED_FOR_MS) dispatch({ type: 'expire' });
-            if (quiet > RELOAD_AFTER_MS) reload();
-            if (!source || quiet > AUTHORIZED_FOR_MS || Date.now() - lastEvent > WATCHDOG_MS) {
+            asleep = false;
+            check();
+            if (Date.now() - authorized.current > RELOAD_AFTER_MS) reload();
+            if (!source || Date.now() - lastEvent > WATCHDOG_MS) {
                 failures = 0;
+                stopFallback();
                 open();
             }
         };
         const visibility = () => {
             if (document.visibilityState === 'visible') return resume();
             window.clearTimeout(hidden);
-            hidden = window.setTimeout(close, HIDDEN_CLOSES_AFTER_MS);
+            hidden = window.setTimeout(() => {
+                asleep = true;
+                close();
+                window.clearTimeout(reconnect);
+                stopFallback();
+            }, HIDDEN_CLOSES_AFTER_MS);
         };
 
         open();
+        const checking = window.setInterval(check, CHECK_MS);
         document.addEventListener('visibilitychange', visibility);
         window.addEventListener('online', resume);
         window.addEventListener('focus', resume);
@@ -296,6 +355,7 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
             close();
             window.clearTimeout(reconnect);
             window.clearTimeout(hidden);
+            window.clearInterval(checking);
             stopFallback();
             document.removeEventListener('visibilitychange', visibility);
             window.removeEventListener('online', resume);

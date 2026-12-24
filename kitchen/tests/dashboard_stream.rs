@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
 use app::actions::box_list::View;
-use app::actions::cards::{self, Statuses, T3Allowed};
+use app::actions::cards::{self, Samples, Statuses, T3Allowed};
+use app::actions::github::{self, RepositoryAccess};
 use app::actions::others_counts::Others;
 use app::actions::visibility::Viewer;
 use app::http::handlers::dashboard_streams::{self, Pace};
@@ -36,6 +37,7 @@ const QUICK: Pace = Pace {
     ask_limit: Duration::from_secs(5),
     github_tolerance: Duration::from_secs(300),
     ping_every: Duration::from_secs(15),
+    lifetime: Duration::from_secs(600),
 };
 
 fn quick_app() -> Application {
@@ -242,6 +244,32 @@ impl EventReader {
         }
     }
 
+    /// The next update that changes a card or the order, skipping those of panels alone: a
+    /// count behind that settles, or a frame read while a job was written, sends a panel first.
+    async fn next_card_update(&mut self, limit: Duration) -> Value {
+        let deadline = Instant::now() + limit;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let update = self.next_named("update", left).await;
+            if update["cards"] != json!([]) || !update["order"].is_null() {
+                return update;
+            }
+        }
+    }
+
+    /// The `end` event within `limit`, skipping pings and the updates a clock that moved brings.
+    async fn end_within(&mut self, limit: Duration) -> Value {
+        let deadline = Instant::now() + limit;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.next(left).await {
+                Some((seen, data)) if seen == "end" => return data,
+                Some((seen, _)) if seen == "ping" || seen == "update" => {}
+                other => panic!("waiting for end, got {other:?}"),
+            }
+        }
+    }
+
     async fn chunk(&mut self) -> Option<String> {
         let mut size = String::new();
         if self.reader.read_line(&mut size).await.ok()? == 0 {
@@ -315,6 +343,10 @@ async fn a_change_reaches_the_stream_at_once_with_that_card_alone(app: Applicati
     let frame = stream.next_named("frame", Duration::from_secs(2)).await;
     assert_eq!(machines(&frame["cards"]), ["lena-kitchen-8", "lena-kitchen-7"]);
     assert_eq!(frame["order"], json!(["lena-kitchen-8", "lena-kitchen-7"]));
+    assert!(
+        frame["authorized_at"].is_string(),
+        "a frame says when access was decided: {frame}"
+    );
 
     // Nothing changed, so nothing is sent.
     let quiet = stream.quiet_for(Duration::from_millis(700)).await;
@@ -330,7 +362,7 @@ async fn a_change_reaches_the_stream_at_once_with_that_card_alone(app: Applicati
         state: JobState::Running,
     })
     .await?;
-    let update = stream.next_named("update", Duration::from_secs(2)).await;
+    let update = stream.next_card_update(Duration::from_secs(2)).await;
     assert!(changed.elapsed() < Duration::from_secs(2));
     assert_eq!(
         machines(&update["cards"]),
@@ -338,6 +370,7 @@ async fn a_change_reaches_the_stream_at_once_with_that_card_alone(app: Applicati
         "only the card that changed: {update}"
     );
     assert_eq!(update["cards"][0]["job"]["id"], stop.id);
+    assert!(update["authorized_at"].is_string(), "{update}");
     assert_eq!(update["order"], Value::Null);
     processes.assert_nothing_ran();
 
@@ -364,12 +397,12 @@ async fn a_lost_access_reaches_the_open_stream_and_asks_github_no_data(app: Appl
     assert_eq!(frame["cards"][0]["t3"]["state"], "unavailable");
 
     access.store(1, Ordering::SeqCst);
-    let update = stream.next_named("update", Duration::from_secs(3)).await;
+    let update = stream.next_card_update(Duration::from_secs(3)).await;
     assert_eq!(update["cards"][0]["reach"], false, "{update}");
     assert_eq!(update["cards"][0]["t3"], Value::Null, "{update}");
 
     access.store(0, Ordering::SeqCst);
-    let update = stream.next_named("update", Duration::from_secs(3)).await;
+    let update = stream.next_card_update(Duration::from_secs(3)).await;
     assert_eq!(update["order"], json!([]), "{update}");
 
     let asked: Vec<String> = http.sent()[before..]
@@ -383,6 +416,149 @@ async fn a_lost_access_reaches_the_open_stream_and_asks_github_no_data(app: Appl
         "an open stream asks GitHub about access only: {asked:?}"
     );
     processes.assert_nothing_ran();
+
+    Ok(())
+}
+
+/// The launcher's own card goes through the same gate on the stream as on the page (#567): a
+/// cached status older than 20 seconds shows only while GitHub's last allow for the repository is
+/// younger than five minutes, and once GitHub refuses them the repository, the next frame drops
+/// the pull request, the title and the issue state.
+#[laravel::test(app = quick_app)]
+async fn the_open_stream_hides_a_launchers_github_fields_once_the_allow_lapses_or_github_refuses(
+    app: Application,
+) -> laravel::Result<()> {
+    let browser = sign_in(
+        &app,
+        &Person::new("lena")
+            .writes("moyn-dev/kitchen")
+            .issues("moyn-dev/kitchen#7")
+            .with("heads", "moyn-dev/kitchen#15=issues/7"),
+    )
+    .await;
+    launched_box("lena", "kitchen", 7).await?;
+    let _processes = keep_listing(&["lena-kitchen-7"]).await;
+    support::answered(&app, &browser, "/boxes/lena-kitchen-7/status")
+        .await
+        .assert_json(json!({ "pull": { "number": 15 } }));
+    let kitchen = serve(&app).await;
+    let mut stream = kitchen.stream("", &cookies_of(&browser)).await;
+    let frame = stream.next_named("frame", Duration::from_secs(3)).await;
+    assert_eq!(frame["cards"][0]["status"]["pull"]["number"], 15, "{frame}");
+
+    // GitHub hangs, so no allow is new: six minutes on, the status and the allow are both old.
+    let repository = "moyn-dev/kitchen".parse()?;
+    github::set_simulated_hang(&repository, true).await?;
+    app.travel(6.minutes());
+    let lapsed = stream.next_card_update(Duration::from_secs(3)).await;
+    let card = &lapsed["cards"][0];
+    assert_eq!(card["status"]["pull"], Value::Null, "{lapsed}");
+    assert_eq!(card["status"]["checked_at"], Value::Null, "{lapsed}");
+    assert_eq!(
+        card["title"], "Recorded title 7",
+        "an allow that lapsed refuses nothing: {lapsed}"
+    );
+
+    github::set_simulated_hang(&repository, false).await?;
+    github::set_simulated_answer("lena", &repository, Some(RepositoryAccess::None)).await?;
+    let refused = stream.next_card_update(Duration::from_secs(3)).await;
+    let card = &refused["cards"][0];
+    assert_eq!(card["title"], Value::Null, "{refused}");
+    assert_eq!(card["issue_state"], Value::Null, "{refused}");
+    assert_eq!(card["status"]["title"], Value::Null, "{refused}");
+    assert_eq!(card["status"]["issue_state"], Value::Null, "{refused}");
+    assert_eq!(card["status"]["pull"], Value::Null, "{refused}");
+    assert!(!refused.to_string().contains("Recorded title 7"), "{refused}");
+
+    Ok(())
+}
+
+/// Each repository is asked on its own: GitHub refuses Alice one repository while it hangs on
+/// another, and the refused one's Box leaves her open stream at the next recheck, long before the
+/// hanging ask gives up. The other's Box stays on its last answer.
+#[laravel::test(app = quick_app)]
+async fn a_refusal_applies_while_another_repositorys_ask_hangs(app: Application) -> laravel::Result<()> {
+    let alice = cookies_of(&sign_in(&app, &Person::new("alice").writes("moyn-dev/kitchen,moyn-dev/studio")).await);
+    sign_in(&app, &Person::new("bob").writes("moyn-dev/kitchen")).await;
+    sign_in(&app, &Person::new("carol").writes("moyn-dev/studio")).await;
+    launched_box("bob", "kitchen", 9).await?;
+    launched_box("carol", "studio", 4).await?;
+    let _processes = keep_listing(&["bob-kitchen-9", "carol-studio-4"]).await;
+    let kitchen = serve(&app).await;
+    let mut stream = kitchen.stream("?view=others", &alice).await;
+    let frame = stream.next_named("frame", Duration::from_secs(3)).await;
+    let mut shown = machines(&frame["cards"]);
+    shown.sort();
+    assert_eq!(shown, ["bob-kitchen-9", "carol-studio-4"]);
+
+    github::set_simulated_hang(&"moyn-dev/studio".parse()?, true).await?;
+    github::set_simulated_answer("alice", &"moyn-dev/kitchen".parse()?, Some(RepositoryAccess::None)).await?;
+    let refused = Instant::now();
+    let update = stream.next_card_update(Duration::from_secs(3)).await;
+    assert_eq!(update["order"], json!(["carol-studio-4"]), "{update}");
+    assert!(
+        refused.elapsed() < QUICK.ask_limit,
+        "the refusal waited for the hanging ask: {:?}",
+        refused.elapsed()
+    );
+
+    Ok(())
+}
+
+/// GitHub saying the person left the organization ends the stream at once, and so does a
+/// connection that lasted its lifetime, with `reauth`, which the page answers with a new one.
+#[laravel::test(app = quick_app)]
+async fn a_departure_or_the_lifetime_ends_the_stream(app: Application) -> laravel::Result<()> {
+    let lena = cookies_of(&sign_in(&app, &Person::new("lena").writes("moyn-dev/kitchen")).await);
+    launched_box("lena", "kitchen", 7).await?;
+    let _processes = keep_listing(&["lena-kitchen-7"]).await;
+    let kitchen = serve(&app).await;
+
+    dashboard_streams::set_pace(Pace {
+        lifetime: Duration::from_secs(1),
+        ..QUICK
+    });
+    let mut short = kitchen.stream("", &lena).await;
+    short.next_named("frame", Duration::from_secs(3)).await;
+    let end = short.next_named("end", Duration::from_secs(3)).await;
+    assert_eq!(end, json!({ "reason": "reauth" }));
+    assert!(short.next(Duration::from_secs(2)).await.is_none(), "the stream ended");
+    dashboard_streams::set_pace(QUICK);
+
+    let mut stream = kitchen.stream("", &lena).await;
+    stream.next_named("frame", Duration::from_secs(3)).await;
+    // A membership GitHub confirmed counts for five minutes; past them it is asked again.
+    github::set_simulated_member("lena", false).await?;
+    app.travel(6.minutes());
+    let end = stream.end_within(Duration::from_secs(3)).await;
+    assert_eq!(end, json!({ "reason": "membership" }));
+
+    Ok(())
+}
+
+/// The navigation's count of running jobs is a panel of the frame: it follows a job that ends.
+#[laravel::test(app = quick_app)]
+async fn the_running_jobs_count_follows_the_stream(app: Application) -> laravel::Result<()> {
+    let lena = cookies_of(&sign_in(&app, &Person::new("lena").writes("moyn-dev/kitchen")).await);
+    let (seven, _) = launched_box("lena", "kitchen", 7).await?;
+    let _processes = keep_listing(&["lena-kitchen-7"]).await;
+    let mut stop = create!(Job {
+        kind: JobKind::Stop,
+        machine: &seven.machine,
+        user_id: seven.user_id,
+        owner: ORG,
+        repo: "kitchen",
+        state: JobState::Running,
+    })
+    .await?;
+    let kitchen = serve(&app).await;
+    let mut stream = kitchen.stream("", &lena).await;
+    let frame = stream.next_named("frame", Duration::from_secs(3)).await;
+    assert_eq!(frame["panels"]["running_jobs"], 1, "{frame}");
+
+    update!(stop { state: JobState::Done }).await?;
+    let update = stream.next_named("update", Duration::from_secs(3)).await;
+    assert_eq!(update["panels"]["running_jobs"], 0, "{update}");
 
     Ok(())
 }
@@ -547,20 +723,38 @@ async fn projection_cost(_app: Application) -> laravel::Result<()> {
     let running: Vec<&str> = running.iter().map(String::as_str).collect();
     let _processes = keep_listing(&running).await;
     let lena = user("lena").await?;
-    let decision = cards::decide(&mut Viewer::held(None, &lena), View::Active, T3Allowed::Yes, Others::NoToken).await?;
+    let decision = cards::decide(
+        &mut Viewer::held(None, &lena),
+        View::Active,
+        T3Allowed::Yes,
+        Others::NoToken,
+    )
+    .await?;
 
-    let pass = || cards::frame(&lena, &decision, false, Statuses::Kept);
-    assert_eq!(pass().await?.cards.len(), 20);
+    // Each tab keeps the samples it read; an idle pass reads them again only after a new one.
+    let mut tab = Samples::default();
+    assert_eq!(
+        cards::frame(&lena, &decision, false, Statuses::Kept, &mut tab)
+            .await?
+            .cards
+            .len(),
+        20
+    );
     let mut one = Vec::new();
     for _ in 0..20 {
         let started = Instant::now();
-        pass().await?;
+        cards::frame(&lena, &decision, false, Statuses::Kept, &mut tab).await?;
         one.push(started.elapsed());
     }
+    let mut tabs: Vec<Samples> = (0..5).map(|_| Samples::default()).collect();
     let mut five = Vec::new();
     for _ in 0..10 {
         let started = Instant::now();
-        futures_util::future::try_join_all((0..5).map(|_| pass())).await?;
+        futures_util::future::try_join_all(
+            tabs.iter_mut()
+                .map(|tab| cards::frame(&lena, &decision, false, Statuses::Kept, tab)),
+        )
+        .await?;
         five.push(started.elapsed());
     }
     one.sort();

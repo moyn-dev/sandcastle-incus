@@ -15114,47 +15114,70 @@ records the shape; these are the details the design left open.
 - **`t3` is a tagged enum** (`checking`, `off`, `unavailable`, `read {…}`) and is `null` when the person does not
   reach the Box. `GET /` settles the membership from what is stored only (`membership::served_from_store`), and an
   unsettled one shows `T3: checking…` until the stream's first frame, so the page load asks GitHub nothing for it.
-- **A stream never refreshes a pull request status or `sc ls`** (`Statuses::Kept`, `States::Watched`): only a page
+- **A stream never refreshes a pull request status or `sc ls`** (`Statuses::Kept`, `States::KeptOnly`): only a page
   load asks behind them. A status shows its age while the page stays open. Step 3 (#554) refreshes them in the
   background; until then a page open for an hour shows hour-old statuses with their age.
-- **The stream rechecks every 30 seconds** (the fastest poll it replaced), each ask in `task::spawn` with a 10-second
-  deadline and a sequence number; a frame is built again when a newer answer arrived while it was built. GitHub
-  `Unknown` holds the last decision and the last membership yes for `GITHUB_TOLERANCE` (5 minutes); then the stream
-  ends with `end {reason: unknown}` and the page reloads. Before the first decision, an unknown ask is retried after
-  two frames.
+- **The stream rechecks every 30 seconds** (the fastest poll it replaced). See "what the review of step 2 found" for
+  how each repository is asked on its own.
 - **The session is read again only with the `database` driver** (`session_now`): the row by id within the lifetime,
   decrypted when `SESSION_ENCRYPT` is set, its `_auth.web.id`. It also touches `last_activity`, as the polls did,
   so a Dashboard left open keeps its session. That is a deviation from "read only": without it a passive tab would
-  sign the person out where it did not before. Other drivers keep the token held at open and end the stream only
-  through GitHub refusing it.
+  sign the person out where it did not before. Other drivers keep the token held at open, and every
+  connection ends after 15 minutes with `reauth` (see below).
 - **The stream ends on a deploy without its end event** (the framework's shutdown), and a `version`
   (`VERSION+COMMIT`) different from the page's makes it reload once.
-- **Per-card queries stay per record**; only the hour of usage and activity samples is read for all cards in one
-  query each (`of_boxes`). The measurement below decides whether more batching is needed.
+- **Per-card queries stay per record**, except the hour of usage and activity samples, kept per stream, and what a
+  relaunch changes, read for all cards at once (`box_changes::summaries`).
 - **A Kitchen with the `t3-attention` tick off shows its cards' T3 part as unavailable**, since a stream never reads
   a Box. Its T3 sheet still reads the Box. Deviation from the old card, which read the Box itself every 30 seconds.
 - **New Boxes of others and new archives appear at the next recheck**, within 30 seconds; archives already listed
   refresh their summaries every frame.
 - **Actions name their job.** `after_start` flashes `started_job`, shared as a prop; `/jobs/{id}/state` adds
   `failure`, redacted. `useCardAction` follows that job id, so a newer job of the Box cannot hide how this one ended.
-- **The authorization deadline is the last event plus 30 seconds**, pings included, since each says the Kitchen
-  still lets the person see the page. Past it the page hides the GitHub fields and T3 parts and reopens the stream;
-  past 5 minutes it reloads the frame through Inertia first.
+- **The authorization deadline is `authorized_at` plus 45 seconds** (see the review of step 2). Past it the page
+  hides the GitHub fields and T3 parts; past 5 minutes it reloads the frame through Inertia first.
 - **A fallback reload carries the number of events applied when it started** and is dropped if a stream event came
   in after it, so a slow reload never undoes a newer card.
 - **`hooks/useBoxStatus.ts` became `components/boxStatus.ts`** with `parse` alone: no card polls any more.
 - **Left to step 1**: who sees the GitHub fields of a launcher's own card and how counts of others are computed. The
-  card builder and `decide` call step 1's functions (`Viewer::counter`, `box_list::seen`, `pull_status`) and
-  reimplement neither.
+  card builder and `decide` call step 1's functions (`others_counts`, `box_list::seen`, `pull_status`,
+  `visibility::denied`) and reimplement neither.
+- **Projection cost**: see the review of step 2 below for the numbers after the samples were kept per stream.
+
+## 2026-12-24: what the review of step 2 found (#567)
+
+- **Each repository is asked on its own** (`dashboard_streams::Watch::recheck`). The repositories are those of the
+  person's own Boxes, whose GitHub fields follow the stored answer (`pull_status::kept`), and those of others' Boxes
+  or archives the view lists. Each ask, and the membership's, is a task with its own 10-second deadline and number;
+  a frame is decided from the answers that count at its time (`Viewer::answered`), so a refusal applies at once while
+  another ask hangs. Alternative: one deadline for the whole decision, as before, rejected because a hanging ask then
+  discarded a refusal that had come in. A repository whose last live answer is older than 5 minutes is hidden with
+  `github_error`, rather than ending the stream: hiding is what a page does when GitHub fails (`Viewer::lists`).
+- **The person's own repositories are asked with the MCP tools' token** when the session holds none, as
+  `pull_status`'s ask behind does, so a launcher's own card does not go to `checking` an hour after the sign-in.
+- **Every connection lasts 15 minutes at most** (`Pace::lifetime`, `end {reason:"reauth"}`), whatever the session
+  driver, and the page opens a new one without a reload. One bound for both reasons the review named (a session the
+  stream cannot read again, a cookie a long response never renews) instead of two timers.
+- **`authorized_at` is when the newest recheck settled**: every ask of it answered or gave up. The page's deadline is
+  that plus 45 seconds (the 30-second recheck plus its 10-second asks), not 30, so a stream whose asks take their
+  time does not hide the cards between two rechecks. The page converts it with the offset of its clock from the
+  Kitchen's at the connection's first frame, so a late event keeps the time it was decided at.
+- **Simulated GitHub answers what a test sets**: `set_simulated_answer` (what a login may do with a repository,
+  whatever the token says) and `set_simulated_hang` (no answer at all), and `POST /auth/simulate/answers` for the e2e.
+  A simulated token carries its person, so before this a test could not take access away while a stream was open.
+  Alternative: the HTTP fake, rejected for the hang: its handlers answer synchronously and the test runtime is single
+  threaded, so a handler cannot wait without stopping the test.
+- **`Others::Nobody`** says that nobody else has a Box, an archive or an unfinished job. Step 1 gave zeros with `at`
+  set to now, which a stream would have sent as a changed `counts_as_of` every second.
+- **The stream's pace is per thread** in tests (`set_pace`): a test and the Kitchen it serves share the test's
+  thread, so a test may set its own pace without racing the others of its binary.
 - **Projection cost** (`tests/dashboard_stream.rs`, ignored `projection_cost`: 20 running Boxes of one person, 60
-  usage and 60 activity samples each, the frame a stream builds each second). Measured on this Box while a benchmark
-  ran (load average 320 on 32 cores), so each number is an upper bound, several times what an idle Kitchen spends.
-  Release build, three runs: one pass median 108, 114 and 156 ms. Of that, the two sample queries over 1,200 rows
-  each take 32 to 56 ms, the per-card reads (status, T3 part, jobs) 40 to 48 ms for 20 cards, the attention panel
-  18 to 25 ms, the rows 1 to 2 ms. Five passes at once took 470 to 710 ms: the test runtime is single-threaded
-  (`laravel::testing::__run`), so that is five passes of work, about 5 times one; nothing is shared between
-  streams. Debug build: 170 to 600 ms a pass, and with one sample per Box instead of 60, 170 to 340 ms, so the
-  per-card reads are the larger part there. With a 1-second frame, one open tab on a loaded Box costs
-  about a tenth of a core. The cheapest next steps, if a measurement on an idle Kitchen says it is too much: read
-  the samples only when a sampler wrote (they change once a minute), and share one batch read per process between
-  the streams, as the ADR names. Neither is done here: the brief asks for the measurement.
+  usage and 60 activity samples each, the frame a stream builds each second, release build, on this Box while other
+  builds and a benchmark ran, load average 62 to 80 on 32 cores). Before: one pass median 298 ms (max 602 ms), five
+  at once 662 ms. After keeping the samples per stream (`box_usage::History`, read again only when the table's
+  newest id changes; the rolling hour and staleness are applied to the kept samples at each frame's time) and
+  letting the attention panel reuse the activity read: 57 ms (max 79 ms), five at once 304 ms. After reading what a
+  relaunch changes for all cards at once (`box_changes::summaries`: one read of the recorded states and one of the
+  upstream caches, where each card read them all): 26 ms (max 62 ms), five at once 104 ms. Of those 26 ms, the
+  gate's three cache reads per card took 8.5 ms, the T3 parts 5 ms, the attention panel 5 ms, the rows, the threads
+  and the changes 2 to 3 ms each, the rest hashing and serializing.

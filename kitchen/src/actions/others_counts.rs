@@ -59,12 +59,14 @@ pub enum Others {
     NoToken,
     /// No count younger than five minutes: one runs behind the page.
     NotKnown,
+    /// Nobody else launched anything: every number is zero, and no count ages.
+    Nobody,
     Known(OthersCounts),
 }
 
 /// The person's numbers, from the cache alone. With a token at hand a count runs behind the page
 /// when the stored one is missing or older than [`FRESH_SECONDS`]. With nothing of others to
-/// count, the numbers are zeros and GitHub is never asked.
+/// count, it is [`Others::Nobody`] and GitHub is never asked.
 pub async fn of(source: GitHubSource<'_>, user: &User) -> laravel::Result<Others> {
     match source.token(user).await {
         Ok(token) => with(Some(token), user).await,
@@ -79,23 +81,9 @@ pub async fn with(token: Option<Token>, user: &User) -> laravel::Result<Others> 
         return Ok(Others::NoToken);
     };
     if !anything_of_others(user).await? {
-        return Ok(Others::Known(OthersCounts {
-            boxes: 0,
-            deleted: 0,
-            running: 0,
-            at: now(),
-            listed_at: None,
-        }));
+        return Ok(Others::Nobody);
     }
-    let store = cache::store(STORE)?;
-    let live: Found = store.get(&listed_key(user)).await.unwrap_or(None).unwrap_or_default();
-    // Applied on every read, so a count that began before a view found its number, and was
-    // stored after it, never shows its own.
-    let stored = store
-        .get::<OthersCounts>(&key(user))
-        .await
-        .unwrap_or(None)
-        .map(|stored| live.over(stored));
+    let stored = stored(user).await?;
     let age = stored.map(|stored| now().duration_since(stored.at).as_secs());
     if age.is_none_or(|age| age >= FRESH_SECONDS) {
         count_behind(token, user.clone())?;
@@ -105,6 +93,34 @@ pub async fn with(token: Option<Token>, user: &User) -> laravel::Result<Others> 
         (Some(stored), Some(age)) if age < USABLE_SECONDS => Others::Known(stored),
         _ => Others::NotKnown,
     })
+}
+
+/// The person's numbers as stored, without counting behind them: for each frame of the
+/// Dashboard's stream, which counts behind at its rechecks (#567) and so applies the five-minute
+/// bound by the time of each frame.
+pub async fn kept(user: &User) -> laravel::Result<Others> {
+    if let Some(stored) = stored(user).await?
+        && now().duration_since(stored.at).as_secs() < USABLE_SECONDS
+    {
+        return Ok(Others::Known(stored));
+    }
+    if !anything_of_others(user).await? {
+        return Ok(Others::Nobody);
+    }
+
+    Ok(Others::NotKnown)
+}
+
+/// The stored numbers with the views' live ones over them. Applied on every read, so a count that
+/// began before a view found its number, and was stored after it, never shows its own.
+async fn stored(user: &User) -> laravel::Result<Option<OthersCounts>> {
+    let store = cache::store(STORE)?;
+    let live: Found = store.get(&listed_key(user)).await.unwrap_or(None).unwrap_or_default();
+    Ok(store
+        .get::<OthersCounts>(&key(user))
+        .await
+        .unwrap_or(None)
+        .map(|stored| live.over(stored)))
 }
 
 fn key(user: &User) -> String {

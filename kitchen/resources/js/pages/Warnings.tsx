@@ -31,11 +31,6 @@ function useWarningsPoll() {
     }, [start, stop]);
 }
 
-/** Every warning the person's count counts now, decided by the Kitchen: however many there are. */
-function dismissAll() {
-    router.post('/warnings/dismissals', { all: true }, { preserveScroll: true });
-}
-
 /** A warning's chip without its details: a stopped Box's thread has no live status to show. */
 const chips: Record<Warning['kind'], { word: string; tone: string }> = {
     looping: { word: 'Looping', tone: 'text-bad' },
@@ -170,41 +165,43 @@ function Item({ warning, dismiss }: { warning: Warning; dismiss: (id: number) =>
     );
 }
 
+/** What a dismissal takes off the list: one warning, or every one the person's count counts now, as the Kitchen decides. */
+type Dismissal = number | 'all';
+
 /**
- * Dismissing takes the warning off the list at once (#567). A dismissal that fails puts it back, with a line that says
- * so.
+ * Dismissing takes the warnings off the list at once (#567). A dismissal that fails puts them back, with a line that
+ * says so; one that was cancelled puts them back without a line, and the next answer of the page shows where they stand.
  */
 function useDismissals(warnings: Warning[]) {
-    const [hidden, setHidden] = useState<number[]>([]);
+    const [hidden, setHidden] = useState<Dismissal[]>([]);
     const [error, setError] = useState<string | null>(null);
-    const fail = (id: number, message: string) => {
-        setHidden((ids) => ids.filter((hid) => hid !== id));
+    const restore = (dismissal: Dismissal) => setHidden((all) => all.filter((entry) => entry !== dismissal));
+    const fail = (dismissal: Dismissal, message: string) => {
+        restore(dismissal);
         setError(message);
     };
-    const dismiss = (id: number) => {
+    const dismiss = (dismissal: Dismissal) => {
         setError(null);
-        setHidden((ids) => [...ids, id]);
-        router.post(
-            '/warnings/dismissals',
-            { warning: id },
-            {
-                preserveScroll: true,
-                // The page that comes back lists it no more.
-                onSuccess: () => setHidden((ids) => ids.filter((hid) => hid !== id)),
-                onError: () => fail(id, 'The Kitchen did not dismiss the warning.'),
-                onHttpException: () => {
-                    fail(id, 'The Kitchen did not dismiss the warning. Reload the page and try again.');
-                    return false;
-                },
-                onNetworkError: () => {
-                    fail(id, 'The warning was not dismissed: the Kitchen did not answer.');
-                    return false;
-                },
+        setHidden((all) => [...all, dismissal]);
+        router.post('/warnings/dismissals', dismissal === 'all' ? { all: true } : { warning: dismissal }, {
+            preserveScroll: true,
+            // The page that comes back lists them no more.
+            onSuccess: () => restore(dismissal),
+            onCancel: () => restore(dismissal),
+            onError: () => fail(dismissal, 'The Kitchen did not dismiss the warning.'),
+            onHttpException: () => {
+                fail(dismissal, 'The Kitchen did not dismiss the warning. Reload the page and try again.');
+                return false;
             },
-        );
+            onNetworkError: () => {
+                fail(dismissal, 'The warning was not dismissed: the Kitchen did not answer.');
+                return false;
+            },
+        });
     };
+    const shown = hidden.includes('all') ? [] : warnings.filter((warning) => !hidden.includes(warning.id));
 
-    return { shown: warnings.filter((warning) => !hidden.includes(warning.id)), dismiss, error };
+    return { shown, dismiss, error };
 }
 
 /**
@@ -233,7 +230,7 @@ export default function Warnings({ warnings: all, dismissed }: Props) {
                         </span>
                     )}
                     {warnings.length > 0 && (
-                        <button type="button" className="px-2.5 py-1 text-sm" onClick={dismissAll}>
+                        <button type="button" className="px-2.5 py-1 text-sm" onClick={() => dismiss('all')}>
                             Dismiss all
                         </button>
                     )}
