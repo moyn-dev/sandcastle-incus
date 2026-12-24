@@ -91,9 +91,12 @@ def main(raw, path):
                 table.append((label, f"no stream (HTTP {stream['status']})"))
                 continue
             events = ", ".join(f"{name} {n}" for name, n in sorted(stream["events"].items()))
-            table.append((f"{label}: first frame bytes", f"{stream['first_frame_bytes'] or 0:,}"))
-            table.append((f"{label}: bytes a minute after the first frame",
-                          f"{stream['bytes_per_minute_after_first']:,}"))
+            if stream.get("ended_early"):
+                table.append((f"{label}: ended early",
+                              f"after {stream['read_seconds']} s (curl exit {stream['curl_exit']})"))
+            first, rate = stream["first_frame_bytes"], stream["bytes_per_minute_after_first"]
+            table.append((f"{label}: first frame bytes", "none" if first is None else f"{first:,}"))
+            table.append((f"{label}: bytes a minute after the first frame", "n/a" if rate is None else f"{rate:,}"))
             table.append((f"{label}: events", events))
         results[mode] = summary
         print(f"\n### Mode `{mode}`\n")

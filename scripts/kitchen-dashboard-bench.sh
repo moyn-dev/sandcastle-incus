@@ -67,7 +67,17 @@ fi
 
 dir="$(mktemp -d /tmp/kitchen-dashboard-bench-run.XXXXXX)"
 server=""
+sampler=""
+stop_sampler() {
+  [ -n "$sampler" ] || return 0
+  # The loop leads its own process group (setsid), so its sleep and schedule:run go with it.
+  kill -- "-$sampler" 2>/dev/null || true
+  wait "$sampler" 2>/dev/null || true
+  sampler=""
+}
+
 cleanup() {
+  stop_sampler
   [ -z "$server" ] || kill "$server" 2>/dev/null || true
   # A silent stand-in sleeps on after the Kitchen gave up on it.
   pkill -f "$helpers/sc.py $dir" 2>/dev/null || true
@@ -173,42 +183,31 @@ done
 echo "bench: $(snapshots) T3 snapshots, $(sqlite3 "$dir/database.sqlite" 'select count(*) from box_usage_samples') usage and $(sqlite3 "$dir/database.sqlite" 'select count(*) from box_activity_samples') activity samples" >&2
 stop_server
 
+# A Kitchen's scheduler runs the usage and activity samplers every minute; the bench runs none.
+start_sampler() {
+  setsid bash -c 'while :; do
+      started=$(date +%s)
+      "$@" schedule:run >>"'"$dir"'/schedule.log" 2>&1 || echo "bench: schedule:run failed" >>"'"$dir"'/schedule.log"
+      sleep $((60 - ($(date +%s) - started) > 0 ? 60 - ($(date +%s) - started) : 0))
+    done' sampler "${clean[@]}" "$bin" &
+  sampler=$!
+}
+
 stream_phase() { # <mode> <activity: idle | working>
   echo "$2" >"$dir/activity"
-  # The reads before the change answered otherwise: let two ticks (15 s each) read the Boxes anew.
+  # The answers before the change were otherwise: one sample with the new answers, then two
+  # t3-attention ticks (15 s each), before anything is counted.
+  "${clean[@]}" "$bin" schedule:run >>"$dir/schedule.log" 2>&1 || true
   sleep 30 & wait $!
-  # A Kitchen's scheduler runs the usage sampler every minute; the bench runs no scheduler.
-  (while :; do "${clean[@]}" "$bin" schedule:run >>"$dir/schedule.log" 2>&1; sleep 60; done) &
-  local sampler=$! file="$dir/stream-$1-$2.txt" head
-  # curl ends at its --max-time with exit 28, which is the phase's end, not a failure.
+  start_sampler
+  local file="$dir/stream-$1-$2.txt" head
+  # curl ends at its --max-time with exit 28, which is the phase's end; the exit and the time it
+  # took are recorded, so a stream that ended early is not counted as a whole window.
   head="$(curl -sS -N -b "$dir/ada.jar" --max-time "$stream_s" -o "$file" \
-    -w '%{http_code} %{content_type}' "$base/dashboard/stream" 2>/dev/null || true)"
-  kill "$sampler" 2>/dev/null || true
-  wait "$sampler" 2>/dev/null || true
+    -w '%{http_code} %{time_total} %{content_type}' "$base/dashboard/stream" 2>/dev/null; echo " exit=$?")"
+  stop_sampler
   rm -f "$dir/activity"
-  python3 -I - "$file" "$1" "$2" "$stream_s" "$head" >>"$out/raw.jsonl" <<'PY'
-import json, sys
-path, mode, activity, seconds, head = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4]), sys.argv[5].split()
-status = head[0] if head else "000"
-streamed = len(head) > 1 and head[1].startswith("text/event-stream")
-row = {"mode": mode, "phase": "stream", "activity": activity, "seconds": seconds, "status": status,
-       "streamed": streamed}
-if streamed:
-    data = open(path, "rb").read()
-    events, sizes, first = {}, {}, None
-    for block in data.split(b"\n\n"):
-        if not block.strip():
-            continue
-        name = next((l[6:].strip().decode() for l in block.split(b"\n") if l.startswith(b"event:")), "message")
-        events[name] = events.get(name, 0) + 1
-        sizes[name] = sizes.get(name, 0) + len(block) + 2
-        if first is None and name == "frame":
-            first = len(block) + 2
-    after = len(data) - (first or 0)
-    row.update(bytes=len(data), first_frame_bytes=first, events=events, bytes_by_event=sizes,
-               bytes_per_minute_after_first=round(after * 60 / seconds))
-print(json.dumps(row))
-PY
+  python3 -I "$helpers/stream.py" "$file" "$1" "$2" "$stream_s" "$head" >>"$out/raw.jsonl"
 }
 
 count_github() { grep -c 'simulated GitHub answers' "$dir/server.log" || true; }
@@ -284,14 +283,24 @@ PY
   node "$helpers/browser.js" "$dir/browser.json"
   sed 's/^{/{"phase":"browser",/' "$dir/browser-$mode.jsonl" >>"$out/raw.jsonl"
 
-  case " $stream_modes " in
-    *" $mode "*)
-      echo "bench: stream, $stream_s s idle and $stream_s s with one Box working" >&2
-      stream_phase "$mode" idle
-      stream_phase "$mode" working
-      ;;
-  esac
 
+  stop_server
+done
+
+# The stream phases come after every mode's other phases: their samples stay in the database, so
+# no later mode's pages see more history than they would without them.
+for mode in $stream_modes; do
+  case "$mode" in
+    fast) delay_ms=0 ;;
+    slow) delay_ms=$((slow_s * 1000)) ;;
+    silent) delay_ms=$((silent_s * 1000)) ;;
+    *) echo "bench: unknown stream mode $mode" >&2; exit 1 ;;
+  esac
+  echo "$mode" >"$dir/mode"
+  echo "bench: stream in mode $mode, $stream_s s idle and $stream_s s with one Box working" >&2
+  start_server "$delay_ms"
+  stream_phase "$mode" idle
+  stream_phase "$mode" working
   stop_server
 done
 
