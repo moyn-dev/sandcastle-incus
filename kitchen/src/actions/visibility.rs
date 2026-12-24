@@ -22,6 +22,9 @@ use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, Repository, 
 use crate::models::{BoxRecord, User};
 
 const STORE: &str = "database";
+/// The line a list shows when it hid rows because GitHub did not answer about their repository.
+pub const GITHUB_DID_NOT_ANSWER: &str =
+    "GitHub did not answer, so what other people launched in some repositories is not shown.";
 /// How long an answer is stored: a refusal holds until a newer answer, so it outlives any idle
 /// stretch of a launcher's Dashboard.
 const STORED_DAYS: i64 = 7;
@@ -124,8 +127,7 @@ impl<'a> Viewer<'a> {
 
     /// The line a list shows when [`Self::lists`] hid rows because GitHub failed to answer.
     pub fn github_error(&self) -> Option<&'static str> {
-        (!self.unanswered.is_empty())
-            .then_some("GitHub did not answer, so what other people launched in some repositories is not shown.")
+        (!self.unanswered.is_empty()).then_some(GITHUB_DID_NOT_ANSWER)
     }
 
     /// What the person may do with what `launcher` launched or started in `repository`, which

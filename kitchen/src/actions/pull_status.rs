@@ -140,42 +140,58 @@ pub struct BoxStatus {
 /// GitHub's fields out says so (`github_hidden`), and one that leaves them out for a refusal says
 /// that too (`github_refused`).
 pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<BoxStatus> {
-    let user = viewer.user;
-    let own = record.user_id == user.id;
-    let answer = match own {
-        true => visibility::stored(user.id, &record.target()?.repository).await?,
-        false => None,
-    };
-    let store = cache::store(STORE)?;
-    let key = key(record)?;
-    let last: Option<BoxStatus> = store.get(&key).await.unwrap_or(None);
-    let failed_at = store.get(&failed_key(&key)).await.unwrap_or(None);
-    let gate = match Gate::of(own, answer, None, last.clone(), failed_at) {
-        Gate::Fresh(last) => return Ok(last),
-        Gate::Old(gate) => gate,
-    };
+    let mut statuses = of_all(viewer, std::slice::from_ref(record)).await?;
+    Ok(statuses.remove(&record.id).unwrap_or_else(|| stale(None, record)))
+}
 
-    // The session's token is at hand. Without it the MCP tools' token is used, which may renew a
-    // grant at GitHub, so it is found behind the answer, never before it.
-    let token = match viewer.token().await {
-        Ok(token) => Some(token.clone()),
-        Err(error) if error.is::<GitHubTokenNeeded>() => None,
-        Err(error) => {
-            tracing::info!(machine = %record.machine, %error, "a Box's pull request status is stale");
-            // Their own token failed now, which shows the last answer, as it did before.
-            let shown = !gate.denied;
-            let last = if shown { last } else { None };
-            return Ok(hidden_if(gate.denied, !shown, stale(last, record)));
+/// [`of`] for each Box of `records`, by its id, from three reads of the cache for all of them:
+/// the Dashboard's first response (#567).
+pub async fn of_all(viewer: &mut Viewer<'_>, records: &[BoxRecord]) -> laravel::Result<HashMap<u64, BoxStatus>> {
+    let user = viewer.user;
+    let mut token: Option<Result<Option<Token>, String>> = None;
+    let mut statuses = HashMap::with_capacity(records.len());
+    for (record, key, gate, last) in gates(user, records, &HashMap::new()).await? {
+        let gate = match gate {
+            Gate::Fresh(last) => {
+                statuses.insert(record.id, last);
+                continue;
+            }
+            Gate::Old(gate) => gate,
+        };
+        // The session's token is at hand. Without it the MCP tools' token is used, which may
+        // renew a grant at GitHub, so it is found behind the answer, never before it.
+        let token = match &token {
+            Some(token) => token.clone(),
+            None => token
+                .insert(match viewer.token().await {
+                    Ok(token) => Ok(Some(token.clone())),
+                    Err(error) if error.is::<GitHubTokenNeeded>() => Ok(None),
+                    Err(error) => Err(error.to_string()),
+                })
+                .clone(),
+        };
+        let token = match token {
+            Ok(token) => token,
+            Err(error) => {
+                tracing::info!(machine = %record.machine, %error, "a Box's pull request status is stale");
+                // Their own token failed now, which shows the last answer, as it did before.
+                let shown = !gate.denied;
+                let last = if shown { last } else { None };
+                statuses.insert(record.id, hidden_if(gate.denied, !shown, stale(last, record)));
+                continue;
+            }
+        };
+        let refreshing = !gate.denied_lately
+            && gate
+                .failed_at
+                .is_none_or(|at| now().duration_since(at).as_secs() >= RETRY_SECONDS);
+        if refreshing {
+            refresh_behind(token, user.clone(), record.clone(), key)?;
         }
-    };
-    let refreshing = !gate.denied_lately
-        && gate
-            .failed_at
-            .is_none_or(|at| now().duration_since(at).as_secs() >= RETRY_SECONDS);
-    if refreshing {
-        refresh_behind(token, user.clone(), record.clone(), key)?;
+        statuses.insert(record.id, gate.status(record, refreshing));
     }
-    Ok(gate.status(record, refreshing))
+
+    Ok(statuses)
 }
 
 /// [`of`] without asking GitHub, for each Box of `records`, by its id: for the Dashboard's
@@ -189,6 +205,27 @@ pub async fn kept(
     records: &[BoxRecord],
     allowed: &HashMap<String, Timestamp>,
 ) -> laravel::Result<HashMap<u64, BoxStatus>> {
+    Ok(gates(user, records, allowed)
+        .await?
+        .into_iter()
+        .map(|(record, _, gate, _)| {
+            let status = match gate {
+                Gate::Fresh(last) => last,
+                Gate::Old(gate) => gate.status(record, false),
+            };
+            (record.id, status)
+        })
+        .collect())
+}
+
+/// Each of `records` with its cache key, what [`Gate::of`] lets `user` see of its status, and the
+/// last status as stored, from three reads of the cache for all of them: the launcher's stored
+/// answers, the statuses and their failures. `allowed` is the stream's own live allows.
+async fn gates<'r>(
+    user: &User,
+    records: &'r [BoxRecord],
+    allowed: &HashMap<String, Timestamp>,
+) -> laravel::Result<Vec<(&'r BoxRecord, String, Gate, Option<BoxStatus>)>> {
     let own: Vec<&BoxRecord> = records.iter().filter(|record| record.user_id == user.id).collect();
     let repositories = own
         .iter()
@@ -203,14 +240,16 @@ pub async fn kept(
 
     let keys = records.iter().map(key).collect::<laravel::Result<Vec<String>>>()?;
     let store = cache::store(STORE)?;
+    // An answer of another shape, from before a deploy, is no answer.
     let lasts: Vec<Option<BoxStatus>> = visibility::each(store.many(&keys).await, keys.len());
     let failed: Vec<Option<Timestamp>> =
         visibility::each(store.many(keys.iter().map(|key| failed_key(key))).await, keys.len());
 
     Ok(records
         .iter()
+        .zip(keys)
         .zip(lasts.into_iter().zip(failed))
-        .map(|(record, (last, failed_at))| {
+        .map(|((record, key), (last, failed_at))| {
             let answer = answers.get(&record.id).copied();
             let own = record.user_id == user.id;
             let live = match own {
@@ -220,11 +259,8 @@ pub async fn kept(
                     .and_then(|target| allowed.get(&visibility::answer_key(&target.repository)).copied()),
                 false => None,
             };
-            let status = match Gate::of(own, answer, live, last, failed_at) {
-                Gate::Fresh(last) => last,
-                Gate::Old(gate) => gate.status(record, false),
-            };
-            (record.id, status)
+            let gate = Gate::of(own, answer, live, last.clone(), failed_at);
+            (record, key, gate, last)
         })
         .collect())
 }

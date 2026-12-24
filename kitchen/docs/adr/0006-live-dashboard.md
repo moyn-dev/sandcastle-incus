@@ -28,18 +28,30 @@ poll of its card.
    and samplers, the jobs. A stream keeps the samples of the last hour that it
    read, and reads them again only when the table's newest sample id changed
    (`box_usage::History`); which samples count, and what they show, is decided
-   by each frame's time. The attention panel reuses that activity read.
+   by each frame's time. The attention panel reuses that activity read, and a
+   page load keeps what it read for the person's next one in the process
+   (`Samples::of_page`), so a load reads only what was sampled since.
    Writers signal nothing, and deadlines (a stale read, an expired pairing, a
    count older than five minutes) enter through `now`. A stream causes no `sc`
    and asks GitHub no data: only the page load asks behind its pull request
-   statuses, as step 1 does.
+   statuses, as step 1 does. One thing is new, and jobs write it, not
+   streams: a stop, a start or a delete that succeeded notes the Machine's new
+   state beside the kept listing (`sc::note`, under the listing's lock), and
+   `sc::kept()` applies a note newer than the listing, so the card changes
+   within the next frame instead of the next `sc ls`. A listing asked for after
+   the note replaces it; an older one never writes back the old state.
 4. **A stream is a page that asks again** (`http::handlers::dashboard_streams`).
    At open and every 30 s, the fastest of the polls it replaced, it reads the
    stored session row (with the `database` driver) and the person again, and
    asks GitHub what a page request asks: what the person may do with each
    repository the view needs, and the membership (`reach::membership`). The
-   repositories of the person's own Boxes are asked too, and each answer is
-   stored (`visibility::store`), because the launcher's GitHub fields follow it.
+   repositories of the person's own Boxes are asked too, because the
+   launcher's GitHub fields follow the answer. A view asks about others'
+   repositories by a page's audience rule: a Box or archive private to its
+   launcher needs no answer, and a stream ends for a missing token only when a
+   page of its view would ask for one. A refusal is stored
+   (`visibility::store`), so it hides the repository's Boxes everywhere at
+   once; an allow is never stored.
    Each repository's ask, and the membership's, is a task of its own with its
    own 10 s deadline and number, so a late answer never replaces a newer one,
    and an ask that hangs delays no other: a refusal for one repository applies
@@ -47,12 +59,19 @@ poll of its card.
    count at that moment (`Viewer::answered`), with `Viewer::lists` and the rest
    of a page's functions: a refusal counts at once, and a live answer counts for
    the web terminal's 5 minutes, then what it allowed is hidden and the page
-   shows `github_error`. Just before a frame or a ping is sent, the stream checks
+   shows `github_error`. While GitHub does not answer, a stream keeps showing
+   the rows of others it already showed and admits no new one, with
+   `github_error`, as a page would. Just before a frame or a ping is sent, the stream checks
    again that no newer answer came in and that no answer it used stopped
    counting, and builds the frame again if one did. GitHub saying that the
    person left the organization, or a session row that is gone, ends the stream
-   at once with `end {reason}`. Each stream asks with its own session's token:
-   nothing is shared between streams.
+   at once with `end {reason}`; a frame that cannot be built while a refusal
+   waits to be sent ends it with `error`, so a refusal is never held back. A
+   person's streams share their asks: the streams of several tabs ask GitHub
+   about one repository once an interval, in this process. Together they ask at
+   most 600 times an hour: when the repositories need more, the interval
+   stretches past 30 s. GitHub's rate limit pauses the person's asks until its
+   reset, and the live answers hold for their 5 minutes meanwhile.
 5. **The stream is `EventStream::new` over a response-owned `stream::unfold`**,
    not a channel. Dropping the response (the browser left, the server stops)
    drops the loop with whatever it waited on. The framework ends the stream on
@@ -77,8 +96,12 @@ poll of its card.
    one and a reload that answers after a newer event. A timer opens a new
    connection when a visible tab heard nothing for 40 s. A hidden tab closes
    its stream after a minute, with any retry it had queued, and opens it again
-   when it is visible. Without a stream (five failed opens, or no
-   `EventSource`) it reloads the frame every minute and tries the stream again.
+   when it is visible; a tab opened in the background does the same. Without
+   a stream (the 30 s retry failed too, or no `EventSource`) it reloads the
+   frame every minute and tries the stream again. One reload runs at a time.
+   An end other than `reauth` reloads the page once a minute per reason; the
+   same end again within the minute is retried like a failed connection, so a
+   page that meets it again never reloads in a loop.
 9. **The page keeps an authorization deadline**: `authorized_at`, which every
    frame, update and ping carries, plus 45 s (the 30 s recheck and its 10 s
    asks). The server sets it when its newest recheck settled, so a late event,
@@ -123,7 +146,8 @@ pages. The T3 sheet still reads the Box with `?fresh=1` while it is open.
   20 Boxes is in `implementation-notes.md` (`tests/dashboard_stream.rs`, the
   ignored `projection_cost`). Each tab costs the same again.
 - An open stream asks GitHub about the repositories of its view and of the
-  person's own Boxes every 30 s. These asks are about access, not data: they
+  person's own Boxes every 30 s, shared by the person's tabs and at most 600
+  asks an hour per person. These asks are about access, not data: they
   are the defined exception to "an idle page asks GitHub nothing".
 - Pull request statuses no longer refresh while a page stays open: only a page
   load asks behind them, and they show their age. Step 3 (#554) refreshes them

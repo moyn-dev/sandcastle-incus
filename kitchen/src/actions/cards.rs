@@ -10,6 +10,7 @@
 //! ([`Statuses::AskBehind`]); a frame of the stream asks nobody.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use laravel::time::Timestamp;
 use serde::Serialize;
@@ -25,7 +26,7 @@ use crate::actions::boxes::Access;
 use crate::actions::dashboard::{self, Attention, BoxThreads};
 use crate::actions::others_counts::Others;
 use crate::actions::pull_status::{self, BoxStatus};
-use crate::actions::visibility::Viewer;
+use crate::actions::visibility::{self, Viewer};
 use crate::actions::{archives, pairing, sc, t3, warnings};
 use crate::http::handlers::archives::summary;
 use crate::models::{Archive, BoxRecord, Job, JobState, User};
@@ -68,6 +69,10 @@ pub struct Decision {
     pub others: HashMap<u64, Access>,
     /// The Deleted view's archives, by id.
     pub archives: Vec<(u64, Access)>,
+    /// The repository of each of `others` and of `archives` that has one, by
+    /// `visibility::answer_key`.
+    pub others_repositories: HashMap<u64, String>,
+    pub archive_repositories: HashMap<u64, String>,
     pub t3: T3Allowed,
     /// What is known of the numbers of others' Boxes, archives and jobs (`others_counts`).
     pub others_counts: Others,
@@ -82,26 +87,30 @@ pub async fn decide(
     t3: T3Allowed,
     others_counts: Others,
 ) -> laravel::Result<Decision> {
-    let others = match view {
-        View::Others => box_list::seen(viewer, View::Others)
-            .await?
-            .into_iter()
-            .map(|(record, access)| (record.id, access))
-            .collect(),
-        _ => HashMap::new(),
-    };
-    let archives = match view {
-        View::Deleted => box_list::deleted(viewer)
-            .await?
-            .into_iter()
-            .map(|(archive, access)| (archive.id, access))
-            .collect(),
-        _ => Vec::new(),
-    };
+    let mut others = HashMap::new();
+    let mut others_repositories = HashMap::new();
+    if view == View::Others {
+        for (record, access) in box_list::seen(viewer, View::Others).await? {
+            others_repositories.insert(record.id, visibility::answer_key(&record.target()?.repository));
+            others.insert(record.id, access);
+        }
+    }
+    let mut archives = Vec::new();
+    let mut archive_repositories = HashMap::new();
+    if view == View::Deleted {
+        for (archive, access) in box_list::deleted(viewer).await? {
+            if let Ok(repository) = archive.repository() {
+                archive_repositories.insert(archive.id, visibility::answer_key(&repository));
+            }
+            archives.push((archive.id, access));
+        }
+    }
     Ok(Decision {
         view,
         others,
         archives,
+        others_repositories,
+        archive_repositories,
         t3,
         others_counts,
         github_error: viewer.github_error(),
@@ -290,6 +299,40 @@ pub struct Samples {
     activity: History<box_activity::Sample>,
 }
 
+/// Whose people the process-wide maps of the Dashboard hold: the process's. Tests run Kitchens
+/// of their own on their own threads, whose ids are not one person.
+#[cfg(not(feature = "testing"))]
+pub type Scope = ();
+#[cfg(feature = "testing")]
+pub type Scope = std::thread::ThreadId;
+
+#[cfg(not(feature = "testing"))]
+pub fn scope() -> Scope {}
+
+#[cfg(feature = "testing")]
+pub fn scope() -> Scope {
+    std::thread::current().id()
+}
+
+/// The samples each person's last page load read, kept in this process for their next one, so a
+/// load reads only what was sampled since (#567).
+static PAGE_SAMPLES: LazyLock<Mutex<HashMap<(Scope, u64), Samples>>> = LazyLock::new(Mutex::default);
+
+impl Samples {
+    /// What the person's last page load read, or none. A load that runs beside another of the
+    /// same person reads its own.
+    pub fn of_page(user: &User) -> Self {
+        let mut kept = PAGE_SAMPLES.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.remove(&(scope(), user.id)).unwrap_or_default()
+    }
+
+    /// Keeps what a page load read for the person's next one.
+    pub fn keep_for_page(self, user: &User) {
+        let mut kept = PAGE_SAMPLES.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.insert((scope(), user.id), self);
+    }
+}
+
 /// Where the pull request statuses of a frame come from.
 pub enum Statuses<'v, 'a> {
     /// A page load: GitHub is asked behind a status older than 20 seconds with the person's token
@@ -375,17 +418,14 @@ pub async fn frame(
         .await
         .inspect_err(|error| tracing::warn!(%error, "what a relaunch changes was not read"))
         .unwrap_or_default();
-    let mut kept_statuses = match &statuses {
-        Statuses::AskBehind(_) => HashMap::new(),
+    let mut statuses = match &mut statuses {
+        Statuses::AskBehind(viewer) => pull_status::of_all(viewer, &shown).await?,
         Statuses::Kept { allowed } => pull_status::kept(user, &shown, allowed).await?,
     };
     let mut cards = Vec::with_capacity(rows.len());
     for mut row in rows {
         let record = &records[&row.machine];
-        let status = match &mut statuses {
-            Statuses::AskBehind(viewer) => pull_status::of(viewer, record).await?,
-            Statuses::Kept { .. } => kept_statuses.remove(&record.id).expect("a status for every shown Box"),
-        };
+        let status = statuses.remove(&record.id).expect("a status for every shown Box");
         let status = RowStatus::of(
             record,
             status,

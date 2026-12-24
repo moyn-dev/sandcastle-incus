@@ -1247,6 +1247,7 @@ async fn machine(
             if run_logged(sc::start(name)?, log).await? != Some(0) {
                 return stop("The Box's Machine could not be started.");
             }
+            sc::note(name.as_str(), Some(MachineState::Running)).await;
             log.say("started").await?;
         }
         None => create(name, setup, from, log).await?,

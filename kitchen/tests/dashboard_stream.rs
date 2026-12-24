@@ -13,6 +13,7 @@ use app::actions::box_list::View;
 use app::actions::cards::{self, Samples, Statuses, T3Allowed};
 use app::actions::github::{self, RepositoryAccess};
 use app::actions::others_counts::Others;
+use app::actions::sc::{self, MachineState};
 use app::actions::visibility::Viewer;
 use app::http::handlers::dashboard_streams::{self, Pace};
 use app::models::{BoxActivitySample, BoxUsageSample, Job, JobKind, JobState, User};
@@ -39,6 +40,7 @@ const QUICK: Pace = Pace {
     github_tolerance: Duration::from_secs(300),
     ping_every: Duration::from_secs(15),
     lifetime: Duration::from_secs(600),
+    asks_per_hour: 1_000_000,
 };
 
 /// The statuses of a stream whose own ask just allowed `moyn-dev/kitchen`.
@@ -93,6 +95,13 @@ fn github_for_alice(kitchen: &Arc<AtomicU16>) -> client::HttpFake {
             move |_: &client::Request| match kitchen.load(Ordering::SeqCst) {
                 2 => client::response().json(json!({ "permissions": { "pull": true, "push": true } })),
                 1 => client::response().json(json!({ "permissions": { "pull": true, "push": false } })),
+                // GitHub does not answer.
+                3 => client::response().status(502),
+                // GitHub's rate limit is used up for an hour.
+                4 => client::response()
+                    .status(403)
+                    .header("x-ratelimit-remaining", "0")
+                    .header("x-ratelimit-reset", &(Timestamp::now().as_second() + 3600).to_string()),
                 _ => client::response().status(404),
             },
         )
@@ -607,6 +616,155 @@ async fn the_counts_of_an_open_stream_follow_github(app: Application) -> laravel
     Ok(())
 }
 
+/// While GitHub does not answer about a repository, an open stream keeps the others' Boxes the
+/// page already shows, for the tolerance, but shows no new one: a Box launched during the outage
+/// needs a live answer, as on a page, which says GitHub did not answer.
+#[laravel::test(app = live_app)]
+async fn an_outage_keeps_the_rows_shown_and_admits_no_new_one(app: Application) -> laravel::Result<()> {
+    let access = Arc::new(AtomicU16::new(2));
+    let _http = github_for_alice(&access);
+    let alice = cookies_of(&alice_through_github(&app).await);
+    let bob = User::factory().create().await?;
+    launched_box(&bob.login, "kitchen", 9).await?;
+    let processes = keep_listing(&[
+        &format!("{}-kitchen-9", bob.login),
+        &format!("{}-kitchen-10", bob.login),
+    ])
+    .await;
+    let kitchen = serve(&app).await;
+    dashboard_streams::set_pace(Pace {
+        ask_limit: Duration::from_secs(1),
+        ..QUICK
+    });
+    let mut stream = kitchen.stream("?view=others", &alice).await;
+    let frame = stream.next_named("frame", Duration::from_secs(5)).await;
+    assert_eq!(frame["order"], json!([format!("{}-kitchen-9", bob.login)]), "{frame}");
+
+    // The last live answer is older than a recheck and its deadline (1.3 seconds) once Bob
+    // launches again.
+    access.store(3, Ordering::SeqCst);
+    laravel::task::sleep(2.seconds()).await;
+    launched_box(&bob.login, "kitchen", 10).await?;
+    let seen = stream.quiet_for(Duration::from_secs(2)).await;
+    for (_, data) in &seen {
+        assert!(
+            !data.to_string().contains("kitchen-10"),
+            "a Box launched during the outage is not shown: {data}"
+        );
+    }
+    let banner = seen
+        .iter()
+        .rev()
+        .find_map(|(_, data)| data["panels"]["banners"]["github_error"].as_str().map(str::to_owned));
+    assert!(
+        banner.is_some_and(|line| line.contains("GitHub did not answer")),
+        "{seen:?}"
+    );
+
+    // GitHub answers again: the new Box comes.
+    access.store(2, Ordering::SeqCst);
+    let update = stream.next_card_update(Duration::from_secs(5)).await;
+    let mut order: Vec<String> = serde_json::from_value(update["order"].clone()).unwrap_or_default();
+    order.sort();
+    assert_eq!(
+        order,
+        [format!("{}-kitchen-10", bob.login), format!("{}-kitchen-9", bob.login)],
+        "{update}"
+    );
+    processes.assert_nothing_ran();
+
+    Ok(())
+}
+
+/// The Others view needs a GitHub token only for a Box someone else may see: with only a Box
+/// private to its launcher, a person whose session holds no token keeps their stream, as their
+/// page needs none.
+#[laravel::test(app = quick_app)]
+async fn a_private_box_of_someone_else_needs_no_token(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &Person::new("carol").writes("moyn-dev/kitchen")).await;
+    let (mut record, _) = launched_box("carol", "kitchen", 4).await?;
+    update!(record { personal_jot: true }).await?;
+    let _processes = keep_listing(&["carol-kitchen-4"]).await;
+    let bob = sign_in(&app, &Person::new("bob").writes("moyn-dev/kitchen")).await;
+    // A session holds its GitHub token for an hour.
+    app.travel(61.minutes());
+    app.get("/?view=others").with_cookies_from(&bob).await.assert_ok();
+    let kitchen = serve(&app).await;
+    let mut stream = kitchen.stream("?view=others", &cookies_of(&bob)).await;
+    stream.next_named("frame", Duration::from_secs(3)).await;
+    let seen = stream.quiet_for(Duration::from_secs(1)).await;
+    assert!(seen.iter().all(|(name, _)| name != "end"), "{seen:?}");
+
+    Ok(())
+}
+
+/// A person's streams share each live answer for one recheck interval, so three tabs ask GitHub
+/// about a repository once an interval, not three times.
+#[laravel::test(app = live_app)]
+async fn several_tabs_of_one_person_ask_github_once_an_interval(app: Application) -> laravel::Result<()> {
+    let access = Arc::new(AtomicU16::new(2));
+    let http = github_for_alice(&access);
+    let alice = cookies_of(&alice_through_github(&app).await);
+    let bob = User::factory().create().await?;
+    launched_box(&bob.login, "kitchen", 9).await?;
+    let _processes = keep_listing(&[&format!("{}-kitchen-9", bob.login)]).await;
+    let kitchen = serve(&app).await;
+    dashboard_streams::set_pace(Pace {
+        recheck_after: Duration::from_secs(1),
+        ..QUICK
+    });
+    let asked = || {
+        http.sent()
+            .iter()
+            .filter(|request| request.url().ends_with("/repos/moyn-dev/kitchen"))
+            .count()
+    };
+    let before = asked();
+    let mut tabs = Vec::new();
+    for _ in 0..3 {
+        let mut tab = kitchen.stream("?view=others", &alice).await;
+        tab.next_named("frame", Duration::from_secs(5)).await;
+        tabs.push(tab);
+    }
+    laravel::task::sleep(2500.milliseconds()).await;
+    // Rechecks at about 0, 1 and 2 seconds.
+    let asks = asked() - before;
+    assert!((1..=4).contains(&asks), "{asks} asks of three tabs in 2.5 seconds");
+
+    Ok(())
+}
+
+/// A rate limit pauses a person's rechecks until GitHub's reset, and a person's streams together
+/// stay within 600 asks an hour.
+#[laravel::test(app = live_app)]
+async fn a_rate_limit_pauses_the_rechecks(app: Application) -> laravel::Result<()> {
+    assert_eq!(Pace::PRODUCTION.interval(3), Duration::from_secs(30));
+    assert_eq!(Pace::PRODUCTION.interval(21), Duration::from_secs(126));
+
+    let access = Arc::new(AtomicU16::new(2));
+    let http = github_for_alice(&access);
+    let alice = cookies_of(&alice_through_github(&app).await);
+    let bob = User::factory().create().await?;
+    launched_box(&bob.login, "kitchen", 9).await?;
+    let _processes = keep_listing(&[&format!("{}-kitchen-9", bob.login)]).await;
+    let kitchen = serve(&app).await;
+    let asked = || {
+        http.sent()
+            .iter()
+            .filter(|request| request.url().ends_with("/repos/moyn-dev/kitchen"))
+            .count()
+    };
+    let mut stream = kitchen.stream("?view=others", &alice).await;
+    stream.next_named("frame", Duration::from_secs(5)).await;
+    access.store(4, Ordering::SeqCst);
+    laravel::task::sleep(1.seconds()).await;
+    let limited = asked();
+    laravel::task::sleep(1.seconds()).await;
+    assert_eq!(asked(), limited, "no ask while the rate limit holds");
+
+    Ok(())
+}
+
 /// Each repository is asked on its own: GitHub refuses Alice one repository while it hangs on
 /// another, and the refused one's Box leaves her open stream at the next recheck, long before the
 /// hanging ask gives up. The other's Box stays on its last answer.
@@ -666,6 +824,35 @@ async fn a_departure_or_the_lifetime_ends_the_stream(app: Application) -> larave
     app.travel(6.minutes());
     let end = stream.end_within(Duration::from_secs(3)).await;
     assert_eq!(end, json!({ "reason": "membership" }));
+
+    Ok(())
+}
+
+/// A job that stops, starts or deletes a Machine notes the new state in the kept listing, so the
+/// card shows it within two seconds, with no `sc ls` and no tick to list the Machines again.
+#[laravel::test(app = quick_app)]
+async fn a_stopped_box_shows_stopped_before_sandcastle_is_asked_again(app: Application) -> laravel::Result<()> {
+    let lena = cookies_of(&sign_in(&app, &Person::new("lena").writes("moyn-dev/kitchen")).await);
+    launched_box("lena", "kitchen", 7).await?;
+    launched_box("lena", "kitchen", 8).await?;
+    let processes = keep_listing(&["lena-kitchen-7", "lena-kitchen-8"]).await;
+    let kitchen = serve(&app).await;
+    let mut stream = kitchen.stream("?view=mine", &lena).await;
+    let frame = stream.next_named("frame", Duration::from_secs(3)).await;
+    assert!(frame.to_string().contains("\"running\""), "{frame}");
+
+    let stopped = Instant::now();
+    sc::note("lena-kitchen-7", Some(MachineState::Stopped)).await;
+    let update = stream.next_card_update(Duration::from_secs(2)).await;
+    assert!(stopped.elapsed() < Duration::from_secs(2));
+    assert_eq!(machines(&update["cards"]), ["lena-kitchen-7"], "{update}");
+    assert_eq!(update["cards"][0]["state"], "stopped", "{update}");
+
+    sc::note("lena-kitchen-8", None).await;
+    let update = stream.next_card_update(Duration::from_secs(2)).await;
+    assert_eq!(update["cards"][0]["machine"], "lena-kitchen-8", "{update}");
+    assert_ne!(update["cards"][0]["state"], "running", "{update}");
+    processes.assert_nothing_ran();
 
     Ok(())
 }
@@ -790,13 +977,8 @@ async fn a_cards_action_names_its_job_or_says_why_not(app: Application) -> larav
     Ok(())
 }
 
-/// One projection pass of a stream with 20 Boxes, each with an hour of usage and activity
-/// samples, and five passes at once as five open tabs would. `cargo test --test dashboard_stream
-/// projection_cost -- --ignored --nocapture` prints the numbers in `implementation-notes.md`.
-#[laravel::test(app = quick_app)]
-#[ignore = "a measurement, not a check"]
-async fn projection_cost(_app: Application) -> laravel::Result<()> {
-    sign_in(&_app, &Person::new("lena").writes("moyn-dev/kitchen")).await;
+async fn twenty_boxes_with_an_hour_of_samples(_app: &Application) -> laravel::Result<Vec<String>> {
+    sign_in(_app, &Person::new("lena").writes("moyn-dev/kitchen")).await;
     let now = Timestamp::from(laravel::now());
     let mut running = Vec::new();
     for number in 1..=20 {
@@ -854,6 +1036,16 @@ async fn projection_cost(_app: Application) -> laravel::Result<()> {
         .await?;
         running.push(record.machine);
     }
+    Ok(running)
+}
+
+/// One projection pass of a stream with 20 Boxes, each with an hour of usage and activity
+/// samples, and five passes at once as five open tabs would. `cargo test --test dashboard_stream
+/// projection_cost -- --ignored --nocapture` prints the numbers in `implementation-notes.md`.
+#[laravel::test(app = quick_app)]
+#[ignore = "a measurement, not a check"]
+async fn projection_cost(_app: Application) -> laravel::Result<()> {
+    let running = twenty_boxes_with_an_hour_of_samples(&_app).await?;
     let running: Vec<&str> = running.iter().map(String::as_str).collect();
     let _processes = keep_listing(&running).await;
     let lena = user("lena").await?;
@@ -899,6 +1091,71 @@ async fn projection_cost(_app: Application) -> laravel::Result<()> {
         one[one.len() - 1],
         five[five.len() / 2],
         five[five.len() - 1]
+    );
+
+    Ok(())
+}
+
+/// What `GET /` spends with 20 Boxes, each with an hour of samples: the whole response, and its
+/// parts. `cargo test --release --test dashboard_stream first_response_cost -- --ignored
+/// --nocapture` prints the numbers in `implementation-notes.md`.
+#[laravel::test(app = quick_app)]
+#[ignore = "a measurement, not a check"]
+async fn first_response_cost(app: Application) -> laravel::Result<()> {
+    let running = twenty_boxes_with_an_hour_of_samples(&app).await?;
+    let running: Vec<&str> = running.iter().map(String::as_str).collect();
+    let _processes = keep_listing(&running).await;
+    let browser = sign_in(&app, &Person::new("lena").writes("moyn-dev/kitchen")).await;
+    let lena = user("lena").await?;
+    let median = |mut runs: Vec<Duration>| {
+        runs.sort();
+        (runs[runs.len() / 2], runs[runs.len() - 1])
+    };
+    let mut whole = Vec::new();
+    for _ in 0..20 {
+        let started = Instant::now();
+        app.get("/").with_cookies_from(&browser).await.assert_ok();
+        whole.push(started.elapsed());
+    }
+    let (mut decide, mut fresh, mut warm, mut serialize) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut kept_samples = Samples::default();
+    for _ in 0..20 {
+        let mut viewer = Viewer::held(None, &lena);
+        let started = Instant::now();
+        let decision = cards::decide(&mut viewer, View::Active, T3Allowed::Yes, Others::NoToken).await?;
+        decide.push(started.elapsed());
+        let started = Instant::now();
+        let frame = cards::frame(
+            &lena,
+            &decision,
+            false,
+            Statuses::AskBehind(&mut viewer),
+            &mut Samples::default(),
+        )
+        .await?;
+        fresh.push(started.elapsed());
+        let started = Instant::now();
+        cards::frame(
+            &lena,
+            &decision,
+            false,
+            Statuses::AskBehind(&mut viewer),
+            &mut kept_samples,
+        )
+        .await?;
+        warm.push(started.elapsed());
+        let started = Instant::now();
+        let bytes = serde_json::to_vec(&frame)?.len();
+        serialize.push(started.elapsed());
+        assert!(bytes > 0);
+    }
+    println!(
+        "first_response_cost: GET / {:?}; decide {:?}; frame with samples read {:?}, with samples kept {:?}; serialize {:?}",
+        median(whole),
+        median(decide),
+        median(fresh),
+        median(warm),
+        median(serialize)
     );
 
     Ok(())

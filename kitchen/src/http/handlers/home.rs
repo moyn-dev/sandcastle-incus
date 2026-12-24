@@ -56,14 +56,16 @@ pub async fn show(
     let others = others_counts::of(GitHubSource::Session(&session), &user).await?;
     let decision = cards::decide(&mut viewer, view, t3, others).await?;
     // The states are those `sc ls` last gave: the page waits for no Sandcastle.
+    let mut samples = Samples::of_page(&user);
     let frame = cards::frame(
         &user,
         &decision,
         herdr.links,
         Statuses::AskBehind(&mut viewer),
-        &mut Samples::default(),
+        &mut samples,
     )
     .await?;
+    samples.keep_for_page(&user);
     // A view that lists others' Boxes or archives with every row answered live stores the
     // number it found, so the next count behind does not bring back an older one.
     if others != Others::NoToken && decision.github_error.is_none() {

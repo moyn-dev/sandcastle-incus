@@ -15206,3 +15206,43 @@ records the shape; these are the details the design left open.
   (fails when the stream stores its allow). Decided by the coordinator over two alternatives: the stream asking
   GitHub for the statuses themselves, which breaks "the stream asks no GitHub data", and a stored window, which
   breaks step 1's rule.
+
+## 2026-12-24: the coordinator's second review of step 2 (#567)
+
+- **An outage keeps the rows of others a stream already shows and admits no new one** (`Authorized::keep`). A page
+  that cannot ask GitHub hides what it cannot decide; a stream that hid rows it showed would make the page flicker
+  for every slow ask, and one that kept admitting rows would show a Box nobody decided on. So the 5-minute grace
+  covers only rows the stream sent, and a hidden row adds `GITHUB_DID_NOT_ANSWER`. Alternative: hide every
+  unanswered row at once, rejected for the flicker.
+- **A ping carries the `authorized_at` of the last frame sent**, not the newest recheck's: a recheck that settled
+  after a refusal the stream could not yet build would otherwise move the page's deadline past a frame it never got.
+  When a refusal waits and the frame build fails, the stream ends with `error` rather than pinging on. No test: a
+  failing frame build needs a database fault the tests cannot induce at that moment.
+- **A stream ends with `github` only when a page of its view would ask for a token** (`Repositories::needs_token`),
+  and asks about others' Boxes by the page's audience rule. A private Box of someone else needs no answer, so it no
+  longer reloads a token-less page in a loop. The page also reloads at most once a minute per end reason
+  (`sessionStorage`), and retries the stream for the same reason within the minute, as a second guard against any
+  loop the server rule misses.
+- **A person's streams share their GitHub asks in the process, under a budget** (`ASKS`, `PAUSED`, `Pace::interval`).
+  Several tabs reuse one ask per repository for an interval; 600 asks an hour per person, the interval stretching past
+  30 seconds when the repositories need more (21 repositories: 126 seconds). Alternative: a token bucket that drops
+  asks, rejected because a dropped ask closes the grace for every row at once, while a longer interval only delays
+  the next answer. The membership's ask counts in the budget but is not shared. A `RateLimited` answer pauses the
+  person's asks until GitHub's reset; the live answers age meanwhile and close at the tolerance. The maps are keyed by
+  `cards::Scope`, the thread under the `testing` feature, because the tests' Kitchens reuse user ids.
+- **A successful stop, start or delete notes the Machine's new state** (`sc::note`, `{key}:noted`) instead of
+  touching the kept listing. Writing the state into the listing would make its `observed_at` lie about when
+  Sandcastle answered, and let an older `sc ls` that finishes later write the old state back. A note applies while it
+  is newer than the listing, and a listing asked for after it replaces it. Before, the card waited for the job's
+  closing `sc ls`, which can take 25 seconds, instead of the two seconds e2e 20u asks.
+- **The Dashboard's first response, profiled.** In a release build with 20 Boxes and an hour of samples (the ignored
+  `first_response_cost`, Box load 38 to 67), `GET /` took 199 ms median. Inside the frame the samples read took about
+  55 ms, the rows 5, the changes 6, the cards loop (statuses, T3, threads) about 24 and attention 15; about 35 ms was
+  outside the frame. Two cuts: a page load keeps the person's samples in the process for their next one
+  (`Samples::of_page`, `keep_for_page`) and reads only what was sampled since, and the pull request gates are read
+  for all cards at once (`pull_status::of_all`, shared with `kept`). After: 49.5 ms median, max 326 ms (the first,
+  cold load), at a load of 61 to 69. A person's first load after a restart still reads the whole hour.
+- **The page runs one frame reload at a time** and drops its response when a stream event arrived after it started.
+  Two reloads in flight shared one marker, so the second response was taken for a navigation and reconnected the
+  stream. A tab opened in the background now closes its stream after a minute, and the 30-second retry runs before the
+  page falls back to reloading every minute, as the docs said.

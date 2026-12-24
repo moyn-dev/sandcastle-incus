@@ -21,10 +21,11 @@
 //! checked by the auth middleware and its cookie renewed at least that often, whatever the
 //! session driver. A server that stops ends the stream without `end`, and the page reconnects.
 
-use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use futures_util::future::{BoxFuture, FutureExt, Shared};
 use futures_util::stream;
 use laravel::auth::Auth;
 use laravel::auth::social::Token;
@@ -41,8 +42,9 @@ use tokio::time::Instant;
 
 use crate::actions::archives;
 use crate::actions::box_list::View;
-use crate::actions::cards::{self, Frame, Samples, Statuses, T3Allowed};
-use crate::actions::github::{self, GitHubSource, Repository, RepositoryAccess};
+use crate::actions::boxes::Access;
+use crate::actions::cards::{self, Frame, Samples, Scope, Statuses, T3Allowed, scope};
+use crate::actions::github::{self, GitHubSource, RateLimited, Repository, RepositoryAccess};
 use crate::actions::others_counts::{self, Others};
 use crate::actions::reach::{self, Reach, TokenFrom};
 use crate::actions::visibility::{self, Viewer};
@@ -64,6 +66,9 @@ pub struct Pace {
     pub ping_every: Duration,
     /// How long one connection lasts before it ends with `end {reason:"reauth"}`.
     pub lifetime: Duration,
+    /// How many GitHub asks a person's streams may make in an hour together: the recheck
+    /// interval stretches past [`Pace::recheck_after`] when the repositories need more.
+    pub asks_per_hour: u32,
 }
 
 impl Pace {
@@ -74,7 +79,15 @@ impl Pace {
         github_tolerance: super::terminal_socket::GITHUB_TOLERANCE,
         ping_every: Duration::from_secs(15),
         lifetime: Duration::from_secs(15 * 60),
+        asks_per_hour: 600,
     };
+
+    /// How long one recheck lasts for `asks` asks: [`Pace::recheck_after`], or longer, so that a
+    /// recheck every interval stays within [`Pace::asks_per_hour`].
+    pub fn interval(&self, asks: usize) -> Duration {
+        let budget = Duration::from_secs(3600).mul_f64(asks as f64 / f64::from(self.asks_per_hour.max(1)));
+        self.recheck_after.max(budget)
+    }
 }
 
 #[cfg(feature = "testing")]
@@ -115,6 +128,9 @@ enum Ending {
     /// The connection lasted [`Pace::lifetime`]. A new one passes the auth middleware again, and
     /// its response renews the session cookie, which a long response never does.
     Reauth,
+    /// A refusal came in and the frame that applies it could not be built: the page reloads,
+    /// which decides again, rather than show what the refusal took away.
+    Error,
 }
 
 /// GitHub's newest answer for one repository, by the number of the ask that brought it.
@@ -144,19 +160,118 @@ struct Answers {
     settled_at: Option<Timestamp>,
     /// Counts every answer applied, so the stream knows a frame was built with older ones.
     changes: u64,
+    /// `changes` when the newest refusal was applied.
+    refused_at: u64,
+}
+
+/// One live answer of GitHub for one person and repository: when, by the stream's clock and by
+/// the Kitchen's, which a stored refusal's time is on.
+#[derive(Debug, Clone, Copy)]
+struct Live {
+    access: RepositoryAccess,
+    at: Instant,
+    answered_at: Timestamp,
+}
+
+/// An ask of GitHub for one person and repository that all of that person's streams in this
+/// process share for one recheck interval (#567): in memory only, never stored. `None` when it
+/// failed or did not end in time.
+type SharedAsk = Shared<BoxFuture<'static, Option<Live>>>;
+
+/// The asks under way or answered, by person and [`visibility::answer_key`], each with when it
+/// began.
+static ASKS: LazyLock<Mutex<HashMap<AskKey, (Instant, SharedAsk)>>> = LazyLock::new(Mutex::default);
+
+/// A person's ask about one repository: whose Kitchen, the person, and [`visibility::answer_key`].
+type AskKey = (Scope, u64, String);
+
+/// Until when GitHub's rate limit stops each person's streams from asking.
+static PAUSED: LazyLock<Mutex<HashMap<(Scope, u64), Instant>>> = LazyLock::new(Mutex::default);
+
+fn paused(user_id: u64) -> bool {
+    let paused = PAUSED.lock().unwrap_or_else(PoisonError::into_inner);
+    paused
+        .get(&(scope(), user_id))
+        .is_some_and(|until| *until > Instant::now())
+}
+
+/// The person's ask about `repository` that began less than `interval` ago, or a new one. It
+/// asks with `token`, or theirs from the MCP tools, as `pull_status` does, and stores a refusal,
+/// never an allow: a refusal hides the repository's Boxes everywhere at once, while an allow is
+/// the stream's own, and no stored answer stands in for a launcher's own ask (`pull_status::of`).
+/// A rate limit pauses the person's asks until GitHub's reset.
+fn shared_ask(
+    user: &User,
+    token: Option<Token>,
+    repository: &Repository,
+    interval: Duration,
+    limit: Duration,
+) -> SharedAsk {
+    let scope = scope();
+    let key = (scope, user.id, visibility::answer_key(repository));
+    let mut asks = ASKS.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = Instant::now();
+    if let Some((began, ask)) = asks.get(&key)
+        && now.duration_since(*began) < interval
+    {
+        return ask.clone();
+    }
+    asks.retain(|_, (began, _)| now.duration_since(*began) < interval.max(Duration::from_secs(600)));
+    let (user, repository) = (user.clone(), repository.clone());
+    let ask = async move {
+        let asked: Result<laravel::Result<RepositoryAccess>, _> = tokio::time::timeout(limit, async {
+            let token = match token {
+                Some(token) => token,
+                None => GitHubSource::Mcp.token(&user).await?,
+            };
+            let access = github::repository_access(&token, &repository).await?;
+            if access < RepositoryAccess::Read {
+                visibility::store(user.id, &repository, access).await?;
+            }
+            Ok(access)
+        })
+        .await;
+        match asked {
+            Ok(Ok(access)) => Some(Live {
+                access,
+                at: Instant::now(),
+                answered_at: Timestamp::from(laravel::now()),
+            }),
+            Ok(Err(error)) => {
+                if let Some(limited) = error.downcast_ref::<RateLimited>() {
+                    let wait = limited.seconds_left().unwrap_or(60).max(1);
+                    let until = Instant::now() + Duration::from_secs(u64::try_from(wait).unwrap_or(60));
+                    PAUSED
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert((scope, user.id), until);
+                }
+                tracing::info!(%repository, %error, "an open Dashboard could not ask about a repository");
+                None
+            }
+            Err(_) => None,
+        }
+    }
+    .boxed()
+    .shared();
+    asks.insert(key, (now, ask.clone()));
+    ask
 }
 
 impl Answers {
-    fn repository(&mut self, key: &str, number: u64, access: Option<RepositoryAccess>) {
+    fn repository(&mut self, key: &str, number: u64, answer: Option<Live>) {
         let repository = self.repositories.entry(key.to_owned()).or_default();
         if number <= repository.answered {
             return;
         }
         repository.answered = number;
-        if let Some(access) = access {
-            repository.access = Some((access, Instant::now()));
-            repository.answered_at = Some(Timestamp::from(laravel::now()));
+        if let Some(live) = answer {
+            repository.access = Some((live.access, live.at));
+            repository.answered_at = Some(live.answered_at);
             self.changes += 1;
+            if live.access < RepositoryAccess::Read {
+                self.refused_at = self.changes;
+            }
         }
     }
 
@@ -175,6 +290,9 @@ impl Answers {
             Reach::Unknown => return,
         }
         self.changes += 1;
+        if self.unconfirmed {
+            self.refused_at = self.changes;
+        }
     }
 
     fn settled(&mut self, round: u64) {
@@ -220,7 +338,22 @@ struct Watch {
     built: Option<(u64, Instant)>,
     samples: Samples,
     sent: Option<Sent>,
+    /// When the access of the newest frame that was built and is on the page was decided: what a
+    /// ping says.
+    sent_authorized_at: Option<Timestamp>,
+    /// How long the current recheck lasts ([`Pace::interval`]).
+    interval: Duration,
+    /// The others' Boxes and archives the last frame showed. While GitHub does not answer about a
+    /// repository, only these stay (for [`Pace::github_tolerance`]); a new one needs a live answer.
+    authorized: Authorized,
     ended: bool,
+}
+
+/// Rows of others' a frame showed, by record id.
+#[derive(Default)]
+struct Authorized {
+    boxes: HashSet<u64>,
+    archives: HashSet<u64>,
 }
 
 /// What the page holds: each card's and panel's `v`, and the order.
@@ -264,6 +397,9 @@ pub async fn show(
         built: None,
         samples: Samples::default(),
         sent: None,
+        sent_authorized_at: None,
+        interval: pace.recheck_after,
+        authorized: Authorized::default(),
         ended: false,
     };
     // The response owns the stream: when the browser goes, or the server stops, it is dropped
@@ -311,12 +447,20 @@ impl Watch {
                 match self.compare().await {
                     Ok(Some(event)) => return Some(event),
                     Ok(None) => {}
-                    Err(error) => tracing::warn!(%error, "a Dashboard frame was not built"),
+                    Err(error) => {
+                        tracing::warn!(%error, "a Dashboard frame was not built");
+                        // A refusal the page does not have yet must not wait for a frame that
+                        // cannot be built.
+                        let refused_at = self.lock().refused_at;
+                        if refused_at > 0 && self.built.is_none_or(|(built, _)| built < refused_at) {
+                            return Some(self.end(Ending::Error));
+                        }
+                    }
                 }
             }
             if self.sent.is_some() && Instant::now() >= self.next_ping {
                 self.next_ping = Instant::now() + self.pace.ping_every;
-                let authorized_at = self.lock().settled_at;
+                let authorized_at = self.sent_authorized_at;
                 return Some(Event::new(
                     "ping",
                     Json(json!({ "version": cards::version(), "authorized_at": authorized_at })),
@@ -345,15 +489,19 @@ impl Watch {
     /// membership. A late answer never replaces a newer one, and an ask that hangs holds up no
     /// other.
     async fn recheck(&mut self) -> laravel::Result<Option<Ending>> {
-        self.next_ask = Instant::now() + self.pace.recheck_after;
+        self.next_ask = Instant::now() + self.interval;
         let Some(token) = session_now(&self.opened).await? else {
             return Ok(Some(Ending::SignedOut));
         };
         let Some(user) = User::find(self.opened.user_id).await? else {
             return Ok(Some(Ending::SignedOut));
         };
-        let (own, others) = repositories(&user, self.view).await?;
-        if token.is_none() && !others.is_empty() {
+        let Repositories {
+            own,
+            others,
+            needs_token,
+        } = repositories(&user, self.view).await?;
+        if token.is_none() && needs_token {
             return Ok(Some(Ending::GitHub));
         }
         // Others' numbers are counted again behind the stream as behind a page.
@@ -362,53 +510,35 @@ impl Watch {
         let mut asks: Vec<Repository> = own.into_iter().chain(others).collect();
         asks.sort_by_key(visibility::answer_key);
         asks.dedup_by_key(|repository| visibility::answer_key(repository));
+        // A person's streams share each live answer for one interval, which stretches so that
+        // they ask GitHub at most `asks_per_hour` times an hour together.
+        self.interval = self.pace.interval(asks.len() + 1);
+        self.next_ask = Instant::now() + self.interval;
+        // While GitHub's rate limit holds, nothing is asked: the answers age, and what they
+        // allowed closes at the tolerance.
+        let paused = paused(user.id);
         let round = {
             let mut answers = self.lock();
             answers.round += 1;
-            answers.pending = asks.len() + 1;
+            answers.pending = if paused { 0 } else { asks.len() + 1 };
+            if paused {
+                answers.settled_at.get_or_insert_with(Timestamp::now);
+            }
             answers.round
         };
+        if paused {
+            self.user = Some(user);
+            self.token = token;
+            return Ok(None);
+        }
         for repository in asks {
             self.asked += 1;
-            let (number, answers, user, token, limit) = (
-                self.asked,
-                self.answers.clone(),
-                user.clone(),
-                token.clone(),
-                self.pace.ask_limit,
-            );
+            let (number, answers, limit) = (self.asked, self.answers.clone(), self.pace.ask_limit);
+            let ask = shared_ask(&user, token.clone(), &repository, self.interval, limit);
             laravel::task::spawn(async move {
-                let asked = tokio::time::timeout(limit, async {
-                    let access: laravel::Result<RepositoryAccess> = async {
-                        // The person's own Boxes need no session token: theirs from the MCP tools
-                        // asks for them, as `pull_status` does.
-                        let token = match token {
-                            Some(token) => token,
-                            None => GitHubSource::Mcp.token(&user).await?,
-                        };
-                        let access = github::repository_access(&token, &repository).await?;
-                        // A refusal hides the repository's Boxes everywhere at once. An allow is
-                        // the stream's own, held in its memory alone: no stored answer stands in
-                        // for a launcher's own ask (`pull_status::of`).
-                        if access < RepositoryAccess::Read {
-                            visibility::store(user.id, &repository, access).await?;
-                        }
-                        Ok(access)
-                    }
-                    .await;
-                    access
-                })
-                .await;
-                let access = match asked {
-                    Ok(Ok(access)) => Some(access),
-                    Ok(Err(error)) => {
-                        tracing::info!(%repository, %error, "an open Dashboard could not ask about a repository");
-                        None
-                    }
-                    Err(_) => None,
-                };
+                let answer = tokio::time::timeout(limit, ask).await.ok().flatten();
                 let mut answers = answers.lock().unwrap_or_else(PoisonError::into_inner);
-                answers.repository(&visibility::answer_key(&repository), number, access);
+                answers.repository(&visibility::answer_key(&repository), number, answer);
                 answers.settled(round);
             });
         }
@@ -443,7 +573,7 @@ impl Watch {
         loop {
             let now = Instant::now();
             let tolerance = self.pace.github_tolerance;
-            let (changes, counted, allowed, until, t3, authorized_at) = {
+            let (changes, counted, live, allowed, until, t3, authorized_at) = {
                 let answers = self.lock();
                 let counts = |at: Instant| now.duration_since(at) <= tolerance;
                 let counted: HashMap<String, RepositoryAccess> = answers
@@ -456,7 +586,19 @@ impl Watch {
                     .collect();
                 // The launcher's own cards show GitHub's cached fields while this stream's own ask
                 // allowed the repository, until the next recheck may have answered again.
-                let allow_for = self.pace.recheck_after + self.pace.ask_limit;
+                let allow_for = self.interval + self.pace.ask_limit;
+                // The repositories with an answer from this recheck or the last: the others an
+                // older answer counts for are those already on the page.
+                let live: HashSet<String> = answers
+                    .repositories
+                    .iter()
+                    .filter(|(_, repository)| {
+                        repository
+                            .access
+                            .is_some_and(|(_, at)| now.duration_since(at) < allow_for)
+                    })
+                    .map(|(key, _)| key.clone())
+                    .collect();
                 let allowed: HashMap<String, Timestamp> = answers
                     .repositories
                     .iter()
@@ -489,14 +631,15 @@ impl Watch {
                     .filter(|until| *until > now)
                     .min()
                     .unwrap_or(now + tolerance);
-                (answers.changes, counted, allowed, until, t3, answers.settled_at)
+                (answers.changes, counted, live, allowed, until, t3, answers.settled_at)
             };
             let others = match self.token {
                 Some(_) => others_counts::kept(&user).await?,
                 None => Others::NoToken,
             };
             let mut viewer = Viewer::answered(self.token.clone(), &user, counted);
-            let decision = cards::decide(&mut viewer, self.view, t3, others).await?;
+            let mut decision = cards::decide(&mut viewer, self.view, t3, others).await?;
+            let authorized = self.authorized.keep(&mut decision, &live);
             let mut frame = cards::frame(
                 &user,
                 &decision,
@@ -513,6 +656,8 @@ impl Watch {
             if let Some(at) = authorized_at {
                 frame.authorized_at = at;
             }
+            self.authorized = authorized;
+            self.sent_authorized_at = Some(frame.authorized_at);
             return self.event(frame);
         }
     }
@@ -566,24 +711,64 @@ impl Watch {
     }
 }
 
+impl Authorized {
+    /// Leaves out of `decision` each row of others' whose repository has no live answer (`live`,
+    /// by [`visibility::answer_key`]) and that the page does not hold yet, as a page would while
+    /// GitHub does not answer, and returns the rows it shows.
+    fn keep(&self, decision: &mut cards::Decision, live: &HashSet<String>) -> Authorized {
+        let counts = |repository: Option<&String>| repository.is_some_and(|key| live.contains(key));
+        let mut hidden = false;
+        decision.others.retain(|id, _| {
+            let kept = self.boxes.contains(id) || counts(decision.others_repositories.get(id));
+            hidden |= !kept;
+            kept
+        });
+        decision.archives.retain(|(id, access)| {
+            let kept = *access == Access::Launcher
+                || self.archives.contains(id)
+                || counts(decision.archive_repositories.get(id));
+            hidden |= !kept;
+            kept
+        });
+        if hidden {
+            decision.github_error.get_or_insert(visibility::GITHUB_DID_NOT_ANSWER);
+        }
+        Authorized {
+            boxes: decision.others.keys().copied().collect(),
+            archives: decision.archives.iter().map(|(id, _)| *id).collect(),
+        }
+    }
+}
+
 /// The repositories a recheck asks about: those of the person's own Boxes, whose GitHub fields
 /// follow the answer (`pull_status::kept`), and those of what others launched that the view
-/// lists.
-async fn repositories(user: &User, view: View) -> laravel::Result<(Vec<Repository>, Vec<Repository>)> {
+/// lists, by the audience rule a page uses: a Box or archive private to its launcher needs no
+/// answer. `needs_token` is whether a page of this view would send the person through GitHub.
+struct Repositories {
+    own: Vec<Repository>,
+    others: Vec<Repository>,
+    needs_token: bool,
+}
+
+async fn repositories(user: &User, view: View) -> laravel::Result<Repositories> {
     let mut own = Vec::new();
     let mut others = Vec::new();
     for record in BoxRecord::query().get().await? {
         let repository = record.target()?.repository;
         match record.user_id == user.id {
             true => own.push(repository),
-            false if view == View::Others => others.push(repository),
+            false if view == View::Others && record.audience().admits_others() => others.push(repository),
             false => {}
         }
     }
+    // `box_list::deleted` asks for a token when anyone else's archive exists, private or not.
+    let mut needs_token = !others.is_empty();
     if view == View::Deleted {
+        needs_token = archives::any_of_others(user).await?;
         for archive in archives::deleted().await? {
             // An archive whose repository is no name any more is shown to its launcher alone.
             if archive.user_id != user.id
+                && archive.audience().admits_others()
                 && let Ok(repository) = archive.repository()
             {
                 others.push(repository);
@@ -591,7 +776,11 @@ async fn repositories(user: &User, view: View) -> laravel::Result<(Vec<Repositor
         }
     }
 
-    Ok((own, others))
+    Ok(Repositories {
+        own,
+        others,
+        needs_token,
+    })
 }
 
 /// The GitHub token the stored session holds now, `None` inside when it holds none, or `None`
