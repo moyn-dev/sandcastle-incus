@@ -317,17 +317,30 @@ func toolsText(tools kitchenTools, now time.Time) string {
 
 	if len(tools.Waiting) > 0 {
 		b.WriteString("\nWaiting for an update:\n")
+		// One line per model and the version it needs, then each Box with what it has.
+		var order []string
+		groups := map[string][]kitchenWaiting{}
 		for _, model := range tools.Waiting {
-			line := fmt.Sprintf("  %s (%s): %s %s needs %s %s, T3 found %s",
-				model.Machine, model.BoxID, cellSafe(model.Model), cellSafe(model.Slug),
-				cellSafe(model.Provider), cellSafe(model.Needs), cellSafe(orDashPointer(model.Has)))
-			if model.CheckedAt != nil {
-				line += " at " + cellSafe(*model.CheckedAt)
+			key := model.Provider + "\x00" + model.Slug + "\x00" + model.Needs
+			if _, seen := groups[key]; !seen {
+				order = append(order, key)
 			}
-			if model.InstalledSuffice {
-				line += fmt.Sprintf("; %s installed: restart T3", cellSafe(orDashPointer(model.Installed)))
+			groups[key] = append(groups[key], model)
+		}
+		for _, key := range order {
+			first := groups[key][0]
+			fmt.Fprintf(&b, "  %s %s needs %s %s, on %d Box(es):\n", cellSafe(first.Model), cellSafe(first.Slug),
+				cellSafe(first.Provider), cellSafe(first.Needs), len(groups[key]))
+			for _, model := range groups[key] {
+				line := fmt.Sprintf("    %s (%s): T3 found %s", model.Machine, model.BoxID, cellSafe(orDashPointer(model.Has)))
+				if model.CheckedAt != nil {
+					line += " at " + cellSafe(*model.CheckedAt)
+				}
+				if model.InstalledSuffice {
+					line += fmt.Sprintf("; %s installed: restart T3", cellSafe(orDashPointer(model.Installed)))
+				}
+				b.WriteString(line + "\n")
 			}
-			b.WriteString(line + "\n")
 		}
 	}
 

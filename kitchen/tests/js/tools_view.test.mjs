@@ -10,6 +10,7 @@ import {
     countsLabel,
     outdatedOn,
     prominent,
+    waitingGroups,
 } from '../../resources/js/components/toolsView.ts';
 
 const tool = (key) => ({ key, kind: 'tool', label: key });
@@ -106,4 +107,37 @@ test("a Box's summary names what a relaunch and what a T3 restart would move", (
     assert.equal(boxSummary({ behind: 0, restart_t3: 1, not_installed: 0 }), '1 restart T3');
     assert.equal(boxSummary({ behind: 8, restart_t3: 0, not_installed: 1 }), '8 behind · 1 not installed');
     assert.equal(boxSummary({ behind: 0, restart_t3: 0, not_installed: 0 }), null);
+});
+
+test('models that wait are grouped by model and needed version, each with its Boxes', () => {
+    const waiting = (box_id, needs, has) => ({
+        box_id,
+        machine: `m-${box_id}`,
+        provider: 'codex',
+        slug: 'gpt-6.3-astra',
+        model: 'GPT-6.3 Astra',
+        needs,
+        has,
+        installed: null,
+        checked_at: null,
+        installed_suffices: false,
+    });
+    const groups = waitingGroups([
+        waiting('B-1', '0.180.0', '0.174.0'),
+        waiting('B-2', '0.180.0', null),
+        waiting('B-3', '0.181.0', '0.180.0'),
+    ]);
+    assert.deepEqual(
+        groups.map((group) => [group.needs, group.boxes.map((box) => [box.box_id, box.has])]),
+        [
+            [
+                '0.180.0',
+                [
+                    ['B-1', '0.174.0'],
+                    ['B-2', null],
+                ],
+            ],
+            ['0.181.0', [['B-3', '0.180.0']]],
+        ],
+    );
 });

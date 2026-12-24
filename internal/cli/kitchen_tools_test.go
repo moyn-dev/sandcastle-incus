@@ -93,7 +93,7 @@ func TestKitchenToolsPrintsToolsFailuresWaitingModelsAndBoxesBehind(t *testing.T
 		"lena-kitchen-8 (B-8) moyn-dev/sandcastle-incus\n    Codex not installed → 0.180.0",
 		"Box image: kitchen-box-latest names kitchen-box-20261222-100000",
 		"Lookups that failed:\n  npm registry (npm:t3): did not answer (asked 2026-12-23T14:30:00Z; last answer 2026-12-23T11:00:00Z",
-		"Waiting for an update:\n  lena-kitchen-7 (B-7): GPT-6 gpt-6 needs codex 0.180.0, T3 found 0.174.0",
+		"Waiting for an update:\n  GPT-6 gpt-6 needs codex 0.180.0, on 1 Box(es):\n    lena-kitchen-7 (B-7): T3 found 0.174.0",
 		"Boxes to relaunch or whose T3 to restart: 2 of 3",
 		"Image history:\n  Box image:\n    kitchen-box-20261224-100000, built 2026-12-24T10:00:00Z, new Boxes start from it\n      Codex 0.178.0 → 0.180.0 (2 releases)\n    kitchen-box-20261222-100000, built 2026-12-22T10:00:00Z: versions not recorded for this build\n  Repository image of moyn-dev/sandcastle-incus:\n",
 		"Failed updates:\n  lena-kitchen-7 (B-7): Codex stayed at 0.174.0, 0.180.0 did not arrive: did not install: error: download failed (job 41, 2026-12-23T13:00:00Z)",

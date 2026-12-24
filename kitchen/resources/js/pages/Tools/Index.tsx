@@ -11,6 +11,7 @@ import {
     outdatedOn,
     prominent,
     type ToolCell,
+    waitingGroups,
 } from '@/components/toolsView';
 import { returnTo } from '@/components/LaunchField';
 import useCardAction from '@/components/useCardAction';
@@ -312,25 +313,32 @@ function Waiting({ waiting }: { waiting: WaitingModel[] }) {
     return (
         <Section title="Models waiting for an update">
             <ul className="m-0 list-none space-y-1.5 p-0 text-sm">
-                {waiting.map((model) => (
-                    <li
-                        key={`${model.box_id}:${model.provider}:${model.slug}`}
-                        className="rounded-lg border border-border px-3 py-2 wrap-anywhere"
-                    >
-                        <b>{model.model}</b> needs <code>{model.provider}</code> {model.needs},{' '}
-                        <span className="font-mono">
-                            <span className="text-accent">{model.box_id}</span> {model.machine}
-                        </span>{' '}
-                        has {model.has ?? 'none'}
-                        {model.installed_suffices && (
-                            <span className="text-warn"> · {model.installed} installed · restart T3</span>
-                        )}
-                        {model.checked_at && (
-                            <Muted>
-                                {' '}
-                                · T3 checked <When at={model.checked_at} />
-                            </Muted>
-                        )}
+                {waitingGroups(waiting).map((group) => (
+                    <li key={group.key} className="rounded-lg border border-border px-3 py-2 wrap-anywhere">
+                        <b>{group.model}</b> needs <code>{group.provider}</code> {group.needs}
+                        <Muted>
+                            {' '}
+                            · {group.boxes.length} Box{group.boxes.length === 1 ? '' : 'es'}
+                        </Muted>
+                        <ul className="mt-1 mb-0 list-none space-y-0.5 p-0 text-xs">
+                            {group.boxes.map((model) => (
+                                <li key={model.box_id}>
+                                    <span className="font-mono">
+                                        <span className="text-accent">{model.box_id}</span> {model.machine}
+                                    </span>{' '}
+                                    has {model.has ?? 'none'}
+                                    {model.installed_suffices && (
+                                        <span className="text-warn"> · {model.installed} installed · restart T3</span>
+                                    )}
+                                    {model.checked_at && (
+                                        <Muted>
+                                            {' '}
+                                            · T3 checked <When at={model.checked_at} />
+                                        </Muted>
+                                    )}
+                                </li>
+                            ))}
+                        </ul>
                     </li>
                 ))}
             </ul>

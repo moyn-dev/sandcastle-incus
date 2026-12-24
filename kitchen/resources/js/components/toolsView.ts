@@ -1,6 +1,6 @@
 /** What the Tools page (#576) derives from `ToolsOverview`, kept pure so `tests/js` can run it. */
 
-import type { BoxTools, Cell, Counts, ToolRow } from '@/types/tools';
+import type { BoxTools, Cell, Counts, ToolRow, WaitingModel } from '@/types/tools';
 
 /** A Box's cell beside the tool it is for. */
 export interface ToolCell {
@@ -83,4 +83,31 @@ export function cellWords(cell: Cell): { word: string; note: string | null } {
         case 'absent':
             return { word: 'no agent CLI for it', note: null };
     }
+}
+
+/** One model T3 says waits for a newer agent CLI, with the Boxes it waits on. */
+export interface WaitingGroup {
+    key: string;
+    model: string;
+    provider: string;
+    needs: string;
+    boxes: WaitingModel[];
+}
+
+/** `waiting` grouped by model and the version it needs, in the order each model first appears. */
+export function waitingGroups(waiting: WaitingModel[]): WaitingGroup[] {
+    const groups = new Map<string, WaitingGroup>();
+    for (const entry of waiting) {
+        const key = `${entry.provider}:${entry.slug}:${entry.needs}`;
+        const group = groups.get(key) ?? {
+            key,
+            model: entry.model,
+            provider: entry.provider,
+            needs: entry.needs,
+            boxes: [],
+        };
+        group.boxes.push(entry);
+        groups.set(key, group);
+    }
+    return [...groups.values()];
 }
