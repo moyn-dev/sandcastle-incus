@@ -53,7 +53,11 @@ loads="${BENCH_LOADS:-5}"
 window_s="${BENCH_WINDOW_S:-60}"
 slow_s="${BENCH_SLOW_S:-5}"
 silent_s="${BENCH_SILENT_S:-120}"
-stream_modes="${BENCH_STREAM_MODES-fast}"
+# Stream phases run only in modes the bench runs at all.
+stream_modes=""
+for m in ${BENCH_STREAM_MODES-fast}; do
+  case " $modes " in *" $m "*) stream_modes="$stream_modes $m" ;; esac
+done
 stream_s="${BENCH_STREAM_S:-180}"
 out="${BENCH_OUT:-$(mktemp -d /tmp/kitchen-dashboard-bench.XXXXXX)}"
 mkdir -p "$out"
@@ -68,16 +72,18 @@ fi
 dir="$(mktemp -d /tmp/kitchen-dashboard-bench-run.XXXXXX)"
 server=""
 sampler=""
-stop_sampler() {
+curl_pid=""
+kill_sampler() { # at the bench's exit: at once, whatever it is doing
   [ -n "$sampler" ] || return 0
-  # The loop leads its own process group (setsid), so its sleep and schedule:run go with it.
-  kill -- "-$sampler" 2>/dev/null || true
+  # The loop leads its own process group once setsid ran; before that it is one process.
+  kill -- "-$sampler" 2>/dev/null || kill "$sampler" 2>/dev/null || true
   wait "$sampler" 2>/dev/null || true
   sampler=""
 }
 
 cleanup() {
-  stop_sampler
+  [ -z "$curl_pid" ] || kill "$curl_pid" 2>/dev/null || true
+  kill_sampler
   [ -z "$server" ] || kill "$server" 2>/dev/null || true
   # A silent stand-in sleeps on after the Kitchen gave up on it.
   pkill -f "$helpers/sc.py $dir" 2>/dev/null || true
@@ -184,30 +190,54 @@ echo "bench: $(snapshots) T3 snapshots, $(sqlite3 "$dir/database.sqlite" 'select
 stop_server
 
 # A Kitchen's scheduler runs the usage and activity samplers every minute; the bench runs none.
+# The loop starts schedule:run every 60 s and checks <dir>/sampler.stop every second between runs.
 start_sampler() {
+  rm -f "$dir/sampler.stop"
   setsid bash -c 'while :; do
       started=$(date +%s)
       "$@" schedule:run >>"'"$dir"'/schedule.log" 2>&1 || echo "bench: schedule:run failed" >>"'"$dir"'/schedule.log"
-      sleep $((60 - ($(date +%s) - started) > 0 ? 60 - ($(date +%s) - started) : 0))
+      while [ $(($(date +%s) - started)) -lt 60 ]; do
+        [ -e "'"$dir"'/sampler.stop" ] && exit 0
+        sleep 1
+      done
     done' sampler "${clean[@]}" "$bin" &
   sampler=$!
 }
 
+# Lets a sample under way end, so none of it lands in the next phase.
+stop_sampler() {
+  [ -n "$sampler" ] || return 0
+  : >"$dir/sampler.stop"
+  wait "$sampler" 2>/dev/null || true
+  sampler=""
+}
+
+activity_samples() { sqlite3 "$dir/database.sqlite" 'select count(*) from box_activity_samples'; }
+
 stream_phase() { # <mode> <activity: idle | working>
   echo "$2" >"$dir/activity"
   # The answers before the change were otherwise: one sample with the new answers, then two
-  # t3-attention ticks (15 s each), before anything is counted.
-  "${clean[@]}" "$bin" schedule:run >>"$dir/schedule.log" 2>&1 || true
+  # t3-attention ticks (15 s each), before anything is counted. A sample that stored no activity
+  # leaves the phase unsettled, and the report says so.
+  local before settled=true
+  before="$(activity_samples)"
+  "${clean[@]}" "$bin" schedule:run >>"$dir/schedule.log" 2>&1 & wait $! || settled=false
+  [ "$(activity_samples)" -gt "$before" ] || settled=false
   sleep 30 & wait $!
   start_sampler
-  local file="$dir/stream-$1-$2.txt" head
-  # curl ends at its --max-time with exit 28, which is the phase's end; the exit and the time it
-  # took are recorded, so a stream that ended early is not counted as a whole window.
-  head="$(curl -sS -N -b "$dir/ada.jar" --max-time "$stream_s" -o "$file" \
-    -w '%{http_code} %{time_total} %{content_type}' "$base/dashboard/stream" 2>/dev/null; echo " exit=$?")"
+  local file="$dir/stream-$1-$2.txt" code=0
+  # In the background with a wait, which a signal interrupts at once. curl ends at its --max-time
+  # with exit 28, which is the phase's end; its exit and time are recorded, so a stream that ended
+  # early is not counted as a whole window.
+  curl -sS -N -b "$dir/ada.jar" --max-time "$stream_s" -o "$file" \
+    -w '%{http_code} %{time_total} %{content_type}' "$base/dashboard/stream" >"$file.head" 2>/dev/null &
+  curl_pid=$!
+  wait "$curl_pid" || code=$?
+  curl_pid=""
   stop_sampler
   rm -f "$dir/activity"
-  python3 -I "$helpers/stream.py" "$file" "$1" "$2" "$stream_s" "$head" >>"$out/raw.jsonl"
+  python3 -I "$helpers/stream.py" "$file" "$1" "$2" "$stream_s" "$(cat "$file.head") exit=$code settled=$settled" \
+    >>"$out/raw.jsonl"
 }
 
 count_github() { grep -c 'simulated GitHub answers' "$dir/server.log" || true; }

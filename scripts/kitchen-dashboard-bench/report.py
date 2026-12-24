@@ -91,6 +91,8 @@ def main(raw, path):
                 table.append((label, f"no stream (HTTP {stream['status']})"))
                 continue
             events = ", ".join(f"{name} {n}" for name, n in sorted(stream["events"].items()))
+            if stream.get("settled") is False:
+                table.append((f"{label}: not settled", "the sample before it stored no activity; the change of answers may be counted"))
             if stream.get("ended_early"):
                 table.append((f"{label}: ended early",
                               f"after {stream['read_seconds']} s (curl exit {stream['curl_exit']})"))
