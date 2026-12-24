@@ -176,20 +176,56 @@ struct CardBody {
     t3: Option<T3Part>,
 }
 
+impl CardBody {
+    fn reads(&self) -> Reads {
+        Reads {
+            t3: match &self.t3 {
+                Some(T3Part::Read { observed_at, .. }) => Some(*observed_at),
+                _ => None,
+            },
+            threads: self.status.threads.as_ref().and_then(|threads| threads.observed_at),
+        }
+    }
+}
+
+/// The times of a card's two T3 reads, which `v` leaves out. They are read apart, so each keeps
+/// its own: T3 that answers again between them must not date the threads of a failed read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Reads {
+    /// The T3 part's `observed_at`, `None` but for a part that was read.
+    pub t3: Option<Timestamp>,
+    /// The threads' `observed_at`.
+    pub threads: Option<Timestamp>,
+}
+
+/// Where a card holds the times of its T3 reads ([`Reads`]), which `v` leaves out.
+const READ_TIMES: [&str; 2] = ["/t3/observed_at", "/status/threads/observed_at"];
+
 /// One Box's card for its viewer: its row, status and T3 part, and `v`, a hash of them as they
-/// are serialized. Each holds times, never ages, so a card whose data did not change keeps its
-/// `v` and is not sent again.
+/// are serialized but for the times of the last T3 reads. Each holds times, never ages, so a card
+/// whose data did not change keeps its `v` and is not sent again. The tick reads every Box's T3
+/// every 15 seconds, so those times change on every card: the stream sends them alone (`reads`),
+/// and the card only when something else changed, its `stale` included (#567).
 #[derive(Serialize)]
 pub struct Card {
     #[serde(flatten)]
     body: CardBody,
     pub v: String,
+    #[serde(skip)]
+    pub reads: Reads,
 }
 
 impl Card {
     fn of(body: CardBody) -> laravel::Result<Self> {
-        let v = hash(&serde_json::to_vec(&body)?);
-        Ok(Self { body, v })
+        let mut hashed = serde_json::to_value(&body)?;
+        for pointer in READ_TIMES {
+            if let Some(time) = hashed.pointer_mut(pointer) {
+                *time = Value::Null;
+            }
+        }
+        let v = hash(&serde_json::to_vec(&hashed)?);
+        let reads = body.reads();
+        Ok(Self { body, v, reads })
     }
 
     pub fn machine(&self) -> &str {

@@ -16,8 +16,10 @@
 //! that is gone ends the stream.
 //!
 //! Events: `frame` (complete, the first of every connection), `update` (changed cards, `order`
-//! when it changed, changed panels), `ping {version, authorized_at}` and `end {reason}`, after
-//! which the page reloads, or for `reauth` opens a new connection. Each frame, update and ping
+//! when it changed, changed panels, and `reads`: the new times of the two T3 reads, `{t3,
+//! threads}`, of each card that did not change otherwise), `ping {version, authorized_at}`
+//! after 15 seconds without another event, and `end {reason}`, after which the page reloads,
+//! or for `reauth` opens a new connection. Each frame, update and ping
 //! carries `authorized_at`, when the newest recheck settled, which the page holds the T3 parts
 //! for at most 45 seconds after. A connection lasts [`Pace::lifetime`] at most, so the session is
 //! checked by the auth middleware and its cookie renewed at least that often, whatever the
@@ -222,9 +224,10 @@ struct Watch {
     ended: bool,
 }
 
-/// What the page holds: each card's and panel's `v`, and the order.
+/// What the page holds: each card's `v` and the times of its T3 reads, each panel, and the
+/// order.
 struct Sent {
-    cards: HashMap<String, String>,
+    cards: HashMap<String, (String, cards::Reads)>,
     order: Vec<String>,
     panels: BTreeMap<&'static str, Value>,
 }
@@ -430,10 +433,10 @@ impl Watch {
 
     fn event(&mut self, frame: Frame) -> laravel::Result<Option<Event>> {
         let panels = frame.panels.parts()?;
-        let cards: HashMap<String, String> = frame
+        let cards: HashMap<String, (String, cards::Reads)> = frame
             .cards
             .iter()
-            .map(|card| (card.machine().to_owned(), card.v.clone()))
+            .map(|card| (card.machine().to_owned(), (card.v.clone(), card.reads)))
             .collect();
         let Some(sent) = &self.sent else {
             self.sent = Some(Sent {
@@ -448,7 +451,17 @@ impl Watch {
         let changed: Vec<&cards::Card> = frame
             .cards
             .iter()
-            .filter(|card| sent.cards.get(card.machine()) != Some(&card.v))
+            .filter(|card| sent.cards.get(card.machine()).map(|(v, _)| v) != Some(&card.v))
+            .collect();
+        // A card that did not change but was read again: its two read times alone, so the page
+        // ages its T3 part from the new read and dates each part by its own.
+        let reads: Map<String, Value> = frame
+            .cards
+            .iter()
+            .filter_map(|card| {
+                let (v, reads) = sent.cards.get(card.machine())?;
+                (*v == card.v && *reads != card.reads).then(|| (card.machine().to_owned(), json!(card.reads)))
+            })
             .collect();
         let order = (sent.order != frame.order).then_some(&frame.order);
         let changed_panels: Map<String, Value> = panels
@@ -456,13 +469,14 @@ impl Watch {
             .filter(|(name, value)| sent.panels.get(*name) != Some(value))
             .map(|(name, value)| ((*name).to_owned(), value.clone()))
             .collect();
-        if changed.is_empty() && order.is_none() && changed_panels.is_empty() {
+        if changed.is_empty() && reads.is_empty() && order.is_none() && changed_panels.is_empty() {
             return Ok(None);
         }
         let update = json!({
             "now": frame.now,
             "authorized_at": frame.authorized_at,
             "cards": changed,
+            "reads": reads,
             "order": order,
             "panels": changed_panels,
         });

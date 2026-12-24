@@ -1,4 +1,4 @@
-import type { CardData, Frame, HeldCard, Panels, Update } from '@/types/dashboard';
+import type { CardData, Frame, HeldCard, Panels, Reads, Update } from '@/types/dashboard';
 
 /**
  * The Kitchen asks again about the session and the membership every 30 seconds, the membership with 10 seconds to
@@ -90,15 +90,41 @@ export type Action =
     | { type: 'withhold' }
     | { type: 'prompt' };
 
-function held(card: CardData, now: string, kept: HeldCard | undefined): HeldCard {
-    if (kept && kept.v === card.v) return kept;
+/** When the Kitchen last read the card's T3 part and its threads (`actions::cards::Reads`), each on its own. */
+function readsOf(card: CardData): Reads {
+    return {
+        t3: card.t3?.state === 'read' ? card.t3.observed_at : null,
+        threads: card.status.threads?.observed_at ?? null,
+    };
+}
+
+function sameReads(a: Reads, b: Reads): boolean {
+    return a.t3 === b.t3 && a.threads === b.threads;
+}
+
+/** The card with its T3 part and threads read at `reads`, each its own, aged from the T3 part's by the Kitchen's clock at `now`. */
+function readAgain(card: CardData, reads: Reads, now: string): HeldCard {
     const kitchenNow = Date.parse(now);
-    const observed = card.t3?.state === 'read' ? Date.parse(card.t3.observed_at) : kitchenNow;
+    const t3 = card.t3?.state === 'read' && reads.t3 !== null ? { ...card.t3, observed_at: reads.t3 } : card.t3;
+    const threads = card.status.threads && { ...card.status.threads, observed_at: reads.threads };
+    const observed = t3?.state === 'read' ? Date.parse(t3.observed_at) : kitchenNow;
     return {
         ...card,
+        t3,
+        status: { ...card.status, threads },
         t3_age_seconds: Math.max(0, (kitchenNow - observed) / 1000),
         received_at: Date.now(),
     };
+}
+
+/**
+ * A card as it arrives. A card's `v` leaves out when T3 was read, which the Kitchen sends alone (`reads`) while the
+ * card does not change: an unchanged card keeps its object unless those times are new.
+ */
+function held(card: CardData, now: string, kept: HeldCard | undefined): HeldCard {
+    const reads = readsOf(card);
+    if (!kept || kept.v !== card.v) return readAgain(card, reads, now);
+    return sameReads(reads, readsOf(kept)) ? kept : readAgain(kept, reads, now);
 }
 
 /** The page's offset from the Kitchen's clock, from an event's `now` as it arrives. */
@@ -146,6 +172,11 @@ export function reduce(state: DashboardState, action: Action): DashboardState {
             const { update } = action;
             const cards = { ...state.cards };
             for (const card of update.cards) cards[card.machine] = held(card, update.now, state.cards[card.machine]);
+            // Cards that did not change, read again: the page ages their T3 parts from the new read.
+            for (const [machine, reads] of Object.entries(update.reads)) {
+                const card = cards[machine];
+                if (card && !sameReads(readsOf(card), reads)) cards[machine] = readAgain(card, reads, update.now);
+            }
             const order = (update.order ?? state.order).filter((machine) => machine in cards);
             for (const machine of Object.keys(cards)) if (!order.includes(machine)) delete cards[machine];
             const at = authorizedAt(update.authorized_at, action.offset);
