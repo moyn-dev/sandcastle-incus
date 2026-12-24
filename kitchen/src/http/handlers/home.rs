@@ -2,6 +2,7 @@ use laravel::auth::Auth;
 use laravel::config::Section;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
+use laravel::time::Timestamp;
 use serde::Serialize;
 
 use crate::actions::archives;
@@ -60,25 +61,35 @@ pub async fn show(
             dashboard::attention(&mut Viewer::new(GitHubSource::Session(&session), &user)).await
         })
     };
-    // The page reloads `attention` alone every 15 seconds: that lists no Box and counts nothing.
+    // The states are those `sc ls` last gave: the page waits for no Sandcastle.
+    let kept = sc::kept().await?;
+    let mut viewer = Viewer::new(GitHubSource::Session(&session), &user);
+    // Others' Boxes and archives are the numbers a count behind the page stored
+    // (`others_counts`), so the page waits for no GitHub.
+    let others = others_counts::of(GitHubSource::Session(&session), &user).await?;
+
+    // The page reloads `attention` and the counts alone every 15 seconds. That runs no `sc`, and
+    // the counts of others' Boxes are the stored ones whatever the view.
     if request.header("x-inertia-partial-component") == Some("Dashboard")
-        && request.header("x-inertia-partial-data") == Some("attention")
+        && request.header("x-inertia-partial-data").is_some_and(|data| {
+            data.split(',')
+                .all(|prop| ["attention", "counts", "counts_as_of"].contains(&prop))
+        })
     {
-        return Ok(inertia::render("Dashboard", props! { attention => attention }));
+        let states = States::KeptOnly(&kept);
+        let (mine, _) = box_list::listed(&mut viewer, View::Mine, herdr.links, false, states).await?;
+        let (counts, counted_at) = counts(&user, &mine, others).await?;
+        return Ok(inertia::render(
+            "Dashboard",
+            props! { attention => attention, counts => counts, counts_as_of => counted_at },
+        ));
     }
 
     let view = query.view.as_deref().map_or(View::Active, |word| View::of(Some(word)));
-    // The states are those `sc ls` last gave: the page waits for no Sandcastle.
-    let kept = sc::kept().await?;
     let states = States::Kept(&kept);
-    let mut viewer = Viewer::new(GitHubSource::Session(&session), &user);
     let (mine, mine_error) = box_list::listed(&mut viewer, View::Mine, herdr.links, false, states).await?;
-    let mut counts = Counts {
-        active: mine.iter().filter(|row| row.active()).count(),
-        mine: mine.len(),
-        others: None,
-        deleted: None,
-    };
+    let (mut counts, counted_at) = counts(&user, &mine, others).await?;
+
     let (boxes, sandcastle_error): (Vec<BoxRow>, _) = match view {
         View::Active => (mine.into_iter().filter(BoxRow::active).collect(), mine_error),
         View::Mine => (mine, mine_error),
@@ -91,27 +102,14 @@ pub async fn show(
             archives.push(summary(&archive, access).await?);
         }
     }
-    // Others' Boxes and archives are the numbers a count behind the page stored
-    // (`others_counts`), so the page waits for no GitHub. A view that lists them counts its rows.
-    let others = others_counts::of(GitHubSource::Session(&session), &user).await?;
+    // A view that lists others' Boxes or archives counts its rows.
     let listed = viewer.github_error().is_none();
-    let (stored_others, stored_deleted, counted_at) = match others {
-        Others::Known(others) => (
-            Some(others.boxes),
-            Some(own_deleted(&user).await? + others.deleted),
-            Some(others.at),
-        ),
-        Others::NoToken | Others::NotKnown => (None, None, None),
-    };
     if others != Others::NoToken {
-        counts.others = match view {
-            View::Others => listed.then_some(boxes.len()),
-            _ => stored_others,
-        };
-        counts.deleted = match view {
-            View::Deleted => listed.then_some(archives.len()),
-            _ => stored_deleted,
-        };
+        match view {
+            View::Others => counts.others = listed.then_some(boxes.len()),
+            View::Deleted => counts.deleted = listed.then_some(archives.len()),
+            View::Active | View::Mine => {}
+        }
     }
 
     Ok(inertia::render(
@@ -135,6 +133,27 @@ pub async fn show(
             attention => attention,
         },
     ))
+}
+
+/// The counts of the person's own Boxes, and of others' and deleted ones as `others` stored them,
+/// with the time they were counted.
+async fn counts(user: &User, mine: &[BoxRow], others: Others) -> laravel::Result<(Counts, Option<Timestamp>)> {
+    let (others_boxes, deleted, counted_at) = match others {
+        Others::Known(others) => (
+            Some(others.boxes),
+            Some(own_deleted(user).await? + others.deleted),
+            Some(others.at),
+        ),
+        Others::NoToken | Others::NotKnown => (None, None, None),
+    };
+    let counts = Counts {
+        active: mine.iter().filter(|row| row.active()).count(),
+        mine: mine.len(),
+        others: others_boxes,
+        deleted,
+    };
+
+    Ok((counts, counted_at))
 }
 
 async fn own_deleted(user: &User) -> laravel::Result<usize> {

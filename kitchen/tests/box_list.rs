@@ -1285,6 +1285,54 @@ async fn counted_others(app: &Application, alice: &TestResponse, others: Value) 
     .await
 }
 
+/// A tab left open on the Dashboard reloads `attention` and the counts every 15 seconds (#567).
+/// The poll runs no `sc` and waits for no GitHub: it gives the stored counts with the time they
+/// were counted and counts again behind them, so the counts of an idle tab follow GitHub.
+#[laravel::test(app = live_app)]
+async fn the_attention_poll_gives_the_stored_counts_and_counts_again_behind_them(
+    app: Application,
+) -> laravel::Result<()> {
+    let processes = sc_listing(&["alice-kitchen-7"]);
+    let kitchen = Arc::new(AtomicU16::new(200));
+    let _http = github_reading_kitchen(&kitchen);
+    let alice = alice_through_github(&app).await;
+    let bob = User::factory().create().await?;
+    launched("alice", "kitchen", 7).await?;
+    launched(&bob.login, "kitchen", 9).await?;
+    keep_listing().await;
+    let page = counted_others(&app, &alice, json!(1)).await;
+    let poll = ["attention", "counts", "counts_as_of"];
+    let polled = page.assert_inertia().reload_only(&poll).await;
+    polled
+        .equals("counts.active", 1)
+        .equals("counts.others", 1)
+        .missing("boxes")
+        .etc();
+    assert!(polled.prop("counts_as_of").is_some_and(Value::is_string));
+
+    kitchen.store(404, Ordering::SeqCst);
+    app.travel(31.seconds());
+    let mut others = None;
+    for _ in 0..1000 {
+        others = page
+            .assert_inertia()
+            .reload_only(&poll)
+            .await
+            .prop("counts.others")
+            .cloned();
+        if others == Some(json!(0)) {
+            break;
+        }
+        laravel::task::sleep(10.milliseconds()).await;
+    }
+    assert_eq!(others, Some(json!(0)));
+    // Time for a listing behind a poll to run, were there one.
+    laravel::task::sleep(200.milliseconds()).await;
+    processes.assert_ran_times(&format!("sc ls --json {PROJECT}"), 1);
+
+    Ok(())
+}
+
 /// Counts of others' Boxes are numbers counted with live answers (#567): once Alice's access
 /// went, a Box someone else launches in that repository is in no number she sees, neither the
 /// one stored before nor the one counted after.

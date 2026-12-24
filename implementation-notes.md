@@ -158,6 +158,33 @@ decisions live in `docs/adr/`. Newest first.
 - **The card's `as of` comes from `checked_at` and the page's clock** (`StatusAge` with `useNow`), shown past 20
   seconds, in a component of its own so the clock re-renders the label and not the card.
 
+## 2026-12-24: what the third review of step 1 found (#567)
+
+- **A confirmed refusal hides the recorded title and issue state too.** The webhook keeps a Box record's `title` and
+  `target_state` current, so a launcher GitHub refused the repository could still read them in the row and in the
+  status fallback. While the launcher's stored answer is a refusal younger than five minutes (`visibility::denied`),
+  both leave them out and the card shows the target alone. Only a refusal does: with a missing or old answer the
+  record's fields stay, so titles do not flicker on every load after five minutes without an ask. Rejected: hiding
+  them on any missing allow, which empties every title of a launcher whose GitHub is slow or who has no token.
+- **The refusal is checked before the fresh shared status.** The status cache is per Box, not per viewer, so a
+  coworker's refresh made a status younger than 20 seconds that the early return gave a refused launcher.
+- **A count reads every Box, archive and job before it asks GitHub about any.** It asked per row while it read, so a
+  job made after the archives were checked counted with an answer from before it existed. No test: the HTTP fake
+  answers at once and offers no hook to make a row between two asks, the same limit as the listing lock's test. The
+  code now has no window, since every query runs before the first ask. `job_list::others_running` is gone;
+  `others_unfinished` is the query alone.
+- **The listing follow-up runs for 36 seconds** (12 reloads, three seconds apart), past `sc ls`'s 30-second
+  timeout, and reloads `counts` and `counts_as_of` with the rows, so the Active count matches them.
+- **The 15-second `attention` poll reloads `counts` and `counts_as_of` too.** The partial reload lists the person's
+  own Boxes with the kept listing through a new `States::KeptOnly`, which asks no `sc ls` behind it, so an idle tab
+  runs no `sc`; others' counts are the stored ones whatever the view, and `others_counts::of` counts again behind
+  the poll as `GET /` does. The page hides the counts of others' and deleted Boxes once `counts_as_of` is five
+  minutes old. Rejected: `States::Kept` in the poll, which would run `sc ls` every 15 seconds per idle tab.
+- **The listing writer's lease is 30 seconds.** Its read and its write may each wait SQLite's 10-second busy timeout;
+  with a 5-second lease a writer could lose the lock while it waited and write after a newer one. The wait to get the
+  lock stays 2 seconds.
+- **Status ages use the seconds-aware `Age`** (`as of 25s ago`); `When` said `just now` up to a minute.
+
 ## 2026-12-23: forks, call shares and old pull requests (#537, #542)
 
 - **Where a Codex fork's own work begins.** A copied record has no mark (codex 0.120.0 copies, 0.174.0 refers to the

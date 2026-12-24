@@ -13,11 +13,10 @@ use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
 use crate::actions::archives;
-use crate::actions::box_list::{self, View};
 use crate::actions::github::{GitHubSource, GitHubTokenNeeded};
 use crate::actions::job_list;
 use crate::actions::visibility::Viewer;
-use crate::models::{BoxRecord, Job, JobState, User};
+use crate::models::{Archive, BoxRecord, Job, JobState, User};
 
 const STORE: &str = "database";
 /// Numbers older than this are counted again behind the page.
@@ -131,14 +130,47 @@ fn count_behind(token: Token, user: User) -> laravel::Result<()> {
 
 async fn counted(token: Token, user: &User) -> laravel::Result<Option<OthersCounts>> {
     let at = now();
-    let mut viewer = Viewer::with_token(token, user);
-    let boxes = box_list::seen(&mut viewer, View::Others).await?.len();
-    let deleted = archives::readable_by(&mut viewer)
+    // Every Box, archive and job is read before GitHub is asked about any, so one made while the
+    // count runs is not counted with an answer GitHub gave before it was made.
+    let records = BoxRecord::query().filter(BoxRecord::user_id.ne(user.id)).get().await?;
+    let archives: Vec<Archive> = archives::deleted()
         .await?
-        .iter()
-        .filter(|(archive, _)| archive.user_id != user.id)
-        .count();
-    let running = job_list::others_running(&mut viewer).await?;
+        .into_iter()
+        .filter(|archive| archive.user_id != user.id)
+        .collect();
+    let jobs = job_list::others_unfinished(user).await?;
+
+    let mut viewer = Viewer::with_token(token, user);
+    let mut boxes = 0;
+    for record in records {
+        boxes += usize::from(
+            viewer
+                .lists(record.user_id, record.audience(), &record.target()?.repository)
+                .await?
+                .can_see(),
+        );
+    }
+    let mut deleted = 0;
+    for archive in archives {
+        // An archive whose repository is no name any more is shown to its launcher alone.
+        if let Ok(repository) = archive.repository() {
+            deleted += usize::from(
+                viewer
+                    .lists(archive.user_id, archive.audience(), &repository)
+                    .await?
+                    .can_see(),
+            );
+        }
+    }
+    let mut running = 0;
+    for job in jobs {
+        running += usize::from(
+            viewer
+                .lists(job.user_id, job.audience(), &job.repository()?)
+                .await?
+                .can_see(),
+        );
+    }
     if viewer.github_error().is_some() {
         return Ok(None);
     }

@@ -7,7 +7,7 @@ import type { ListPage } from '@/types/boxes';
 import type { ActivityPoint, BoxActivity, BoxUsage, ListedBox } from '@/types/lists';
 import BoxButtons, { RelaunchButton } from './BoxButtons';
 import BoxChanges, { ChangesLine, type Confirm } from './BoxChanges';
-import { duration } from './Age';
+import Age, { duration } from './Age';
 import BoxIcon from './BoxIcon';
 import JobStateTag from './JobStateTag';
 import Sparkline from './Sparkline';
@@ -267,7 +267,7 @@ function StatusAge({ at }: { at: string }) {
             className="ml-2 text-xs text-muted italic"
             title="The last status GitHub gave. The Kitchen asks GitHub again."
         >
-            as of <When at={at} />
+            as of <Age at={at} /> ago
         </span>
     );
 }
@@ -356,7 +356,7 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
                                 {github.status?.checked_at && (
                                     <>
                                         {' '}
-                                        · as of <When at={github.status.checked_at} />
+                                        · as of <Age at={github.status.checked_at} /> ago
                                     </>
                                 )}
                             </span>

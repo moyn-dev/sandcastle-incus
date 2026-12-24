@@ -9,7 +9,7 @@ use crate::actions::boxes::Access;
 use crate::actions::github::{self, IssueState};
 use crate::actions::pairing;
 use crate::actions::sc;
-use crate::actions::visibility::Viewer;
+use crate::actions::visibility::{self, Viewer};
 use crate::http::handlers::home;
 use crate::http::handlers::launch::{job_summary, target_props};
 use crate::models::{Archive, BoxId, BoxRecord, Job, JobKind, LaunchResult, T3Hub, TargetState, User, Work};
@@ -122,6 +122,8 @@ pub enum States<'a> {
     /// The listing `sc ls` last gave, so that the Dashboard waits for no Sandcastle. One that is
     /// missing or old is asked for behind the page ([`sc::refresh_behind`]).
     Kept(&'a sc::Kept),
+    /// The listing `sc ls` last gave, with nothing asked behind it: for a poll of an idle tab.
+    KeptOnly(&'a sc::Kept),
 }
 
 /// The Boxes of a view that the person sees, newest launch first, and the line to show when
@@ -242,8 +244,8 @@ async fn rows(
             asked = sc::machines().await.ok();
             (asked.as_deref(), asked.is_none().then_some(SANDCASTLE_SILENT))
         }
-        States::Kept(kept) => {
-            if kept.due() {
+        States::Kept(kept) | States::KeptOnly(kept) => {
+            if matches!(states, States::Kept(_)) && kept.due() {
                 sc::refresh_behind()?;
             }
             let silent = match (kept.failed_at, kept.age()) {
@@ -285,6 +287,16 @@ async fn rows(
             },
             _ => None,
         };
+        // GitHub refused the launcher the repository lately: the title and issue state a webhook
+        // recorded are not theirs to see either, and the row shows the target alone.
+        let denied = issue.is_none()
+            && record.user_id == viewer.user.id
+            && visibility::denied(record.user_id, &target.repository).await?;
+        let (issue_state, title) = match issue {
+            Some(issue) => (Some(issue.state), Some(issue.title)),
+            None if denied => (None, None),
+            None => (record.target_state.map(issue_state), record.title.clone()),
+        };
         let state = home::state(machines, &record.machine);
         let newest = jobs.iter().find(|job| job.machine == record.machine);
         let work = record.work_since_launch();
@@ -292,11 +304,8 @@ async fn rows(
             id: record.box_id(),
             path: format!("{project}/{}", record.machine),
             target: target_props(&target),
-            issue_state: match &issue {
-                Some(issue) => Some(issue.state),
-                None => record.target_state.map(issue_state),
-            },
-            title: issue.map(|issue| issue.title).or(record.title),
+            issue_state,
+            title,
             launcher: launchers
                 .iter()
                 .find(|user| user.id == record.user_id)

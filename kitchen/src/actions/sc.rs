@@ -166,8 +166,10 @@ pub const KEPT_FRESH_SECONDS: i64 = 15;
 const STORE: &str = "database";
 /// How long one refresh may hold its lock: `sc ls` times out after 30 seconds.
 const REFRESH_LEASE_SECONDS: i64 = 40;
-/// How long one write of a listing may hold its lock.
-const KEEP_LEASE_SECONDS: i64 = 5;
+/// How long one write of a listing may hold its lock: its read and its write may each wait SQLite's
+/// busy timeout of 10 seconds (`config::database`), and a lease that ended while one waits would
+/// let another writer in.
+const KEEP_LEASE_SECONDS: i64 = 30;
 /// How long a listing waits for another's write before it is not kept.
 const KEEP_WAIT_SECONDS: i64 = 2;
 

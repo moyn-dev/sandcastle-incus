@@ -124,30 +124,31 @@ pub struct BoxStatus {
 /// GitHub's last answer for them and the repository is an allow younger than five minutes
 /// ([`visibility::stored`]); otherwise the status leaves GitHub's fields out until the ask behind
 /// it, which asks the repository first, says they may read it. After a refusal the repository is
-/// asked again 30 seconds later.
+/// asked again 30 seconds later. While that refusal is younger than five minutes, no status is
+/// shown however fresh, since another viewer may have just asked for it, and neither the title nor
+/// the issue state the Kitchen recorded, which a webhook keeps current.
 pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<BoxStatus> {
     let store = cache::store(STORE)?;
     let key = key(record)?;
+    let answer = match record.user_id == viewer.user.id {
+        true => visibility::stored(viewer.user.id, &record.target()?.repository).await?,
+        false => None,
+    };
+    let denied = answer.is_some_and(|answer| answer.access < RepositoryAccess::Read);
     // An answer of another shape, from before a deploy, is no answer...
     let last: Option<BoxStatus> = store.get(&key).await.unwrap_or(None);
-    if let Some(last) = &last
+    if !denied
+        && let Some(last) = &last
         && last
             .checked_at
             .is_some_and(|at| now().duration_since(at).as_secs() < FRESH_SECONDS)
     {
         return Ok(last.clone());
     }
-    let (shown, denied_lately) = if record.user_id == viewer.user.id {
-        let answer = visibility::stored(viewer.user.id, &record.target()?.repository).await?;
-        (
-            answer.is_some_and(|answer| answer.access >= RepositoryAccess::Read),
-            answer.is_some_and(|answer| {
-                answer.access < RepositoryAccess::Read && now().duration_since(answer.at).as_secs() < RETRY_SECONDS
-            }),
-        )
-    } else {
-        (true, false)
-    };
+    let shown =
+        record.user_id != viewer.user.id || answer.is_some_and(|answer| answer.access >= RepositoryAccess::Read);
+    let denied_lately =
+        denied && answer.is_some_and(|answer| now().duration_since(answer.at).as_secs() < RETRY_SECONDS);
     let last = if shown { last } else { None };
 
     // The session's token is at hand. Without it the MCP tools' token is used, which may renew a
@@ -157,7 +158,7 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
         Err(error) if error.is::<GitHubTokenNeeded>() => None,
         Err(error) => {
             tracing::info!(machine = %record.machine, %error, "a Box's pull request status is stale");
-            return Ok(stale(last, record));
+            return Ok(hidden_if(denied, stale(last, record)));
         }
     };
     let failed_at: Option<Timestamp> = store.get(&failed_key(&key)).await.unwrap_or(None);
@@ -165,11 +166,27 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
     if refreshing {
         refresh_behind(token, viewer.user.clone(), record.clone(), key)?;
     }
-    Ok(BoxStatus {
-        stale: failed_at.is_some(),
-        refreshing,
-        ..last.unwrap_or_else(|| stale(None, record))
-    })
+    Ok(hidden_if(
+        denied,
+        BoxStatus {
+            stale: failed_at.is_some(),
+            refreshing,
+            ..last.unwrap_or_else(|| stale(None, record))
+        },
+    ))
+}
+
+/// The status without the title and issue state the Kitchen recorded, for a launcher GitHub
+/// refused the repository.
+fn hidden_if(denied: bool, status: BoxStatus) -> BoxStatus {
+    match denied {
+        true => BoxStatus {
+            issue_state: None,
+            title: None,
+            ..status
+        },
+        false => status,
+    }
 }
 
 /// Asks GitHub for the Box's status in the background and keeps the answer, with the session's

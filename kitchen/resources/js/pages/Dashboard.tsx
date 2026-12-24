@@ -36,9 +36,9 @@ interface Props {
     attention: Attention;
 }
 
-/** Reloads `attention` alone every 15 seconds while the tab is visible and `on` holds. */
+/** Reloads `attention` and the counts every 15 seconds while the tab is visible and `on` holds, so an idle tab's counts still age. */
 function useAttentionPoll(on: boolean) {
-    const { start, stop } = usePoll(15_000, { only: ['attention'] }, { autoStart: false });
+    const { start, stop } = usePoll(15_000, { only: ['attention', 'counts', 'counts_as_of'] }, { autoStart: false });
 
     useEffect(() => {
         const follow = () => (on && document.visibilityState === 'visible' ? start() : stop());
@@ -82,6 +82,8 @@ function StatesAge({ at }: { at: string }) {
 
 /** Counts older than this have their age shown: they are counted again behind the page after 30 seconds. */
 const COUNTS_OLD_MS = 60_000;
+/** Counts older than this are not shown: `others_counts::USABLE_SECONDS` on the Kitchen. */
+const COUNTS_USABLE_MS = 5 * 60_000;
 
 /** The age of the counts of others' Boxes once they are old, by the page's clock. */
 function CountsAge({ at }: { at: string }) {
@@ -95,12 +97,12 @@ function CountsAge({ at }: { at: string }) {
     );
 }
 
-/** The props a follow-up reloads: the rows and their states, read from the Kitchen's cache alone. */
-const STATES = ['boxes', 'sandcastle_error', 'states_as_of', 'states_refreshing'];
-/** How often the page reloads its rows while the Kitchen asks Sandcastle for the states behind it. */
-const FOLLOW_UPS = 5;
+/** The props a follow-up reloads: the rows, their states and the counts, read from the Kitchen's cache alone. */
+const STATES = ['boxes', 'counts', 'counts_as_of', 'sandcastle_error', 'states_as_of', 'states_refreshing'];
+/** How often the page reloads its rows while the Kitchen asks Sandcastle for the states behind it: for 36 seconds, past `sc ls`'s 30-second timeout. */
+const FOLLOW_UPS = 12;
 
-/** While the Kitchen asks Sandcastle for the states behind the page, reloads the rows every three seconds, five times at most. */
+/** While the Kitchen asks Sandcastle for the states behind the page, reloads the rows every three seconds, twelve times at most. */
 function useStatesFollowUp(refreshing: boolean) {
     useEffect(() => {
         if (!refreshing) return;
@@ -158,7 +160,11 @@ export default function Dashboard({
     herdr,
     attention,
 }: Props) {
+    const now = useNow();
     const current = VIEWS.find((entry) => entry.view === view) ?? VIEWS[0];
+    // Stored counts of others' Boxes age in a tab left open: past five minutes they are not shown.
+    const expired = !!counts_as_of && now - new Date(counts_as_of).getTime() >= COUNTS_USABLE_MS;
+    const count = (entry: View) => (expired && (entry === 'others' || entry === 'deleted') ? null : counts[entry]);
     const from: ListPage = view === 'active' ? '/' : `/?view=${view}`;
     usePollWhile(
         boxes.some((box) => unfinished(box.job)),
@@ -183,11 +189,11 @@ export default function Dashboard({
                 {VIEWS.map((entry) => (
                     <option key={entry.view} value={entry.view}>
                         {entry.label}
-                        {counts[entry.view] === null ? '' : ` (${counts[entry.view]})`}
+                        {count(entry.view) === null ? '' : ` (${count(entry.view)})`}
                     </option>
                 ))}
             </select>
-            {counts_as_of && <CountsAge at={counts_as_of} />}
+            {counts_as_of && !expired && <CountsAge at={counts_as_of} />}
         </div>
     );
 

@@ -4,7 +4,8 @@
 //!
 //! Each live answer is also stored, per person and repository ([`stored`]), for a
 //! launcher's own Box alone: its cached GitHub fields are shown while the launcher's last answer
-//! is an allow younger than five minutes (#567). Every row of a list, `find_box`, `access` and
+//! is an allow younger than five minutes (#567), and while it is a refusal younger than that, the
+//! title and issue state the Kitchen recorded are hidden too. Every row of a list, `find_box`, `access` and
 //! the ways onto a Box ask GitHub live.
 
 use std::collections::HashMap;
@@ -188,4 +189,12 @@ pub async fn stored(user_id: u64, repository: &Repository) -> laravel::Result<Op
 
     Ok(stored
         .filter(|stored| Timestamp::from(laravel::now()).duration_since(stored.at).as_secs() < STORED_USABLE_SECONDS))
+}
+
+/// Whether GitHub's last answer for the person and repository, younger than five minutes, refused
+/// them the repository. A missing or older answer is no refusal.
+pub async fn denied(user_id: u64, repository: &Repository) -> laravel::Result<bool> {
+    Ok(stored(user_id, repository)
+        .await?
+        .is_some_and(|stored| stored.access < RepositoryAccess::Read))
 }

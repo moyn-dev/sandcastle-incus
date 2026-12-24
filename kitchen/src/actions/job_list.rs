@@ -97,25 +97,12 @@ pub async fn running(source: GitHubSource<'_>, user: &User) -> laravel::Result<O
     })
 }
 
-/// How many of other people's newest unfinished jobs the viewer sees, asked live. A GitHub that
-/// fails to answer leaves jobs out, which [`Viewer::github_error`] says.
-pub async fn others_running(viewer: &mut Viewer<'_>) -> laravel::Result<usize> {
-    let jobs = Job::query()
-        .filter(Job::state.is_in(JobState::UNFINISHED) & Job::user_id.ne(viewer.user.id))
+/// Other people's newest unfinished jobs, before GitHub is asked which of them the person sees.
+pub async fn others_unfinished(user: &User) -> laravel::Result<Vec<Job>> {
+    Job::query()
+        .filter(Job::state.is_in(JobState::UNFINISHED) & Job::user_id.ne(user.id))
         .order_by(Job::id.desc())
         .limit(NEWEST)
         .get()
-        .await?;
-    let mut count = 0;
-    for job in jobs {
-        if viewer
-            .lists(job.user_id, job.audience(), &job.repository()?)
-            .await?
-            .can_see()
-        {
-            count += 1;
-        }
-    }
-
-    Ok(count)
+        .await
 }

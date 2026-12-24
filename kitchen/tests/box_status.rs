@@ -235,33 +235,18 @@ async fn an_issue_box_lists_every_pull_request_made_for_the_issue(app: Applicati
     Ok(())
 }
 
-/// The launcher of a Box whose access to its repository is gone sees none of its cached GitHub
-/// fields once they are older than 20 seconds (#567): without an allow GitHub gave them in the
-/// last five minutes, the status leaves them out while the repository is asked, and GitHub's
-/// refusal keeps them out.
-#[laravel::test(app = simulated_app)]
-async fn a_launcher_who_lost_access_gets_no_cached_github_fields(app: Application) -> laravel::Result<()> {
-    let bob = sign_in(&app, "bob").await;
-    let machine = boxed("bob", "pull", 12, "simulated/12").await?;
-    let path = format!("/boxes/{machine}/status");
-    answered(&app, &bob, &path)
-        .await
-        .assert_json(json!({ "pull": { "number": 12 }, "title": "Simulated pull request 12" }));
-
+/// Six minutes after Bob's last allow, GitHub stops letting him read `moyn-dev/kitchen`. His next
+/// status of `path` asks the repository behind the answer, and this returns once GitHub's refusal
+/// is stored, with his browser.
+async fn revoked_bob(app: &Application, path: &str) -> laravel::Result<(TestResponse, TestResponse)> {
     app.travel(6.minutes());
-    let revoked = sign_in(&app, "dave").await;
+    let revoked = sign_in(app, "dave").await;
     let bob_without = app
         .post("/auth/simulate")
         .form([("token", SIMULATE_TOKEN), ("login", "bob"), ("read", "moyn-dev/secret")])
         .await;
     drop(revoked);
-    let hidden = json!({ "pull": null, "pulls": [], "title": "Recorded title 12", "checked_at": null });
-    let checking = app.get(&path).with_cookies_from(&bob_without).await;
-    checking
-        .assert_ok()
-        .assert_json(hidden.clone())
-        .assert_json(json!({ "refreshing": true }));
-    checking.assert_dont_see("Simulated pull request 12");
+    let checking = app.get(path).with_cookies_from(&bob_without).await;
 
     let user = User::first_where(User::login.eq("bob")).await?.expect("signed in");
     let repository = "moyn-dev/kitchen".parse()?;
@@ -271,8 +256,95 @@ async fn a_launcher_who_lost_access_gets_no_cached_github_fields(app: Applicatio
         }
         laravel::task::sleep(10.milliseconds()).await;
     }
+
+    Ok((bob_without, checking))
+}
+
+/// The launcher of a Box whose access to its repository is gone sees none of its cached GitHub
+/// fields once they are older than 20 seconds (#567): without an allow GitHub gave them in the
+/// last five minutes, the status leaves them out while the repository is asked, and GitHub's
+/// refusal hides the recorded title and issue state too.
+#[laravel::test(app = simulated_app)]
+async fn a_launcher_who_lost_access_gets_no_cached_github_fields(app: Application) -> laravel::Result<()> {
+    let bob = sign_in(&app, "bob").await;
+    let machine = boxed("bob", "pull", 12, "simulated/12").await?;
+    let path = format!("/boxes/{machine}/status");
+    answered(&app, &bob, &path)
+        .await
+        .assert_json(json!({ "pull": { "number": 12 }, "title": "Simulated pull request 12" }));
+
+    let (bob_without, checking) = revoked_bob(&app, &path).await?;
+    checking
+        .assert_ok()
+        .assert_json(json!({ "pull": null, "pulls": [], "title": "Recorded title 12", "checked_at": null }))
+        .assert_json(json!({ "refreshing": true }));
+    checking.assert_dont_see("Simulated pull request 12");
+
     let refused = app.get(&path).with_cookies_from(&bob_without).await;
-    refused.assert_json(hidden).assert_json(json!({ "refreshing": false }));
+    refused
+        .assert_json(json!({ "pull": null, "pulls": [], "title": null, "issue_state": null, "checked_at": null }))
+        .assert_json(json!({ "refreshing": false }));
+    refused.assert_dont_see("Simulated pull request 12");
+    refused.assert_dont_see("Recorded title 12");
+
+    Ok(())
+}
+
+/// After GitHub refused the launcher the repository, a title and issue state a webhook records
+/// for their Box are in neither its Dashboard row nor its status: both show the target alone.
+#[laravel::test(app = simulated_app)]
+async fn a_refused_launcher_sees_no_title_or_issue_state_a_webhook_recorded(app: Application) -> laravel::Result<()> {
+    let _processes = sc_listing();
+    let bob = sign_in(&app, "bob").await;
+    let machine = boxed("bob", "issues", 7, "issues/7").await?;
+    let path = format!("/boxes/{machine}/status");
+    answered(&app, &bob, &path)
+        .await
+        .assert_json(json!({ "issue_state": "open" }));
+    let (bob_without, _) = revoked_bob(&app, &path).await?;
+
+    let mut record = BoxRecord::first_where(BoxRecord::machine.eq(&machine))
+        .await?
+        .expect("a Box");
+    update!(record {
+        title: Some("Webhook title 7".to_owned()),
+        target_state: TargetState::Closed
+    })
+    .await?;
+
+    let status = app.get(&path).with_cookies_from(&bob_without).await;
+    status.assert_json(json!({ "title": null, "issue_state": null }));
+    status.assert_dont_see("Webhook title 7");
+    let dashboard = app.get("/").with_cookies_from(&bob_without).await;
+    dashboard
+        .assert_inertia()
+        .equals("boxes.0.machine", machine.as_str())
+        .equals("boxes.0.title", serde_json::Value::Null)
+        .equals("boxes.0.issue_state", serde_json::Value::Null)
+        .equals("boxes.0.target.label", "moyn-dev/kitchen#7")
+        .etc();
+    dashboard.assert_dont_see("Webhook title 7");
+
+    Ok(())
+}
+
+/// A refusal wins over a status another person asked GitHub for a moment ago: Carol, who writes
+/// to the repository, refreshes the status of Bob's Box, and Bob, refused, gets none of it.
+#[laravel::test(app = simulated_app)]
+async fn a_refused_launcher_gets_no_status_a_coworker_just_refreshed(app: Application) -> laravel::Result<()> {
+    let bob = sign_in(&app, "bob").await;
+    let machine = boxed("bob", "pull", 12, "simulated/12").await?;
+    let path = format!("/boxes/{machine}/status");
+    answered(&app, &bob, &path).await;
+    let (bob_without, _) = revoked_bob(&app, &path).await?;
+
+    let carol = sign_in(&app, "carol").await;
+    answered(&app, &carol, &path)
+        .await
+        .assert_json(json!({ "pull": { "number": 12 }, "title": "Simulated pull request 12", "stale": false }));
+
+    let refused = app.get(&path).with_cookies_from(&bob_without).await;
+    refused.assert_json(json!({ "pull": null, "pulls": [], "title": null, "issue_state": null, "checked_at": null }));
     refused.assert_dont_see("Simulated pull request 12");
 
     Ok(())
