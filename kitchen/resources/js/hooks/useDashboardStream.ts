@@ -24,8 +24,7 @@ export const FRAME_PROPS = [
 
 /** Waits before each new connection after one failed: 1, 2, 5, 10, then 30 seconds. */
 const BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
-/** Failed opens in a row after which the page polls slowly instead. */
-const FALLBACK_AFTER = 5;
+/** When the 30-second retry fails too, the page reloads its frame this often and tries the stream again. */
 const FALLBACK_MS = 60_000;
 /** The Kitchen pings every 15 seconds: a visible tab whose connection is quiet for longer than this opens a new one. */
 const WATCHDOG_MS = 40_000;
@@ -40,6 +39,24 @@ const HIDDEN_CLOSES_AFTER_MS = 60_000;
 const AUTHORIZED_FOR_MS = 45_000;
 /** A page that resumes after this long without a decision reloads its frame before it shows anything. */
 const RELOAD_AFTER_MS = 5 * 60_000;
+/** A stream that ends for the same reason again within this long is retried, not answered with a new page. */
+const SAME_END_MS = 60_000;
+
+/**
+ * Whether the page may reload itself for this end of its stream: once a minute per reason, so an end the new page
+ * meets again cannot reload it in a loop. Without session storage the page reloads.
+ */
+function mayReloadFor(reason: string): boolean {
+    const key = `dashboard-stream-end:${reason}`;
+    try {
+        const last = Number(window.sessionStorage.getItem(key));
+        if (Number.isFinite(last) && Date.now() - last < SAME_END_MS) return false;
+        window.sessionStorage.setItem(key, String(Date.now()));
+    } catch {
+        // Storage refused: nothing remembers the last reload.
+    }
+    return true;
+}
 
 export interface DashboardState {
     order: string[];
@@ -173,10 +190,13 @@ function parsed(event: MessageEvent): unknown {
 /**
  * The Dashboard's cards and panels: the page's frame, then what its stream sends (#567). One stream per tab, which the
  * page reconnects itself after 1, 2, 5, 10 and 30 seconds, and whose first event is a complete frame. Events of an older
- * connection are dropped. A visible tab whose connection is quiet for 40 seconds opens a new one. Without a stream (five
- * failed opens, or no `EventSource`) the page reloads its frame every minute and tries the stream again. A hidden tab
- * closes its stream after a minute and tries nothing until it is visible again. What the page holds counts 45 seconds
- * after the Kitchen last decided what the person may see; past that the page hides GitHub's fields and the T3 parts.
+ * connection are dropped. A visible tab whose connection is quiet for 40 seconds opens a new one. Without a stream (the
+ * 30-second retry failed too, or no `EventSource`) the page reloads its frame every minute and tries the stream again;
+ * one reload runs at a time, and its response is dropped when a stream event arrived after it started. A stream that
+ * ends for any reason but `reauth` reloads the page, once a minute per reason. A hidden tab, also one opened in the
+ * background, closes its stream after a minute and tries nothing until it is visible again. What the page holds counts
+ * 45 seconds after the Kitchen last decided what the person may see; past that the page hides GitHub's fields and the
+ * T3 parts.
  */
 export default function useDashboardStream(view: View, frame: Frame): DashboardState {
     const [state, dispatch] = useReducer(reduce, frame, initial);
@@ -186,8 +206,10 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
     authorized.current = state.authorizedAt;
     const expired = useRef(state.expired);
     expired.current = state.expired;
-    // A reload the page started, by the number of events applied when it started.
+    // The page's reload whose response has not been applied, by the number of events applied when it started. At most
+    // one runs at a time, so the next new frame is its response.
     const reloading = useRef<number | undefined>(undefined);
+    const reloadRunning = useRef(false);
     // Every response of the page reconnects, so the stream's first frame follows what it showed.
     const [generation, renew] = useReducer((n: number) => n + 1, 0);
     const first = useRef(true);
@@ -215,8 +237,21 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
         let asleep = false;
 
         const reload = () => {
+            if (reloadRunning.current) return;
+            reloadRunning.current = true;
             reloading.current = applied.current;
-            router.reload({ only: FRAME_PROPS });
+            let answered = false;
+            router.reload({
+                only: FRAME_PROPS,
+                onSuccess: () => {
+                    answered = true;
+                },
+                onFinish: () => {
+                    reloadRunning.current = false;
+                    // No new frame comes: the next one is a navigation's.
+                    if (!answered) reloading.current = undefined;
+                },
+            });
         };
         const close = () => {
             connection += 1;
@@ -227,12 +262,12 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
             close();
             if (asleep) return;
             failures += 1;
-            if (failures >= FALLBACK_AFTER) {
+            if (failures > BACKOFF_MS.length) {
                 startFallback();
                 return;
             }
             window.clearTimeout(reconnect);
-            reconnect = window.setTimeout(open, BACKOFF_MS[Math.min(failures - 1, BACKOFF_MS.length - 1)]);
+            reconnect = window.setTimeout(open, BACKOFF_MS[failures - 1]);
         };
         const startFallback = () => {
             if (fallback !== undefined) return;
@@ -303,7 +338,10 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
                     open();
                     return;
                 }
-                // The session, the person or what GitHub says changed: the page asks again as a whole.
+                // The session, the person or what GitHub says changed, or the Kitchen failed to build a frame: the page
+                // asks again as a whole, once a minute per reason, and otherwise retries the stream later.
+                const reason = record(end) && typeof end.reason === 'string' ? end.reason : 'unknown';
+                if (!mayReloadFor(reason)) return fail();
                 closed = true;
                 window.location.reload();
             });
@@ -346,6 +384,8 @@ export default function useDashboardStream(view: View, frame: Frame): DashboardS
         };
 
         open();
+        // A tab opened in the background closes its stream after a minute too.
+        if (document.visibilityState !== 'visible') visibility();
         const checking = window.setInterval(check, CHECK_MS);
         document.addEventListener('visibilitychange', visibility);
         window.addEventListener('online', resume);
