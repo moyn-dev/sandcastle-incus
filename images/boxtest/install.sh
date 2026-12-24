@@ -197,13 +197,16 @@ a=$(payload v1.0.0 EXTRA=1)
 check "the payload that arrives whole is kept" "tool-bundle: received the tool bundle v1.0.0" send "$a"
 exact "as received" "received" ib state "$(sha_of "$a")"
 touch "$h/t3-active" "$h/keeper-active"
+serving=$(install)
+check "a first bundle on a Box whose T3 serves is not installed" "tool-bundle: T3 serves on this Box, so the tool bundle v1.0.0 (linux-$arch, sha256 $(sha_of "$a" | cut -c1-12)) is not installed: it would stop T3 and every agent session; the tools move by mise" echo "$serving"
+check "and exits 10" "rc=10" echo "$serving"
+exact "and T3 was not stopped" "0" sh -c "grep -c 'stopped T3' '$h/calls' || true"
+exact "and T3 still serves" "1" sh -c "ls '$h' | grep -c -x t3-active"
+rm -f "$h/t3-active" "$h/keeper-active"
 first=$(install)
-check "the first install installs it for the login user" "the tool bundle v1.0.0 (linux-$arch, sha256 $(sha_of "$a" | cut -c1-12)) for tester: claude 2.1.336, codex $(version_of codex)" echo "$first"
+check "the first install on a Box without a running T3 installs it for the login user" "the tool bundle v1.0.0 (linux-$arch, sha256 $(sha_of "$a" | cut -c1-12)) for tester: claude 2.1.336, codex $(version_of codex)" echo "$first"
 check "and exits 0" "rc=0" echo "$first"
-check "T3 was stopped before current named the bundle" "stopped T3 at " cat "$h/calls"
-exact "while no bundle was current" "1" sh -c "grep -c -x 'stopped T3 at ' '$h/calls'"
-exact "and its keeper did not start it again before the setup" "0" sh -c "ls '$h' | grep -c -e t3-active -e keeper-active"
-check "and says when it starts again" "stopping kitchen-t3.service and its keeper before its tools change; the step t3 starts both after the setup" echo "$first"
+exact "and stopped no T3" "0" sh -c "grep -c 'stopped T3' '$h/calls' || true"
 exact "it is current" "current" ib state "$(sha_of "$a")"
 exact "and the probe names it current, so the Kitchen sends no bundle again" "tool-bundle:arch${arch}tool-bundle:current$(sha_of "$a")" ib probe
 while IFS=$'\t' read -r key cmd; do

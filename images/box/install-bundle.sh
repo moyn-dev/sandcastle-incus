@@ -298,6 +298,13 @@ install() { # install <manifest>
       stage "$m" || exit 1
       dir=$staged ;;
   esac
+  # A first bundle on a Box whose T3 serves would stop T3, and every agent session with it, and write older versions
+  # over the ones box.sh chose: it waits for a Box without a running T3 (#574). The tools move by mise meanwhile.
+  export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+  if systemctl --user -q is-active "$unit" 2>/dev/null; then
+    echo "tool-bundle: T3 serves on this Box, so $m_what is not installed: it would stop T3 and every agent session; the tools move by mise"
+    exit 10
+  fi
   switch "$dir"
   wire
   collect

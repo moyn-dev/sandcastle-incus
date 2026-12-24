@@ -92,8 +92,9 @@ and every Launch, a relaunch too, moves the Box on to the latest release of each
   Node major: `!! node: <want> is not of the line 24 of box/mise.toml; keeps <have>`. A tool that is not on the Box
   and cannot be installed (herdr on an older Box) says `keeps none, it is not on this Box`.
 - Every `mise install`, `mise exec` and `mise latest` of these tools runs under `env -i` with `HOME`, `USER`, `PATH`,
-  `LANG` and the `MISE_*` settings alone, so no install script sees `PROXY_API_KEY`, `GH_TOKEN` or a Repository
-  secret. On github.com (`GH_HOST` unset) it also gets `MISE_GITHUB_TOKEN`, the Box's `GH_TOKEN` (an image build's
+  `LANG` and the `MISE_*` settings alone, so no install script sees `PROXY_API_KEY` or a Repository secret. On
+  github.com (`GH_HOST` unset) it also gets `MISE_GITHUB_TOKEN`, which holds the Box's `GH_TOKEN`, and what mise runs
+  (an npm install's scripts, a version command) inherits it (an image build's
   `GITHUB_TOKEN` without one): the installation's 5000 requests an hour, not the 60 that the Boxes behind one address
   share. A Box without an update makes no such call.
 - Of each tool's installs in `~/.local/share/mise/installs`, the one `config.toml` names, the one before it, any that a
@@ -220,8 +221,10 @@ then on the second step `tools` moves each tool by mise at every Launch, as on a
   refused before it is unpacked. The payload is checked again, unpacked into `releases/<sha256>.<id>/` and made
   read-only. Every command of `tool-commands.tsv` must then answer with its exact version from that directory,
   offline, in a scratch mise and T3 home. Only then does `releases/<sha256>.<id>.verified` record a fingerprint of
-  its files, and `current` is made in one rename. `kitchen-t3.service` and its keeper are stopped first, in one job,
-  so no agent runs on tools that are being switched; the step `t3` starts both after the setup.
+  its files, and `current` is made in one rename. On a Box whose `kitchen-t3.service` runs, nothing is switched:
+  `tool-bundle: T3 serves on this Box, so <the bundle> is not installed: …` and exit 10, since the switch would stop
+  T3 and every agent session, and write older versions over the ones `box.sh` chose. A new Box, whose T3 has not
+  started yet, gets it.
 - The login user's tools come from `current` and from mise's own installs: `~/.local/bin/mise` is a link to the
   bundle's mise, which reads the bundle's installs from `current/data/installs` through mise's `shared_install_dirs`
   (`~/.config/mise/conf.d/sandcastle-tools.toml`). A newer release the step `tools` installs later goes into
