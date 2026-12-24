@@ -5,6 +5,32 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-24: `sc kitchen tools` and the Box image's tool versions (#576, PR A, Go and script)
+
+- **`sc kitchen tools` reads into a small Go struct and prints `--json` raw**, as `sc box changes` does: only the fields
+  the text prints are typed, so a field the Kitchen adds reaches `--json` without an `sc` release.
+- **A `404` from `/api/cli/tools` is "the Kitchen is older than this sc"**, not a missing Box: the endpoint takes no
+  name, so a 404 can only mean the route is not there. The sentence keeps the Kitchen's own error wrapped.
+- **The text lists only the Boxes behind, each with its behind tools**, and counts "N of M" over all Boxes shown; an
+  up-to-date Box adds nothing a reader acts on. A behind cell prints `<label> <have> → <newest>`; when the Box has the
+  newest but T3 still runs an older one, the arrow is left out and `, T3 runs <x>` says why it is behind.
+- **Ages are printed beside the Kitchen's stamps** (`(3h ago)`), computed from `time.Now()` in `sc`, only for the
+  answer of a failed lookup and the Box image's read: those are the "how stale is this" questions. Other stamps stay
+  as the Kitchen sent them.
+- **Every Kitchen string goes through `cellSafe`**, `terminalSafe` plus newlines to spaces, so a release name cannot
+  break a table row or reach the terminal as an escape sequence.
+- **`sc box changes` says `Lookups:` instead of `GitHub:`**, since the backend's `Health.error` now names npm,
+  nodejs.org or 1Password too. Main (#580) had not changed it.
+- **`box-image.sh build` reads versions with `mise ls --current --json` and keeps only installed entries**, as
+  `box.sh`'s own have-list does (line 479). It filters with the Kitchen parser's exact rules (`box_images.rs`
+  `parse_tools`: `[A-Za-z0-9:/._@+-]`, 1 to 200 bytes, at most 64 tools) and stops before 1000 characters, so a pair
+  the parser would refuse never makes the whole description unreadable: the parser drops the description on one bad
+  entry. Rejected: reading `mise current` text as `box_state.py` does, which splits on spaces and would need the same
+  guesswork in bash.
+- **The description is written with `sc image alias set <build> <build>` right after `sc image save`**: save sets no
+  description, and alias set accepts an alias name as its target. A failure to read the versions, or to write them,
+  is one `!!` line; the build goes on. A list with no valid pair writes no description, the same as a failed read.
+
 ## 2026-12-24: the Tools page's backend (#576, PR A)
 
 - **One reader, `box_changes::tools::overview`, returns one `Overview`** that the page renders as its props and
