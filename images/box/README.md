@@ -38,7 +38,14 @@ This file is the contract a Launch is built against; `images/boxtest/tools.sh` c
 
 `mise run image:box:build-in-project` builds an image in a Sandcastle project and saves it as
 `kitchen-box-<YYYYMMDD-HHMMSS>` (UTC) with `sc image save`. `mise run image:box:promote` points the alias
-`kitchen-box-latest` at one build. A Launch creates a Box with `sc create <machine> --image kitchen-box-latest`
+`kitchen-box-latest` at one build. Before the alias moves, promote makes the build ready (#570): the storage pool
+unpacks an image when the first Machine is created from it, which took minutes at the first Launch. Promote's step
+`1. ready` creates the Machine `ready<the build's name without dashes>` (`readykitchenbox20261223212143`, no dash, so
+no Box has the name) with `sc create --bare --no-scratch` from the build and deletes it, and logs how long the create
+took. It first deletes such a Machine that an interrupted promote left, and an exit, Ctrl-C included, deletes the one
+it made. When no Machine can be created, the log has the line `!! <build> is not ready: …` and the alias moves
+anyway: a slow first Launch is better than an old image. A promote of the build the alias names already skips the
+step. A Launch creates a Box with `sc create <machine> --image kitchen-box-latest`
 in the Launch Project. `mise run image:box:update` moves the pins. The tasks are in `docs/usage.html`. A
 writer's Launch may start from the repository's own image instead, see "Repository images" below.
 
@@ -313,12 +320,20 @@ the daily bake needs nobody online.
 - One connection runs `box.sh secrets`, then `box.sh <owner>/<repo> repo - - 3773` (the default branch, no
   thread, no proxy), then `box.sh generalize`. The headings are `== 4. box` and `== 5. generalize`.
 - Then `sc stop`, and `sc image save` under a new build, `kitchen-repo-<owner>-<repo>-<YYYYMMDD-HHMMSS>` (UTC).
+- Then phase `7. ready` makes the build ready before the alias moves (#570): the storage pool unpacks an image the
+  first time a Machine is created from it, which took minutes at the first Launch. It deletes the bake Machine, which
+  is saved and held the Repository secrets, and creates a throwaway Machine of the same name from the build with
+  `sc create --bare --no-scratch`: no files, no secrets, no connection, so it holds no more than the image. The log
+  says `<build> is ready: a Machine from it was created in <n>s`. It keeps five minutes of the bake's deadline for the
+  phases after it, and is skipped with less. Whatever fails is the line `!! <build> is not ready: <why>. The first
+  Launch from it unpacks it`, and the bake goes on: the alias moves and the bake is done. The throwaway Machine has
+  the bake Machine's name, so the same two deletes below remove it, also after a failure, a timeout or a restart.
 - Then one `sc image alias set kitchen-repo-<owner>-<repo> <fingerprint> --description …` moves the stable alias
   to the build. The log says `<alias> names <build>, before <previous build>`.
 - Last, it removes every build of the repository but the new one and the one the alias named before.
 
 A failure before the alias move leaves the alias as it was: the log says `The Repository image is as it was.`
-The bake Machine holds the Repository secrets, so a bake deletes it whenever it ends, done or failed, and logs
+The bake Machine holds the Repository secrets, so a bake deletes it (or the throwaway Machine of phase 7) whenever it ends, done or failed, and logs
 `<machine> deleted`. A delete that fails is the line `!! <machine> stays; the next bake deletes it first`, and the
 next bake does.
 
