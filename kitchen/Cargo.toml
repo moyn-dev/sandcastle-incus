@@ -62,6 +62,12 @@ sha2 = "0.11"
 kitchen = { path = ".", features = ["testing"] }
 tokio-tungstenite = "0.29"
 
+# laravel-rust-database 0.2.0 with one fix: a test's claim on its database waits for the test
+# before it, instead of failing at boot with "database is locked" (#336). What differs, and when
+# it goes away, is in patches/laravel-rust-database-0.2.0/PATCH.md.
+[patch.crates-io]
+laravel-rust-database = { path = "patches/laravel-rust-database-0.2.0" }
+
 # Line tables keep panic and backtrace locations while making builds faster and binaries smaller.
 [profile.dev]
 debug = "line-tables-only"

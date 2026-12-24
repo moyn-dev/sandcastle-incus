@@ -13,8 +13,8 @@ export default defineConfig({
         printWidth: 120,
         tabWidth: 4,
         singleQuote: true,
-        // Fixtures are read as they are, refused ones included.
-        ignorePatterns: ['**/*.md', 'docs/**', 'resources/views/**', 'tests/fixtures/**'],
+        // Fixtures are read as they are, refused ones included. A patched crate keeps upstream's files.
+        ignorePatterns: ['**/*.md', 'docs/**', 'resources/views/**', 'tests/fixtures/**', 'patches/**'],
     },
     plugins: lazyPlugins(() => [
         laravel({

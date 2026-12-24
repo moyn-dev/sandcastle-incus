@@ -201,28 +201,35 @@ fn fnv1a(bytes: impl IntoIterator<Item = u8>) -> u64 {
     })
 }
 
-/// Claim the slot in the test's transaction: read which seeders seeded it, then delete its
-/// fingerprint row. Returns `None` without a matching row, or when the database reports that it or
-/// the table doesn't exist, so the slot needs rebuilding. Errors reaching the server, such as a
-/// timeout, are the test's to report.
+/// Claim the slot in the test's transaction: take the write lock, read which seeders seeded it,
+/// then delete its fingerprint row. Returns `None` without a matching row, or when the database
+/// reports that it or the table doesn't exist, so the slot needs rebuilding. Errors reaching the
+/// server, such as a timeout, and a lock held past the busy timeout are the test's to report.
+///
+/// The first statement writes. SQLite waits out the busy timeout only for a transaction's first
+/// lock: a write after a read in one transaction fails at once while another connection writes,
+/// such as the previous test's, which may still be closing when this test takes its slot.
 async fn claim(connection: &AnyConnection, fingerprint: &str) -> Result<Option<BTreeSet<String>>> {
-    let seeded = crate::db::query!(
+    let locked = crate::db::query!(
+        connection,
+        "UPDATE refreshed_database SET seeded = seeded WHERE fingerprint = {fingerprint}"
+    )
+    .update()
+    .await;
+    match locked {
+        Ok(0) => return Ok(None),
+        Ok(_) => {}
+        Err(error) if needs_rebuild(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let Some(seeded) = crate::db::query!(
         connection,
         "SELECT seeded FROM refreshed_database WHERE fingerprint = {fingerprint}"
     )
     .scalar::<String>()
-    .await;
-    let seeded = match seeded {
-        Ok(Some(seeded)) => seeded,
-        Ok(None) => return Ok(None),
-        Err(error)
-            if error
-                .downcast_ref::<sqlx::Error>()
-                .is_some_and(|error| error.as_database_error().is_some()) =>
-        {
-            return Ok(None);
-        }
-        Err(error) => return Err(error),
+    .await?
+    else {
+        return Ok(None);
     };
     let deleted = crate::db::query!(
         connection,
@@ -238,6 +245,27 @@ async fn claim(connection: &AnyConnection, fingerprint: &str) -> Result<Option<B
             .map(str::to_owned)
             .collect()
     }))
+}
+
+/// Whether a database error says the slot's database or table is missing or unusable, not that
+/// SQLite stayed busy or locked past the busy timeout.
+fn needs_rebuild(error: &crate::Error) -> bool {
+    let Some(error) = error
+        .downcast_ref::<sqlx::Error>()
+        .and_then(sqlx::Error::as_database_error)
+    else {
+        return false;
+    };
+    // SQLITE_BUSY (5) and SQLITE_LOCKED (6), with their extended codes.
+    let busy = error
+        .code()
+        .and_then(|code| code.parse::<u32>().ok())
+        .is_some_and(|code| matches!(code & 0xff, 5 | 6));
+    #[cfg(feature = "database-sqlite")]
+    let sqlite = error.try_downcast_ref::<sqlx::sqlite::SqliteError>().is_some();
+    #[cfg(not(feature = "database-sqlite"))]
+    let sqlite = false;
+    !(busy && sqlite)
 }
 
 /// Rebuild the slot's database from the schema dump and the migrations, creating it if it doesn't
