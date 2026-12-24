@@ -28,11 +28,17 @@ const T3: &str = "0.1.18";
 async fn refresh_upstream() -> laravel::Result<()> {
     let _upstream = client::fake()
         .with(
+            "api.github.com/repos/openai/codex/releases/latest",
+            json!({"tag_name": format!("rust-v{CODEX}"), "name": "Codex", "html_url": format!("https://github.com/openai/codex/releases/tag/rust-v{CODEX}"),
+                "published_at": "2026-12-20T10:00:00Z", "body": "<script>alert(1)</script>", "draft": false, "prerelease": false}),
+        )
+        .with(
             "api.github.com/repos/openai/codex/releases*",
             json!([{"tag_name": format!("rust-v{CODEX}"), "name": "Codex", "html_url": format!("https://github.com/openai/codex/releases/tag/rust-v{CODEX}"),
                 "published_at": "2026-12-20T10:00:00Z", "body": "<script>alert(1)</script>", "draft": false, "prerelease": false}]),
         )
         .with("api.github.com/repos/cli/cli/releases*", 502)
+        .with("api.github.com/repos/*/releases/latest", 404)
         .with("api.github.com/repos/*/releases*", json!([]))
         .with(
             "api.github.com/repos/t3dotgg/tstack/commits/main",
@@ -252,7 +258,8 @@ async fn a_failed_lookup_is_named_on_its_own_tool_alone_and_in_the_failures(app:
 
     let gh = tool(&overview, "gh");
     assert_eq!(gh["lookup"]["source"], "GitHub releases of cli/cli");
-    assert_eq!(gh["lookup"]["error"], "GitHub answered HTTP 502");
+    let error = gh["lookup"]["error"].as_str().unwrap();
+    assert!(error.contains("cli/cli") && error.contains("HTTP 502"), "{error}");
     assert_eq!(gh["lookup"]["answered_at"], Value::Null, "it never answered");
     assert!(gh["lookup"]["checked_at"].is_string());
     assert!(gh["newest"]["unknown_why"].as_str().unwrap().contains("HTTP 502"));
@@ -274,7 +281,8 @@ async fn a_failed_lookup_is_named_on_its_own_tool_alone_and_in_the_failures(app:
         ["GitHub releases of cli/cli"]
     );
     assert_eq!(
-        overview["upstream"]["error"], "GitHub answered HTTP 502",
+        overview["upstream"]["error"].as_str(),
+        Some(error),
         "the refresh's own words"
     );
     Ok(())
@@ -318,6 +326,7 @@ async fn a_github_outage_leaves_the_page_working_with_the_age_of_its_answer(app:
         let _outage = client::fake()
             .with("api.github.com/repos/openai/codex/releases*", 504)
             .with("api.github.com/repos/cli/cli/releases*", 502)
+            .with("api.github.com/repos/*/releases/latest", 404)
             .with("api.github.com/repos/*/releases*", json!([]))
             .with(
                 "api.github.com/repos/t3dotgg/tstack/commits/main",
