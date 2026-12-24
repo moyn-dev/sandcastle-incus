@@ -1239,6 +1239,7 @@ async fn a_release_found_by_the_refresh_reaches_the_box_in_latest_tsv(app: Appli
             .with("registry.npmjs.org/-/package/t3/dist-tags", json!({"latest": "0.1.42"}))
             .with("nodejs.org/dist/index.json", json!([{"version": "v25.0.0"}, {"version": "v24.30.1"}]))
             .with("app-updates.agilebits.com/*", 503)
+            .with("api.github.com/repos/*/releases/latest", 404)
             .with("api.github.com/*", json!([]));
         app::actions::box_changes::upstream::refresh().await?;
     }

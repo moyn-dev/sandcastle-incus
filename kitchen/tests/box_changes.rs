@@ -75,7 +75,7 @@ fn publishers(fake: client::HttpFake) -> client::HttpFake {
 /// [`TSTACK_HEAD`].
 fn github() -> client::HttpFake {
     let pin = t3_pin();
-    let mut fake = publishers(client::fake());
+    let mut fake = publishers(client::fake()).with("api.github.com/repos/*/releases/latest", 404);
     for tool in sources::tools() {
         if let sources::Lookup::GitHub(repo) = &tool.lookup
             && repo != T3_REPO
@@ -1068,5 +1068,270 @@ async fn the_tick_asks_a_box_that_gives_no_state_again_only_after_a_while(app: A
         [true, false],
         "a Box that said no state is not asked on the next tick"
     );
+    Ok(())
+}
+
+/// The releases of `openai/codex` and the sandcastle CLI as the refresh reads them (#580): the
+/// publisher's latest at `releases/latest`, the list at `releases?per_page=…`, every other
+/// repository with none.
+fn codex_and_sc(
+    latest: impl Into<client::FakeHandler>,
+    list: impl Into<client::FakeHandler>,
+    sc_latest: impl Into<client::FakeHandler>,
+) -> client::HttpFake {
+    publishers(client::fake())
+        .with("api.github.com/repos/openai/codex/releases/latest", latest)
+        .with("api.github.com/repos/openai/codex/releases?*", list)
+        .with(
+            "api.github.com/repos/moyn-dev/sandcastle-incus/releases/latest",
+            sc_latest,
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/sandcastle-incus/releases?*",
+            json!([sc_release("v0.92.0", "sandcastle_0.92.0_linux_amd64.tar.gz")]),
+        )
+        .with("api.github.com/repos/*/releases/latest", 404)
+        .with("api.github.com/repos/*/releases?*", json!([]))
+        .with("api.github.com/*", 404)
+}
+
+fn codex_release(version: &str, prerelease: bool) -> Value {
+    json!({"tag_name": format!("rust-v{version}"), "name": version, "body": format!("Codex {version}."),
+        "html_url": format!("https://github.com/openai/codex/releases/tag/rust-v{version}"), "prerelease": prerelease})
+}
+
+fn sc_release(tag: &str, asset: &str) -> Value {
+    json!({"tag_name": tag, "html_url": format!("https://github.com/moyn-dev/sandcastle-incus/releases/tag/{tag}"),
+        "assets": [{"name": asset}]})
+}
+
+async fn table_line(mise: &str) -> laravel::Result<String> {
+    let table = box_changes::latest::Table::read().await?.render();
+    Ok(table
+        .lines()
+        .find(|line| line.split('\t').next() == Some(mise))
+        .unwrap_or_default()
+        .to_owned())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_list_that_answers_504_leaves_the_newest_release_from_releases_latest_in_latest_tsv(
+    _app: Application,
+) -> laravel::Result<()> {
+    {
+        let _before = codex_and_sc(
+            codex_release("0.179.0", false),
+            json!([
+                codex_release("0.180.0-alpha.1", true),
+                codex_release("0.179.0", false),
+                codex_release("0.178.0", false)
+            ]),
+            404,
+        );
+        upstream::refresh().await?;
+    }
+    {
+        let _list_fails = codex_and_sc(codex_release("0.180.0", false), 504, 404);
+        upstream::refresh().await?;
+    }
+    assert_eq!(table_line("codex").await?, "codex\t0.180.0");
+    let known = upstream::Known::read(&[], true).await?;
+    assert_eq!(
+        known.health().error.as_deref(),
+        Some("GitHub releases of openai/codex: answered HTTP 504"),
+        "the error names the source that failed"
+    );
+    let notes: Vec<String> = known
+        .between(
+            "openai/codex",
+            Some("0.177.0".parse().unwrap()),
+            "0.180.0".parse().unwrap(),
+        )
+        .into_iter()
+        .map(|release| release.notes)
+        .collect();
+    assert_eq!(
+        notes,
+        ["Codex 0.180.0.", "Codex 0.179.0.", "Codex 0.178.0."],
+        "the latest release joins the releases kept from before, once"
+    );
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_failing_releases_latest_leaves_the_list_to_choose_as_before(_app: Application) -> laravel::Result<()> {
+    let _latest_fails = codex_and_sc(
+        client::failed_connection(),
+        json!([codex_release("0.181.0-alpha.2", true), codex_release("0.180.0", false)]),
+        404,
+    );
+    upstream::refresh().await?;
+    assert_eq!(table_line("codex").await?, "codex\t0.180.0");
+    let known = upstream::Known::of_tools().await?;
+    assert_eq!(
+        known.releases["openai/codex"].error.as_deref(),
+        Some("GitHub's latest release of openai/codex: did not answer")
+    );
+    assert_eq!(known.releases["openai/codex"].items.len(), 1);
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_latest_release_the_tool_s_rules_leave_out_does_not_override_the_list(
+    _app: Application,
+) -> laravel::Result<()> {
+    let _github = codex_and_sc(
+        codex_release("0.182.0", true),
+        json!([codex_release("0.182.0", true), codex_release("0.180.0", false)]),
+        sc_release("v0.93.0", "kitchen-linux-amd64.tar.gz"),
+    );
+    upstream::refresh().await?;
+    assert_eq!(
+        table_line("codex").await?,
+        "codex\t0.180.0",
+        "a prerelease is no stable release"
+    );
+    assert_eq!(
+        table_line("github:moyn-dev/sandcastle-incus").await?,
+        "github:moyn-dev/sandcastle-incus\t0.92.0",
+        "a latest release without the asset mise matches is not one mise installs"
+    );
+    let known = upstream::Known::of_tools().await?;
+    assert_eq!(known.releases["openai/codex"].error, None);
+    assert_eq!(known.releases["moyn-dev/sandcastle-incus"].error, None);
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_refresh_asks_each_repository_twice_and_an_unchanged_answer_is_a_304(
+    _app: Application,
+) -> laravel::Result<()> {
+    let answer = |request: &client::Request| {
+        let url = request.url();
+        if !url.contains("/releases") {
+            return client::response().status(404);
+        }
+        if request.header("if-none-match").is_some() {
+            return client::response().status(304);
+        }
+        let body = if url.contains("/releases/latest") {
+            codex_release("0.180.0", false)
+        } else {
+            json!([codex_release("0.180.0", false)])
+        };
+        client::response().header("etag", "\"same\"").json(body)
+    };
+    let repositories = sources::upstreams()
+        .iter()
+        .filter(|upstream| matches!(upstream, sources::Upstream::Releases(_)))
+        .count();
+    let asked = || publishers(client::fake()).with("api.github.com/*", answer);
+    {
+        let first = asked();
+        upstream::refresh().await?;
+        let releases = first.sent().iter().filter(|r| r.url().contains("/releases")).count();
+        assert_eq!(
+            releases,
+            2 * repositories,
+            "releases/latest and one page that is not full"
+        );
+    }
+    let second = asked();
+    upstream::refresh().await?;
+    let releases: Vec<_> = second
+        .recorded()
+        .into_iter()
+        .filter(|(request, _)| request.url().contains("/releases"))
+        .collect();
+    assert_eq!(releases.len(), 2 * repositories);
+    assert!(releases.iter().all(|(_, response)| response.status().as_u16() == 304));
+    assert_eq!(
+        table_line("codex").await?,
+        "codex\t0.180.0",
+        "a 304 keeps what was read"
+    );
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_changed_first_page_that_reaches_a_kept_release_ends_the_list_there(
+    _app: Application,
+) -> laravel::Result<()> {
+    // A full page of 20, so only reaching a kept release can end the list after page 1.
+    let page = |newest: &str| {
+        let mut releases = vec![codex_release(newest, false)];
+        releases.extend((0..18).map(|n| codex_release(&format!("0.181.0-alpha.{n}"), true)));
+        releases.push(codex_release("0.180.0", false));
+        Value::Array(releases)
+    };
+    let codex_pages = |list: Value| {
+        publishers(client::fake())
+            .with("api.github.com/repos/openai/codex/releases/latest", 404)
+            .with("api.github.com/repos/openai/codex/releases?*", list)
+            .with("api.github.com/repos/*/releases/latest", 404)
+            .with("api.github.com/repos/*/releases?*", json!([]))
+            .with("api.github.com/*", 404)
+    };
+    {
+        let _first = codex_pages(json!([
+            codex_release("0.180.0", false),
+            codex_release("0.179.0", false)
+        ]));
+        upstream::refresh().await?;
+    }
+    let second = codex_pages(page("0.181.0"));
+    upstream::refresh().await?;
+    let pages = second
+        .sent()
+        .iter()
+        .filter(|request| request.url().contains("openai/codex/releases?"))
+        .count();
+    assert_eq!(pages, 1, "the first page held a kept release: no second page");
+    let known = upstream::Known::of_tools().await?;
+    let tags: Vec<&str> = known.releases["openai/codex"]
+        .items
+        .iter()
+        .map(|release| release.tag.as_str())
+        .collect();
+    assert_eq!(
+        tags,
+        ["rust-v0.181.0", "rust-v0.180.0", "rust-v0.179.0"],
+        "the new one and the ones kept"
+    );
+    assert_eq!(table_line("codex").await?, "codex\t0.181.0");
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_release_pulled_from_the_pages_read_is_not_kept(_app: Application) -> laravel::Result<()> {
+    let codex_list = |list: Value| {
+        publishers(client::fake())
+            .with("api.github.com/repos/openai/codex/releases/latest", 404)
+            .with("api.github.com/repos/openai/codex/releases?*", list)
+            .with("api.github.com/repos/*/releases/latest", 404)
+            .with("api.github.com/repos/*/releases?*", json!([]))
+            .with("api.github.com/*", 404)
+    };
+    {
+        let _before = codex_list(json!([
+            codex_release("0.181.0", false),
+            codex_release("0.180.0", false),
+            codex_release("0.179.0", false)
+        ]));
+        upstream::refresh().await?;
+    }
+    {
+        // 0.181.0 was pulled; the page reaches the kept 0.180.0.
+        let _after = codex_list(json!([codex_release("0.180.0", false)]));
+        upstream::refresh().await?;
+    }
+    let known = upstream::Known::of_tools().await?;
+    let tags: Vec<&str> = known.releases["openai/codex"]
+        .items
+        .iter()
+        .map(|release| release.tag.as_str())
+        .collect();
+    assert_eq!(tags, ["rust-v0.180.0", "rust-v0.179.0"]);
+    assert_eq!(table_line("codex").await?, "codex\t0.180.0");
     Ok(())
 }
