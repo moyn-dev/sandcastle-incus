@@ -16,8 +16,8 @@ import type { ChangeSummary } from '@/types/changes';
 const EVERY_MS = 45_000;
 /** How soon a status the Kitchen is asking GitHub for behind it is asked again. */
 const REFRESHING_MS = 3_000;
-/** How many times in a row it is asked again: 30 seconds, past the ask's 60-second deadline rarely. */
-const FOLLOW_UPS = 10;
+/** How many times in a row it is asked again: 63 seconds, past the 60-second deadline of the ask behind it. */
+const FOLLOW_UPS = 21;
 
 function record(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null;
@@ -306,7 +306,7 @@ function held(last: BoxStatus | null, next: BoxStatus): BoxStatus {
  * Where the Box's issue and pull request stand on GitHub, asked once the row is shown and every
  * 45 seconds while the tab is visible, with the Box's CPU and memory and its agents' activity from the Kitchen's samples. A failed ask keeps
  * the last answer and sets `failed`. An answer the Kitchen is still asking GitHub for (`refreshing`) is asked again every
- * three seconds while it is, ten times at most.
+ * three seconds while it is, for 63 seconds at most.
  */
 export default function useBoxStatus(machine: string) {
     const [status, setStatus] = useState<BoxStatus | null>(null);
@@ -340,20 +340,26 @@ export default function useBoxStatus(machine: string) {
             asking = false;
             if (controller.signal.aborted) return;
             const follow = !!next?.refreshing && follows < FOLLOW_UPS;
+            const running = follows > 0;
             // Only the first answer that withholds the fields keeps them, for one follow-up.
-            const holding = follow && follows === 0;
+            const holding = follow && !running;
             if (next) setStatus((last) => (holding ? held(last, next) : next));
             // A follow-up that failed keeps no field it held: the answer that withheld them stands.
             else if (withheld) setStatus(withheld);
             withheld = holding && next?.github_hidden ? next : null;
             setFailed(!next);
-            follows = follow ? follows + 1 : 0;
+            // A run that reached its cap stays there until an answer is no longer `refreshing`.
+            follows = next?.refreshing ? Math.min(follows + 1, FOLLOW_UPS) : 0;
             if (document.visibilityState === 'visible')
                 timer = window.setTimeout(ask, follow ? REFRESHING_MS : EVERY_MS);
         }
         function shown() {
-            if (document.visibilityState === 'visible') void ask();
-            else window.clearTimeout(timer);
+            if (document.visibilityState !== 'visible') window.clearTimeout(timer);
+            // A run of follow-ups keeps its pace of one ask in three seconds.
+            else if (follows > 0 && follows < FOLLOW_UPS) {
+                window.clearTimeout(timer);
+                timer = window.setTimeout(ask, REFRESHING_MS);
+            } else void ask();
         }
 
         void ask();
