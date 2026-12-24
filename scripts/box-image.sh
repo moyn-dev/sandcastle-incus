@@ -159,14 +159,9 @@ aliases() {
 }
 builds() { aliases | cut -d, -f1 | { grep -E "$build_name" || true; } | sort; }
 fingerprint() { aliases | { grep "^$1," || true; } | cut -d, -f2; }
-# readies   prints the project's throwaway machines of promote, ready<build without dashes>.
-readies() {
-  "$SC" ls --json | python3 -c 'import json, re, sys
-for listing in json.load(sys.stdin).get("listings") or []:
-    for entry in listing.get("entries") or []:
-        if re.fullmatch(r"readykitchenbox[0-9]{14}", entry.get("name", "")):
-            print(entry["name"])'
-}
+# readies   prints the project's throwaway machines of promote, ready<build without dashes>. `sc incus` takes the
+# project from SANDCASTLE_PROJECT, as `sc create` and `sc delete` do.
+readies() { "$SC" incus list --format csv --columns n | { grep -E '^readykitchenbox[0-9]{14}$' || true; }; }
 
 if [ "$command" = build ]; then
   image=kitchen-box-$(date -u +%Y%m%d-%H%M%S)
@@ -248,12 +243,16 @@ if [ "$before" = "$target" ]; then
   outcome=skipped
 else
   ready=ready${image//-/}
-  for left in $(readies); do
-    echo "$left is left from a promote that did not finish; it is deleted first"
-    "$SC" delete "$left" --yes || echo "!! $left stays: sc delete $left --yes"
-  done
+  if left=$(readies); then
+    for machine in $left; do
+      echo "$machine is left from a promote that did not finish; it is deleted first"
+      "$SC" delete "$machine" --yes || echo "!! $machine stays: sc delete $machine --yes"
+    done
+  else
+    echo "!! the project's machines could not be listed, so a machine an earlier promote left is not looked for"
+  fi
   # EXIT also runs on Ctrl-C, which then ends the script before the alias moves.
-  trap 'readies | grep -qx "$ready" && "$SC" delete "$ready" --yes' EXIT
+  trap '"$SC" incus info "$ready" >/dev/null 2>&1 && "$SC" delete "$ready" --yes' EXIT
   started=$SECONDS
   if "$SC" create "$ready" --image "$image" --bare --no-scratch; then
     echo "$image is ready: a machine from it was created in $((SECONDS - started))s"
@@ -262,7 +261,8 @@ else
     outcome=failed
   fi
   trap - EXIT
-  if readies | grep -qx "$ready"; then
+  # A create that failed may still have made the machine, so it is deleted whenever Sandcastle knows it.
+  if "$SC" incus info "$ready" >/dev/null 2>&1; then
     "$SC" delete "$ready" --yes || echo "!! $ready stays; the next promote deletes it first"
   fi
 fi

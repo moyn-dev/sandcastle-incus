@@ -30,7 +30,7 @@ cat > "$tmp/bin/sc" <<'SH'
 echo "sc $* SANDCASTLE_PROJECT=${SANDCASTLE_PROJECT:-}" >> "$CALLS"
 case "$1 $2" in
   "project list") if [ "${3:-}" = --json ]; then echo '{"infraProject": "sc-acme", "tenant": "acme"}'; else printf '/big/acme\n* boxes\n  other\n'; fi ;;
-  "incus info") [ -n "${MACHINE_EXISTS:-}" ] ;;
+  "incus info") [ -n "${MACHINE_EXISTS:-}" ] || { [ -n "${MACHINES:-}" ] && grep -qx "$3" "$MACHINES"; } ;;
   "image alias") if [ "$3" = list ]; then
       sep=; printf '['
       for a in $SAVED; do printf '%s{"name":"%s","fingerprint":"%s","description":""}' "$sep" "${a%,*}" "${a#*,}"; sep=,; done
@@ -40,9 +40,7 @@ case "$1 $2" in
   "connect "*) cat > "$(dirname "$CALLS")/sent.$(ls "$(dirname "$CALLS")" | grep -c '^sent\.')" ;;
   # The project's machines are the lines of $MACHINES. CREATE_FAILS: a create fails, after it made the machine when
   # it is "left".
-  "ls --json") sep=; printf '{"listings":[{"entries":['
-    while read -r m; do [ -z "$m" ] || printf '%s{"name":"%s","kind":"machine"}' "$sep" "$m"; sep=,; done < "${MACHINES:-/dev/null}"
-    echo ']}]}' ;;
+  "incus list") [ -z "${LIST_FAILS:-}" ] || exit 1; cat "${MACHINES:-/dev/null}" ;;
   "create "*) [ -z "${MACHINES:-}" ] || [ "${CREATE_FAILS:-}" = 1 ] || echo "$2" >> "$MACHINES"
     [ -z "${CREATE_FAILS:-}" ] || exit 1 ;;
   "delete "*) [ -z "${MACHINES:-}" ] || { grep -vx "$2" "$MACHINES" > "$MACHINES.new"; mv "$MACHINES.new" "$MACHINES"; } ;;
@@ -99,7 +97,7 @@ out=$(run $b promote)
 check "promote without a name takes the newest build" "kitchen-box-latest names kitchen-box-20261124-090000, before $old" echo "$out"
 check "promote moves the alias in one update, in the project" \
   'sc image alias set kitchen-box-latest f3 --description The Box image Launches start from --project boxes' cat "$CALLS"
-exact "promote never deletes the alias" "0" grep -c "alias delete\|incus" "$CALLS"
+exact "promote never deletes the alias" "0" grep -c "alias delete\|incus image" "$CALLS"
 : > "$CALLS"
 run $b promote kitchen-box-20261109-090000 >/dev/null
 check "promote of an older build is a rollback" 'sc image alias set kitchen-box-latest f1 ' cat "$CALLS"
@@ -137,6 +135,11 @@ exact "a create that failed after it made the machine leaves none" "" cat "$MACH
 out=$(run $b promote $new)
 check "a machine an interrupted promote left is deleted first" "readykitchenbox20261109090000 is left from a promote that did not finish" echo "$out"
 exact "no other machine is touched" "kitchen-x-box" cat "$MACHINES"
+: > "$CALLS"; : > "$MACHINES"
+out=$(run env LIST_FAILS=1 $b promote $new; echo "rc=$?")
+check "a listing that fails is a !! line" "!! the project's machines could not be listed" echo "$out"
+exact "and the machine is deleted all the same" "" cat "$MACHINES"
+exact "and promote exits 0" "rc=0" tail -1 <<<"$out"
 : > "$CALLS"; : > "$MACHINES"
 run $b promote $old >/dev/null
 exact "promote of the image latest names already creates nothing" "0" grep -c "sc create" "$CALLS"

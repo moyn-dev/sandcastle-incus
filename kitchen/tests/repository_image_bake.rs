@@ -43,6 +43,8 @@ fn live_app() -> Application {
 struct Project {
     machines: Arc<Mutex<Vec<String>>>,
     aliases: Arc<Mutex<Vec<(String, String, String)>>>,
+    /// The throwaway create fails after it made the Machine, as a create whose start fails can.
+    throwaway_fails_after_making: Arc<Mutex<bool>>,
 }
 
 impl Project {
@@ -135,8 +137,12 @@ fn sc(project: &Project, on_box: impl Into<process::FakeHandler>, failing: &[&st
     .with("sc image alias list *", move |_: &Invocation| {
         process::result().output(aliased.listed())
     })
-    .with("sc create *", move |_: &Invocation| {
+    .with("sc create *", move |process: &Invocation| {
         created.machines.lock().unwrap().push(BAKE.to_owned());
+        if process.command().ends_with(" --bare --no-scratch") && *created.throwaway_fails_after_making.lock().unwrap()
+        {
+            return process::result().error_output("Error: it did not start\n").exit_code(1);
+        }
         process::result().output("Machine created.\n")
     })
     .with(format!("sc connect -q {PROJECT}/{BAKE} -- true").as_str(), "")
@@ -500,12 +506,8 @@ async fn a_build_that_cannot_be_made_ready_still_moves_the_alias_and_leaves_no_m
 async fn a_throwaway_machine_a_failed_create_left_is_deleted_at_the_end(_app: Application) -> laravel::Result<()> {
     let _http = github();
     let project = Project::with_an_image();
-    let left = project.clone();
-    let mut processes = sc(&project, baked(), &[]);
-    processes = processes.with("sc create * --image * --bare --no-scratch", move |_: &Invocation| {
-        left.machines.lock().unwrap().push(BAKE.to_owned());
-        process::result().error_output("Error: it did not start\n").exit_code(1)
-    });
+    *project.throwaway_fails_after_making.lock().unwrap() = true;
+    let processes = sc(&project, baked(), &[]);
 
     let job = bake().await?;
 
@@ -521,7 +523,12 @@ async fn a_throwaway_machine_a_failed_create_left_is_deleted_at_the_end(_app: Ap
         .rposition(|command| command == &format!("sc delete {PROJECT}/{BAKE} --yes"))
         .unwrap();
     assert!(alias < last_delete, "{ran:#?}");
-    assert!(stored_log().await?.contains(&format!("{BAKE} deleted")));
+    let log = stored_log().await?;
+    assert!(log.contains(&format!("{BAKE} deleted")), "{log}");
+    assert!(
+        log.contains("is not ready: no Machine could be created from it"),
+        "{log}"
+    );
 
     Ok(())
 }
