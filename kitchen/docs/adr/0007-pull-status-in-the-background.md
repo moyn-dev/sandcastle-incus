@@ -200,9 +200,10 @@ starts each ask only with the launcher's own unexpired token (3).
   names each installation that has not granted them. The card and the tick
   read with people's sign-in tokens, so on a Kitchen deployed with a
   separate sign-in App (`--github-client-id`) that App needs both
-  permissions too; the App's page reads what its installations that the
-  admin's token reaches grant (`GET /user/installations`) and says so when it
-  cannot. A `none` read just before the approval is cached under
+  permissions too. The Kitchen holds no credential that says what that App
+  asks for or what its installations grant (an admin's token can be of an
+  older sign-in App, and one person's token sees only some installations), so
+  the App's page shows a note of what it needs and does not judge it. A `none` read just before the approval is cached under
   `pull-checks:` for up to 10 minutes. No Box's token gets either permission
   in `app` mode. The operator's steps are in
   `docs/admin-developer-quickstart.html`, "3c. Deploy the Kitchen".

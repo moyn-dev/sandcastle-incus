@@ -45,6 +45,23 @@ decisions live in `docs/adr/`. Newest first.
   says it could not read them and what the App needs. Alternative: only
   document it (rejected: the page would show nothing wrong while every card
   says `checks: none`).
+- **Review round 3: the sign-in App check is removed.** The page cannot
+  judge another App's grants from one person's token: an admin's retained
+  token may be of an older sign-in App and list that App's installations,
+  `GET /user/installations` pages at 100 (the round-2 code dropped
+  `total_count`), and a separate sign-in App with both grants worked while the
+  page blamed the Kitchen App. So `github::token_app_installations` and
+  `sign_in_app_missing` are gone, and a `configured` Kitchen with a stored App
+  shows one static note in `missing` (what the sign-in App needs, GitHub's
+  doc link). It goes in `missing`, not a new prop, so the page and
+  `sc kitchen github-app` show it with no Go change. The Kitchen App's lines
+  are neutral: what GitHub reports, and which source each permission covers
+  (Checks: check runs, Commit statuses: statuses), no claim that the grant is
+  the cause of `checks: none`, since one grant alone still reads its source.
+  `GET /app` stays: it asks about the Kitchen's own App with its JWT, the App
+  whose installation tokens the outcome refresh reads checks with (and whose
+  user tokens sign people in when no client is given). URLs in `missing`
+  sentences are now links on the page.
 - **Research** (GitHub docs, 2026-12-25): a manifest is read only when an App
   is registered, so an existing App takes the permissions only by hand
   ("Modifying a GitHub App registration"); each installation's owner is

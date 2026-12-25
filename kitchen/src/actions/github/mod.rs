@@ -14,7 +14,6 @@ mod targets;
 mod token;
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
@@ -571,48 +570,6 @@ pub struct ServerError(u16);
 /// other failure can be the token's.
 pub fn is_outage(error: &laravel::Error) -> bool {
     error.is::<ServerError>() || matches!(error.downcast_ref(), Some(client::Error::Connection(_)))
-}
-
-/// The installations a person's token reaches of the App that issued it (`GET /user/installations`),
-/// each as its account and the permissions it grants. A token of a sign-in App given at deploy
-/// reads with those permissions. Simulated GitHub has none.
-pub async fn token_app_installations(token: &Token) -> laravel::Result<Vec<(String, BTreeMap<String, String>)>> {
-    let api = match Source::now(token)? {
-        Source::Simulated(_) => return Ok(Vec::new()),
-        Source::Live(api) => api,
-    };
-
-    #[derive(Deserialize)]
-    struct Account {
-        login: String,
-    }
-    #[derive(Deserialize)]
-    struct Installation {
-        account: Account,
-        #[serde(default)]
-        permissions: BTreeMap<String, String>,
-    }
-    #[derive(Deserialize)]
-    struct Installations {
-        installations: Vec<Installation>,
-    }
-
-    let response = get(&api, token, "/user/installations")
-        .query([("per_page", "100")])
-        .await?;
-    if !response.successful() {
-        return Err(laravel::Error::msg(format!(
-            "GitHub answered HTTP {} for the token's installations",
-            response.status().as_u16()
-        )));
-    }
-
-    Ok(response
-        .json::<Installations>()?
-        .installations
-        .into_iter()
-        .map(|installation| (installation.account.login, installation.permissions))
-        .collect())
 }
 
 fn get(api: &str, token: &Token, path: &str) -> PendingRequest {

@@ -7,12 +7,12 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{BOX_PERMISSIONS, EVENTS, ORGANIZATION_PERMISSIONS, PACKAGES, PULL_STATUS_PERMISSIONS, permissions};
-use crate::actions::github::{self, GitHubSource, Repository};
+use crate::actions::github::{GitHubSource, Repository};
 use crate::actions::visibility::Viewer;
 use crate::config::admission::Admission;
 use crate::config::box_token::BoxTokenMode;
 use crate::config::github::GitHub;
-use crate::models::{AccountType, BoxRecord, GitHubApp, GitHubInstallation, KitchenPolicy, Permissions, User};
+use crate::models::{AccountType, BoxRecord, GitHubApp, GitHubInstallation, KitchenPolicy, User};
 
 /// The props of `GitHubApp/Show`.
 #[derive(Debug, Serialize)]
@@ -116,7 +116,7 @@ pub async fn status(source: GitHubSource<'_>, user: &User) -> laravel::Result<St
         None => Vec::new(),
     };
     if app.is_some() && sign_in == "configured" {
-        missing.extend(sign_in_app_missing(&mut asking).await);
+        missing.push(sign_in_app_note());
     }
     let own: Vec<String> = BoxRecord::query()
         .filter(BoxRecord::user_id.eq(user.id))
@@ -333,7 +333,8 @@ async fn missing(
     for permission in asked_now.as_ref().unwrap_or(&app.permissions).missing(&asked) {
         if is_pull_status(&permission) {
             missing.push(format!(
-                "The App does not ask for the permission {permission} yet, so no installation can grant it, and a pull request of a private repository shows checks: none on its Box's card and in Warnings. The App's owner adds it at {edit} (Repository permissions: Checks and Commit statuses, Read-only), and then an owner of each account the App is installed on accepts it."
+                "GitHub reports that the App does not ask for the permission {permission} yet, so no installation can grant it.{} The App's owner adds it at {edit} (Repository permissions, Read-only), and then an owner of each account the App is installed on accepts it.",
+                covers(&permission)
             ));
         } else {
             missing.push(format!("The App does not ask for the permission {permission}."));
@@ -384,7 +385,7 @@ async fn missing(
                 } else if packages {
                     " Without it a Box's token pulls no private container image of the owner, and a repository whose kitchen-setup.toml says packages = \"read\" does not launch."
                 } else if checks {
-                    " Without it a pull request of a private repository there shows checks: none on its Box's card and in Warnings."
+                    covers(&permission)
                 } else {
                     ""
                 },
@@ -455,6 +456,15 @@ fn is_pull_status(permission: &str) -> bool {
         .any(|(name, _)| permission.starts_with(&format!("{name}:")))
 }
 
+/// Which source of a pull request's checks a permission of [`PULL_STATUS_PERMISSIONS`] reads,
+/// as a sentence that follows another. Each reads one source and not the other.
+fn covers(permission: &str) -> &'static str {
+    match pair(permission).0 {
+        "checks" => " It covers check runs (Repository permissions: Checks).",
+        _ => " It covers commit statuses (Repository permissions: Commit statuses).",
+    }
+}
+
 /// A permission as `name: level` back as its pair. Only for names of [`PULL_STATUS_PERMISSIONS`].
 fn pair(permission: &str) -> (&str, &str) {
     permission.split_once(": ").unwrap_or((permission, ""))
@@ -468,36 +478,19 @@ fn lowercase_first(sentence: &str) -> String {
         .unwrap_or_default()
 }
 
-/// What a sign-in App given at deploy (`--github-client-id`) lacks for a pull request's checks.
+/// What a sign-in App given at deploy (`--github-client-id`) needs for a pull request's checks.
 /// The cards and the background refresh read a pull request with the token a person signed in
-/// with, which reads with that App's permissions, not the Kitchen's own App's. GitHub says what
-/// an installation of that App grants only to a token of that App: the admin's own, asked once
-/// per view. Without that answer the page says what the App needs and that it could not check.
-async fn sign_in_app_missing(asking: &mut Asking<'_>) -> Vec<String> {
+/// with, which reads with that App's permissions, not the Kitchen's own App's. The Kitchen holds
+/// no credential of that App that says what it asks for or what its installations grant, so the
+/// page states what it needs and does not judge it.
+fn sign_in_app_note() -> String {
     let client = super::configured_client()
         .map(|client| client.client_id)
         .unwrap_or_default();
-    let steps = "Its owner adds them on GitHub (the App's settings, Permissions & events, Repository permissions: Checks and Commit statuses, Read-only), and then an owner of each account it is installed on accepts them.";
-    let installations = match asking.viewer.token().await {
-        Ok(token) => github::token_app_installations(token).await,
-        Err(error) => Err(error),
-    };
-    let installations = match installations {
-        Ok(installations) if !installations.is_empty() => installations,
-        Ok(_) | Err(_) => {
-            return vec![format!(
-                "People sign in with the GitHub App given at deploy (client ID {client}), and the Box cards and the background refresh read a pull request's checks with their sign-in tokens, so that App needs checks: read and statuses: read too. The Kitchen could not read what it grants with your GitHub token: sign out and in again, or check it on GitHub. Without them a pull request of a private repository shows checks: none. {steps}"
-            )];
-        }
-    };
-
-    let mut missing = Vec::new();
-    for (account, granted) in installations {
-        for permission in Permissions(granted).missing(PULL_STATUS_PERMISSIONS) {
-            missing.push(format!(
-                "The sign-in App given at deploy (client ID {client}) has not been granted the permission {permission} on {account}. The Box cards and the background refresh read a pull request's checks with people's sign-in tokens, so a pull request of a private repository there shows checks: none. {steps}"
-            ));
-        }
-    }
-    missing
+    format!(
+        "People sign in with the GitHub App given at deploy (client ID {client}), and the Box cards and the background refresh read a pull request's checks with their sign-in tokens. So that App needs checks: read (check runs) and statuses: read (commit statuses) too. The Kitchen cannot see what that App is granted: check it on GitHub. Its owner adds them in the App's settings (Permissions & events, Repository permissions: Checks and Commit statuses, Read-only), and then an owner of each account it is installed on accepts them: {SIGN_IN_APP_DOCS}"
+    )
 }
+
+const SIGN_IN_APP_DOCS: &str =
+    "https://docs.github.com/en/apps/maintaining-github-apps/modifying-a-github-app-registration";

@@ -80,8 +80,8 @@ async fn an_admin_sees_the_app_where_it_is_installed_and_what_is_missing(app: Ap
             json!([
                 "The installation on moyn-dev has not granted the permission issues: write. A Box's GitHub token needs it, so a Launch that needs it fails until it is granted. An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
                 "The installation on moyn-dev has not granted the permission members: read. An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
-                "The installation on moyn-dev has not granted the permission checks: read. Without it a pull request of a private repository there shows checks: none on its Box's card and in Warnings. An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
-                "The installation on moyn-dev has not granted the permission statuses: read. Without it a pull request of a private repository there shows checks: none on its Box's card and in Warnings. An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
+                "The installation on moyn-dev has not granted the permission checks: read. It covers check runs (Repository permissions: Checks). An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
+                "The installation on moyn-dev has not granted the permission statuses: read. It covers commit statuses (Repository permissions: Commit statuses). An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
                 "The installation on moyn-dev has not granted the permission packages: read. Without it a Box's token pulls no private container image of the owner, and a repository whose kitchen-setup.toml says packages = \"read\" does not launch. An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
                 "The App is not installed on moyn-dev/other, which has a Box.",
             ]),
@@ -137,8 +137,8 @@ async fn an_app_that_does_not_ask_for_the_checks_yet_is_edited_first(app: Applic
         .equals(
             "missing",
             json!([
-                "The App does not ask for the permission checks: read yet, so no installation can grant it, and a pull request of a private repository shows checks: none on its Box's card and in Warnings. The App's owner adds it at https://github.com/organizations/moyn-dev/settings/apps/kitchen-moyn-dev/permissions (Repository permissions: Checks and Commit statuses, Read-only), and then an owner of each account the App is installed on accepts it.",
-                "The App does not ask for the permission statuses: read yet, so no installation can grant it, and a pull request of a private repository shows checks: none on its Box's card and in Warnings. The App's owner adds it at https://github.com/organizations/moyn-dev/settings/apps/kitchen-moyn-dev/permissions (Repository permissions: Checks and Commit statuses, Read-only), and then an owner of each account the App is installed on accepts it.",
+                "GitHub reports that the App does not ask for the permission checks: read yet, so no installation can grant it. It covers check runs (Repository permissions: Checks). The App's owner adds it at https://github.com/organizations/moyn-dev/settings/apps/kitchen-moyn-dev/permissions (Repository permissions, Read-only), and then an owner of each account the App is installed on accepts it.",
+                "GitHub reports that the App does not ask for the permission statuses: read yet, so no installation can grant it. It covers commit statuses (Repository permissions: Commit statuses). The App's owner adds it at https://github.com/organizations/moyn-dev/settings/apps/kitchen-moyn-dev/permissions (Repository permissions, Read-only), and then an owner of each account the App is installed on accepts it.",
             ]),
         );
 
@@ -163,8 +163,8 @@ async fn an_app_registered_before_the_checks_that_asks_for_them_now_is_accepted_
         .equals(
             "missing",
             json!([
-                "The installation on moyn-dev has not granted the permission checks: read. Without it a pull request of a private repository there shows checks: none on its Box's card and in Warnings. An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
-                "The installation on moyn-dev has not granted the permission statuses: read. Without it a pull request of a private repository there shows checks: none on its Box's card and in Warnings. An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
+                "The installation on moyn-dev has not granted the permission checks: read. It covers check runs (Repository permissions: Checks). An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
+                "The installation on moyn-dev has not granted the permission statuses: read. It covers commit statuses (Repository permissions: Commit statuses). An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
             ]),
         );
 
@@ -187,8 +187,8 @@ async fn when_github_does_not_say_what_the_app_asks_for_both_steps_are_named(app
         .equals(
             "missing",
             json!([
-                "The installation on moyn-dev has not granted the permission checks: read. Without it a pull request of a private repository there shows checks: none on its Box's card and in Warnings. If the App does not ask for it yet, its owner first adds it at https://github.com/organizations/moyn-dev/settings/apps/kitchen-moyn-dev/permissions. Then an owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
-                "The installation on moyn-dev has not granted the permission statuses: read. Without it a pull request of a private repository there shows checks: none on its Box's card and in Warnings. If the App does not ask for it yet, its owner first adds it at https://github.com/organizations/moyn-dev/settings/apps/kitchen-moyn-dev/permissions. Then an owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
+                "The installation on moyn-dev has not granted the permission checks: read. It covers check runs (Repository permissions: Checks). If the App does not ask for it yet, its owner first adds it at https://github.com/organizations/moyn-dev/settings/apps/kitchen-moyn-dev/permissions. Then an owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
+                "The installation on moyn-dev has not granted the permission statuses: read. It covers commit statuses (Repository permissions: Commit statuses). If the App does not ask for it yet, its owner first adds it at https://github.com/organizations/moyn-dev/settings/apps/kitchen-moyn-dev/permissions. Then an owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
             ]),
         );
 
@@ -650,63 +650,23 @@ async fn the_page_stops_asking_github_after_its_first_error(app: Application) ->
     Ok(())
 }
 
-/// A Kitchen that signs people in with a GitHub App given at deploy, with a page that puts a
-/// GitHub token of that App into the admin's session, as a sign-in does.
-fn hand_registered_kitchen_with_a_token_page() -> Application {
-    async fn hold(user: laravel::auth::Authenticated<app::models::User>, session: Session) -> laravel::Result<String> {
-        let token = laravel::auth::social::Token {
-            access: "ghu_alice_by_hand".to_owned(),
-            refresh: None,
-            expires_at: None,
-            scopes: Vec::new(),
-        };
-        app::actions::github::remember_token(&session, &user, token)?;
-
-        Ok("held".to_owned())
-    }
-
-    app::testing::configure()
-        .with_envs([
-            ("KITCHEN_GITHUB_ORG", ORG),
-            ("KITCHEN_ADMINS", "alice"),
-            ("GITHUB_CLIENT_ID", "Iv23-by-hand"),
-            ("GITHUB_CLIENT_SECRET", "by-hand-secret"),
-        ])
-        .with_routing(|routing, _| {
-            routing.web(|route| {
-                route.get("/probe/hold", hold);
-            });
-        })
-        .create()
-}
-
 /// The cards and the background refresh read a pull request with people's sign-in tokens, which
-/// read with the sign-in App's permissions. The Kitchen's own App granting the checks is not
-/// enough: the page names the sign-in App's installations that lack them.
-#[laravel::test(app = hand_registered_kitchen_with_a_token_page)]
-async fn a_sign_in_app_given_at_deploy_without_the_checks_is_named(app: Application) -> laravel::Result<()> {
-    let http = github(json!([{
+/// read with the sign-in App's permissions. The Kitchen cannot see what that App is granted, so
+/// the page says what it needs, whatever the Kitchen's own App grants.
+#[laravel::test(app = hand_registered_kitchen)]
+async fn a_sign_in_app_given_at_deploy_is_told_what_it_needs_for_the_checks(app: Application) -> laravel::Result<()> {
+    let _http = github(json!([{
         "id": 77,
         "account": { "login": "moyn-dev" },
         "repository_selection": "all",
         "permissions": granted(),
         "suspended_at": null,
-    }]))
-    .with(
-        "api.github.com/user/installations?*",
-        json!({ "total_count": 1, "installations": [{
-            "id": 501,
-            "account": { "login": "moyn-dev" },
-            "permissions": { "contents": "read", "metadata": "read", "statuses": "read" },
-        }] }),
-    );
+    }]));
     stored_app().await?;
     let alice = person("alice").await?;
 
-    let held = app.get("/probe/hold").acting_as(&alice).await;
     app.get("/admin/github-app")
         .acting_as(&alice)
-        .with_cookies_from(&held)
         .await
         .assert_ok()
         .assert_inertia()
@@ -714,38 +674,7 @@ async fn a_sign_in_app_given_at_deploy_without_the_checks_is_named(app: Applicat
         .equals(
             "missing",
             json!([
-                "The sign-in App given at deploy (client ID Iv23-by-hand) has not been granted the permission checks: read on moyn-dev. The Box cards and the background refresh read a pull request's checks with people's sign-in tokens, so a pull request of a private repository there shows checks: none. Its owner adds them on GitHub (the App's settings, Permissions & events, Repository permissions: Checks and Commit statuses, Read-only), and then an owner of each account it is installed on accepts them."
-            ]),
-        );
-    let asked = http
-        .sent()
-        .into_iter()
-        .find(|request| request.url().contains("/user/installations"))
-        .expect("the page asks GitHub about the sign-in App with the admin's token");
-    assert_eq!(asked.header("authorization"), Some("Bearer ghu_alice_by_hand"));
-
-    Ok(())
-}
-
-/// Without a token of the sign-in App, the page cannot read what that App grants, and says so.
-#[laravel::test(app = hand_registered_kitchen_with_a_token_page)]
-async fn a_sign_in_app_whose_permissions_cannot_be_read_is_named_with_what_it_needs(
-    app: Application,
-) -> laravel::Result<()> {
-    let _http = github(json!([]));
-    stored_app().await?;
-    let alice = person("alice").await?;
-
-    app.get("/admin/github-app")
-        .acting_as(&alice)
-        .await
-        .assert_ok()
-        .assert_inertia()
-        .equals(
-            "missing",
-            json!([
-                "The App is not installed on moyn-dev.",
-                "People sign in with the GitHub App given at deploy (client ID Iv23-by-hand), and the Box cards and the background refresh read a pull request's checks with their sign-in tokens, so that App needs checks: read and statuses: read too. The Kitchen could not read what it grants with your GitHub token: sign out and in again, or check it on GitHub. Without them a pull request of a private repository shows checks: none. Its owner adds them on GitHub (the App's settings, Permissions & events, Repository permissions: Checks and Commit statuses, Read-only), and then an owner of each account it is installed on accepts them.",
+                "People sign in with the GitHub App given at deploy (client ID Iv23-by-hand), and the Box cards and the background refresh read a pull request's checks with their sign-in tokens. So that App needs checks: read (check runs) and statuses: read (commit statuses) too. The Kitchen cannot see what that App is granted: check it on GitHub. Its owner adds them in the App's settings (Permissions & events, Repository permissions: Checks and Commit statuses, Read-only), and then an owner of each account it is installed on accepts them: https://docs.github.com/en/apps/maintaining-github-apps/modifying-a-github-app-registration"
             ]),
         );
 
