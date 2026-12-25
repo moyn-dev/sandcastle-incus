@@ -99,7 +99,7 @@ const RULES: &[Rule] = &[
         replacement: "${head}[secret]",
     },
     Rule {
-        pattern: r"(?i)(?P<kind>bearer)(?P<sp>\s+)[A-Za-z0-9._~+/=-]{16,}",
+        pattern: r"(?i)(?P<kind>bearer)(?P<sp>\s+)[A-Za-z0-9._~+/=%-]{16,}",
         replacement: "${kind}${sp}[secret]",
     },
     // Prefixes rare enough to need no word boundary, so a token glued to a word is still one:
@@ -114,6 +114,12 @@ const RULES: &[Rule] = &[
     // Model providers: OpenAI (`sk-..`), Google (`AIza..`), xAI, Hugging Face; npm.
     Rule {
         pattern: r"{B}(?:sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|xai-[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{30,})",
+        replacement: SECRET,
+    },
+    // X's app-only key (#613, ADR-0009 decision 6), also one the Kitchen cannot name: a run of
+    // `A`, then base64 with escapes such as `%2F` and `%3D`.
+    Rule {
+        pattern: r"{B}A{20,}[A-Za-z0-9%._-]{20,}",
         replacement: SECRET,
     },
     // Others a Box is likely to hold: 1Password service accounts, Slack, AWS access key ids.
