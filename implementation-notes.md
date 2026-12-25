@@ -5,6 +5,14 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-25: a Machine without shared volumes (#613, step 3, ADR-0008 decision 3a)
+
+- **A shared volume is a disk device with a `pool` and a `source`.** A source without a pool is a host path or a generated config drive. A layer is exempt only when the device is read-only and its volume is a read-only `/.sc` layer (`tenant.V2SCVolumes`); a writable device of `sc-keys` is masked.
+- **The repair masks before the profile write**, not after: Incus plugs a new profile disk into a running machine at once. It hangs off the two places that add profile disks, the payload onboarding (`sc fix`, `sc payload-sync`, `sc update`, the admin payload-sync) and the profile re-render, which the ADR did not name. A failed mask stops the profile write. `sc fix --check` and `sc payload-sync --check` repair nothing.
+- **A disk of the instance's own is never masked by the repair.** It is not a profile disk; the scratch volume is one. `sc shared-volumes` lists it, so a caller sees an attached volume.
+- **`sc shared-volumes` lists the scratch volume** (device `scratch`), because it reports every mounted custom volume and leaves policy to the caller. The Kitchen's check must accept it, or launch Link Boxes with `--no-scratch`.
+- **`--home-share` is refused with the flag; `--bare` is allowed** (it masks two of the same devices).
+
 ## 2026-12-25: the Link preview of an X post (#613, step 2)
 
 - **ADR-0008 after three security reviews.** The reviews added what the issue did not say: a Link Box masks every writable shared volume (`/workspace`'s private mirrors, and `/.sc/local`, which every Machine sources at SSH login), has a proxy key of its own, is never a T3 hub nor linked into one, and the reader takes its URL on stdin. None changed a Decision of the issue. thieso2 accepted the cookie risk (a Box page may set cookies for the Kitchen's domain): the session cookie is not renamed.

@@ -261,6 +261,10 @@ func ensureSCVolumesAndDevices(resource TenantResourceServer, pool string, shift
 		put.Devices[v.DeviceName] = v.Device(pool)
 		changed = true
 	}
+	// Before the profile write: a new disk reaches running Machines at once.
+	if err := maskMarkedMachines(resource, put.Devices); err != nil {
+		return err
+	}
 	if !changed {
 		return nil
 	}

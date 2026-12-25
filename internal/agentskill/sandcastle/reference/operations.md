@@ -22,6 +22,10 @@ for `tenant switch` / `project switch`. `sc host` is its own command.
 - `--bare` creates a machine with no login user, no SSH key, and no sshd: just a
   hostname and a Caddy serving its tenant-CA leaf. `sc connect` reaches a bare
   machine over `incus exec` as root instead of SSH.
+- `--no-shared-volumes` mounts no writable shared volume (no `/workspace`, shared
+  `/home` or `/.sc/local`); `/.sc/platform` and `/.sc/keys` stay read-only. For
+  untrusted code. Not combinable with `--home-share`; create-time only, and
+  `sc c`'s create does not set it.
 - `--scratch-size <size>` sets the quota of the machine's own `/scratch` volume
   (Incus units, default `100GiB`); `--no-scratch` creates none.
 - `--port N` sets the machine's default port (`user.sandcastle.v2.default-port`,

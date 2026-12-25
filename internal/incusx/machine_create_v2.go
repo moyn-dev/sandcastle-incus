@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/moyn-dev/sandcastle-incus/internal/buildinfo"
+	"maps"
 	"net/http"
 	"net/netip"
 	"regexp"
@@ -32,6 +33,9 @@ type CreateMachineV2Request struct {
 	// Profiles are applied at create time only — an existing machine keeps the
 	// profiles it was created with.
 	HomeShare bool
+	// NoSharedVolumes hides every writable shared volume of the profiles from
+	// the machine and marks it (meta.KeyV2NoSharedVolumes).
+	NoSharedVolumes bool
 	// Bare overrides the profile's cloud-init user-data at the INSTANCE level
 	// with tenant.V2BareUserData: correct hostname and a Caddy serving the
 	// tenant-CA leaf (and the public names once their certificates land), but
@@ -132,6 +136,8 @@ type CreateMachineV2Result struct {
 	// HomeShare reports whether the machine was created with the homeshare
 	// profile (shared /home) — /workspace is shared either way.
 	HomeShare bool `json:"homeShare,omitempty"`
+	// NoSharedVolumes reports that the writable shared volumes are masked.
+	NoSharedVolumes bool `json:"noSharedVolumes,omitempty"`
 	// Bare reports whether the machine was created with the bare cloud-init
 	// (no login user, no sshd). Callers use it to skip the SSH advice.
 	Bare bool `json:"bare,omitempty"`
@@ -217,6 +223,7 @@ func (c TenantCreator) CreateMachineV2(ctx context.Context, request CreateMachin
 		Project:         request.IncusProject,
 		Image:           request.Image,
 		HomeShare:       request.HomeShare,
+		NoSharedVolumes: request.NoSharedVolumes,
 		Bare:            request.Bare,
 		DevImage:        request.DevImage && !request.Bare,
 		PublicHostname:  firstPublicHostname(publicHostnames),
@@ -275,6 +282,17 @@ func (c TenantCreator) CreateMachineV2(ctx context.Context, request CreateMachin
 			instanceConfig[meta.KeyV2CertState] = "project"
 		}
 		instanceConfig[meta.KeyV2CertNotAfter] = ""
+	}
+	if request.NoSharedVolumes {
+		masks, err := noSharedVolumeDevices(project, v2MachineProfiles(request.HomeShare))
+		if err != nil {
+			return CreateMachineV2Result{}, err
+		}
+		if instanceDevices == nil {
+			instanceDevices = api.DevicesMap{}
+		}
+		maps.Copy(instanceDevices, masks)
+		instanceConfig[meta.KeyV2NoSharedVolumes] = "true"
 	}
 	var newScratch *tenant.MachineScratch
 	if !request.NoScratch {
