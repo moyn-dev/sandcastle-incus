@@ -159,6 +159,11 @@ impl Fetcher {
         Self { client, broken }
     }
 
+    /// Whether `url` is one the Kitchen asks at all, before anything is spent on it.
+    async fn asks(&self, url: &Url) -> bool {
+        !self.broken && guard::check_url(&mut url.clone(), &refused_domains().await)
+    }
+
     /// The page at `url`, its redirects followed here, each hop checked from the start.
     pub async fn fetch(&self, url: &Url) -> Result<Extracted, Failure> {
         if self.broken {
@@ -315,12 +320,18 @@ pub async fn page(user_id: u64, url: &Url) -> laravel::Result<Result<Content, &'
     }
     let links = laravel::config();
     let links = links.section::<Links>();
+    let fetcher = laravel::resolve::<Fetcher>().await?;
+    // A URL that is never asked costs the Kitchen's day nothing.
+    if !fetcher.asks(url).await {
+        return Ok(Ok(Content::Unread(Unread {
+            unread: Failure::NotAllowed.sentence(),
+        })));
+    }
     if let Err(over) = budget::spend_page_fetch(links).await? {
         return Ok(Ok(Content::Unread(Unread {
             unread: over.to_owned(),
         })));
     }
-    let fetcher = laravel::resolve::<Fetcher>().await?;
 
     Ok(Ok(match fetcher.fetch(url).await {
         Ok(found) => {

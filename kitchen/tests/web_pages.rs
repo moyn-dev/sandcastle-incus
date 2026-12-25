@@ -217,7 +217,7 @@ async fn a_redirect_is_checked_from_the_start(_app: Application) -> laravel::Res
         ("http://[::1]/secret", Failure::NotAllowed),
         ("http://localhost/secret", Failure::NotAllowed),
         ("http://box.tail1.ts.net/secret", Failure::NotAllowed),
-        ("http://page.example:8080/secret", Failure::NotAllowed),
+        ("http://db.internal/secret", Failure::NotAllowed),
         ("http://user@page.example/secret", Failure::NotAllowed),
         ("file:///etc/passwd", Failure::NotAllowed),
         ("http://private.example/secret", Failure::Blocked),
@@ -566,6 +566,15 @@ async fn a_page_that_is_not_read_leaves_the_link_alone_and_a_spent_budget_says_s
     );
     assert_eq!(draft.summary_state, LinkSummaryState::None);
     assert!(draft.prompt.starts_with("The article <http://private.example/>"));
+
+    // A URL the Kitchen never asks spends nothing of its day.
+    paste(&app, &person, "http://db.internal/").await.assert_redirect();
+    let draft = draft_of("http://db.internal/").await?;
+    assert_eq!(
+        unread(&draft),
+        "The Kitchen could not reach a public web page at this address."
+    );
+    assert_eq!(cache::store("database")?.get::<i64>(&count("pages")).await?, Some(1));
 
     paste(&app, &person, "http://page.example/ok").await.assert_redirect();
     draft_of("http://page.example/ok").await?;
