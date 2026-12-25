@@ -254,8 +254,14 @@ pub async fn set_aside(capture: &Archive, why: &str) -> laravel::Result<()> {
 }
 
 /// The lifetime of the Box with this id ended: the captures of it that were set aside are
-/// deleted Boxes' archives from now on.
+/// deleted Boxes' archives from now on, and a Link Box's read secret reads nothing more (its
+/// record stays when the Machine went outside the Kitchen).
 pub async fn end_set_aside(box_id: u64) -> laravel::Result<()> {
+    let reading = BoxRecord::query().filter(BoxRecord::id.eq(box_id) & BoxRecord::read_secret_hash.is_not_null());
+    laravel::model::update!(reading {
+        read_secret_hash: None::<String>,
+    })
+    .await?;
     laravel::model::update!(Archive::query().filter(
         Archive::box_id.eq(box_id) & Archive::unreadable.is_not_null() & Archive::deleted_at.is_null()
     ) {
