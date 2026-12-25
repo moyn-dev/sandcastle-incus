@@ -473,7 +473,7 @@ if [[ -n $kitchen_workstation ]]; then
   step "Workstation of $kitchen_workstation"
   # The sign-up waits for the person to type its code at the Kitchen, so it gets a terminal.
   if on 'test -s ~/.config/sandcastle/workstation/key'; then
-    echo "the machine is a Workstation already: $(on 'bash -lc "sc workstation status" | head -1')"
+    echo "the machine is a Workstation already: $(on 'bash -lc "sc workstation status" | sed -n 1p')"
   else
     ssh -t "$host" "bash -lc $(printf '%q' "sc workstation sign-up --kitchen $(printf '%q' "$kitchen_workstation")")"
   fi

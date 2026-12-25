@@ -61,12 +61,12 @@ ws_key_get() {
 ws_list() {
   ws "curl -sS -H \"Authorization: Bearer \$(cat \$HOME/.config/sandcastle/workstation/key)\" '$K/api/workstation/boxes' | jq -c '.boxes[] | {name, running, url}'"
 }
-ws_lists() { ws_list | grep -q "\"name\":\"$1\""; }
+ws_lists() { ws_list | grep -c "\"name\":\"$1\"" >/dev/null; }
 ws_lists_not() { ! ws_lists "$1"; }
 
 # ws_links: the scratch T3's linked environments, one URL per line.
 ws_links() { ws "t3 environment list --json --base-dir \$T3CODE_HOME | jq -r '.[].urls[]?'"; }
-ws_links_to() { ws_links | grep -qxF "$1"; }
+ws_links_to() { ws_links | grep -cxF "$1" >/dev/null; }
 ws_links_not() { ! ws_links_to "$1"; }
 # ws_state_has <B-n>: whether the service's state.json holds a link for the Box.
 ws_state_has() { ws "jq -e --arg box '$1' '.links[\$box]' \$HOME/.config/sandcastle/workstation/state.json >/dev/null"; }
@@ -77,7 +77,7 @@ ws_state_lacks() { ! ws_state_has "$1"; }
 ws_box_sessions() {
   box "$WS_BOX" "t3 auth session list --json | jq -r '.[] | select(((.client.label // .label // \"\") | endswith(\"$WS\")) and ((.revokedAt // null) == null)) | \"\\(.sessionId) \\(.scopes | sort | join(\",\"))\"'"
 }
-ws_session_gone() { ! ws_box_sessions | grep -q "^$1 "; }
+ws_session_gone() { ! ws_box_sessions | grep -c "^$1 " >/dev/null; }
 
 # ws_wait <seconds> <what> <command…>: run the command every 5 seconds until it succeeds, or fail.
 ws_wait() {
