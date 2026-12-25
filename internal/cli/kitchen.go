@@ -101,6 +101,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 		noOnePassword                                                 bool
 		ghcrPullTokenFile                                             string
 		noGHCRPull                                                    bool
+		fetchDeny                                                     []string
 	)
 	command := &cobra.Command{
 		Use:   "deploy",
@@ -166,6 +167,10 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 			extra, err := kitchenExtraEnv(envFile)
 			if err != nil {
 				return err
+			}
+			denied, err := incusx.ParseKitchenFetchDeny(fetchDeny)
+			if err != nil {
+				return fmt.Errorf("--fetch-deny: %w", err)
 			}
 			if githubURL = strings.TrimSpace(githubURL); githubURL != "" {
 				if address, err := url.Parse(githubURL); err != nil || (address.Scheme != "https" && address.Scheme != "http") || address.Host == "" {
@@ -294,6 +299,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 					ArchiveDays:         archiveDays,
 					HerdrLinks:          herdrLinks,
 					NoGitCache:          !gitCache,
+					FetchDeny:           denied,
 					OwnGitHubApp:        ownGitHubApp,
 					BrainURL:            brain.BrainURL,
 					BrainToken:          brain.BrainToken,
@@ -384,6 +390,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 	flags.StringVar(&authHostnameIn, "auth-hostname", "", "the install's Auth Hostname (default: the one this CLI is logged in to)")
 	flags.StringVar(&githubURL, "github-url", "", "GitHub's web address when it is not github.com: a GitHub Enterprise Server (written as GITHUB_URL)")
 	flags.StringVar(&envFile, "env-file", "", "file of KEY=value lines for Kitchen settings this command has no flag for, such as KITCHEN_PROXY_URL; added to the environment file")
+	flags.StringSliceVar(&fetchDeny, "fetch-deny", nil, "further public IP addresses of the Incus host or the Kitchen that the Kitchen's web fetch refuses, comma-separated or repeated (the deploy adds the ones the Incus server and the remote's hostname report; a later run that names none keeps the list)")
 	flags.BoolVar(&publish, "publish", false, "publish the Kitchen's hostname on the public internet through a Machine Tunnel (default: reachable on the tailnet only)")
 	flags.BoolVar(&noPublish, "no-publish", false, "leave the Kitchen's hostname alone: neither the tailnet name nor a Machine Tunnel")
 	flags.BoolVar(&herdrLinks, "herdr-links", false, "show a link on each running Box that adds it to herdr, and serve the herdr-add handler")

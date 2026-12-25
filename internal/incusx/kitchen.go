@@ -163,6 +163,11 @@ type KitchenSettings struct {
 	GHCRPullUser  string
 	GHCRPullToken string
 	NoGHCRPull    bool
+	// FetchDeny are addresses the Kitchen's web fetch refuses, normalized as
+	// ParseKitchenFetchDeny answers them. The operator names some; the deploy
+	// adds the Incus host's. A deploy of an existing Kitchen that names none
+	// keeps the list it has.
+	FetchDeny []string
 	// Extra are settings the Kitchen reads and the deploy has no flag for,
 	// such as the model proxy. They are written after the deploy's own.
 	Extra []KitchenEnvLine
@@ -214,6 +219,14 @@ func ValidateKitchenExtraEnv(extra []KitchenEnvLine) error {
 			return fmt.Errorf("%q is not a setting name: capital letters, digits and _", line.Key)
 		case own[line.Key]:
 			return fmt.Errorf("%s is written by the deploy itself; use its flag", line.Key)
+		case line.Key == kitchenFetchDenyEnv:
+			// Unioned with the deploy's own list, so only its form is checked.
+			if _, err := ParseKitchenFetchDeny([]string{line.Value}); err != nil {
+				return fmt.Errorf("%s: %w", line.Key, err)
+			}
+			if seen[line.Key] {
+				return fmt.Errorf("%s is set twice", line.Key)
+			}
 		case line.Key == kitchenOPBinEnv:
 			return fmt.Errorf("%s cannot be set: the Kitchen runs the op that the deploy installs and checks", line.Key)
 		case seen[line.Key]:
@@ -567,6 +580,9 @@ func keepKitchenSettings(server applianceExecServer, instance string, settings K
 	if !settings.namesAdmission() {
 		settings.Admission = values[kitchenAdmissionEnv]
 	}
+	if len(settings.FetchDeny) == 0 {
+		settings.FetchDeny = mergeKitchenFetchDeny([]string{values[kitchenFetchDenyEnv]})
+	}
 	return settings, nil
 }
 
@@ -644,7 +660,21 @@ func kitchenEnv(plan kitchenPlan, settings KitchenSettings) string {
 			struct{ key, value string }{kitchenGHCRPullUserEnv, strings.TrimSpace(settings.GHCRPullUser)},
 			struct{ key, value string }{kitchenGHCRPullTokenEnv, token})
 	}
+	// One line for the list: the --env-file's addresses join the deploy's.
+	// Left out when empty, so ValidateKitchenExtraEnv lets --env-file name it.
+	deny := settings.FetchDeny
+	var extras []KitchenEnvLine
 	for _, extra := range settings.Extra {
+		if extra.Key == kitchenFetchDenyEnv {
+			deny = append(slices.Clone(deny), extra.Value)
+			continue
+		}
+		extras = append(extras, extra)
+	}
+	if deny = mergeKitchenFetchDeny(deny); len(deny) > 0 {
+		lines = append(lines, struct{ key, value string }{kitchenFetchDenyEnv, strings.Join(deny, ",")})
+	}
+	for _, extra := range extras {
 		lines = append(lines, struct{ key, value string }{extra.Key, extra.Value})
 	}
 	var b strings.Builder
@@ -1242,7 +1272,7 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 
 	givenOnePassword := settings.readsOnePassword()
 	givenGHCRPull := settings.namesGHCRPull()
-	if plan.Existing != nil && !(settings.namesSignIn() && settings.namesOnePassword() && settings.namesGHCRPull() && settings.namesBoxToken() && settings.namesAdmission()) {
+	if plan.Existing != nil && !(settings.namesSignIn() && settings.namesOnePassword() && settings.namesGHCRPull() && settings.namesBoxToken() && settings.namesAdmission() && len(settings.FetchDeny) > 0) {
 		if settings, err = keepKitchenSettings(psrv, plan.Machine, settings); err != nil {
 			return result, err
 		}
@@ -1255,6 +1285,11 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 	if settings.admitsByNetwork() {
 		result.Admission = "network"
 	}
+	host, err := c.kitchenHostAddresses(ctx, server)
+	if err != nil {
+		return result, err
+	}
+	settings.FetchDeny = mergeKitchenFetchDeny(settings.FetchDeny, host)
 	// op and the check come before the environment file: a refused token
 	// leaves the file, and with it what the Kitchen reads, as it was.
 	if settings.readsOnePassword() {
@@ -1480,6 +1515,9 @@ func (c TenantCreator) UpdateKitchen(project, instance string, binaries KitchenB
 		if err := writeApplianceFile(psrv, instance, f); err != nil {
 			return nil, fmt.Errorf("push %s into %s/%s: %w", f.path, project, instance, err)
 		}
+	}
+	if err := c.addKitchenFetchDeny(server, psrv, instance); err != nil {
+		return nil, fmt.Errorf("kitchen %s/%s: %w", project, instance, err)
 	}
 	c.log("migrate the Kitchen's database")
 	if err := execSidecar(psrv, instance, kitchenMigrateScript()); err != nil {
