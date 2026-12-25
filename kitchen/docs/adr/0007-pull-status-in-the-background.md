@@ -171,38 +171,31 @@ repositories' checks:
      a hidden row keeps its dismissal either way. The window outlasts the
      tick's cadence (a running Box is asked every 2 minutes, about 6 in the
      documented queue), so an active launcher's warnings do not flicker. The
-     tick judges a Box by the launcher's own read
-     (`pull_status::launcher_read_at`: the status, no later than their allow),
-     not by the status's age: a teammate's open card keeps the shared status
-     fresh, and the tick still asks with the launcher's token every 2 minutes,
-     so their allow is renewed. Where the shared status is younger than the
-     tick's 2 minutes it asks **only the repository's access**
-     (`github::repository_access`, the one request the allow already came
-     from) and stores the allow or refusal; it writes no status, no `checks`
-     and no `<key>:failed`, so a launcher whose token reads the repository but
-     not its checks cannot rewrite a teammate's failing result and reopen a
-     dismissed warning as a new row. That ask counts as no try of the status
-     (`Asked::Renewed`): a status that turns 2 minutes old just after it is
-     asked for by the next pass. A single "Dismiss" judges its row like
-     "Dismiss all": a hidden row is a `404`. A launcher
+     tick picks Boxes as before: it skips one while the shared status is
+     younger than 2 minutes and takes the oldest first. A single "Dismiss"
+     judges its row like "Dismiss all": a hidden row is a `404`. A launcher
      without a token (signed out, app mode after a restart) or in a long
      backoff loses the warning until their next ask.
    - **The card** (`pull_status::of`): a fresh status (under 20 s) is given to
      its launcher without asking only on an allow younger than 80 s
      (`OWN_ALLOW_SECONDS`, the 20 s freshness plus the 60 s deadline of one
      ask, so the launcher's own asks always qualify). Otherwise the card hides
-     GitHub's fields (`github_hidden`). Behind a fresh status it asks the
-     repository's access alone (`Asks::Access`, its own lock `<key>:access`),
-     never the status; behind an older status it asks as before.
-     `card_would_ask` reads the same rule, so the tick asks where the card
-     would.
-   - **Whose failure gates whom.** A launcher's ask that fails before it reads
-     the status (no token, a token GitHub turns down, an access-only ask) sets
-     only the launcher's 30 s gate `<key>:access-failed`, which holds back
-     every ask of theirs, of either kind. Only a failure in reading the status
-     sets the Box-wide `<key>:failed`. So a launcher without a token never
-     holds another viewer's card stale, whichever ask they made. A teammate's
-     failure gates as before.
+     GitHub's fields (`github_hidden`) and asks nothing beside that status, so
+     another viewer's result is never overwritten. Behind an older status it
+     asks as before, and a failure sets the Box-wide `<key>:failed` as before.
+     `card_would_ask` is unchanged: the tick asks where the card would.
+   - **Fail closed beside a teammate's fresh status** (thieso2's choice A,
+     2026-12-25). Nothing asks with the launcher's token while the shared
+     status is fresh, so a teammate's open card, which keeps it fresh, also
+     keeps the launcher's allow from being renewed. Once that allow is older
+     than 10 minutes the launcher's failing-check warning, title and link are
+     hidden, until the status ages and their own full ask (card or tick)
+     allows them again; the same row then returns, dismissed or not. **A
+     launcher sees a failing-check warning only within 10 minutes of their
+     own last full check.** An access-only ask beside a fresh status, and the
+     tick judging by the launcher's own read, were built and dropped: each
+     review round found a new way for them to overwrite or hold back a
+     teammate's shared result.
    - **Stored answers are ordered by when they were asked.** An answer is
      dated when its ask started, and `visibility::store` keeps it only when no
      answer asked later is stored (compared and written under the lock

@@ -5,6 +5,33 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-25: thieso2 chose A: decision 2 fails closed beside a teammate's status (#554)
+
+- **What.** The access-only ask (`Asks::Access`, its lock `<key>:access`,
+  `Asked::Renewed`), the launcher's own gate `<key>:access-failed` and the
+  tick's `launcher_read_at` skip and order are removed. The tick is main's
+  again (skip a Box whose shared status is under 2 minutes old, oldest
+  first), and `card_would_ask` is main's. The launcher's card hides a fresh
+  shared status on an allow older than 80 s and asks nothing beside it; behind
+  an older status it asks as main does, so no ask runs that main would not
+  run and a teammate's result is never overwritten. A tokenless launcher's
+  failing card ask sets the Box-wide `<key>:failed` again, as on main. Kept:
+  the reader filters (`ALLOWED_FOR` 10 min), the 80 s card rule, ordered
+  access answers, the Dismiss fixes, Statistics, `GET /app` overlap, the
+  sign-in note, `linkedText` and the decision-1 docs.
+- **Effect.** A launcher sees a failing-check warning only within 10 minutes
+  of their own last full check. While a teammate's open card keeps the status
+  fresh, nothing asks with the launcher's token, so their warning is hidden
+  until the status ages and their own card or the tick asks again; the same
+  row then returns, dismissed or not.
+- **Why.** Five review rounds found the reader filters sound, and every new
+  blocker in the machinery that re-asked the launcher's access beside a
+  teammate's fresh status (overwritten checks, reopened dismissals, held-back
+  cards, delayed status asks).
+- **Dropped.** Options B and C, put to thieso2 beside A, which kept a way to
+  renew the launcher's allow beside a teammate's fresh status, and with it the
+  machinery each review round found a new blocker in.
+
 ## 2026-12-25: The Kitchen's App asks for `checks: read` and `statuses: read` (#554)
 
 - **Review round 4: three rules, not a fifth patch.** Round 3's review found

@@ -19,7 +19,6 @@ use serde::{Deserialize, Serialize};
 use crate::actions::github::pulls::{self, CheckAnswer, PullAnswer, ReviewAnswer};
 use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, IssueState, Repository, RepositoryAccess};
 use crate::actions::launch::TargetKind;
-use crate::actions::pull_refresh;
 use crate::actions::task_outcomes::{self, Learned};
 use crate::actions::visibility::{self, Viewer};
 use crate::models::{BoxRecord, TargetState, User};
@@ -39,10 +38,10 @@ const REFRESH_LEASE_SECONDS: i64 = 120;
 const RETRY_SECONDS: i64 = 30;
 /// How long a person's Boxes of one repository share one list of its newest pull requests.
 const RECENT_SECONDS: i64 = 40;
-/// How old the launcher's own allow may be for their card to show a fresh status without asking
-/// (ADR-0007): an ask stores the allow before it reads the pull requests, up to its deadline, and
-/// its status is fresh for [`FRESH_SECONDS`] after, so their own asks always qualify, and another
-/// viewer's fresh status is not shown on an allow older than this.
+/// How old the launcher's own allow may be for their card to show a fresh status (ADR-0007): an
+/// ask stores the allow before it reads the pull requests, up to its deadline, and its status is
+/// fresh for [`FRESH_SECONDS`] after, so their own asks always qualify, and another viewer's fresh
+/// status is not shown on an allow older than this.
 const OWN_ALLOW_SECONDS: i64 = FRESH_SECONDS + REFRESH_DEADLINE_SECONDS;
 /// A status names this many pull requests at most: each open one costs four requests to GitHub.
 const PULLS: usize = 10;
@@ -143,10 +142,11 @@ pub struct BoxStatus {
 /// any age, no status is shown however fresh, since another viewer may have just asked for it, and
 /// neither the title nor the issue state the Kitchen recorded, which a webhook keeps current. Only
 /// a newer allow, from an ask behind with the launcher's token, lifts it. A fresh status is shown to
-/// the launcher without asking only while their newest answer is an allow younger than
-/// [`OWN_ALLOW_SECONDS`] (ADR-0007): another viewer's ask may have written it after the launcher
-/// lost the repository, and nothing stored is no allow. Behind such a status the card asks only
-/// the repository's access ([`Asks::Access`]), which writes nothing another viewer reads. A status that leaves
+/// the launcher only while their newest answer is an allow younger than [`OWN_ALLOW_SECONDS`]
+/// (ADR-0007): another viewer's ask may have written it after the launcher lost the repository,
+/// and nothing stored is no allow. Without such an allow the card leaves GitHub's fields out and
+/// asks nothing beside the fresh status, so another viewer's result is never overwritten: it fails
+/// closed until the status ages and the launcher's own ask answers. A status that leaves
 /// GitHub's fields out says so (`github_hidden`), and one that leaves them out for a refusal says
 /// that too (`github_refused`).
 pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<BoxStatus> {
@@ -159,14 +159,27 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
     let denied = answer.is_some_and(|answer| answer.refuses());
     // An answer of another shape, from before a deploy, is no answer...
     let last: Option<BoxStatus> = store.get(&key).await.unwrap_or(None);
-    let fresh = younger_than(last.as_ref(), FRESH_SECONDS);
-    if fresh && (record.user_id != viewer.user.id || allows_fresh(answer)) {
-        return Ok(last.expect("a fresh status"));
+    if !denied
+        && let Some(last) = &last
+        && last
+            .checked_at
+            .is_some_and(|at| now().duration_since(at).as_secs() < FRESH_SECONDS)
+    {
+        if record.user_id != viewer.user.id || allows_fresh(answer) {
+            return Ok(last.clone());
+        }
+        // The launcher's allow is too old for another viewer's fresh status: nothing of GitHub is
+        // shown, and nothing is asked beside it (ADR-0007).
+        return Ok(hidden_if(
+            false,
+            true,
+            BoxStatus {
+                stale: false,
+                ..stale(None, record)
+            },
+        ));
     }
-    // Only the launcher gets here with a fresh status, which lacks only their own allow: their
-    // card asks for that alone, and writes nothing another viewer reads (ADR-0007).
-    let asks = if fresh { Asks::Access } else { Asks::Status };
-    let failed_at = failed_at(&key, record.user_id == viewer.user.id, asks).await?;
+    let failed_at: Option<Timestamp> = store.get(&failed_key(&key)).await.unwrap_or(None);
     // An older answer is never shown to the launcher, failed or not: only their own ask, which is
     // behind it, may say they still read the repository.
     let shown = record.user_id != viewer.user.id;
@@ -189,7 +202,7 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
     };
     let refreshing = !denied_lately && failed_at.is_none_or(|at| now().duration_since(at).as_secs() >= RETRY_SECONDS);
     if refreshing {
-        refresh_behind(token, viewer.user.clone(), record.clone(), key, asks)?;
+        refresh_behind(token, viewer.user.clone(), record.clone(), key)?;
     }
     Ok(hidden_if(
         denied,
@@ -204,8 +217,7 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
 
 /// Whether the launcher's card would ask behind the Box's status now (#554): [`of`]'s conditions,
 /// read for the launcher. Their newest answer is not a refusal younger than [`RETRY_SECONDS`],
-/// the last status is not younger than [`FRESH_SECONDS`] while their allow younger than
-/// [`OWN_ALLOW_SECONDS`] shows it, and no
+/// the last status is not younger than [`FRESH_SECONDS`] while no refusal withholds it, and no
 /// card's ask failed within [`RETRY_SECONDS`]. The `pull-refresh` tick picks only such a Box. It
 /// reads them on its own so that [`of`], which a card waits for, stays as it is.
 pub async fn card_would_ask(record: &BoxRecord) -> laravel::Result<bool> {
@@ -217,61 +229,23 @@ pub async fn card_would_ask(record: &BoxRecord) -> laravel::Result<bool> {
         return Ok(false);
     }
     let last: Option<BoxStatus> = store.get(&key).await.unwrap_or(None);
-    let fresh = younger_than(last.as_ref(), FRESH_SECONDS);
-    if fresh && allows_fresh(answer) {
+    if !denied
+        && last
+            .and_then(|last| last.checked_at)
+            .is_some_and(|at| now().duration_since(at).as_secs() < FRESH_SECONDS)
+    {
         return Ok(false);
     }
-    let asks = if fresh { Asks::Access } else { Asks::Status };
-    let failed_at = failed_at(&key, true, asks).await?;
+    let failed_at: Option<Timestamp> = store.get(&failed_key(&key)).await.unwrap_or(None);
 
     Ok(failed_at.is_none_or(|at| now().duration_since(at).as_secs() >= RETRY_SECONDS))
 }
 
-/// When an ask failed last that holds back this viewer's next ask of `asks`. The launcher's own
-/// failures, before any status was read (no token, a token GitHub turned down), hold back only the
-/// launcher, and every ask of theirs. A failure in reading the status holds back every viewer's
-/// next status ask (ADR-0007).
-async fn failed_at(key: &str, launcher: bool, asks: Asks) -> laravel::Result<Option<Timestamp>> {
-    let store = cache::store(STORE)?;
-    let own: Option<Timestamp> = match launcher {
-        true => store.get(&failed_key(key, Asks::Access)).await.unwrap_or(None),
-        false => None,
-    };
-    let shared: Option<Timestamp> = match asks {
-        Asks::Status => store.get(&failed_key(key, Asks::Status)).await.unwrap_or(None),
-        Asks::Access => None,
-    };
-
-    Ok(own.max(shared))
-}
-
-/// Whether the status was checked less than `seconds` ago.
-fn younger_than(status: Option<&BoxStatus>, seconds: i64) -> bool {
-    status
-        .and_then(|status| status.checked_at)
-        .is_some_and(|at| now().duration_since(at).as_secs() < seconds)
-}
-
 /// Whether the launcher's newest answer is an allow younger than [`OWN_ALLOW_SECONDS`]: only then
-/// does their card show a fresh status without asking, since another viewer may have written it
-/// after the launcher lost the repository (ADR-0007). A refusal or no answer is no.
+/// does their card show a fresh status, since another viewer may have written it after the
+/// launcher lost the repository (ADR-0007). A refusal or no answer is no.
 fn allows_fresh(answer: Option<visibility::Stored>) -> bool {
     answer.is_some_and(|answer| !answer.refuses() && now().duration_since(answer.at).as_secs() < OWN_ALLOW_SECONDS)
-}
-
-/// When the launcher last read the Box's status with their own token (ADR-0007): its last check,
-/// but no later than their newest allow of the repository, since another viewer's ask may have
-/// written it since. No status, nothing stored or a refusal is never. The `pull-refresh` tick
-/// asks again once this ages, so a teammate's open card, which keeps the status fresh, never
-/// keeps the launcher's allow from being renewed.
-pub async fn launcher_read_at(record: &BoxRecord) -> laravel::Result<Option<Timestamp>> {
-    let allowed_at = visibility::stored(record.user_id, &record.target()?.repository)
-        .await?
-        .filter(|answer| !answer.refuses())
-        .map(|answer| answer.at);
-    let checked_at = cached(record).await?.and_then(|status| status.checked_at);
-
-    Ok(checked_at.min(allowed_at))
 }
 
 /// The status as `withheld` leaves it, marked `github_hidden`, and without the title and issue
@@ -301,15 +275,9 @@ fn hidden_if(denied: bool, withheld: bool, status: BoxStatus) -> BoxStatus {
 /// answer stays GitHub's own, as the Warnings read it. One ask per Box runs at a time, across the
 /// Kitchen's processes, and what it learned is kept only within its deadline and while it still
 /// holds the lock.
-fn refresh_behind(
-    token: Option<Token>,
-    person: User,
-    record: BoxRecord,
-    key: String,
-    asks: Asks,
-) -> laravel::Result<()> {
+fn refresh_behind(token: Option<Token>, person: User, record: BoxRecord, key: String) -> laravel::Result<()> {
     task::background(async move {
-        refresh(token, person, record, key, Asker::Card, asks).await?;
+        refresh(token, person, record, key, Asker::Card).await?;
         Ok(())
     })
 }
@@ -324,17 +292,6 @@ enum Asker {
     Tick,
 }
 
-/// What an ask behind a status asks GitHub.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Asks {
-    /// The repository, then the status every viewer of the Box reads.
-    Status,
-    /// The repository alone, for the launcher's allow beside a status another viewer's ask keeps
-    /// fresh (ADR-0007). It writes only that answer: no status, no `checks`, and a failure of its
-    /// own, which holds back only the launcher's next ask of their access.
-    Access,
-}
-
 /// What the `pull-refresh` tick's ask of a Box came to.
 #[derive(Debug)]
 pub enum Asked {
@@ -343,9 +300,6 @@ pub enum Asked {
     Skipped,
     /// The ask ended without a failure: a status or a refusal was kept.
     Answered,
-    /// Only the launcher's access was asked, beside a fresh status, and the answer kept. The
-    /// status was not asked, so the tick does not count it as tried (ADR-0007).
-    Renewed,
     Failed(laravel::Error),
 }
 
@@ -356,23 +310,14 @@ pub enum Asked {
 /// cards: the tick gets the ask's own error, which it logged, and backs off on its own. The token
 /// is the launcher's own as it is once the lock is held ([`github::own_token_now`]), as a card
 /// resolves its token under the lock: one that ran out while the lock was awaited is never sent.
-/// Beside a status younger than the tick's [`pull_refresh::STALE_SECONDS`] it asks only the
-/// launcher's access ([`Asks::Access`]).
 pub async fn refresh_now(person: User, record: BoxRecord) -> laravel::Result<Asked> {
     if !card_would_ask(&record).await? {
         return Ok(Asked::Skipped);
     }
     let key = key(&record)?;
-    // A status no older than the tick would ask for needs only the launcher's allow, so a teammate's
-    // card keeps what it read and the tick writes nothing of it (ADR-0007).
-    let asks = match younger_than(cached(&record).await?.as_ref(), pull_refresh::STALE_SECONDS) {
-        true => Asks::Access,
-        false => Asks::Status,
-    };
 
-    Ok(match refresh(None, person, record, key, Asker::Tick, asks).await? {
+    Ok(match refresh(None, person, record, key, Asker::Tick).await? {
         None => Asked::Skipped,
-        Some(None) if asks == Asks::Access => Asked::Renewed,
         Some(None) => Asked::Answered,
         Some(Some(error)) => Asked::Failed(error),
     })
@@ -386,18 +331,10 @@ async fn refresh(
     record: BoxRecord,
     key: String,
     asker: Asker,
-    asks: Asks,
 ) -> laravel::Result<Option<Option<laravel::Error>>> {
     let store = cache::store(STORE)?;
-    let lock_key = match asks {
-        Asks::Status => format!("{key}:refreshing"),
-        Asks::Access => format!("{key}:access"),
-    };
-    let launcher = record.user_id == person.id;
-    let lock = store.lock(&lock_key, REFRESH_LEASE_SECONDS.seconds());
+    let lock = store.lock(&format!("{key}:refreshing"), REFRESH_LEASE_SECONDS.seconds());
     lock.get(|| async {
-        // Set once the person's own token and access are settled: a failure before it is theirs.
-        let reading = std::sync::atomic::AtomicBool::new(false);
         let asked = task::timeout(REFRESH_DEADLINE_SECONDS.seconds(), async {
             let asked_at = now();
             let token = match (token, asker) {
@@ -408,17 +345,13 @@ async fn refresh(
             let repository = &record.target()?.repository;
             let access = github::repository_access(&token, repository).await?;
             visibility::store(person.id, repository, access, asked_at).await?;
-            if launcher {
-                store.forget(&failed_key(&key, Asks::Access)).await?;
-            }
-            if asks == Asks::Access || access < RepositoryAccess::Read {
+            if access < RepositoryAccess::Read {
                 return Ok(());
             }
-            reading.store(true, std::sync::atomic::Ordering::SeqCst);
             let status = asked(&token, person.id, &record).await?;
             if lock.refresh().await? {
                 store.put(&key, &status, 7.days()).await?;
-                store.forget(&failed_key(&key, Asks::Status)).await?;
+                store.forget(&failed_key(&key)).await?;
             }
             Ok(())
         });
@@ -426,23 +359,16 @@ async fn refresh(
             return Ok(None);
         };
         tracing::info!(machine = %record.machine, %error, "a Box's pull request status is stale");
-        // The launcher's own token or access failing is theirs alone: it never holds back
-        // another viewer's card (ADR-0007).
-        let own = launcher && (asks == Asks::Access || !reading.load(std::sync::atomic::Ordering::SeqCst));
-        let marker = if own { Asks::Access } else { Asks::Status };
         if asker == Asker::Card && lock.is_owned().await? {
-            store.put(&failed_key(&key, marker), now(), 7.days()).await?;
+            store.put(&failed_key(&key), now(), 7.days()).await?;
         }
         Ok(Some(error))
     })
     .await
 }
 
-fn failed_key(key: &str, asks: Asks) -> String {
-    match asks {
-        Asks::Status => format!("{key}:failed"),
-        Asks::Access => format!("{key}:access-failed"),
-    }
+fn failed_key(key: &str) -> String {
+    format!("{key}:failed")
 }
 
 /// The last status GitHub gave for the Box, from the cache alone: GitHub is not asked.

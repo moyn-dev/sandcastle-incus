@@ -149,42 +149,13 @@ async fn the_tick_refreshes_a_running_box_and_the_warnings_count_shows_its_faili
     Ok(())
 }
 
-/// A teammate's open card asks for the shared status every 45 seconds, so it is never stale. The
-/// tick still asks with the launcher's token as their allow ages, so their warning stays past
-/// `warnings::ALLOWED_FOR` for as long as the teammate keeps the card open (ADR-0007).
+/// thieso2's choice on PR #611 (ADR-0007): the Kitchen fails closed beside a teammate's status.
+/// A teammate's open card keeps Ivy's failing status fresh, so neither her card nor the tick asks
+/// with her token, and her allow ages past `warnings::ALLOWED_FOR`: her dismissed warning is
+/// hidden, while the teammate's checks and the row's dismissal stay as they are. Once the status
+/// ages, the tick's full ask with her token allows her again, and the same dismissed row returns.
 #[laravel::test(app = simulated_app)]
-async fn a_teammates_card_keeps_no_launchers_allow_from_being_renewed(app: Application) -> laravel::Result<()> {
-    let ivy = simulated_sign_in(&app, "ivy-refresh", "moyn-dev/kitchen#12").await;
-    let record = boxed("ivy-refresh", "ivy-kitchen-12", "pull", 12, "simulated/12").await?;
-    let _processes = listed(&["ivy-kitchen-12"], &[]).await;
-    app.tick("pull-refresh").await?;
-    app.tick("warnings").await?;
-    assert_eq!(warnings_count(&app, &ivy).await, 1);
-
-    let key = format!("box-status:{}:{}", record.machine, record.target()?);
-    for _ in 0..12 {
-        app.travel(1.minutes());
-        let mut teammates = status_of("ivy-kitchen-12").await?.expect("kept");
-        teammates.checked_at = Some(Timestamp::from(laravel::now()));
-        cache::store("database")?.put(&key, &teammates, 7.days()).await?;
-        app.tick("pull-refresh").await?;
-        app.tick("warnings").await?;
-    }
-    assert_eq!(
-        warnings_count(&app, &ivy).await,
-        1,
-        "12 minutes on, her allow is renewed"
-    );
-
-    Ok(())
-}
-
-/// Ivy's token reads the repository but not its failing checks (a sign-in App without check
-/// permissions), while a teammate's card keeps the failing status fresh. The tick renews her allow
-/// alone and writes nothing of the status, so her dismissed warning stays the same, dismissed
-/// occurrence (ADR-0007).
-#[laravel::test(app = simulated_app)]
-async fn renewing_an_allow_beside_a_teammates_status_keeps_its_checks_and_a_dismissal(
+async fn beside_a_teammates_fresh_status_a_launchers_warning_is_hidden_until_their_own_ask(
     app: Application,
 ) -> laravel::Result<()> {
     let ivy = simulated_sign_in(&app, "ivy-refresh", "moyn-dev/kitchen#12").await;
@@ -199,51 +170,68 @@ async fn renewing_an_allow_beside_a_teammates_status_keeps_its_checks_and_a_dism
         .with_cookies_from(&ivy)
         .json(json!({ "warning": row.id }))
         .await;
-    let teammates = status_of("ivy-kitchen-12").await?.expect("kept");
+    let dismissed_at = Warning::find(row.id).await?.expect("kept").dismissed_at;
+    assert!(dismissed_at.is_some());
+    let dismissed = |count: usize| {
+        let app = &app;
+        let ivy = &ivy;
+        async move {
+            app.get("/warnings")
+                .with_cookies_from(ivy)
+                .await
+                .assert_inertia()
+                .equals("dismissed", count)
+                .etc();
+        }
+    };
+    dismissed(1).await;
 
-    let ivy = simulated_sign_in(&app, "ivy-refresh", "").await;
     let key = format!("box-status:{}:{}", record.machine, record.target()?);
     for _ in 0..12 {
         app.travel(1.minutes());
-        let fresh = pull_status::BoxStatus {
-            checked_at: Some(Timestamp::from(laravel::now())),
-            ..teammates.clone()
-        };
-        cache::store("database")?.put(&key, &fresh, 7.days()).await?;
+        let mut teammates = status_of("ivy-kitchen-12").await?.expect("kept");
+        teammates.checked_at = Some(Timestamp::from(laravel::now()));
+        cache::store("database")?.put(&key, &teammates, 7.days()).await?;
         app.tick("pull-refresh").await?;
         app.tick("warnings").await?;
     }
-
-    assert_eq!(warnings_count(&app, &ivy).await, 0, "still dismissed");
-    app.get("/warnings")
-        .with_cookies_from(&ivy)
-        .await
-        .assert_inertia()
-        .equals("dismissed", 1)
-        .etc();
-    assert_eq!(
-        Warning::query()
-            .filter(Warning::user_id.eq(record.user_id))
-            .get()
-            .await?
-            .len(),
-        1,
-        "one occurrence"
-    );
+    dismissed(0).await;
     let kept = status_of("ivy-kitchen-12").await?.expect("kept");
     assert_eq!(
         kept.pull.map(|pull| pull.checks),
         Some(pull_status::Checks::Failing),
         "the teammate's checks"
     );
+    let rows = Warning::query()
+        .filter(Warning::user_id.eq(record.user_id))
+        .get()
+        .await?;
+    assert_eq!(rows.len(), 1, "one occurrence");
+    assert_eq!(rows[0].dismissed_at, dismissed_at, "the dismissal is untouched");
+
+    app.travel(3.minutes());
+    app.tick("pull-refresh").await?;
+    app.tick("warnings").await?;
+    dismissed(1).await;
+    assert_eq!(warnings_count(&app, &ivy).await, 0, "still dismissed");
+    let rows = Warning::query()
+        .filter(Warning::user_id.eq(record.user_id))
+        .get()
+        .await?;
+    assert_eq!(rows.len(), 1, "one occurrence");
+    assert_eq!(
+        (rows[0].id, rows[0].dismissed_at),
+        (row.id, dismissed_at),
+        "the same dismissed row"
+    );
 
     Ok(())
 }
 
-/// A slow allow never undoes a newer refusal (ADR-0007). A teammate keeps Alice's failing status
-/// fresh, so the tick asks only her access. GitHub still allows it, but the answer is slow: a
-/// newer ask, started 3 seconds later, stores GitHub's refusal first. The late allow is dropped,
-/// and Alice's warning stays hidden.
+/// A slow allow never undoes a newer refusal (ADR-0007). Alice's status is stale, so the tick asks
+/// with her token. GitHub still allows her, but the answer is slow: a newer ask, started 3 seconds
+/// later, stores GitHub's refusal first. The late allow is dropped, and Alice's warning stays
+/// hidden.
 #[laravel::test(app = live_app)]
 async fn a_late_allow_never_undoes_a_newer_refusal(app: Application) -> laravel::Result<()> {
     let http = github_with_pull_21();
@@ -255,10 +243,6 @@ async fn a_late_allow_never_undoes_a_newer_refusal(app: Application) -> laravel:
     assert_eq!(warnings_count(&app, &alice).await, 1);
 
     app.travel(3.minutes());
-    let key = format!("box-status:{}:{}", record.machine, record.target()?);
-    let mut teammates = status_of("alice-kitchen-7").await?.expect("kept");
-    teammates.checked_at = Some(Timestamp::from(laravel::now()));
-    cache::store("database")?.put(&key, &teammates, 7.days()).await?;
     let asked_access = || {
         http.sent()
             .iter()
@@ -294,39 +278,6 @@ async fn a_late_allow_never_undoes_a_newer_refusal(app: Application) -> laravel:
     assert!(kept.refuses(), "the newer refusal stands");
     app.tick("warnings").await?;
     assert_eq!(warnings_count(&app, &alice).await, 0);
-
-    Ok(())
-}
-
-/// An ask of the launcher's access alone does not count as a try of the status (ADR-0007). A
-/// teammate's status is 110 seconds old when the tick renews Ivy's allow beside it. 15 seconds
-/// later it is older than the tick's two minutes, and the next pass asks for the status itself.
-#[laravel::test(app = simulated_app)]
-async fn renewing_an_allow_does_not_delay_the_next_status_ask(app: Application) -> laravel::Result<()> {
-    simulated_sign_in(&app, "ivy-renew", "moyn-dev/kitchen#12").await;
-    let record = boxed("ivy-renew", "ivy-renew-12", "pull", 12, "simulated/12").await?;
-    let _processes = listed(&["ivy-renew-12"], &[]).await;
-    app.tick("pull-refresh").await?;
-
-    app.travel(5.minutes());
-    let key = format!("box-status:{}:{}", record.machine, record.target()?);
-    let mut teammates = status_of("ivy-renew-12").await?.expect("kept");
-    let teammates_at = Timestamp::from(laravel::now()) - 110.seconds();
-    teammates.checked_at = Some(teammates_at);
-    cache::store("database")?.put(&key, &teammates, 7.days()).await?;
-    app.tick("pull-refresh").await?;
-    assert_eq!(
-        status_of("ivy-renew-12").await?.expect("kept").checked_at,
-        Some(teammates_at),
-        "only her access was asked"
-    );
-
-    app.travel(15.seconds());
-    app.tick("pull-refresh").await?;
-    assert!(
-        status_of("ivy-renew-12").await?.expect("kept").checked_at > Some(teammates_at),
-        "the status is asked for again"
-    );
 
     Ok(())
 }

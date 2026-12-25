@@ -380,7 +380,7 @@ async fn a_refused_launcher_gets_no_status_a_coworker_just_refreshed(app: Applic
 /// to the launcher without asking only on an allow of their own from the last 80 seconds, since
 /// GitHub may have refused them after it. Six minutes after Bob's last allow, Carol's card
 /// refreshes his Box's status: Carol sees it at once, Bob's card leaves its fields out and asks
-/// behind it, and shows it once his own ask allowed him.
+/// nothing beside it, and shows it once the status aged and his own ask allowed him.
 #[laravel::test(app = simulated_app)]
 async fn a_launcher_sees_a_coworkers_fresh_status_only_after_their_own_allow(app: Application) -> laravel::Result<()> {
     let bob = sign_in(&app, "bob").await;
@@ -398,46 +398,12 @@ async fn a_launcher_sees_a_coworkers_fresh_status_only_after_their_own_allow(app
     let asking = app.get(&path).with_cookies_from(&bob).await;
     asking
         .assert_json(json!({ "pull": null, "pulls": [], "checked_at": null }))
-        .assert_json(json!({ "refreshing": true, "github_hidden": true, "github_refused": false }));
+        .assert_json(json!({ "refreshing": false, "github_hidden": true, "github_refused": false }));
     asking.assert_dont_see("Simulated pull request 12");
+    app.travel(21.seconds());
     answered(&app, &bob, &path)
         .await
         .assert_json(json!({ "pull": { "number": 12, "checks": "failing" }, "github_hidden": false }));
-
-    Ok(())
-}
-
-/// A launcher's own missing token never holds back another viewer's card (ADR-0007): Bea, whose
-/// allow aged and who has no token now, polls her Box beside Carol's fresh status. She sees none of
-/// its fields, and Carol's card asks GitHub as soon as her status ages, as if Bea had not polled.
-#[laravel::test(app = simulated_app)]
-async fn a_tokenless_launcher_holds_back_no_coworkers_card(app: Application) -> laravel::Result<()> {
-    let bea = sign_in(&app, "bea").await;
-    let machine = boxed("bea", "pull", 12, "simulated/12").await?;
-    let path = format!("/boxes/{machine}/status");
-    answered(&app, &bea, &path).await;
-
-    app.travel(61.minutes());
-    let user = User::first_where(User::login.eq("bea")).await?.expect("signed in");
-    let carol = sign_in(&app, "carol").await;
-    github::forget_newest_token(&user);
-    answered(&app, &carol, &path)
-        .await
-        .assert_json(json!({ "pull": { "number": 12 }, "stale": false }));
-
-    let without = answered(&app, &bea, &path).await;
-    without.assert_json(json!({ "pull": null, "pulls": [], "checked_at": null, "github_hidden": true }));
-    without.assert_dont_see("Simulated pull request 12");
-
-    // Her poll once the status aged would ask for all of it: her failure holds that back too.
-    app.travel(21.seconds());
-    answered(&app, &bea, &path)
-        .await
-        .assert_json(json!({ "pull": null, "github_hidden": true, "refreshing": false }));
-    app.get(&path)
-        .with_cookies_from(&carol)
-        .await
-        .assert_json(json!({ "pull": { "number": 12 }, "stale": false, "refreshing": true }));
 
     Ok(())
 }

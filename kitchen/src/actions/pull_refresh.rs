@@ -4,13 +4,10 @@
 //!
 //! The tick reads and writes nothing of a status itself. For each Box it picks it runs the card's
 //! own ask ([`pull_status::refresh_now`]), so a background refresh is a card of the launcher that
-//! was open: the same lock, deadline, repository check, keys and failure handling. Beside a status
-//! younger than [`STALE_SECONDS`], which a teammate's card keeps fresh, that ask is the
-//! launcher's access alone and writes no status. It adds only:
+//! was open: the same lock, deadline, repository check, keys and failure handling. It adds only:
 //!
 //! - **Which Boxes.** Running Boxes of the kept listing (`sc::kept`, never a new `sc ls`) whose
-//!   launcher's own read ([`pull_status::launcher_read_at`]: the status, no later than their
-//!   allow) is older than [`STALE_SECONDS`] and that it did not ask about within as long, the
+//!   status is older than [`STALE_SECONDS`] and that it did not ask about within as long, the
 //!   longest unread or untried first: at most [`PER_PASS`] a pass, [`PER_LAUNCHER`] of one launcher, [`IN_FLIGHT`]
 //!   launchers at once. No Box is started once the pass is [`PASS_SECONDS`] old.
 //! - **When.** Only where the launcher's card would ask now ([`pull_status::card_would_ask`]: no
@@ -52,7 +49,7 @@ use crate::config::pull_refresh::PullRefresh;
 use crate::models::{BoxRecord, User};
 
 const STORE: &str = "database";
-/// A launcher's read younger than this is not asked for again, nor a Box asked about within as long.
+/// A status younger than this is not asked for again, nor a Box asked about within as long.
 pub const STALE_SECONDS: i64 = 120;
 /// Boxes asked about in one pass.
 pub const PER_PASS: usize = 8;
@@ -121,15 +118,13 @@ async fn picked(now: Timestamp) -> laravel::Result<Vec<Launcher>> {
         if !running.contains(&record.machine) || record.target().is_err() {
             continue;
         }
-        // The launcher's own read, not the status's age: a teammate's card keeps the status fresh
-        // while the launcher's allow, which shows them its warnings, ages (ADR-0007).
-        let read_at = pull_status::launcher_read_at(&record).await?;
-        if read_at.is_some_and(|at| younger(at, now)) {
+        let checked_at = pull_status::cached(&record).await?.and_then(|status| status.checked_at);
+        if checked_at.is_some_and(|at| younger(at, now)) {
             continue;
         }
         let tried: Option<Tried> = store.get(&tried_key(&record)).await.unwrap_or(None);
         // By the last read or try, so a Box whose ask keeps failing waits behind the others.
-        due.push((read_at.max(tried.as_ref().map(|tried| tried.at)), tried, record));
+        due.push((checked_at.max(tried.as_ref().map(|tried| tried.at)), tried, record));
     }
     due.sort_by_key(|(last, _, record)| (*last, record.id));
 
@@ -249,8 +244,7 @@ impl Launcher {
                 Ok(Asked::Skipped) => pass.skipped += 1,
                 _ => pass.asked += 1,
             }
-            // An ask of the launcher's access alone read no status: the status is still due.
-            if !matches!(asked, Ok(Asked::Skipped | Asked::Renewed))
+            if !matches!(asked, Ok(Asked::Skipped))
                 && let Err(error) = tried(&record, &self.hold).await
             {
                 tracing::warn!(machine = %record.machine, %error, "a background ask was not noted");
@@ -258,7 +252,7 @@ impl Launcher {
             let next = match asked {
                 // The card would not ask now, or another ask holds the Box.
                 Ok(Asked::Skipped) => true,
-                Ok(Asked::Answered | Asked::Renewed) => {
+                Ok(Asked::Answered) => {
                     self.hold.streak = 0;
                     true
                 }
