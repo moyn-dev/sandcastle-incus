@@ -170,16 +170,25 @@ pub struct Guard {
 impl Guard {
     pub async fn checked(&self, name: &str) -> Result<Vec<SocketAddr>, Box<dyn std::error::Error + Send + Sync>> {
         let answers = (self.lookup)(name.to_owned()).await?;
+        // `None`: the probe failed, so no IPv6 answer can be told from a NAT64 one.
         let nat64 = if answers.iter().any(|a| a.is_ipv6()) {
-            let probe = (self.lookup)("ipv4only.arpa".to_owned()).await.unwrap_or_default();
-            nat64_prefixes(&probe.iter().map(SocketAddr::ip).collect::<Vec<_>>())
+            (self.lookup)("ipv4only.arpa".to_owned())
+                .await
+                .ok()
+                .map(|probe| nat64_prefixes(&probe.iter().map(SocketAddr::ip).collect::<Vec<_>>()))
         } else {
-            Vec::new()
+            Some(Vec::new())
         };
         let passes = |ip: IpAddr| {
             !self.denied.0.contains(&ip.to_canonical())
                 && (self.also_allowed.contains(&ip)
-                    || is_public(ip) && !matches!(ip, IpAddr::V6(v6) if nat64.iter().any(|prefix| in_v6(v6, *prefix))))
+                    || is_public(ip)
+                        && match ip {
+                            IpAddr::V4(_) => true,
+                            IpAddr::V6(v6) => nat64
+                                .as_ref()
+                                .is_some_and(|found| !found.iter().any(|prefix| in_v6(v6, *prefix))),
+                        })
         };
         if answers.is_empty() || !answers.iter().all(|answer| passes(answer.ip())) {
             return Err(Box::new(Blocked));
@@ -388,6 +397,25 @@ mod tests {
         let refused = guard(&["2a00:1:2:3::a00:1"], &nat64, "").checked("a.example").await;
         assert!(refused.is_err());
         assert!(guard(&["2a00:1:2:4::1"], &nat64, "").checked("a.example").await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_failed_nat64_probe_refuses_ipv6_answers() {
+        let probe_fails = |answers: &[&str]| {
+            let mut guard = guard(answers, &[], "");
+            let found = guard.lookup.clone();
+            guard.lookup = Arc::new(move |name| {
+                if name == "ipv4only.arpa" {
+                    Box::pin(async { Err(std::io::Error::other("no resolver")) })
+                } else {
+                    found(name)
+                }
+            });
+            guard
+        };
+        let v6 = probe_fails(&["2606:4700::1111"]).checked("a.example").await;
+        assert!(v6.is_err());
+        assert!(probe_fails(&["93.184.216.34"]).checked("a.example").await.is_ok());
     }
 
     #[test]
