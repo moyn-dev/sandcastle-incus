@@ -130,6 +130,60 @@ async fn a_persons_numbers_have_only_the_sessions_and_outcomes_they_may_see(app:
     Ok(())
 }
 
+/// An open pull request of `repo` from `branch` whose checks passed, as the outcome refresh
+/// records it with the App's token.
+async fn green(repo: &str, number: u64, branch: &str) -> laravel::Result<()> {
+    create!(PullOutcome {
+        owner: "moyn-dev",
+        repo: repo,
+        number: number,
+        branch: branch,
+        state: PullState::Open,
+        checks_green: true,
+        changed_lines: 10_i64,
+        learned_at: laravel::now(),
+    })
+    .await?;
+
+    Ok(())
+}
+
+/// The tasks a funnel counts at `stage` or beyond.
+fn at_stage(tasks: &Value, stage: &str) -> u64 {
+    tasks["funnel"]["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|count| count["stage"] == stage)
+        .and_then(|count| count["tasks"].as_u64())
+        .unwrap()
+}
+
+/// thieso2's decision on PR #611 (ADR-0007): an admin's totals count the check results of the
+/// repositories they may read alone. Bob's shared Box of `moyn-dev/other`, which Ada cannot read,
+/// counts as a task with an open pull request whose checks nobody told about, never as green.
+#[laravel::test(app = admin_app)]
+async fn an_admins_totals_count_no_check_result_of_a_repository_they_cannot_read(
+    app: Application,
+) -> laravel::Result<()> {
+    let ada = sign_in(&app, &ada()).await;
+    sign_in(&app, &lena()).await;
+    sign_in(&app, &bob()).await;
+    worked(&read_archive("lena", "kitchen", 7).await?, "a").await?;
+    worked(&read_archive("bob", "other", 1).await?, "a").await?;
+    green("kitchen", 20, "issues/7").await?;
+    green("other", 5, "issues/1").await?;
+
+    let all = tasks(&app, &ada, "").await;
+    assert_eq!(all["counts_others"], true);
+    assert_eq!(counts(&all), (2, 0));
+    assert_eq!(at_stage(&all, "pull_opened"), 2);
+    assert_eq!(at_stage(&all, "checks_green"), 1, "moyn-dev/kitchen's alone");
+    assert_eq!(all["funnel"]["checks_unknown"], 1, "moyn-dev/other's");
+
+    Ok(())
+}
+
 #[laravel::test(app = admin_app)]
 async fn an_admins_numbers_count_shared_boxes_they_cannot_see_and_name_nothing_of_them(
     app: Application,

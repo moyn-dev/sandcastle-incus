@@ -376,6 +376,40 @@ async fn a_refused_launcher_gets_no_status_a_coworker_just_refreshed(app: Applic
     Ok(())
 }
 
+/// thieso2's decision on PR #611 (ADR-0007): a fresh status another person's ask wrote is shown
+/// to the launcher without asking only on an allow of their own from the last 80 seconds, since
+/// GitHub may have refused them after it. Six minutes after Bob's last allow, Carol's card
+/// refreshes his Box's status: Carol sees it at once, Bob's card leaves its fields out and asks
+/// nothing beside it, and shows it once the status aged and his own ask allowed him.
+#[laravel::test(app = simulated_app)]
+async fn a_launcher_sees_a_coworkers_fresh_status_only_after_their_own_allow(app: Application) -> laravel::Result<()> {
+    let bob = sign_in(&app, "bob").await;
+    let machine = boxed("bob", "pull", 12, "simulated/12").await?;
+    let path = format!("/boxes/{machine}/status");
+    answered(&app, &bob, &path).await;
+
+    app.travel(6.minutes());
+    let carol = sign_in(&app, "carol").await;
+    answered(&app, &carol, &path)
+        .await
+        .assert_json(json!({ "pull": { "number": 12, "checks": "failing" }, "github_hidden": false }));
+
+    let bob = sign_in(&app, "bob").await;
+    let asking = app.get(&path).with_cookies_from(&bob).await;
+    asking
+        .assert_json(json!({ "pull": null, "pulls": [], "checked_at": null }))
+        .assert_json(json!({ "title": null, "issue_state": null }))
+        .assert_json(json!({ "refreshing": false, "github_hidden": true, "github_refused": false }));
+    asking.assert_dont_see("Simulated pull request 12");
+    asking.assert_dont_see("Recorded title 12");
+    app.travel(21.seconds());
+    answered(&app, &bob, &path)
+        .await
+        .assert_json(json!({ "pull": { "number": 12, "checks": "failing" }, "github_hidden": false }));
+
+    Ok(())
+}
+
 /// A launcher's cached GitHub fields count no longer than a status is fresh (#567): 25 seconds
 /// after GitHub last let Bob read the repository, and after it stopped, his status leaves them out
 /// while GitHub is asked behind it, as a status older than 20 seconds waited for GitHub before.

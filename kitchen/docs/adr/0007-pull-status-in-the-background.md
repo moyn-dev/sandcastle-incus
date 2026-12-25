@@ -94,9 +94,10 @@ those guarantees re-derived.
    learned with (a SHA-256 digest, never the token): after a new sign-in or
    grant the person's card would ask at once, and so does the tick. The hour's
    budget of 600 stays.
-6. **Readers are as in v0.96.0.** The Warnings writer, count (one
-   `COUNT(*)`) and page, the session page and the session judge read the
-   cached status exactly as on main. The tick adds no reader filter and no
+6. **Readers are as in v0.96.0**, except for the launcher as viewer of check
+   results (see "Decision: check results after lost access"). The Warnings
+   writer, the session page and the session judge read the cached status
+   exactly as on main. The tick adds no reader filter and no
    key of its own: its check answers share the cards' `pull-checks:` key, so
    a card that fetched a failure and the tick reuse the same answer, as two
    cards do.
@@ -122,8 +123,9 @@ after a card saw the failure), and they are removed.
 Known limits under this baseline, each as in v0.96.0 with a card open:
 
 - A refusal after a tick read leaves the cached status visible to the same
-  readers as after a card read: the Warnings, the session page and the judge
-  show it until it ages out (7 days), as on main.
+  readers as after a card read: the session page and the judge show it until
+  it ages out (7 days), as on main. The Warnings and the launcher's card no
+  longer do (see "Decision: check results after lost access").
 - A session evaluation can carry pull request evidence that only the tick
   fetched, also after a later refusal, as it carries a card's.
 - A card opened within 20 s (`FRESH_SECONDS`) of the tick's read shows the
@@ -136,6 +138,105 @@ The things the baseline does not allow, and the tick does not do: a tick
 failure holds back no card (1), the tick starts no ask once the launcher is at
 their reserve, so it spends at most one ask (48 requests) of it (4), and it
 starts each ask only with the launcher's own unexpired token (3).
+
+## Decision: check results after lost access
+
+Decided by thieso2 on 2026-12-25 for PR #611, once the App reads private
+repositories' checks:
+
+1. **Agents in Boxes may read check results.** In launcher token mode a Box's
+   token is the person's App user token, so its agents read check runs and
+   commit statuses of every repository the person can read. A repository's
+   reviewed `[[github.grants]]` may ask for `checks: read` and
+   `statuses: read`, and the grant endpoint does not refuse them. Read access
+   only. No code change.
+2. **A launcher who can no longer read a repository must not see its
+   failing-check warning, title or link, nor a fresh shared status on their
+   card.** The readers cannot ask GitHub (the Warnings count renders every
+   second in a stream), so "check the launcher's access first" means: the
+   launcher's **stored answer** for the Box's own repository
+   (`visibility::stored`, keyed by the Box's stored target, as the card's and
+   the tick's asks store it) must be **an allow given within a window**.
+   Nothing stored, a refusal or an older allow hides. The filter is in the
+   readers only: no row is closed and no dismissal changes, so a warning comes
+   back as it was, dismissed or not, once an allow does.
+   - **Warnings** (`warnings::count`, `shown`, "Dismiss all", "Show them
+     again"): a failing pull
+     request row is shown when a status of some Box of the launcher lists it
+     and that Box's repository has an allow younger than 10 minutes
+     (`warnings::ALLOWED_FOR`). Another readable Box of the launcher keeps a
+     row shown that a refused one also lists, and a renamed repository is
+     judged by the Box's stored name, not the pull request's URL. "Dismiss
+     all" dismisses and "Show them again" undismisses only what is shown, so
+     a hidden row keeps its dismissal either way. The window outlasts the
+     tick's cadence (a running Box is asked every 2 minutes, about 6 in the
+     documented queue), so an active launcher's warnings do not flicker. The
+     tick picks Boxes as before: it skips one while the shared status is
+     younger than 2 minutes and takes the oldest first. A single "Dismiss"
+     judges its row like "Dismiss all": a hidden row is a `404`. A launcher
+     without a token (signed out, app mode after a restart) or in a long
+     backoff loses the warning until their next ask.
+   - **The card** (`pull_status::of`): a fresh status (under 20 s) is given to
+     its launcher without asking only on an allow younger than 80 s
+     (`OWN_ALLOW_SECONDS`, the 20 s freshness plus the 60 s deadline of one
+     ask, so the launcher's own asks always qualify). Otherwise the card hides
+     GitHub's fields (`github_hidden`) and asks nothing beside that status, so
+     another viewer's result is never overwritten. Behind an older status it
+     asks as before, and a failure sets the Box-wide `<key>:failed` as before.
+     `card_would_ask` is unchanged: the tick asks where the card would.
+   - **Fail closed beside a teammate's fresh status** (thieso2's choice A,
+     2026-12-25). Nothing asks with the launcher's token while the shared
+     status is fresh, so a teammate's open card, which keeps it fresh, also
+     keeps the launcher's allow from being renewed. Once that allow is older
+     than 10 minutes the launcher's failing-check warning, title and link are
+     hidden, until the status ages and their own full ask (card or tick)
+     allows them again; the same row then returns, dismissed or not. **A
+     launcher sees a failing-check warning only within 10 minutes of their
+     own last full check.** An access-only ask beside a fresh status, and the
+     tick judging by the launcher's own read, were built and dropped: each
+     review round found a new way for them to overwrite or hold back a
+     teammate's shared result.
+   - **Each Warnings action is one transaction.** "Dismiss", "Dismiss all"
+     and "Show them again" each run in one `db::transaction`, tried once,
+     that first writes to the person's rows (`write_first`), then reads them,
+     judges which are hidden, and writes. The first write takes SQLite's
+     write lock and waits out the busy timeout for it once, as main's one
+     `UPDATE` does; one that read first would fail at once beside another
+     writer (#336). Holding the lock throughout, neither the writer nor
+     another action interleaves into a state main cannot reach, and a hidden
+     row keeps its dismissal. Hidden rows are judged only among the rows the
+     action's update selects. Id bounds and re-checks at the write were tried
+     first and each opened a new interleaving.
+   - **Access answers are stored as on main.** `visibility::store` writes
+     every answer over the one before, dated when it is stored. Ordering
+     answers by when their request started was built and dropped: a request's
+     start says nothing of when GitHub judged it, and each ordering rule
+     reviewed either dropped a newer refusal or let a waiting allow win.
+     Main's races remain, no wider: a slow allow stored after a newer refusal,
+     or a request that read an allow just before a refusal, can show data once
+     until the launcher's next ask.
+   - **A hidden card hides the recorded title and issue state too.** Beside a
+     fresh shared status without the launcher's own allow under 80 s, the card
+     leaves out the title and issue state a webhook recorded, as well as
+     GitHub's fields: a title edited after the launcher lost the repository
+     never shows.
+   - **Residual window**: a launcher who lost access sees a failing-check
+     warning for at most 10 minutes after their last allow, and a fresh
+     status on their card for at most 80 s after it. That is GitHub's last
+     answer to them, never someone else's.
+   - **Other viewers keep what they get today**: a teammate's card, the
+     session page and the session judge's evidence are unchanged. The launcher
+     viewing the session page is not covered by this decision.
+3. **Admin Statistics count check results only of repositories the viewer can
+   read.** An admin's unfiltered totals (`task_view`, `counted_for_an_admin`)
+   still count the shared Boxes they cannot see, with their merges, but their
+   pull requests' `checks_green` is dropped before counting, so such a task is
+   "pull request opened, checks unknown", never "checks green". Which
+   repositories the admin can read is the page's own `readable` set: the
+   repositories of sessions `Visible::of` lets them see (one GitHub ask per
+   repository per view, as before) and their own launches asked live. No new
+   GitHub request. The outcome refresh (`task_outcomes`) still records what
+   it reads; only the reader filters.
 
 ## Consequences
 
@@ -186,8 +287,28 @@ starts each ask only with the launcher's own unexpired token (3).
   failures) or a wait for the reset after the reserve or a rate limit (up to
   an hour), and a launcher whose hour's budget is spent waits for the next
   hour.
-- **Checks on private repositories**: the stock App grants neither `checks`
-  nor `statuses`, so a pull request of a private repository has `checks: none`
-  after the tick, as on the card. thieso2 decided on 2026-12-25 that the
-  Kitchen's GitHub App may ask for `checks: read` and `statuses: read`
-  (read-only); the manifest change is a pull request of its own after #600.
+- **Checks on private repositories**: thieso2 decided on 2026-12-25 that the
+  Kitchen's GitHub App asks for `checks: read` and `statuses: read`
+  (read-only). The manifest asks for both (`github_app::PULL_STATUS_PERMISSIONS`),
+  so an App registered from now on has them. An App registered before does
+  not take over a changed manifest: its owner adds both on GitHub, and then
+  an owner of each installation's account accepts them. Until then GitHub
+  keeps the installation at its old permissions, its tokens cannot read a
+  private repository's checks, and the card and the tick show `checks: none`
+  as before. The card does not tell "not granted" from "no checks"; the
+  App's page (`/admin/github-app`, `sc kitchen github-app`) does: it asks
+  GitHub what the App asks for now (`GET /app`, waited for 5 s at most,
+  beside the installation sync and every repository the page asks about, so
+  it adds no time to them) and, once the App asks,
+  names each installation that has not granted them. The card and the tick
+  read with people's sign-in tokens, so on a Kitchen deployed with a
+  separate sign-in App (`--github-client-id`) that App needs both
+  permissions too. The Kitchen holds no credential that says what that App
+  asks for or what its installations grant (an admin's token can be of an
+  older sign-in App, and one person's token sees only some installations), so
+  the App's page shows a note of what it needs and does not judge it. A `none` read just before the approval is cached under
+  `pull-checks:` for up to 10 minutes. A Box's default App token gets neither
+  permission in `app` mode; a repository's reviewed `[[github.grants]]` can
+  ask for them, and a launcher token carries them (accepted by thieso2 on
+  2026-12-25, see "Decision: check results after lost access"). The operator's steps are in
+  `docs/admin-developer-quickstart.html`, "3c. Deploy the Kitchen".

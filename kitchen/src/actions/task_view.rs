@@ -133,7 +133,7 @@ pub async fn of(viewer: &mut Viewer<'_>, visible: &mut Visible, query: &TaskQuer
     let pulls = task_outcomes::of_repositories(&sessions.iter().map(repository_of).collect()).await?;
     let (readable, github_failed) = readable(viewer, visible, &sessions, &pulls).await?;
     let repository_sessions = repository_sessions(&sessions, from, filters.repository.as_deref());
-    let every = tasks_of(sessions, &archive_ids, &readable, from).await?;
+    let every = tasks_of(sessions, &archive_ids, &readable, &readable, from).await?;
     let tasks: Vec<&Task> = every.iter().filter(|task| filters.admits(task)).collect();
 
     let filtered = filters.repository.is_some() || filters.agent.is_some() || filters.size.is_some();
@@ -146,7 +146,7 @@ pub async fn of(viewer: &mut Viewer<'_>, visible: &mut Visible, query: &TaskQuer
     } else {
         let all_ids: Vec<u64> = archive_ids.iter().chain(&others).copied().collect();
         let sessions = counted(rows(&all_ids, from).await?);
-        let mut known = readable;
+        let mut known = readable.clone();
         known.extend(
             sessions
                 .iter()
@@ -154,7 +154,7 @@ pub async fn of(viewer: &mut Viewer<'_>, visible: &mut Visible, query: &TaskQuer
                 .map(repository_of),
         );
         let repository_sessions = self::repository_sessions(&sessions, from, None);
-        let all = tasks_of(sessions, &all_ids, &known, from).await?;
+        let all = tasks_of(sessions, &all_ids, &known, &readable, from).await?;
         Totals::of(
             &all.iter().collect::<Vec<_>>(),
             weeks,
@@ -223,11 +223,14 @@ impl Totals {
     }
 }
 
-/// The tasks of these sessions in the range, with the outcomes kept of `repositories`.
+/// The tasks of these sessions in the range, with the outcomes kept of `repositories`, and whether
+/// their checks passed only for those of `checks_of`, the repositories the person may read: an
+/// admin's totals count other repositories' merges, never their check results (ADR-0007).
 async fn tasks_of(
     sessions: Vec<Counted>,
     archive_ids: &[u64],
     repositories: &HashSet<(String, String)>,
+    checks_of: &HashSet<(String, String)>,
     from: Timestamp,
 ) -> laravel::Result<Vec<Task>> {
     let branches: HashMap<u64, String> = Archive::query()
@@ -237,7 +240,12 @@ async fn tasks_of(
         .into_iter()
         .map(|archive| (archive.id, archive.branch))
         .collect();
-    let pulls = task_outcomes::of_repositories(repositories).await?;
+    let mut pulls = task_outcomes::of_repositories(repositories).await?;
+    for pull in &mut pulls {
+        if !checks_of.contains(&(pull.owner.clone(), pull.repo.clone())) {
+            pull.checks_green = None;
+        }
+    }
 
     Ok(task_stats::tasks(sessions, &branches, &pulls)
         .into_iter()

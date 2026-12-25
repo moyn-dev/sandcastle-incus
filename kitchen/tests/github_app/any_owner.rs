@@ -23,7 +23,7 @@ fn network_kitchen() -> Application {
 
 /// Everything a Box needs, without `members: read`.
 fn box_granted() -> Value {
-    json!({ "contents": "write", "issues": "write", "metadata": "read", "packages": "read", "pull_requests": "write" })
+    json!({ "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "packages": "read", "pull_requests": "write", "statuses": "read" })
 }
 
 /// An installation on every repository of `login`, of GitHub's `kind`, `None` for an answer

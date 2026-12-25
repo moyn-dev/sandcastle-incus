@@ -47,7 +47,8 @@ fn private_key() -> &'static str {
     })
 }
 
-/// Everything the manifest asks for.
+/// Everything the manifest asks for but the checks, which an installation may not have accepted
+/// yet (ADR-0007).
 pub fn granted() -> Value {
     json!({
         "contents": "write",
