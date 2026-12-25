@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 
 use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, RateLimited};
 use crate::actions::launch::{self, BoxName, Checked, FirstThread, Found, LaunchTarget, Refusal, TargetKind, Which};
-use crate::actions::workstations::LinkChoice;
+use crate::actions::workstations::{self, LinkChoice};
 use crate::actions::{github_grant, jobs, membership, sc};
 use crate::config::box_token::BoxTokenMode;
 use crate::models::{BoxRecord, CliSignIn, CliToken, Job, JobKind, LaunchResult, SignInState, User};
@@ -412,6 +412,9 @@ pub async fn launch(
     link: Option<LinkChoice>,
 ) -> laravel::Result<CliLaunch> {
     if let Some(launched) = launched(user, &target, which).await? {
+        if let (Some(choice), CliLaunch::Box { name, .. }) = (link, &launched) {
+            keep_choice(user, name, choice).await?;
+        }
         return Ok(keeping_threads(launched, thread.is_some()));
     }
     let github = match source.token(user).await {
@@ -452,6 +455,22 @@ pub async fn launch(
             }
         },
     )
+}
+
+/// A Box that is ready or launching already takes a Link to the caller gave without a Launch:
+/// the choice is the Box's, not the Launch's.
+async fn keep_choice(user: &User, name: &BoxName, choice: LinkChoice) -> laravel::Result<()> {
+    if !workstations::may_choose(user.id, choice).await? {
+        return Err(laravel::abort_with(422, workstations::NOT_YOURS));
+    }
+    if let Some(record) = BoxRecord::first_where(BoxRecord::machine.eq(name.as_str())).await?
+        && record.user_id == user.id
+        && record.link_to() != choice
+    {
+        workstations::choose(&record, choice).await?;
+    }
+
+    Ok(())
 }
 
 /// A Box that is ready or launching already would not get the launcher's first thread. The Box a

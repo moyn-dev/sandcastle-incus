@@ -6,9 +6,10 @@ use serde_json::{Value, json};
 use crate::actions::cli::{self, CliLaunch};
 use crate::actions::github::GitHubSource;
 use crate::actions::launch::{self, BoxName, FirstThread, Found, LaunchTarget, Outcome, Refusal, Which};
-use crate::actions::workstations::LinkChoice;
+use crate::actions::workstations::{self, LinkChoice};
 use crate::actions::{owners, sc};
 use crate::config::github::GitHub;
+use crate::http::cli_json;
 use crate::models::User;
 
 #[laravel::input]
@@ -21,6 +22,8 @@ pub struct CliLaunchInput {
     new: Option<bool>,
     /// The client's key for a request for another Box: a retry with it finds the Box it made.
     request_id: Option<String>,
+    /// The Box's Link to: `auto`, `none` or the name of one of the caller's Workstations.
+    link_to: Option<String>,
 }
 
 /// `sc connect <target>`: the person's Box for what they typed, ready, or launching.
@@ -44,8 +47,15 @@ pub async fn store(
         input.as_ref().and_then(|input| input.new) == Some(true),
         input.as_ref().and_then(|input| input.request_id.as_deref()),
     );
+    let link = match input.as_ref().and_then(|input| input.link_to.as_deref()) {
+        Some(typed) => match workstations::typed(user.id, typed).await? {
+            Some(choice) => Some(choice),
+            None => return Ok(cli_json::invalid("link_to", workstations::NOT_YOURS)),
+        },
+        None => None,
+    };
     let (status, body) = match which {
-        Ok(which) => launch(&user, GitHubSource::Cli(&token), typed, thread, &which, None, &github).await?,
+        Ok(which) => launch(&user, GitHubSource::Cli(&token), typed, thread, &which, link, &github).await?,
         Err(invalid) => error(StatusCode::UNPROCESSABLE_ENTITY, &invalid.to_string()),
     };
     Ok((status, Json(body)).into_response())

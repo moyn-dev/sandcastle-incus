@@ -3,7 +3,7 @@ use laravel::prelude::*;
 use serde_json::json;
 
 use crate::actions::github::GitHubSource;
-use crate::actions::{job_list, job_toast, warnings};
+use crate::actions::{job_list, job_toast, warnings, workstations};
 use crate::http::list_page;
 use crate::models::User;
 
@@ -17,6 +17,7 @@ impl inertia::Middleware for HandleInertiaRequests {
         let counted_session = toast_session.clone();
         let counted_user = user.clone();
         let warned_user = user.clone();
+        let linking_user = user.as_ref().map(|user| user.id);
 
         Ok(props! {
             status => request.session().ok().and_then(|session| session.get::<String>("status")),
@@ -37,6 +38,13 @@ impl inertia::Middleware for HandleInertiaRequests {
                     return Ok(None);
                 };
                 job_list::running(GitHubSource::Session(&session), &user).await
+            }),
+            // The header's Link to beside the launch field: `W-<n>` and name, never more.
+            workstations => inertia::lazy(async move || -> laravel::Result<Option<Vec<serde_json::Value>>> {
+                let Some(user_id) = linking_user else {
+                    return Ok(None);
+                };
+                Ok(Some(workstations::named(&workstations::owned(user_id).await?)))
             }),
             warnings_count => inertia::lazy(async move || -> laravel::Result<Option<u64>> {
                 let Some(user) = warned_user else {

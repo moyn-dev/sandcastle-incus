@@ -76,6 +76,12 @@ impl Access {
         }
     }
 
+    /// Whether a link at this access may run agents and commands on the Box: every level but
+    /// `read-only`. What such a Workstation did there stays until the Box is relaunched or deleted.
+    pub fn operates(self) -> bool {
+        self.scopes().contains(&OPERATE)
+    }
+
     /// The scopes of the session a link at this access makes on the Box (ADR-0008, "Facts").
     pub fn scopes(self) -> &'static [&'static str] {
         match self {
@@ -117,6 +123,35 @@ impl LinkChoice {
             (StoredLinkChoice::DontLink, _) | (StoredLinkChoice::Workstation, None) => Self::DontLink,
             (StoredLinkChoice::Workstation, Some(id)) => Self::Workstation(WorkstationId(id)),
         }
+    }
+
+    /// The choice as a form, `sc box launch --link-to` and `launch_box` write it: `auto`, `none`
+    /// or the Workstation's `W-<n>`.
+    pub fn word(self) -> String {
+        match self {
+            Self::Automatic => "auto".to_owned(),
+            Self::DontLink => "none".to_owned(),
+            Self::Workstation(id) => id.to_string(),
+        }
+    }
+
+    /// The choice a caller typed: `auto`, `none`, or one of `own` by its `W-<n>` or its name.
+    /// `own` must be the Workstations of the Box's launcher alone, because names are not unique
+    /// across people (decision 5). `None` names none of them.
+    pub fn chosen(typed: &str, own: &[(WorkstationId, &str)]) -> Option<Self> {
+        let typed = typed.trim();
+        match typed {
+            "auto" => return Some(Self::Automatic),
+            "none" => return Some(Self::DontLink),
+            _ => {}
+        }
+        let by_id = typed
+            .parse::<WorkstationId>()
+            .ok()
+            .filter(|id| own.iter().any(|(own, _)| own == id));
+        by_id
+            .or_else(|| own.iter().find(|(_, name)| *name == typed).map(|(id, _)| *id))
+            .map(Self::Workstation)
     }
 
     /// The two columns that hold the choice.
@@ -211,6 +246,89 @@ pub fn resolve(facts: &BoxFacts, rules: &[Rule], workstations: &[Registered]) ->
         .iter()
         .any(|workstation| workstation.id == chosen && workstation.user_id == facts.user_id)
         .then_some(chosen)
+}
+
+/// The Workstation the person's rules give a target before it has a Box, or `None` for Don't
+/// link: what Automatic would choose. `repository_id` is GitHub's id when a Box of the target
+/// already records it; without it a repository rule matches by name.
+pub fn automatic(
+    user_id: u64,
+    owner: &str,
+    repo: &str,
+    repository_id: Option<u64>,
+    rules: &[Rule],
+    workstations: &[Registered],
+) -> Option<WorkstationId> {
+    let facts = BoxFacts {
+        user_id,
+        owner,
+        repo,
+        repository_id,
+        choice: LinkChoice::Automatic,
+    };
+    resolve(&facts, rules, workstations)
+}
+
+/// What a refused Link to says: the name a caller gave is none of their own Workstations.
+pub const NOT_YOURS: &str = "Link to takes auto, none, or the name of one of your Workstations.";
+
+/// The person's Workstations, oldest first.
+pub async fn owned(user_id: u64) -> laravel::Result<Vec<crate::models::Workstation>> {
+    crate::models::Workstation::query()
+        .filter(crate::models::Workstation::user_id.eq(user_id))
+        .order_by(crate::models::Workstation::id.asc())
+        .get()
+        .await
+}
+
+/// The person's Workstations as a choice lists them: `W-<n>` and name, nothing else.
+pub fn named(own: &[crate::models::Workstation]) -> Vec<serde_json::Value> {
+    own.iter()
+        .map(|workstation| serde_json::json!({ "id": workstation.workstation_id(), "name": workstation.name }))
+        .collect()
+}
+
+/// The choice a person typed (`auto`, `none`, or one of their own Workstations by name or
+/// `W-<n>`), looked up among their own Workstations alone. `None` names none of them.
+pub async fn typed(user_id: u64, typed: &str) -> laravel::Result<Option<LinkChoice>> {
+    let own = owned(user_id).await?;
+    let named: Vec<(WorkstationId, &str)> = own
+        .iter()
+        .map(|workstation| (workstation.workstation_id(), workstation.name.as_str()))
+        .collect();
+
+    Ok(LinkChoice::chosen(typed, &named))
+}
+
+/// Whether a choice may be a Box's of this launcher: a Workstation choice must name one of
+/// theirs (decision 5).
+pub async fn may_choose(launcher_id: u64, choice: LinkChoice) -> laravel::Result<bool> {
+    let LinkChoice::Workstation(id) = choice else {
+        return Ok(true);
+    };
+    let theirs = crate::models::Workstation::first_where(
+        crate::models::Workstation::id.eq(id.0) & crate::models::Workstation::user_id.eq(launcher_id),
+    )
+    .await?;
+
+    Ok(theirs.is_some())
+}
+
+/// Sets a Box's Link to and reconciles that Box, so a Workstation it left loses its sessions
+/// there. A reconcile that cannot run now is logged: the sweep comes back to it.
+pub async fn choose(record: &crate::models::BoxRecord, choice: LinkChoice) -> laravel::Result<()> {
+    let (stored, workstation) = choice.columns();
+    let mut record = record.clone();
+    laravel::model::update!(record {
+        link_choice: stored,
+        link_workstation_id: workstation,
+    })
+    .await?;
+    if let Err(error) = crate::actions::workstation_links::reconcile(&record).await {
+        tracing::warn!(r#box = %record.machine, %error, "a Box's Workstation links were not reconciled yet; the sweep tries again");
+    }
+
+    Ok(())
 }
 
 /// Removes a Workstation: its row goes, so its key fails at the next request, and its rules,
@@ -431,6 +549,43 @@ mod tests {
     }
 
     #[test]
+    fn automatic_follows_the_rules_for_a_target() {
+        let all = workstations();
+        let rules = [
+            rule(RuleScope::Owner, "moyn-dev", Some(BUSINESS)),
+            rule(RuleScope::EverythingElse, "", Some(PRIVATE)),
+        ];
+
+        assert_eq!(automatic(ME, "Moyn-Dev", "widgets", None, &rules, &all), Some(BUSINESS));
+        assert_eq!(automatic(ME, "thieso2", "dotfiles", None, &rules, &all), Some(PRIVATE));
+        assert_eq!(automatic(ME, "thieso2", "dotfiles", None, &rules[..1], &all), None);
+        assert_eq!(automatic(OTHER, "moyn-dev", "widgets", None, &rules, &all), None);
+    }
+
+    #[test]
+    fn a_typed_choice_names_only_my_own_workstations() {
+        let own = [(BUSINESS, "laptop"), (PRIVATE, "home")];
+
+        assert_eq!(LinkChoice::chosen("auto", &own), Some(LinkChoice::Automatic));
+        assert_eq!(LinkChoice::chosen(" none ", &own), Some(LinkChoice::DontLink));
+        assert_eq!(LinkChoice::chosen("home", &own), Some(LinkChoice::Workstation(PRIVATE)));
+        assert_eq!(
+            LinkChoice::chosen("W-10", &own),
+            Some(LinkChoice::Workstation(BUSINESS))
+        );
+        assert_eq!(LinkChoice::chosen("W-12", &own), None, "another person's id");
+        assert_eq!(LinkChoice::chosen("Laptop", &own), None, "a name is exact");
+        assert_eq!(LinkChoice::chosen("", &own), None);
+        for choice in [
+            LinkChoice::Automatic,
+            LinkChoice::DontLink,
+            LinkChoice::Workstation(BUSINESS),
+        ] {
+            assert_eq!(LinkChoice::chosen(&choice.word(), &own), Some(choice));
+        }
+    }
+
+    #[test]
     fn each_access_is_t3s_word_with_its_scopes() {
         for access in Access::ALL {
             assert_eq!(serde_json::to_value(access).unwrap(), access.as_flag());
@@ -439,6 +594,13 @@ mod tests {
         assert_eq!(Access::ReadOnly.scopes(), [READ]);
         assert_eq!(Access::AutoAcceptEdits.scopes(), Access::Auto.scopes());
         assert_eq!(Access::ApprovalRequired.scopes(), [READ, OPERATE]);
+        assert!(!Access::ReadOnly.operates());
+        assert!(
+            Access::ALL
+                .iter()
+                .filter(|access| **access != Access::ReadOnly)
+                .all(|access| access.operates())
+        );
         assert_eq!(
             Access::FullAccess.scopes(),
             [READ, OPERATE, "settings:write", "source-control:write"]

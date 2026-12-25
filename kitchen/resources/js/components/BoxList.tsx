@@ -1,17 +1,19 @@
-import { Link } from '@inertiajs/react';
+import { Link, router, usePage } from '@inertiajs/react';
 import { memo, useEffect, useReducer, useState, type ReactNode } from 'react';
 
 import useBoxStatus, { activity as activityOf, threads as threadsOf, usage as usageOf } from '@/hooks/useBoxStatus';
 import useNow from '@/hooks/useNow';
 import type { ListPage } from '@/types/boxes';
 import type { HeldCard } from '@/types/dashboard';
-import type { ActivityPoint, BoxActivity, BoxUsage } from '@/types/lists';
+import type { ActivityPoint, BoxActivity, BoxLinkTo, BoxUsage } from '@/types/lists';
+import type { SharedProps } from '@/types/shared';
 import BoxButtons, { RelaunchButton } from './BoxButtons';
 import BoxChanges, { ChangesLine, type Confirm } from './BoxChanges';
 import Age, { duration } from './Age';
 import BoxIcon from './BoxIcon';
 import { githubOf } from './cardGitHub';
 import JobStateTag from './JobStateTag';
+import LinkToSelect from './LinkToSelect';
 import Sparkline from './Sparkline';
 import T3Sheet from './T3Sheet';
 import ThreadLines from './ThreadLines';
@@ -23,6 +25,39 @@ import WorkProgress, { TargetBadge } from './WorkProgress';
 
 const states = { running: 'Running', stopped: 'Stopped', absent: 'Not on Sandcastle', unknown: 'Unknown' };
 const flame = 'bg-orange-500/15 text-orange-800 dark:text-orange-300';
+
+/**
+ * The Box's Link to on its launcher's card (ADR-0008): the choice, changeable here, and the
+ * Workstation that links the Box now. Hidden when the person has no Workstation and the Box
+ * follows the rules.
+ */
+function LinkToLine({ machine, link, from }: { machine: string; link: BoxLinkTo; from: ListPage }) {
+    const workstations = usePage<SharedProps>().props.workstations ?? [];
+    const [saving, setSaving] = useState(false);
+    if (workstations.length === 0 && link.choice === 'auto') return null;
+    return (
+        <label className="flex flex-wrap items-center gap-2 text-xs text-muted">
+            Link to
+            <LinkToSelect
+                value={link.choice}
+                automatic={link.choice === 'auto' ? link.workstation : undefined}
+                disabled={saving}
+                className="mt-0 w-auto py-0.5 text-xs"
+                onChange={(value) =>
+                    router.put(
+                        `/boxes/${machine}/link`,
+                        { link_to: value, return: from },
+                        {
+                            preserveScroll: true,
+                            onStart: () => setSaving(true),
+                            onFinish: () => setSaving(false),
+                        },
+                    )
+                }
+            />
+        </label>
+    );
+}
 
 function DeviceLine({ devices }: { devices: T3['devices'] }) {
     const connected = devices.filter((d) => d.connected).length;
@@ -416,6 +451,7 @@ const Card = memo(function Card({ box, from, expired }: { box: HeldCard; from: L
                         </Link>
                     </div>
                 )}
+                {box.mine && box.link_to && <LinkToLine machine={box.machine} link={box.link_to} from={from} />}
                 {box.work && (
                     <div className="text-xs text-muted">
                         {box.work === 'clean' ? 'work all pushed' : 'work not pushed'}

@@ -141,9 +141,9 @@ const TOOLS: &[Tool] = &[
     ),
     tool(
         "launch_box",
-        "Launch a repository, issue or pull request. Optionally wait for the job. Without new it is your first Box for the target: a Box that is ready or launching already is returned, not started again, and existing, started and note say so. new: true launches another Box beside the ones you have, named <first name>-i2, -i3 and so on; an issue's or a pull request's works on its own branch box/<its name>, a pull request's started from its head; a repository's on the default branch. Give new a request_id of your choosing and pass the same one to retry safely: it returns the Box that request made. With a message the Box starts that thread (title and model optional, as for start_thread) in place of the default one that reads the issue or pull request; a Box that is ready or launching already answers 409, so use start_thread there.",
+        "Launch a repository, issue or pull request. Optionally wait for the job. Without new it is your first Box for the target: a Box that is ready or launching already is returned, not started again, and existing, started and note say so. new: true launches another Box beside the ones you have, named <first name>-i2, -i3 and so on; an issue's or a pull request's works on its own branch box/<its name>, a pull request's started from its head; a repository's on the default branch. Give new a request_id of your choosing and pass the same one to retry safely: it returns the Box that request made. With a message the Box starts that thread (title and model optional, as for start_thread) in place of the default one that reads the issue or pull request; a Box that is ready or launching already answers 409, so use start_thread there. link_to sets which of your Workstations links the Box: auto (your rules decide), none (no Workstation), or the name of one of your Workstations; the Box keeps it at a relaunch. Without link_to a new Box is auto and an existing one keeps its choice.",
         &["target"],
-        &["wait", "new", "request_id", "message", "title", "model"],
+        &["wait", "new", "request_id", "message", "title", "model", "link_to"],
     ),
     tool(
         "job_log",
@@ -245,6 +245,9 @@ impl Tool {
                 json!({"type":"string","minLength":1,"description":"A Box's ID such as B-42, or a machine name."})
             }
             "wait" => json!({"type":"boolean"}),
+            "link_to" => {
+                json!({"type":"string","minLength":1,"description":"auto, none, or the name of one of your Workstations."})
+            }
             "new" => {
                 json!({"type":"boolean","description":"Launch another Box for the target, beside the ones you have."})
             }

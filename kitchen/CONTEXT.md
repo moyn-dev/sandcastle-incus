@@ -398,7 +398,13 @@ Which Workstation a Box belongs to: Automatic, Don't link, or one Workstation.
 It is the Box's own choice and stays at a relaunch. Automatic follows the
 person's rules: a repository rule, then an owner rule, then everything else.
 With no rule, a Box is not linked. A Launch only stores the choice. It never
-links. ADR-0008, decisions 5 to 8 and 14.
+links. The person chooses it beside the header's launch field, on the launch
+page (where Automatic names the Workstation the rules give, or says Don't
+link), on the Box's card (its launcher alone), with `sc box launch --link-to`
+and with `launch_box`'s `link_to`: `auto`, `none` or the name of one of the
+person's own Workstations. Without one, a new Box is Automatic and a relaunched
+Box keeps its choice. The rules are kept in Settings. ADR-0008, decisions 5 to
+8, 14 and 21.
 
 ## Workstation sign-up
 

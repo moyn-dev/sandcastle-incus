@@ -10,6 +10,7 @@ use crate::actions::github::{self, IssueState};
 use crate::actions::pairing;
 use crate::actions::sc;
 use crate::actions::visibility::{self, Viewer};
+use crate::actions::workstation_links;
 use crate::http::handlers::home;
 use crate::http::handlers::launch::{job_summary, target_props};
 use crate::models::{Archive, BoxId, BoxRecord, Job, JobKind, LaunchResult, TargetState, User, Work};
@@ -73,6 +74,9 @@ pub struct BoxRow {
     /// The Box's newest job.
     pub job: Option<Value>,
     pub herdr_link: Option<String>,
+    /// The Box's Link to, on the launcher's own rows alone: another person's Workstations are
+    /// theirs.
+    pub link_to: Option<LinkTo>,
     /// Whether the Box's newest job is a launch that has not finished.
     #[serde(skip)]
     pub launching: bool,
@@ -84,6 +88,14 @@ impl BoxRow {
     pub fn active(&self) -> bool {
         self.launching || matches!(self.state, "running" | "unknown")
     }
+}
+
+/// A Box's Link to as its launcher's card shows it: the choice (`auto`, `none` or `W-<n>`) and
+/// the name of the Workstation that links the Box now, `None` for none.
+#[derive(Debug, Clone, Serialize)]
+pub struct LinkTo {
+    pub choice: String,
+    pub workstation: Option<String>,
 }
 
 /// The pairing links a person asked a Box for, while they are valid.
@@ -263,6 +275,11 @@ pub async fn rows(
     let launcher_ids: Vec<u64> = seen.iter().map(|(record, _)| record.user_id).collect();
     let launchers = User::query().filter(User::id.is_in(launcher_ids)).get().await?;
     let project = sc::project()?;
+    let own = if seen.iter().any(|(record, _)| record.user_id == viewer.user.id) {
+        Some(workstation_links::Owned::of(viewer.user.id).await?)
+    } else {
+        None
+    };
 
     let mut boxes = Vec::new();
     for (record, access) in seen {
@@ -289,7 +306,15 @@ pub async fn rows(
         let state = home::state(machines, &record.machine);
         let newest = jobs.iter().find(|job| job.machine == record.machine);
         let work = record.work_since_launch();
+        let link_to = own
+            .as_ref()
+            .filter(|_| record.user_id == viewer.user.id)
+            .map(|own| LinkTo {
+                choice: record.link_to().word(),
+                workstation: own.resolve(&record).map(|workstation| workstation.name.clone()),
+            });
         boxes.push(BoxRow {
+            link_to,
             id: record.box_id(),
             path: format!("{project}/{}", record.machine),
             target: target_props(&target),

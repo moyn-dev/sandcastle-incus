@@ -14,7 +14,7 @@ use crate::actions::delete::{self, Started};
 use crate::actions::github::{GitHubSource, GitHubTokenNeeded};
 use crate::actions::stats_view;
 use crate::actions::visibility::Viewer;
-use crate::actions::{jobs, launch, pairing, reach, stop};
+use crate::actions::{jobs, launch, pairing, reach, stop, workstations};
 use crate::config::github::GitHub;
 use crate::config::herdr::Herdr;
 use crate::http::handlers::{box_list::listing, cli_jobs, cli_launches, cli_me};
@@ -138,7 +138,15 @@ async fn launch(user: &User, args: &Value) -> laravel::Result<Value> {
     let thread = launch::FirstThread::given(args["message"].as_str(), args["title"].as_str(), args["model"].as_str());
     let which = launch::Which::parse(None, args["new"] == true, args["request_id"].as_str())
         .map_err(|invalid| laravel::abort_with(422, invalid.to_string()))?;
-    let (status, mut answer) = cli_launches::launch(user, SOURCE, typed, thread, &which, None, github).await?;
+    let link = match args["link_to"].as_str() {
+        Some(typed) => Some(
+            workstations::typed(user.id, typed)
+                .await?
+                .ok_or_else(|| laravel::abort_with(422, format!("link_to: {}", workstations::NOT_YOURS)))?,
+        ),
+        None => None,
+    };
+    let (status, mut answer) = cli_launches::launch(user, SOURCE, typed, thread, &which, link, github).await?;
     if status == StatusCode::PRECONDITION_REQUIRED {
         return Err(GitHubTokenNeeded.into());
     }

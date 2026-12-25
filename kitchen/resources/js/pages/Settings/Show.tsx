@@ -1,9 +1,11 @@
 import { Link, usePage } from '@inertiajs/react';
 import { useState, type ReactNode } from 'react';
 
+import SettingsWorkstations from '@/components/SettingsWorkstations';
 import When from '@/components/When';
 import AppLayout from '@/layouts/AppLayout';
 import type { SharedProps } from '@/types/shared';
+import type { ListedWorkstation, WorkstationAccess, WorkstationRule } from '@/types/workstations';
 
 interface Props {
     version: string;
@@ -15,6 +17,11 @@ interface Props {
     cli_tokens: { name: string; created_at: string; last_used_at: string | null }[];
     mcp_url: string;
     cleanup: { mode: 'off' | 'report' | 'act'; idle_days: string; stopped_days: string; closed_days: string };
+    /** The person's Workstations and rules (ADR-0008). Never a key or a hash. */
+    workstations: { list: ListedWorkstation[]; rules: WorkstationRule[] };
+    /** `sc workstation sign-up --kitchen <APP_URL>`. */
+    sign_up_command: string;
+    access_levels: WorkstationAccess[];
     /** The pages Settings links to; the secrets pages are those of the repositories of the person's Boxes. */
     links: {
         jot: string;
@@ -74,6 +81,9 @@ export default function Show({
     cli_tokens,
     mcp_url,
     cleanup,
+    workstations,
+    sign_up_command,
+    access_levels,
     links,
 }: Props) {
     const { user } = usePage<SharedProps>().props;
@@ -137,6 +147,13 @@ export default function Show({
                         MCP endpoint <code>{mcp_url}</code>
                     </Row>
                 </Card>
+                <SettingsWorkstations
+                    workstations={workstations.list}
+                    rules={workstations.rules}
+                    levels={access_levels}
+                    signUp={sign_up_command}
+                    Card={Card}
+                />
                 <Card title="Boxes">
                     <Row action={<Link href={links.cleanup}>Open</Link>}>
                         <Link href={links.cleanup}>Cleanup</Link>{' '}

@@ -413,6 +413,12 @@ pub async fn start(
     link: Option<LinkChoice>,
     update_t3: bool,
 ) -> laravel::Result<Result<Started, Refusal>> {
+    // `check` made sure a Box that exists is the person's, so the person is its launcher.
+    if let Some(choice) = link
+        && !crate::actions::workstations::may_choose(user.id, choice).await?
+    {
+        return Err(laravel::abort_with(422, crate::actions::workstations::NOT_YOURS));
+    }
     // Another Box is claimed by its record before its job.
     let (claimed, found) = match &checked.picked {
         Picked::Another {

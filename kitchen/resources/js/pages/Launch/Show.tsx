@@ -1,8 +1,11 @@
 import { Form, Link } from '@inertiajs/react';
+import { useState } from 'react';
 
 import JobStateTag from '@/components/JobStateTag';
+import LinkToSelect from '@/components/LinkToSelect';
 import AppLayout from '@/layouts/AppLayout';
 import type { JobSummary, Target } from '@/types/boxes';
+import type { LinkChoiceWord, NamedWorkstation } from '@/types/workstations';
 
 interface Props {
     target: Target;
@@ -16,9 +19,40 @@ interface Props {
     boxes: { machine: string; branch: string; job: JobSummary | null }[];
     /** The key of this page's "Launch another": a second submit finds the Box the first made. */
     request_id: string | null;
+    /**
+     * Link to: the first Box's own choice (`auto` before it exists), and the Workstation the
+     * person's rules give this target, `null` for Don't link. `null` on a refusal.
+     */
+    link_to: { choice: LinkChoiceWord; automatic: string | null; workstations: NamedWorkstation[] } | null;
 }
 
-export default function Show({ target, title, branch, refusal, box, boxes, request_id }: Props) {
+function LinkToField({
+    link,
+    setLink,
+    automatic,
+}: {
+    link: LinkChoiceWord;
+    setLink: (value: LinkChoiceWord) => void;
+    automatic: string | null;
+}) {
+    return (
+        <label className="flex flex-wrap items-center gap-2">
+            Link to
+            <LinkToSelect
+                name="link_to"
+                value={link}
+                onChange={setLink}
+                automatic={automatic}
+                className="mt-0 w-auto"
+            />
+            <span className="text-sm text-muted">which of your Workstations links the Box; it keeps the choice</span>
+        </label>
+    );
+}
+
+export default function Show({ target, title, branch, refusal, box, boxes, request_id, link_to }: Props) {
+    const [link, setLink] = useState<LinkChoiceWord>(link_to?.choice ?? 'auto');
+    const [another, setAnother] = useState<LinkChoiceWord>('auto');
     const busy = box?.job && (box.job.state === 'queued' || box.job.state === 'running');
 
     return (
@@ -89,6 +123,9 @@ export default function Show({ target, title, branch, refusal, box, boxes, reque
                                             </label>
                                         </details>
                                     )}
+                                    {link_to && (
+                                        <LinkToField link={link} setLink={setLink} automatic={link_to.automatic} />
+                                    )}
                                     <button type="submit" disabled={processing} className="primary">
                                         {box ? 'Launch again' : 'Launch'}
                                     </button>
@@ -108,6 +145,9 @@ export default function Show({ target, title, branch, refusal, box, boxes, reque
                             </p>
                             <input type="hidden" name="another" value="true" />
                             {request_id && <input type="hidden" name="request_id" value={request_id} />}
+                            {link_to && (
+                                <LinkToField link={another} setLink={setAnother} automatic={link_to.automatic} />
+                            )}
                             <button type="submit" disabled={processing}>
                                 Launch another
                             </button>

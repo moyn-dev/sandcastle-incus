@@ -9,7 +9,7 @@ use crate::http::handlers::{
     repository_secrets, sc_connect, settings, sign_out, simulated_sign_in, stats, stats_session_evaluations,
     stats_session_exports, stats_session_ratings, stats_sessions, tools, warning_counts, warning_dismissals, warnings,
 };
-use crate::http::handlers::{cli_approval, workstation_approval};
+use crate::http::handlers::{box_links, cli_approval, workstation_approval, workstation_rules, workstations};
 use crate::http::handlers::{terminal, terminal_socket};
 
 pub fn routes(route: &mut Router) {
@@ -30,6 +30,12 @@ pub fn routes(route: &mut Router) {
 
     route.get("/settings/workstations/approve", workstation_approval::show);
     route.post("/settings/workstations/approve", workstation_approval::store);
+    // A person's Workstations and rules (ADR-0008), on the Settings page.
+    route.put("/settings/workstations/{workstation}", workstations::update);
+    route.delete("/settings/workstations/{workstation}", workstations::destroy);
+    route.post("/settings/workstation-rules", workstation_rules::store);
+    route.put("/settings/workstation-rules/{rule}", workstation_rules::update);
+    route.delete("/settings/workstation-rules/{rule}", workstation_rules::destroy);
 
     route.get("/jobs/{job}", jobs::show);
 
@@ -41,6 +47,7 @@ pub fn routes(route: &mut Router) {
 
     route.delete("/boxes/{machine}", boxes::destroy);
     route.post("/boxes/{machine}/stop", box_stops::store);
+    route.put("/boxes/{machine}/link", box_links::update);
     route.get("/archives/{archive}", archives::show);
     route.get("/archives/{archive}/download", archive_downloads::show);
     route.get("/archives/{archive}/sessions/{session}", archive_sessions::show);
