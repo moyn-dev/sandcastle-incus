@@ -31,13 +31,19 @@ pub const PACKAGES: (&str, &str) = ("packages", "read");
 /// What the Kitchen reads of its organization: the membership check.
 pub const ORGANIZATION_PERMISSIONS: &[(&str, &str)] = &[("members", "read")];
 
-/// What the App asks GitHub for: what a Box needs and what the Kitchen reads of the
-/// organization. The manifest, the setup page and the status page read this, and a Box's mint
+/// What the Kitchen reads to show a pull request's checks on its Box's card and in Warnings
+/// (ADR-0007). A Box's token never gets them. An installation that has not granted them still
+/// serves every Box; its private repositories' pull requests show `checks: none`.
+pub const PULL_STATUS_PERMISSIONS: &[(&str, &str)] = &[("checks", "read"), ("statuses", "read")];
+
+/// What the App asks GitHub for: what a Box needs, what the Kitchen reads of the
+/// organization and of a pull request's checks. The manifest, the setup page and the status page read this, and a Box's mint
 /// reads [`BOX_PERMISSIONS`], so the two cannot drift.
 pub fn permissions() -> Vec<(&'static str, &'static str)> {
     let mut all: Vec<_> = BOX_PERMISSIONS
         .iter()
         .chain(ORGANIZATION_PERMISSIONS)
+        .chain(PULL_STATUS_PERMISSIONS)
         .chain([&PACKAGES])
         .copied()
         .collect();

@@ -1,6 +1,6 @@
 use app::models::{BoxRecord, GitHubInstallation, Permissions, RepositoryNames, RepositorySelection};
 use laravel::http::client;
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use serde_json::Value;
 
@@ -73,8 +73,51 @@ async fn an_admin_sees_the_app_where_it_is_installed_and_what_is_missing(app: Ap
             json!([
                 "The installation on moyn-dev has not granted the permission issues: write. A Box's GitHub token needs it, so a Launch that needs it fails until it is granted. An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
                 "The installation on moyn-dev has not granted the permission members: read. An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
+                "The installation on moyn-dev has not granted the permission checks: read. Without it a pull request of a private repository there shows checks: none on its Box's card and in Warnings. An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
+                "The installation on moyn-dev has not granted the permission statuses: read. Without it a pull request of a private repository there shows checks: none on its Box's card and in Warnings. An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
                 "The installation on moyn-dev has not granted the permission packages: read. Without it a Box's token pulls no private container image of the owner, and a repository whose kitchen-setup.toml says packages = \"read\" does not launch. An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
                 "The App is not installed on moyn-dev/other, which has a Box.",
+            ]),
+        );
+
+    Ok(())
+}
+
+/// An App registered before the manifest asked for the checks keeps its stored permissions, which
+/// GitHub's answer to the registration set and nothing reads again. Its installations, read at
+/// every view, say whether the checks were added on GitHub and accepted.
+#[laravel::test(app = fresh_kitchen)]
+async fn an_app_registered_before_the_checks_is_told_by_its_installations(app: Application) -> laravel::Result<()> {
+    let mut before = granted();
+    before
+        .as_object_mut()
+        .unwrap()
+        .retain(|name, _| name != "checks" && name != "statuses");
+    let _http = github(json!([{
+        "id": 77,
+        "account": { "login": "moyn-dev" },
+        "repository_selection": "selected",
+        "permissions": before,
+        "suspended_at": null,
+    }]));
+    let mut stored = stored_app().await?;
+    update!(stored {
+        permissions: Permissions(serde_json::from_value(before).unwrap())
+    })
+    .await?;
+    let alice = person("alice").await?;
+    box_in(alice.id, "alice-kitchen", "kitchen").await?;
+
+    app.get("/admin/github-app")
+        .acting_as(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals(
+            "missing",
+            json!([
+                "The installation on moyn-dev has not granted the permission checks: read. Without it a pull request of a private repository there shows checks: none on its Box's card and in Warnings. An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
+                "The installation on moyn-dev has not granted the permission statuses: read. Without it a pull request of a private repository there shows checks: none on its Box's card and in Warnings. An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
             ]),
         );
 
@@ -231,14 +274,14 @@ async fn an_installation_without_a_token_keeps_its_list_and_a_person_is_not_aske
                     "id": 77,
                     "account": { "login": "moyn-dev" },
                     "repository_selection": "selected",
-                    "permissions": { "contents": "write", "metadata": "read", "members": "read", "packages": "read", "pull_requests": "write" },
+                    "permissions": { "checks": "read", "contents": "write", "metadata": "read", "members": "read", "packages": "read", "pull_requests": "write", "statuses": "read" },
                     "suspended_at": null,
                 },
                 {
                     "id": 78,
                     "account": { "login": "alice" },
                     "repository_selection": "all",
-                    "permissions": { "contents": "write", "issues": "write", "metadata": "read", "packages": "read", "pull_requests": "write" },
+                    "permissions": { "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "packages": "read", "pull_requests": "write", "statuses": "read" },
                     "suspended_at": null,
                 },
             ]),

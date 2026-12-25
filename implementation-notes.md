@@ -5,6 +5,33 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-25: The Kitchen's App asks for `checks: read` and `statuses: read` (#554)
+
+- **What**: `github_app::PULL_STATUS_PERMISSIONS` joins `permissions()`, so the
+  manifest asks for both, and the App page's per-installation check names them
+  while an installation has not granted them. The App's own read token
+  (`installations.rs`) already asked for them where granted; it now reads the
+  same constant instead of a copy.
+- **What a person sees before the grant**: the card keeps `checks: none`. The
+  card's ask cannot cheaply tell "not granted" from "no checks" (it runs with a
+  person's token; GitHub answers both the same), so no new card state. The App
+  page already lists each installation's granted permissions from GitHub at
+  every view, so that is where "not granted" shows, with the accept link.
+- **The stored App's permissions are left out for these two**: they are
+  GitHub's answer at registration and nothing reads them again, so a live App
+  that gets the permissions on GitHub would show "The App does not ask for the
+  permission checks: read" for good. Alternatives: refresh the App with
+  `GET /app` on every view (a second JWT request and a write, more than this
+  change needs), or leave the line (false after the operator acts). The
+  installation lines say it truly in both states, because an installation can
+  grant only what the App asks for.
+- **Research** (GitHub docs, 2026-12-25): a manifest is read only when an App
+  is registered, so an existing App takes the permissions only by hand
+  ("Modifying a GitHub App registration"); each installation's owner is
+  emailed and must approve, and until then the installation "will continue to
+  use the old permissions" ("Choosing permissions for a GitHub App",
+  "Approving updated permissions for a GitHub App").
+
 ## 2026-12-25: The background pull request refresh runs the card's own ask (#554)
 
 - **The premise dropped: the tick is not a second writer.** Four rounds of PR #600 gave the tick its own read,

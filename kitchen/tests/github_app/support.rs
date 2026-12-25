@@ -47,12 +47,14 @@ pub fn private_key() -> &'static str {
 
 pub fn granted() -> Value {
     json!({
+        "checks": "read",
         "contents": "write",
         "issues": "write",
         "members": "read",
         "metadata": "read",
         "packages": "read",
         "pull_requests": "write",
+        "statuses": "read",
     })
 }
 

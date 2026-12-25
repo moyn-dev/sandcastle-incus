@@ -6,7 +6,7 @@ use laravel::prelude::*;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{BOX_PERMISSIONS, EVENTS, ORGANIZATION_PERMISSIONS, PACKAGES, permissions};
+use super::{BOX_PERMISSIONS, EVENTS, ORGANIZATION_PERMISSIONS, PACKAGES, PULL_STATUS_PERMISSIONS, permissions};
 use crate::actions::github::{GitHubSource, Repository};
 use crate::actions::visibility::Viewer;
 use crate::config::admission::Admission;
@@ -234,6 +234,7 @@ fn not_granted(installation: &GitHubInstallation, admitted_org: Option<&str>) ->
     let needed: Vec<(&str, &str)> = BOX_PERMISSIONS
         .iter()
         .chain(organization)
+        .chain(PULL_STATUS_PERMISSIONS)
         .chain([&PACKAGES])
         .copied()
         .collect();
@@ -302,7 +303,14 @@ async fn missing(
 ) -> laravel::Result<Vec<String>> {
     let mut missing = Vec::new();
 
-    for permission in app.permissions.missing(&permissions()) {
+    // The stored App's permissions are GitHub's answer when it was registered, never read again.
+    // An App registered before it asked for the checks gets them on GitHub, and only the
+    // installations, read at every view, can then say so.
+    let asked: Vec<_> = permissions()
+        .into_iter()
+        .filter(|permission| !PULL_STATUS_PERMISSIONS.contains(permission))
+        .collect();
+    for permission in app.permissions.missing(&asked) {
         missing.push(format!("The App does not ask for the permission {permission}."));
     }
     for event in EVENTS {
@@ -333,12 +341,17 @@ async fn missing(
                 .iter()
                 .any(|(name, _)| permission.starts_with(&format!("{name}:")));
             let packages = permission.starts_with(&format!("{}:", PACKAGES.0));
+            let checks = PULL_STATUS_PERMISSIONS
+                .iter()
+                .any(|(name, _)| permission.starts_with(&format!("{name}:")));
             missing.push(format!(
                 "The installation on {account} has not granted the permission {permission}.{} {who} at {url}.",
                 if for_boxes {
                     " A Box's GitHub token needs it, so a Launch that needs it fails until it is granted."
                 } else if packages {
                     " Without it a Box's token pulls no private container image of the owner, and a repository whose kitchen-setup.toml says packages = \"read\" does not launch."
+                } else if checks {
+                    " Without it a pull request of a private repository there shows checks: none on its Box's card and in Warnings."
                 } else {
                     ""
                 },

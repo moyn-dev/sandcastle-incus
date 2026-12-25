@@ -175,8 +175,16 @@ starts each ask only with the launcher's own unexpired token (3).
   failures) or a wait for the reset after the reserve or a rate limit (up to
   an hour), and a launcher whose hour's budget is spent waits for the next
   hour.
-- **Checks on private repositories**: the stock App grants neither `checks`
-  nor `statuses`, so a pull request of a private repository has `checks: none`
-  after the tick, as on the card. thieso2 decided on 2026-12-25 that the
-  Kitchen's GitHub App may ask for `checks: read` and `statuses: read`
-  (read-only); the manifest change is a pull request of its own after #600.
+- **Checks on private repositories**: thieso2 decided on 2026-12-25 that the
+  Kitchen's GitHub App asks for `checks: read` and `statuses: read`
+  (read-only). The manifest asks for both (`github_app::PULL_STATUS_PERMISSIONS`),
+  so an App registered from now on has them. An App registered before does
+  not take over a changed manifest: its owner adds both on GitHub, and then
+  an owner of each installation's account accepts them. Until then GitHub
+  keeps the installation at its old permissions, its tokens cannot read a
+  private repository's checks, and the card and the tick show `checks: none`
+  as before. The card does not tell "not granted" from "no checks"; the
+  App's page (`/admin/github-app`, `sc kitchen github-app`) does, per
+  installation, from the permissions GitHub lists at every view. No Box's
+  token gets either permission. The operator's steps are in
+  `docs/admin-developer-quickstart.html`, "3c. Deploy the Kitchen".

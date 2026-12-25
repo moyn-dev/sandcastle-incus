@@ -16,7 +16,7 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::jwt;
+use super::{PULL_STATUS_PERMISSIONS, jwt};
 use crate::actions::github::{self, Repository, ResolvedRepository};
 use crate::config::github::GitHub;
 use crate::models::{
@@ -30,10 +30,6 @@ const READ_ONLY: &[(&str, &str)] = &[
     ("metadata", "read"),
     ("pull_requests", "read"),
 ];
-
-/// What such a token also asks for where the installation has granted it: whether a pull request's
-/// checks passed. The App does not ask an owner for it, so without it that is not known.
-const CHECKS: &[(&str, &str)] = &[("checks", "read"), ("statuses", "read")];
 
 /// What the token that asks which repository has a name may do, and nothing else.
 const METADATA: &[(&str, &str)] = &[("metadata", "read")];
@@ -475,8 +471,9 @@ pub async fn installation_token(repository: &Repository) -> laravel::Result<Resu
             return Ok(Ok(InstallationToken(token)));
         }
         let mut may = READ_ONLY.to_vec();
-        if found.permissions.missing(CHECKS).is_empty() {
-            may.extend(CHECKS);
+        // An installation that has not accepted the checks yet still serves the read without them.
+        if found.permissions.missing(PULL_STATUS_PERMISSIONS).is_empty() {
+            may.extend(PULL_STATUS_PERMISSIONS);
         }
         if let Some(minted) = mint(&app, found.installation_id, Reach::Named(repository), &may).await? {
             break (key, minted);
