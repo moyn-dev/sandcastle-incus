@@ -12,13 +12,14 @@
 
 use std::path::Path;
 
-use laravel::db::sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqliteRow};
+use laravel::db::sqlx::sqlite::SqliteRow;
 use laravel::db::sqlx::{self, Connection, Row, TypeInfo, ValueRef};
 use laravel::time::Timestamp;
 use serde_json::Value;
 
 use super::tools::chars;
 use super::{Event, Parsed, Signals, What, first_line, tool_input};
+use crate::actions::box_database;
 use crate::actions::transcript::{Entry, EntryKind};
 use crate::models::Agent;
 
@@ -168,8 +169,7 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
 
 /// The conversation's steps, from a copy of its database.
 pub async fn read(path: &Path) -> laravel::Result<Vec<Step>> {
-    let options = SqliteConnectOptions::new().filename(path).read_only(true);
-    let mut connection = SqliteConnection::connect_with(&options).await?;
+    let mut connection = box_database::open(path).await?;
     let rows = sqlx::query("SELECT idx, status, step_payload, error_details FROM steps ORDER BY idx")
         .fetch_all(&mut connection)
         .await;

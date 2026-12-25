@@ -1796,6 +1796,7 @@ dependencies = [
  "futures-util",
  "kitchen",
  "laravel-rust",
+ "libsqlite3-sys",
  "mimalloc",
  "pty-process",
  "regex",

@@ -12,6 +12,10 @@ decisions live in `docs/adr/`. Newest first.
 - **A disk of the instance's own is never masked by the repair.** It is not a profile disk; the scratch volume is one. `sc shared-volumes` lists it, so a caller sees an attached volume.
 - **`sc shared-volumes` lists the scratch volume** (device `scratch`), because it reports every mounted custom volume and leaves policy to the caller. The Kitchen's check must accept it, or launch Link Boxes with `--no-scratch`.
 - **`--home-share` is refused with the flag; `--bare` is allowed** (it masks two of the same devices).
+## 2026-12-25: opening a Box's SQLite database (#613, step 3, ADR-0008 decision 20)
+
+- **`libsqlite3-sys` is a direct dependency and `box_database` has the crate's one `unsafe` block.** sqlx does not expose `sqlite3_db_config`, and defensive mode has no pragma. The alternative, rusqlite, would be a second SQLite binding in the tree. `trusted_schema` is set with the same call rather than a pragma, so SQLite answers the new state and the open fails if it did not take.
+- **The `sqlite3` reads on a Box are unchanged** (`agy::DUMP`, `activity.py`, `box_tar::PACK`). They run on the Box, on its own files, not in the Kitchen.
 
 ## 2026-12-25: the Link preview of an X post (#613, step 2)
 
