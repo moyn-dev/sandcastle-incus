@@ -16596,8 +16596,7 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
   capabilities), and only that the sending thread does not get approvals, not where else T3 shows them: four
   reviews found each more detailed rule incomplete against T3's source.
 - **Kitchen side is text only**, as the coordinator decided: Settings, `docs/usage.html`, `kitchen/AGENTS.md` and a
-  dated correction in ADR-0009's facts. Alternatives: have the Launch set a Box default mode (rejected: the child's
-  mode comes from the parent, not from a Box default), or a Kitchen-side relay of approvals (rejected: it would
+  dated correction in ADR-0009's facts. Alternatives: have the Launch set a Box default mode (rejected: a Box's project default can only narrow the mode below the parent's ceiling, never raise it), or a Kitchen-side relay of approvals (rejected: it would
   need T3's approval API over the link, which is T3's to fix).
 - **No test for the text.** The Settings card is static copy; the Rust tests check the page's props and the JS tests
   check logic, and neither renders copy. Checked with `vp check` and `tsc --noEmit`, and by reading.
