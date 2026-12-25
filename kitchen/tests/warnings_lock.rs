@@ -67,7 +67,9 @@ async fn dismiss_all_waits_for_another_writer(app: Application) -> laravel::Resu
     .await?;
 
     let options = SqliteConnectOptions::new().filename(&database.0);
-    let mut writer = SqliteConnection::connect_with(&options).await.expect("a second connection");
+    let mut writer = SqliteConnection::connect_with(&options)
+        .await
+        .expect("a second connection");
     sqlx::raw_sql("BEGIN IMMEDIATE; UPDATE warnings SET subject = subject;")
         .execute(&mut writer)
         .await
@@ -81,7 +83,10 @@ async fn dismiss_all_waits_for_another_writer(app: Application) -> laravel::Resu
     writer.close().await.expect("closed");
 
     let rows = Warning::query().filter(Warning::user_id.eq(ada.id)).get().await?;
-    assert!(rows.iter().all(|row| row.dismissed_at.is_some()), "the warning is dismissed");
+    assert!(
+        rows.iter().all(|row| row.dismissed_at.is_some()),
+        "the warning is dismissed"
+    );
 
     Ok(())
 }
