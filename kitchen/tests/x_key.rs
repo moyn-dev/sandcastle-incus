@@ -527,7 +527,10 @@ async fn the_saved_key_is_stored_encrypted(app: Application) -> laravel::Result<
         .await?
         .expect("a saved key");
     assert!(!stored.contains(KEY) && !stored.contains("InventedPageKey"), "{stored}");
-    assert_eq!(links::x_key().await?.map(|key| key.expose().to_owned()), Some(KEY.to_owned()));
+    assert_eq!(
+        links::x_key().await?.map(|key| key.expose().to_owned()),
+        Some(KEY.to_owned())
+    );
 
     Ok(())
 }
