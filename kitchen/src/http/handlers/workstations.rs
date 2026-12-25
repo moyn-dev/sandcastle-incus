@@ -1,4 +1,4 @@
-//! A person's Workstations in Settings (ADR-0008): change one's access, or remove it. Each is
+//! A person's Workstations in Settings (ADR-0009): change one's access, or remove it. Each is
 //! found among the person's own, so another person's is a `404`.
 
 use laravel::auth::Authenticated;

@@ -10,7 +10,7 @@ pub struct PairingAsk {
     renew: Option<bool>,
 }
 
-/// A pairing code for a Box on the Workstation's list (ADR-0008, decision 10). The code goes
+/// A pairing code for a Box on the Workstation's list (ADR-0009, decision 10). The code goes
 /// into this body and nowhere else.
 pub async fn store(Params(word): Params<String>, request: Request) -> laravel::Result<Response> {
     let workstation = workstation_keys::current(&request).await?;

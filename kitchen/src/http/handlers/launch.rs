@@ -29,7 +29,7 @@ pub struct LaunchForm {
     /// "Launch another": another Box for the target (#547), with the key the page rendered.
     another: Option<bool>,
     request_id: Option<String>,
-    /// The Box's Link to (ADR-0008): `auto`, `none` or one of the person's Workstations. Absent
+    /// The Box's Link to (ADR-0009): `auto`, `none` or one of the person's Workstations. Absent
     /// keeps a relaunched Box's choice.
     link_to: Option<String>,
 }
@@ -50,7 +50,7 @@ pub async fn link_to(user: &User, typed: Option<&str>) -> laravel::Result<Option
 pub struct Asked {
     pub back: Option<ListPage>,
     pub thread: Option<FirstThread>,
-    /// The Box's Link to (ADR-0008). `None` keeps a relaunched Box's choice.
+    /// The Box's Link to (ADR-0009). `None` keeps a relaunched Box's choice.
     pub link: Option<LinkChoice>,
     pub update_t3: bool,
     pub which: Which,

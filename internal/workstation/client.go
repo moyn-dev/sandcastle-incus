@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// Client speaks the Kitchen's Workstation API (/api/workstation, ADR-0008 decisions 3, 9-11).
+// Client speaks the Kitchen's Workstation API (/api/workstation, ADR-0009 decisions 3, 9-11).
 type Client struct {
 	Base string
 	// Key is the Workstation key; the sign-up calls need none.
@@ -215,7 +215,7 @@ func (c Client) do(ctx context.Context, method, path string, body, into any, tim
 	return nil
 }
 
-// MaxMessage is the longest message a report carries (ADR-0008, decision 11).
+// MaxMessage is the longest message a report carries (ADR-0009, decision 11).
 const MaxMessage = 300
 
 // Scrub replaces code with [code] and cuts text to MaxMessage characters.

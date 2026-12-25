@@ -1,4 +1,4 @@
-# docs/e2e-sc2.md Phase 47 (#612, kitchen/docs/adr/0008-workstations-replace-the-t3-hub.md): a throwaway
+# docs/e2e-sc2.md Phase 47 (#612, kitchen/docs/adr/0009-workstations-replace-the-t3-hub.md): a throwaway
 # Workstation signs up, gets nothing until a rule names it, links alice's Box by itself, loses the link when the rule
 # says Don't link and when the Box is deleted, and its key gets 401 once it is removed.
 #

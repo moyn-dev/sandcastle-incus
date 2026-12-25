@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// Backoff after an error: from FirstBackoff, doubled, up to MaxBackoff (ADR-0008, decision 9).
+// Backoff after an error: from FirstBackoff, doubled, up to MaxBackoff (ADR-0009, decision 9).
 var (
 	FirstBackoff = 5 * time.Second
 	MaxBackoff   = 5 * time.Minute

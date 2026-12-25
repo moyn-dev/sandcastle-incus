@@ -6,7 +6,7 @@ use laravel::time::Timestamp;
 
 use crate::actions::workstations::{self, Access, RuleScope, WorkstationId};
 
-/// A machine with T3 that a person registered with the Kitchen (ADR-0008). Its service asks the
+/// A machine with T3 that a person registered with the Kitchen (ADR-0009). Its service asks the
 /// Kitchen which Boxes belong to it and links them itself. Only the SHA-256 of its key is kept.
 #[model]
 pub struct Workstation {

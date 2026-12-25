@@ -301,10 +301,11 @@ pub struct CutOff {
 
 /// Ends everything a person holds in the Kitchen: each CLI token with its grants, each CLI
 /// sign-in they approved that no CLI collected yet, their browser sessions, the copy of their
-/// GitHub token in memory, and their GitHub grant. It does not keep them out: whoever is a member signs in again.
+/// GitHub token in memory, their GitHub grant and their Link drafts. It does not keep them out: whoever is a member signs in again.
 pub async fn cut_off(user: &User) -> laravel::Result<CutOff> {
     github::forget_newest_token(user);
     github_grant::forget(user.id).await?;
+    crate::actions::links::drafts::forget(user.id).await?;
     // The sign-ins go first: one left behind would mint a token after the tokens are gone. A
     // poll that claimed its sign-in a moment ago can still mint one.
     for sign_in in CliSignIn::query().filter(CliSignIn::user_id.eq(user.id)).get().await? {
@@ -315,7 +316,7 @@ pub async fn cut_off(user: &User) -> laravel::Result<CutOff> {
         cli::revoke(token).await?;
     }
     // A Workstation's sign-ups go first, in one write, then the Workstations: a poll that
-    // committed before that write made a Workstation the next query finds (ADR-0008, decision 3).
+    // committed before that write made a Workstation the next query finds (ADR-0009, decision 3).
     workstation_sign_ups::withdraw_all_of(user).await?;
     for workstation in Workstation::query()
         .filter(Workstation::user_id.eq(user.id))

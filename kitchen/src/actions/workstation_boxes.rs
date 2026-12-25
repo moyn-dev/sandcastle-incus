@@ -1,4 +1,4 @@
-//! What a Workstation may ask of the Kitchen with its key (ADR-0008, decisions 9-11): its own
+//! What a Workstation may ask of the Kitchen with its key (ADR-0009, decisions 9-11): its own
 //! list, a pairing code for a Box on it, and a report of what it did. A Box that is not on the
 //! list at this moment, does not exist, or is another person's is the same answer.
 

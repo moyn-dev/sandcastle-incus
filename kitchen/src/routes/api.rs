@@ -77,7 +77,7 @@ pub fn routes(route: &mut Router) {
     route.fallback(async || laravel::abort(404));
 }
 
-/// A Workstation's service (ADR-0008). The sign-up takes no credential; everything else takes the
+/// A Workstation's service (ADR-0009). The sign-up takes no credential; everything else takes the
 /// Workstation key, and the key is taken nowhere else.
 fn workstations(route: &mut Router) {
     route

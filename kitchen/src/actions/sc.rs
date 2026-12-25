@@ -771,7 +771,7 @@ pub fn pair(name: &BoxName, ttl: &str, label: &str) -> laravel::Result<Process> 
 }
 
 /// Turns on T3's linked environments on a Box, with the `jq` write of `box.sh`'s t3 step: T3 takes
-/// a Workstation's link only with them on at both ends (ADR-0008, decision 10). Prints `already` when they were on, `on`
+/// a Workstation's link only with them on at both ends (ADR-0009, decision 10). Prints `already` when they were on, `on`
 /// when it turned them on, and the reason on a failure. T3 rereads the file, so it needs no restart.
 pub fn allow_linked_environments(name: &BoxName) -> laravel::Result<Process> {
     Ok(connect(name, ALLOW_LINKED_ENVIRONMENTS)?.timeout(30.seconds()))

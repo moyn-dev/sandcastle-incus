@@ -1,4 +1,4 @@
-//! A Workstation's sign-up (ADR-0008, decision 3). It follows the CLI sign-in's shape with its own
+//! A Workstation's sign-up (ADR-0009, decision 3). It follows the CLI sign-in's shape with its own
 //! table, so a CLI token and a Workstation key never stand in for each other. Unlike the CLI's,
 //! no link carries the code: the person types it, because the result drives their Boxes.
 

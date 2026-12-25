@@ -215,7 +215,7 @@ function NewRule({ workstations }: { workstations: ListedWorkstation[] }) {
     );
 }
 
-/** Settings' Workstations (ADR-0008): the person's machines with T3, and the rules. */
+/** Settings' Workstations (ADR-0009): the person's machines with T3, and the rules. */
 export default function SettingsWorkstations({
     workstations,
     rules,

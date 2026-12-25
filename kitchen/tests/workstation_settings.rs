@@ -1,4 +1,4 @@
-//! Workstations and rules in Settings, and a Box's Link to on its card (ADR-0008, #612).
+//! Workstations and rules in Settings, and a Box's Link to on its card (ADR-0009, #612).
 
 mod support;
 

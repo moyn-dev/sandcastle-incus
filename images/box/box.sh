@@ -2260,7 +2260,7 @@ for _ in $(seq 10); do [ -S "$XDG_RUNTIME_DIR/systemd/private" ] && break; sleep
 systemctl --user daemon-reload
 systemctl --user -q is-enabled "$unit" 2>/dev/null || { systemctl --user -q enable "$unit"; wrote=1; }
 systemctl --user -q is-enabled "$keep" 2>/dev/null || { systemctl --user -q enable "$keep"; wrote=1; }
-# A Workstation links to this Box (#612; ADR-0008): T3 takes a link only with linked environments on at both
+# A Workstation links to this Box (#612; ADR-0009): T3 takes a link only with linked environments on at both
 # ends. T3 reads the file as it changes, so it needs no restart.
 if ! jq -e '.linkedEnvironmentsEnabled == true' "$t3_settings" >/dev/null 2>&1; then
   t3_settings_write '.linkedEnvironmentsEnabled = true' "T3 takes no Workstation link"

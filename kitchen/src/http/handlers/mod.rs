@@ -63,6 +63,7 @@ pub mod jobs;
 pub mod jot;
 pub mod launch;
 pub mod launches;
+pub mod links;
 pub mod mcp;
 pub mod pull_launch;
 pub mod repository_launch;

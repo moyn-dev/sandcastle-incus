@@ -12,11 +12,12 @@ use crate::jobs::{CaptureSessions, CollectDockerfileImages, IndexSessions, Refre
 #[schedule::tasks]
 fn schedule(schedule: &mut Schedule) {
     schedule.call(expire_archives).hourly();
+    schedule.call(sweep_link_drafts).daily();
     schedule.call(cleanup_when_due).every_minute();
     schedule.call(bake_when_due).every_minute();
     schedule.call(sample_box_usage).every_minute();
     schedule.call(give_up_stalled_image_waits).every_minute();
-    // Ends Workstation links that went stale and reads closed windows (ADR-0008, decision 15).
+    // Ends Workstation links that went stale and reads closed windows (ADR-0009, decision 15).
     schedule.call(sweep_workstation_links).every_five_minutes();
     // What GitHub lists of the tools and packs a Launch installs, for every Box's preview (#548).
     schedule.call(refresh_upstream).every_thirty_minutes();
@@ -66,6 +67,15 @@ async fn sample_box_usage() -> laravel::Result<()> {
 
 async fn bake_when_due() -> laravel::Result<()> {
     crate::actions::repository_image::bake_when_due().await
+}
+
+async fn sweep_link_drafts() -> laravel::Result<()> {
+    let removed = crate::actions::links::drafts::sweep().await?;
+    if removed > 0 {
+        tracing::info!(removed, "Link drafts removed after seven days");
+    }
+
+    Ok(())
 }
 
 async fn expire_archives() -> laravel::Result<()> {

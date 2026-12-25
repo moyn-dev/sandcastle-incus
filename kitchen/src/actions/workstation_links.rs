@@ -1,4 +1,4 @@
-//! What a Workstation's pairing codes became on a Box, and how the Kitchen ends it (ADR-0008,
+//! What a Workstation's pairing codes became on a Box, and how the Kitchen ends it (ADR-0009,
 //! decisions 10, 12 and 15). Each code leaves a `workstation_links` row with its T3 pairing id,
 //! scopes and window, in the Box's own clock. The Kitchen finds the sessions a code became by
 //! that window, never by a label, and revokes them itself: an offline or hostile Workstation

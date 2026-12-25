@@ -12,7 +12,7 @@ pub struct Report {
     message: Option<String>,
 }
 
-/// What a Workstation's service did for a Box (ADR-0008, decision 11), for display only.
+/// What a Workstation's service did for a Box (ADR-0009, decision 11), for display only.
 pub async fn store(request: Request) -> laravel::Result<Response> {
     let workstation = workstation_keys::current(&request).await?;
     let report = request.parse::<Report>().ok();

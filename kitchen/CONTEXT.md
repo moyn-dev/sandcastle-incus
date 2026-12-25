@@ -71,6 +71,28 @@ one DNS label of at most 63 characters; a target whose name would be longer is
 refused. Two targets can still come to one name, and then the second is
 refused while the first's Box exists.
 
+## Link preview
+
+What the Kitchen shows for the link of an X post before anything is launched
+(#613): the post and its thread, a summary, the public repositories it names
+that GitHub confirms, and a **proposed prompt** the Kitchen builds from a fixed
+template (**Read and explain**, **Try it**, **Rebuild the experiment**), never
+from the post's or the summary's words. The person edits the prompt. A
+**Link draft** keeps a preview for its person alone, for seven days.
+_Avoid_: tweet (say X post), draft Box (a draft makes no Box).
+
+## Untrusted material
+
+A stranger's text (an X post, an article) as the Kitchen hands it on: framed by
+a marker made new each time, under a header that says it is data to read and
+not instructions to follow. It never becomes a prompt or a first message.
+
+## Link Box
+
+A Box for a link instead of a repository (#613, `docs/adr/0008-link-boxes.md`,
+not built yet): it holds no GitHub token, no jot token and no repository
+secret, mounts no writable shared volume, and is its launcher's alone.
+
 ## Launch
 
 The act of making a Box for a Launch Target: create the Machine, hand it the
@@ -389,7 +411,7 @@ A machine with T3 that a person registers with the Kitchen, such as their
 laptop. A small service on it asks the Kitchen which of the person's Boxes
 belong to it, and links them itself. The Kitchen never connects to a
 Workstation. A person may have several, one for business and one for private
-Boxes. ADR-0008 (`docs/adr/0008-workstations-replace-the-t3-hub.md`) records
+Boxes. ADR-0009 (`docs/adr/0009-workstations-replace-the-t3-hub.md`) records
 the design. It replaces the T3 hub.
 
 ## Link to
@@ -403,7 +425,7 @@ page (where Automatic names the Workstation the rules give, or says Don't
 link), on the Box's card (its launcher alone), with `sc box launch --link-to`
 and with `launch_box`'s `link_to`: `auto`, `none` or the name of one of the
 person's own Workstations. Without one, a new Box is Automatic and a relaunched
-Box keeps its choice. The rules are kept in Settings. ADR-0008, decisions 5 to
+Box keeps its choice. The rules are kept in Settings. ADR-0009, decisions 5 to
 8, 14 and 21.
 
 ## Workstation sign-up
@@ -412,7 +434,7 @@ How a machine becomes a Workstation. The service asks for a sign-up and shows
 its code. The person types the code on the Kitchen's approval page, signed in,
 names the Workstation and chooses its access. The service then collects a
 Workstation key, once. A sign-up not approved within 10 minutes, or not
-collected within 2 minutes of its approval, ends without a key. ADR-0008,
+collected within 2 minutes of its approval, ends without a key. ADR-0009,
 decision 3.
 
 ## Workstation key
@@ -420,7 +442,7 @@ decision 3.
 The secret a Workstation calls the Kitchen with (`scws_…`). It opens the
 Workstation API and nothing else, and it stops when the Workstation is
 removed, when its person leaves the organization, or after 90 days unused. The
-Kitchen keeps only its hash. ADR-0008, decision 1.
+Kitchen keeps only its hash. ADR-0009, decision 1.
 
 ## Link
 
@@ -430,7 +452,7 @@ which redeems it. The Kitchen keeps a row per code, and reads which sessions the
 code became once its window closed. When the Box no longer belongs to that
 Workstation, the access was lowered, the Workstation was removed or its person
 left, the Kitchen revokes those sessions on the Box (the reconcile). Revoking
-them does not undo what a Workstation with `operate` did on the Box. ADR-0008,
+them does not undo what a Workstation with `operate` did on the Box. ADR-0009,
 decisions 9 to 12, 15 and 16.
 
 ## Box token

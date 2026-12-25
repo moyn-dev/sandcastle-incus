@@ -974,7 +974,7 @@ In ACP mode agy asks the proxy for its own default model, `gemini-3.1-pro-previe
 ## Linked environments in T3 (#445, #612)
 
 The step `t3` merges `"linkedEnvironmentsEnabled": true` into `~/.t3/userdata/settings.json`, so a person's
-Workstation can link the Box (`t3 environment link`, `kitchen/docs/adr/0008-workstations-replace-the-t3-hub.md`). T3 takes a link
+Workstation can link the Box (`t3 environment link`, `kitchen/docs/adr/0009-workstations-replace-the-t3-hub.md`). T3 takes a link
 only with the flag on at both ends, and reads the file as it changes, with no restart (T3 0.1.13). The merge keeps
 every other key and leaves a file that already has the flag alone, so a second Launch changes nothing. `generalize`
 removes `~/.t3/userdata`, and the next Launch writes the flag again. A settings file that is not a JSON object is left

@@ -4,7 +4,7 @@ import type { SharedProps } from '@/types/shared';
 import type { LinkChoiceWord } from '@/types/workstations';
 
 /**
- * Link to (ADR-0008): Automatic (the person's rules decide), each of their Workstations by name,
+ * Link to (ADR-0009): Automatic (the person's rules decide), each of their Workstations by name,
  * or Don't link. `automatic` names what the rules give, when it is known: a name, or `null` for
  * Don't link.
  */

@@ -332,7 +332,7 @@ async fn launch(
     machine(&name, state, &kitchen_setup.1, &from, log).await?;
     if state != Some(MachineState::Running) {
         // The Box runs now: a Workstation's stale link ends before anything else talks to it
-        // (ADR-0008, decision 15). It never fails the Launch; the sweep comes back to it.
+        // (ADR-0009, decision 15). It never fails the Launch; the sweep comes back to it.
         if let Err(error) = workstation_links::reconcile_started(&record).await {
             tracing::warn!(r#box = %record.machine, %error, "a started Box's Workstation links were not reconciled");
         }

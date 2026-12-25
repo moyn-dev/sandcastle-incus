@@ -12,7 +12,7 @@ pub struct NewSignUp {
     t3_version: Option<String>,
 }
 
-/// A machine starts a Workstation sign-up (ADR-0008, decision 3). The answer has no URL with the
+/// A machine starts a Workstation sign-up (ADR-0009, decision 3). The answer has no URL with the
 /// code filled in: the person types it.
 pub async fn store(request: Request) -> laravel::Result<Response> {
     let input = request.parse::<NewSignUp>().ok();

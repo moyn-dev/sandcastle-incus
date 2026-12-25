@@ -15,7 +15,7 @@ pub struct After {
     after: Option<String>,
 }
 
-/// The Workstation's list (ADR-0008, decision 9): answered as soon as it differs from `after`,
+/// The Workstation's list (ADR-0009, decision 9): answered as soon as it differs from `after`,
 /// else with the same list after 50 seconds. It reads the stored rows every 3 seconds and runs
 /// no `sc`, and it reads the Workstation's row each time, so a removed one stops at once.
 pub async fn index(Query(after): Query<After>, request: Request) -> laravel::Result<Response> {

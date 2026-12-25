@@ -1,4 +1,4 @@
-//! The Workstation key (ADR-0008, decision 1): `scws_` and 48 random characters, kept as its
+//! The Workstation key (ADR-0009, decision 1): `scws_` and 48 random characters, kept as its
 //! SHA-256. Only the `WorkstationKeys` guard and the `/api/workstation` handlers read it.
 
 use laravel::model::update;

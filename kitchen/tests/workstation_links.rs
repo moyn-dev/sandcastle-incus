@@ -1,4 +1,4 @@
-//! A Workstation's links on its Boxes end (ADR-0008, decisions 3, 15 and 16): at its removal, when
+//! A Workstation's links on its Boxes end (ADR-0009, decisions 3, 15 and 16): at its removal, when
 //! its person leaves, and at every reconcile after a rule, a Box's choice or the access changed.
 //! A fake T3 on each Box keeps its sessions and pairings, so the revocations can be read back.
 

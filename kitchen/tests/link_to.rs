@@ -1,4 +1,4 @@
-//! A Box's Link to at its Launch (ADR-0008, decision 21): the launch page, the header's field,
+//! A Box's Link to at its Launch (ADR-0009, decision 21): the launch page, the header's field,
 //! `/api/cli/launches` and MCP `launch_box`. A name is looked up among the caller's own
 //! Workstations alone.
 

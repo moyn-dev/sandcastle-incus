@@ -3173,7 +3173,7 @@ async fn a_relaunch_that_creates_a_new_machine_keeps_the_old_machines_capture_as
     Ok(())
 }
 
-/// A Launch stores the Box's Link to and links nothing (ADR-0008, decisions 5 and 14).
+/// A Launch stores the Box's Link to and links nothing (ADR-0009, decisions 5 and 14).
 #[laravel::test(app = simulated_app)]
 async fn a_launch_stores_the_boxs_link_to_and_a_relaunch_without_one_keeps_it(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();

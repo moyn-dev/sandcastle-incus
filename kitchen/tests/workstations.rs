@@ -1,4 +1,4 @@
-//! Workstations (ADR-0008, #612): the sign-up, the key's guard and the Workstation API.
+//! Workstations (ADR-0009, #612): the sign-up, the key's guard and the Workstation API.
 
 mod support;
 

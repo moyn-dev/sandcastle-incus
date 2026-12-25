@@ -27,7 +27,7 @@ const states = { running: 'Running', stopped: 'Stopped', absent: 'Not on Sandcas
 const flame = 'bg-orange-500/15 text-orange-800 dark:text-orange-300';
 
 /**
- * The Box's Link to on its launcher's card (ADR-0008): the choice, changeable here, and the
+ * The Box's Link to on its launcher's card (ADR-0009): the choice, changeable here, and the
  * Workstation that links the Box now. Hidden when the person has no Workstation and the Box
  * follows the rules.
  */

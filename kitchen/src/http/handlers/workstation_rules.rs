@@ -1,4 +1,4 @@
-//! A person's rules in Settings (ADR-0008, decision 6): which Workstation a repository, an owner
+//! A person's rules in Settings (ADR-0009, decision 6): which Workstation a repository, an owner
 //! or everything else goes to. Every change reconciles the person's Boxes.
 
 use laravel::auth::Authenticated;

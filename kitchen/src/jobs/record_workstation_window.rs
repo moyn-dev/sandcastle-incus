@@ -3,7 +3,7 @@ use laravel::queue::{Queueable, job};
 use crate::actions::workstation_links;
 use crate::models::BoxRecord;
 
-/// Reads what a Workstation's pairing code became once its window closed (ADR-0008, decision
+/// Reads what a Workstation's pairing code became once its window closed (ADR-0009, decision
 /// 12), then reconciles the Box. A Box that is stopped waits for the sweep after it runs again.
 #[derive(Queueable)]
 pub struct RecordWorkstationWindow {

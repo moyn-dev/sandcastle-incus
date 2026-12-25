@@ -17,7 +17,7 @@ interface Props {
     cli_tokens: { name: string; created_at: string; last_used_at: string | null }[];
     mcp_url: string;
     cleanup: { mode: 'off' | 'report' | 'act'; idle_days: string; stopped_days: string; closed_days: string };
-    /** The person's Workstations and rules (ADR-0008). Never a key or a hash. */
+    /** The person's Workstations and rules (ADR-0009). Never a key or a hash. */
     workstations: { list: ListedWorkstation[]; rules: WorkstationRule[] };
     /** `sc workstation sign-up --kitchen <APP_URL>`. */
     sign_up_command: string;
@@ -27,6 +27,8 @@ interface Props {
         jot: string;
         cleanup: string;
         statistics: string;
+        /** The Link preview of an X post (#613). */
+        link_previews: string;
         sign_out: string;
         github_app: string | null;
         secrets: { repository: string; href: string }[];
@@ -162,6 +164,10 @@ export default function Show({
                     <Row action={<Link href={links.statistics}>Open</Link>}>
                         <Link href={links.statistics}>Statistics</Link>{' '}
                         <span className="text-muted">of all the Boxes you can see</span>
+                    </Row>
+                    <Row action={<Link href={links.link_previews}>Open</Link>}>
+                        <Link href={links.link_previews}>Link previews</Link>{' '}
+                        <span className="text-muted">an X post, its summary and a prompt for a Box</span>
                     </Row>
                     <Row>
                         Repository secrets{' '}

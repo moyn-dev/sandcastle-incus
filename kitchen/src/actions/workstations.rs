@@ -1,4 +1,4 @@
-//! Workstations (ADR-0008): which Box a person's Workstation links. [`resolve`] is pure: the
+//! Workstations (ADR-0009): which Box a person's Workstation links. [`resolve`] is pure: the
 //! rows are read elsewhere and handed in, so every request computes the answer again from what
 //! is stored. [`remove`] is the one way a Workstation goes.
 
@@ -82,7 +82,7 @@ impl Access {
         self.scopes().contains(&OPERATE)
     }
 
-    /// The scopes of the session a link at this access makes on the Box (ADR-0008, "Facts").
+    /// The scopes of the session a link at this access makes on the Box (ADR-0009, "Facts").
     pub fn scopes(self) -> &'static [&'static str] {
         match self {
             Self::ReadOnly => &[READ],

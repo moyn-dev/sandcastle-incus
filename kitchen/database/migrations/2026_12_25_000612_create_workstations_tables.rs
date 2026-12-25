@@ -1,7 +1,7 @@
 use laravel::db::AnyTransaction;
 
 pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
-    // Workstations (ADR-0008, #612): a person's own machines with T3, which link their Boxes
+    // Workstations (ADR-0009, #612): a person's own machines with T3, which link their Boxes
     // themselves. The Kitchen keeps only the SHA-256 of a Workstation's key.
     tx.schema()
         .create("workstations", |table| {

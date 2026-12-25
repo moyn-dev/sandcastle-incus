@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// RenewBefore is how long before a link's end the service renews it (ADR-0008, decision 13).
+// RenewBefore is how long before a link's end the service renews it (ADR-0009, decision 13).
 const RenewBefore = 7 * 24 * time.Hour
 
 // LinkLifetime is how long T3 keeps a link (T3 0.1.17), used when T3 lists no end for one.

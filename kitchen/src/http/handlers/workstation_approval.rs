@@ -20,7 +20,7 @@ pub struct Typed {
     confirm: Option<String>,
 }
 
-/// Where a person types the code a machine's sign-up shows (ADR-0008, decision 3). No link fills
+/// Where a person types the code a machine's sign-up shows (ADR-0009, decision 3). No link fills
 /// the code in: a Workstation drives the person's Boxes, so it must not be one click away from a
 /// link someone else sent. A stale GitHub token takes the silent trip first, so the approval can
 /// ask GitHub about the membership with a fresh one.

@@ -1,4 +1,4 @@
-# ADR-0008: Workstations replace the T3 hub, and a Workstation asks the Kitchen
+# ADR-0009: Workstations replace the T3 hub, and a Workstation asks the Kitchen
 
 Date: 2026-12-25. Status: accepted for #612, after a security review in three rounds and a final check by reviewers who did not write it. Replaces the T3 hub's
 rules (#445, #447, #454) in `AGENTS.md` ("The T3 hub") and `CONTEXT.md` ("T3

@@ -1,4 +1,4 @@
-//! A Workstation's secrets reach no log line, stored row, prop or error (ADR-0008): its key, its
+//! A Workstation's secrets reach no log line, stored row, prop or error (ADR-0009): its key, its
 //! polling secret and the pairing code (T3's `credential`). The code reaches only the body of the
 //! pairing answer. Alone in its binary, because `support::logs` needs that.
 

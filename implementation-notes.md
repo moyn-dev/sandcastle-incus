@@ -7,7 +7,7 @@ decisions live in `docs/adr/`. Newest first.
 
 ## 2026-12-25: Workstations, slice R2: sign-up, key, list, pairing, reports and the reconcile (#612)
 
-ADR-0008 decisions 1, 3, 4, 9 to 12 and 15 to 17 in the Kitchen. Choices the ADR does not make:
+ADR-0009 decisions 1, 3, 4, 9 to 12 and 15 to 17 in the Kitchen. Choices the ADR does not make:
 
 - **The approval page has two steps.** A `POST` with the code alone shows the sign-up (hostname, version, source address, time); a second `POST` with `confirm`, the name and the access approves. The ADR says the page shows the sign-up's source address and time; on a single form the person would approve before the code had named a sign-up. An empty name is the hostname.
 - **A collected sign-up answers `410` through a cache tombstone.** The poll's transaction deletes the sign-up row (the ADR's conditional `DELETE`), so a later poll would find nothing and say "unknown". `workstation-sign-up:collected:<secret hash>`, kept 10 minutes in the `database` store, makes it `410`, as the wire says. Alternative: keep the row with a `collected_at`, which the ADR's `DELETE` rules out.
@@ -37,6 +37,19 @@ ADR-0008 decisions 1, 3, 4, 9 to 12 and 15 to 17 in the Kitchen. Choices the ADR
 - **A launch that finds the Box's job unfinished (`Start::Busy`) stores no choice**: it starts nothing, and the choice goes with the job it asked for.
 - **`workstation_links.user_id` has no foreign key.** A link row must outlive its person's cut-off until the reconcile has revoked its sessions (decision 15), so a cascade must not delete it.
 - **`sc::allow_linked_environments` stays** for decision 10, with no caller in this slice. `sc::environment_list`, `environment_link` and `environment_unlink` were the hub's alone and are gone. `sc::pair` (the pairing page) and `t3::revoke` (the Box's T3 page) have other callers.
+## 2026-12-25: the Link preview of an X post (#613, step 2)
+
+- **ADR-0008 after three security reviews.** The reviews added what the issue did not say: a Link Box masks every writable shared volume (`/workspace`'s private mirrors, and `/.sc/local`, which every Machine sources at SSH login), has a proxy key of its own, is never a T3 hub nor linked into one, and the reader takes its URL on stdin. None changed a Decision of the issue. thieso2 accepted the cookie risk (a Box page may set cookies for the Kitchen's domain): the session cookie is not renamed.
+- **The prompt is the Kitchen's template, not the model's.** The issue said the model proposes the prompt; the review showed a post can then steer a prompt a person launches unread. The model writes the title and the summary, which only the page shows.
+- **The X key goes through `--env-file`**, as the model proxy key does, so `sc-adm kitchen deploy` needed no new flag. How thieso2 hands the key over is still open.
+- **The summary runs in `task::background`, not the queue.** The queue's one worker runs Launches of up to 27 minutes; a preview's summary must not wait behind them. The page polls while `summary_state` is `pending`.
+- **Repositories are checked with the person's own token**, not unauthenticated (60 an hour per address) and not the App's (installed only on some owners). A private repository the person can read is dropped too, so a Link Box can clone each one without a token.
+- **No shared cache of X answers yet.** A draft keeps what it read; pasting the link again reads X again (X bills a post once per UTC day). `kitchen-read` (step 3) adds the shared cache of ADR-0008 decision 14.
+- **An older thread** (over seven days) gets the post and the thread's first post only, and the page says so: full-archive search is step 1's to price.
+- **A draft keeps the thread, not the framed material** (ADR-0008 decision 18 said `material`): the page needs the posts as data, and the material is framed again with a new marker each time it is handed on.
+- **The review of PR #614** found races between the background summary and the page: the summary now writes the prompt for the action the draft has when it writes, and sets `summary_state` last, so a page that stops polling has the prompt; a summary pending for two minutes (a restart) is given up when the draft is read. The pasted post and the thread's first post always stay when a thread is cut at 50. The search asks X for no more posts than the person's and the Kitchen's day still allow, and counts what X says it returned (`meta.result_count`, plus one for the search). With fewer than 11 posts of room after the pasted post (X's smallest `max_results`, plus one for the search), the search is skipped and the thread says the day's budget cut it. A second review found that an action picked while the summary ran kept a prompt without the found repositories; `drafts::write` now re-reads the draft's action and rewrites an unedited prompt for it.
+- **`article` is asked for but not read yet.** The Kitchen asks for `note_tweet` and `article` in `tweet.fields` and reads `note_tweet.text` as the long text, or `note_post.text` if X names it so. X's documentation does not say what `article` holds for an X Article, so nothing reads it until step 1 checks it with a real key; an X Article's preview has only the post's text until then.
+- **Invented X answers.** No X key exists yet, so `tests/links.rs` answers in X's documented shape; nothing was checked against the real API.
 
 ## 2026-12-25: the pull-refresh tick logs each launcher's pass (#554)
 
@@ -15971,7 +15984,7 @@ A Launch job can run twice (`tries = 2`, or after an interruption), and both att
 
 ## 2026-12-25: the machine side of Workstations (#612)
 
-ADR-0008 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, the pure `Converge`, T3, the service, the installer) and `internal/cli/workstation.go`. Choices the ADR does not make:
+ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, the pure `Converge`, T3, the service, the installer) and `internal/cli/workstation.go`. Choices the ADR does not make:
 
 - **`--replace` keeps `state.json`.** The brief says to write an empty `state.json`. A new Workstation on the same machine would then treat the service's own links as links made by hand: it could never unlink them, and it would refuse to link those Boxes again. So a sign-up writes `state.json` only when there is none. Alternative: wipe it and unlink everything first, which needs T3 and the old key at sign-up time.
 - **A Box that T3 already links by hand is left alone.** Linking it would replace the hand-made link in place (T3 replaces a link to the same address), which is touching an environment `state.json` does not hold. `Converge` answers `foreign` for it; the service reports `failed` once per message and links nothing. Alternative: adopt the link, which would let the service unlink it later.

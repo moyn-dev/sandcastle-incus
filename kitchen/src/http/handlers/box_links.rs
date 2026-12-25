@@ -1,4 +1,4 @@
-//! A Box's Link to, changed on its card (ADR-0008, decision 5). Only the launcher sets it: the
+//! A Box's Link to, changed on its card (ADR-0009, decision 5). Only the launcher sets it: the
 //! choice names the launcher's own Workstations.
 
 use laravel::auth::Authenticated;

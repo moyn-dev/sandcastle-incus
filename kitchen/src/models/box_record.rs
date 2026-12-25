@@ -93,7 +93,7 @@ pub struct BoxRecord {
     /// The key the request for another Box carried, unique per person, so a retry finds this Box.
     #[serde(skip)]
     pub launch_request: Option<String>,
-    /// The Box's Link to (ADR-0008, decision 5), with the Workstation it names. Read both with
+    /// The Box's Link to (ADR-0009, decision 5), with the Workstation it names. Read both with
     /// [`BoxRecord::link_to`].
     #[default]
     #[serde(skip)]

@@ -66,6 +66,7 @@ pub async fn show(
                 "jot": "/jot",
                 "cleanup": "/cleanup",
                 "statistics": "/stats",
+                "link_previews": "/links",
                 "sign_out": "/sign-out",
                 "github_app": admin.then_some("/admin/github-app"),
                 "secrets": repositories.iter().map(|repository| json!({

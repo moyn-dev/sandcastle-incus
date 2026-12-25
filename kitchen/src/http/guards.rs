@@ -64,7 +64,7 @@ impl RequestGuard for JotTokens {
     }
 }
 
-/// A Workstation's service (ADR-0008, decision 1): the person whose Workstation key is in
+/// A Workstation's service (ADR-0009, decision 1): the person whose Workstation key is in
 /// `Authorization: Bearer`, read from its row on every request with no cache, while they are
 /// served (`actions::membership`; `Left` cuts them off). Only `/api/workstation/*` uses it.
 #[singleton]
