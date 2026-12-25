@@ -14,6 +14,7 @@ use crate::actions::github_app::InstallationToken;
 use crate::actions::transcript::{self, Entry, Session};
 use crate::actions::{given_secrets, one_password, repository_secrets};
 use crate::config::launch::Launch;
+use crate::config::links::Links;
 use crate::models::{Archive, BoxRecord};
 
 /// One shape of a secret, and what it becomes. Named groups keep what stands before the value,
@@ -292,6 +293,8 @@ impl Redactor {
         let pull_token = launch.ghcr_pull_token.clone();
         // No Box gets the token, but a Launch's log holds what `op` says.
         let op_token = one_password::vault().map(|vault| vault.token().to_owned());
+        // No Box gets X's key either (#613); it is the Kitchen's alone.
+        let x_key = config.section::<Links>().x_key().map(str::to_owned);
 
         Ok(Self::knowing(
             given
@@ -299,7 +302,8 @@ impl Redactor {
                 .chain(stored.into_iter().map(|secret| secret.value.into_inner()))
                 .chain(proxy_key)
                 .chain(pull_token)
-                .chain(op_token),
+                .chain(op_token)
+                .chain(x_key),
         ))
     }
 

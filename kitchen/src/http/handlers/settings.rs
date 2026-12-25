@@ -67,6 +67,7 @@ pub async fn show(
                 "t3_hub": "/t3-hub",
                 "cleanup": "/cleanup",
                 "statistics": "/stats",
+                "link_previews": "/links",
                 "sign_out": "/sign-out",
                 "github_app": admin.then_some("/admin/github-app"),
                 "secrets": repositories.iter().map(|repository| json!({

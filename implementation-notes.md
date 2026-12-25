@@ -183,6 +183,19 @@ decisions live in `docs/adr/`. Newest first.
   under "Checks green", readable or not. It shows no check result beyond the
   merge the admin already sees, and changing it would make the funnel
   non-cumulative.
+## 2026-12-25: the Link preview of an X post (#613, step 2)
+
+- **ADR-0008 after three security reviews.** The reviews added what the issue did not say: a Link Box masks every writable shared volume (`/workspace`'s private mirrors, and `/.sc/local`, which every Machine sources at SSH login), has a proxy key of its own, is never a T3 hub nor linked into one, and the reader takes its URL on stdin. None changed a Decision of the issue. thieso2 accepted the cookie risk (a Box page may set cookies for the Kitchen's domain): the session cookie is not renamed.
+- **The prompt is the Kitchen's template, not the model's.** The issue said the model proposes the prompt; the review showed a post can then steer a prompt a person launches unread. The model writes the title and the summary, which only the page shows.
+- **The X key goes through `--env-file`**, as the model proxy key does, so `sc-adm kitchen deploy` needed no new flag. How thieso2 hands the key over is still open.
+- **The summary runs in `task::background`, not the queue.** The queue's one worker runs Launches of up to 27 minutes; a preview's summary must not wait behind them. The page polls while `summary_state` is `pending`.
+- **Repositories are checked with the person's own token**, not unauthenticated (60 an hour per address) and not the App's (installed only on some owners). A private repository the person can read is dropped too, so a Link Box can clone each one without a token.
+- **No shared cache of X answers yet.** A draft keeps what it read; pasting the link again reads X again (X bills a post once per UTC day). `kitchen-read` (step 3) adds the shared cache of ADR-0008 decision 14.
+- **An older thread** (over seven days) gets the post and the thread's first post only, and the page says so: full-archive search is step 1's to price.
+- **A draft keeps the thread, not the framed material** (ADR-0008 decision 18 said `material`): the page needs the posts as data, and the material is framed again with a new marker each time it is handed on.
+- **The review of PR #614** found races between the background summary and the page: the summary now writes the prompt for the action the draft has when it writes, and sets `summary_state` last, so a page that stops polling has the prompt; a summary pending for two minutes (a restart) is given up when the draft is read. The pasted post and the thread's first post always stay when a thread is cut at 50. The search asks X for no more posts than the person's and the Kitchen's day still allow, and counts what X says it returned (`meta.result_count`, plus one for the search). With fewer than 11 posts of room after the pasted post (X's smallest `max_results`, plus one for the search), the search is skipped and the thread says the day's budget cut it. A second review found that an action picked while the summary ran kept a prompt without the found repositories; `drafts::write` now re-reads the draft's action and rewrites an unedited prompt for it.
+- **`article` is asked for but not read yet.** The Kitchen asks for `note_tweet` and `article` in `tweet.fields` and reads `note_tweet.text` as the long text, or `note_post.text` if X names it so. X's documentation does not say what `article` holds for an X Article, so nothing reads it until step 1 checks it with a real key; an X Article's preview has only the post's text until then.
+- **Invented X answers.** No X key exists yet, so `tests/links.rs` answers in X's documented shape; nothing was checked against the real API.
 
 ## 2026-12-25: the pull-refresh tick logs each launcher's pass (#554)
 

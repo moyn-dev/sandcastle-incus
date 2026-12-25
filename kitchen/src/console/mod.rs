@@ -12,6 +12,7 @@ use crate::jobs::{CaptureSessions, CollectDockerfileImages, IndexSessions, Refre
 #[schedule::tasks]
 fn schedule(schedule: &mut Schedule) {
     schedule.call(expire_archives).hourly();
+    schedule.call(sweep_link_drafts).daily();
     schedule.call(cleanup_when_due).every_minute();
     schedule.call(bake_when_due).every_minute();
     schedule.call(sample_box_usage).every_minute();
@@ -65,6 +66,15 @@ async fn sweep_t3_hubs() -> laravel::Result<()> {
 
 async fn bake_when_due() -> laravel::Result<()> {
     crate::actions::repository_image::bake_when_due().await
+}
+
+async fn sweep_link_drafts() -> laravel::Result<()> {
+    let removed = crate::actions::links::drafts::sweep().await?;
+    if removed > 0 {
+        tracing::info!(removed, "Link drafts removed after seven days");
+    }
+
+    Ok(())
 }
 
 async fn expire_archives() -> laravel::Result<()> {
