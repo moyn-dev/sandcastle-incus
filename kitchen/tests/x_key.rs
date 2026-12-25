@@ -514,3 +514,20 @@ async fn a_redirect_from_x_to_another_host_is_not_followed(app: Application) -> 
 
     Ok(())
 }
+
+/// ADR-0010 decision 1: the row holds the key encrypted, never as text.
+#[laravel::test(app = admin_app)]
+async fn the_saved_key_is_stored_encrypted(app: Application) -> laravel::Result<()> {
+    let ada = sign_in(&app, &ada()).await;
+    let _http = x_answers(200);
+    put_key(&app, &ada, KEY).await.assert_redirect_to("/admin/x-key");
+
+    let stored: String = laravel::db::query!("SELECT bearer_token FROM x_api_keys")
+        .scalar()
+        .await?
+        .expect("a saved key");
+    assert!(!stored.contains(KEY) && !stored.contains("InventedPageKey"), "{stored}");
+    assert_eq!(links::x_key().await?.map(|key| key.expose().to_owned()), Some(KEY.to_owned()));
+
+    Ok(())
+}
