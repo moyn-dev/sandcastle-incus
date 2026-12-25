@@ -20,6 +20,7 @@ mod summary;
 mod t3_hub;
 mod user;
 mod warning;
+mod x_api_key;
 
 pub use agent_session::{
     Agent, AgentSession, AgentSessionCall, AgentSessionInsight, AgentSessionPrompt, AgentSessionRebuild, Tested,
@@ -48,3 +49,4 @@ pub use summary::{Summary, SummaryState};
 pub use t3_hub::{HubAccess, T3Hub};
 pub use user::{KitchenPolicy, User, UserFactory};
 pub use warning::{Warning, WarningKind};
+pub use x_api_key::XApiKey;

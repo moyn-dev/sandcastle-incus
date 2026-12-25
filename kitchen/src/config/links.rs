@@ -1,10 +1,12 @@
 use laravel::config::Section;
 
-/// Reading X posts for a Link preview (#613, ADR-0008). Without `KITCHEN_X_BEARER_TOKEN` the
-/// Kitchen refuses X links and says why.
+/// Reading X posts for a Link preview (#613, ADR-0008). The key a Kitchen admin saved on
+/// `/admin/x-key` wins over `KITCHEN_X_BEARER_TOKEN` (ADR-0009); read it with
+/// `actions::links::x_key`, never from here.
 #[derive(Debug, Clone, Section)]
 pub struct Links {
-    /// X's app-only key (bearer token). The Kitchen sends it to X's API alone.
+    /// X's app-only key (bearer token) given at deploy, the fallback when no key is saved on the
+    /// page. The Kitchen sends it to X's API alone.
     #[env("KITCHEN_X_BEARER_TOKEN")]
     pub x_bearer_token: Option<String>,
 
@@ -19,10 +21,4 @@ pub struct Links {
     /// The posts X may bill the Kitchen for in one UTC day, across everyone.
     #[env("KITCHEN_X_DAILY_POST_READS", default = 2000)]
     pub daily_post_reads: u64,
-}
-
-impl Links {
-    pub fn x_key(&self) -> Option<&str> {
-        self.x_bearer_token.as_deref().filter(|key| !key.trim().is_empty())
-    }
 }
