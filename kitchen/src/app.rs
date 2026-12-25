@@ -82,7 +82,7 @@ pub fn configure() -> ApplicationBuilder {
                 )));
             });
             // A Repository secret or jot token is kept as it was typed; X's key is trimmed by its own
-            // parser (ADR-0009).
+            // parser (ADR-0010).
             middleware.replace(TrimStrings::except(["value", "bearer_token"]));
         })
         .with_errors(|errors, _| {

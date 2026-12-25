@@ -1,4 +1,4 @@
-//! X's app-only key on `/admin/x-key` (#613, `docs/adr/0009-x-key-page.md`). X is
+//! X's app-only key on `/admin/x-key` (#613, `docs/adr/0010-x-key-page.md`). X is
 //! `client::fake()` everywhere but in the redirect test, whose X is a real listener on loopback.
 //! Every key here is invented.
 
@@ -124,7 +124,7 @@ async fn only_a_kitchen_admin_reaches_the_page(app: Application) -> laravel::Res
     Ok(())
 }
 
-/// ADR-0009 decision 4: each of X's answers, what the page says, and whether the key is stored.
+/// ADR-0010 decision 4: each of X's answers, what the page says, and whether the key is stored.
 #[laravel::test(app = admin_app)]
 async fn each_answer_of_x_is_said_and_only_200_and_402_store_the_key(app: Application) -> laravel::Result<()> {
     let ada = sign_in(&app, &ada()).await;
@@ -242,7 +242,7 @@ async fn the_page_shows_the_key_saved_and_never_the_key(app: Application) -> lar
     Ok(())
 }
 
-/// ADR-0009 decision 5: the saved key wins over the deploy setting, and the deploy setting is the
+/// ADR-0010 decision 5: the saved key wins over the deploy setting, and the deploy setting is the
 /// fallback after a delete.
 #[laravel::test(app = deployed_app)]
 async fn the_saved_key_wins_and_the_deploy_setting_is_the_fallback_after_delete(
@@ -292,7 +292,7 @@ async fn the_saved_key_wins_and_the_deploy_setting_is_the_fallback_after_delete(
     Ok(())
 }
 
-/// ADR-0009 decision 7: after an `APP_KEY` change without `APP_PREVIOUS_KEYS` the page still
+/// ADR-0010 decision 7: after an `APP_KEY` change without `APP_PREVIOUS_KEYS` the page still
 /// works, a delete works, and X previews are refused with the sentence that names
 /// `APP_PREVIOUS_KEYS`; the deploy setting is not used in the saved key's place.
 #[laravel::test(app = deployed_app)]
@@ -347,7 +347,7 @@ async fn an_unreadable_key_stops_x_previews_and_nothing_else(app: Application) -
     Ok(())
 }
 
-/// ADR-0009 decision 1: a save is an upsert on `singleton`; two saves leave one row, the last.
+/// ADR-0010 decision 1: a save is an upsert on `singleton`; two saves leave one row, the last.
 #[laravel::test(app = admin_app)]
 async fn two_saves_leave_one_row_and_the_last_wins(app: Application) -> laravel::Result<()> {
     let _http = x_answers(200);
@@ -391,7 +391,7 @@ async fn the_writes_are_throttled_and_their_body_is_small(app: Application) -> l
     Ok(())
 }
 
-/// ADR-0009 decision 6: the Kitchen hands the key to X alone: it is in no `sc` command line, no
+/// ADR-0010 decision 6: the Kitchen hands the key to X alone: it is in no `sc` command line, no
 /// `box.sh secrets` input and no file sent to a Box.
 #[laravel::test(app = admin_app)]
 async fn the_saved_key_reaches_no_box(app: Application) -> laravel::Result<()> {
@@ -482,7 +482,7 @@ fn redirecting_app() -> Application {
         .create()
 }
 
-/// ADR-0009 decision 4: the key reaches `KITCHEN_X_API_URL` alone. X's `302` to another host is
+/// ADR-0010 decision 4: the key reaches `KITCHEN_X_API_URL` alone. X's `302` to another host is
 /// not followed, neither by the check at a save nor by a preview's post reads.
 #[laravel::test(app = redirecting_app)]
 async fn a_redirect_from_x_to_another_host_is_not_followed(app: Application) -> laravel::Result<()> {

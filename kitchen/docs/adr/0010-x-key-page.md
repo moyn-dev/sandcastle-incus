@@ -1,4 +1,4 @@
-# ADR-0009: The X key is set on an admin page
+# ADR-0010: The X key is set on an admin page
 
 Date: 2026-12-25. Status: accepted, for #613. Changes ADR-0008 decision 15 on
 where the X key comes from. Nothing else in ADR-0008 changes.

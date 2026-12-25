@@ -2,7 +2,7 @@ use laravel::crypt::Encrypted;
 use laravel::model::model;
 use laravel::time::Timestamp;
 
-/// X's app-only key, as a Kitchen admin saved it on `/admin/x-key` (#613, ADR-0009). There is at
+/// X's app-only key, as a Kitchen admin saved it on `/admin/x-key` (#613, ADR-0010). There is at
 /// most one row. The key is encrypted with `APP_KEY` and never leaves the Kitchen but to X's API.
 #[model(table = "x_api_keys")]
 pub struct XApiKey {

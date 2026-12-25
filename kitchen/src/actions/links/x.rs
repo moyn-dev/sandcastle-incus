@@ -1,4 +1,4 @@
-//! X's API with the Kitchen's app-only key (ADR-0008 decision 15, ADR-0009). Every read goes
+//! X's API with the Kitchen's app-only key (ADR-0008 decision 15, ADR-0010). Every read goes
 //! through `key::request`, which follows no redirect and does not retry. A post is
 //! `GET /2/tweets/{id}`; its thread is the author's own posts in the conversation, from recent
 //! search, which covers seven days. Which fields hold what, and how an older thread is read, is

@@ -1,4 +1,4 @@
-/** Where the X key the Kitchen uses comes from (#613, ADR-0009). */
+/** Where the X key the Kitchen uses comes from (#613, ADR-0010). */
 export type XKeySource = 'page' | 'deploy_setting' | 'none';
 
 /** What the page shows of a saved key: who saved it and when. Never the key. */

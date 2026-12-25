@@ -1,7 +1,7 @@
 use laravel::config::Section;
 
 /// Reading X posts for a Link preview (#613, ADR-0008). The key a Kitchen admin saved on
-/// `/admin/x-key` wins over `KITCHEN_X_BEARER_TOKEN` (ADR-0009); read it with
+/// `/admin/x-key` wins over `KITCHEN_X_BEARER_TOKEN` (ADR-0010); read it with
 /// `actions::links::x_key`, never from here.
 #[derive(Debug, Clone, Section)]
 pub struct Links {

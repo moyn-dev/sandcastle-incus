@@ -1,4 +1,4 @@
-//! X's app-only key (#613, `docs/adr/0009-x-key-page.md`): the key a Kitchen admin saved on
+//! X's app-only key (#613, `docs/adr/0010-x-key-page.md`): the key a Kitchen admin saved on
 //! `/admin/x-key`, else `KITCHEN_X_BEARER_TOKEN`. [`x_key`] is its one reader, [`x_source`] says
 //! where it comes from without decrypting it, and [`request`] is the only way it is sent: to
 //! `KITCHEN_X_API_URL`, with no redirect followed and no retry.
@@ -93,7 +93,7 @@ pub async fn x_source() -> laravel::Result<XSource> {
 
 /// Every X key redaction must know: the deploy setting and the saved key, whichever is in effect.
 /// A saved key that cannot be decrypted is left out, and the X key shape in `redact` stands in
-/// for it (ADR-0009 decision 7): one warning, at most once an hour per process, never the value.
+/// for it (ADR-0010 decision 7): one warning, at most once an hour per process, never the value.
 pub async fn known() -> laravel::Result<Vec<String>> {
     let mut keys: Vec<String> = deploy_setting().map(|key| key.0).into_iter().collect();
     match stored().await? {
@@ -143,7 +143,7 @@ pub fn request(url: &str, key: &XKey) -> PendingRequest {
         })
 }
 
-/// X's answer to a key, at a save (ADR-0009 decision 4).
+/// X's answer to a key, at a save (ADR-0010 decision 4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Checked {
     Accepted,

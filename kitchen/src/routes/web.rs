@@ -128,7 +128,7 @@ pub fn routes(route: &mut Router) {
         .middleware(Throttle::per_minute(30));
     route.get("/setup/github-app/callback", github_app_setup::callback);
     route.get("/admin/github-app", github_app::show);
-    // X's app-only key (#613, ADR-0009): a Kitchen admin's alone, in the browser only.
+    // X's app-only key (#613, ADR-0010): a Kitchen admin's alone, in the browser only.
     route.get("/admin/x-key", x_key::show);
     route
         .put("/admin/x-key", x_key::update)

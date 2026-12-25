@@ -1,4 +1,4 @@
-//! X's app-only key, set by a Kitchen admin (#613, `docs/adr/0009-x-key-page.md`). The page
+//! X's app-only key, set by a Kitchen admin (#613, `docs/adr/0010-x-key-page.md`). The page
 //! shows whether a key is set, where it comes from, who saved it and when; never the key.
 
 use laravel::auth::Authenticated;

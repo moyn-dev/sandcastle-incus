@@ -596,7 +596,7 @@ async fn a_box_that_asked_for_siblings_shows_its_sessions_to_its_launcher_alone(
     app.get(session_path(None)).with_cookies_from(&bob).await.assert_ok();
 }
 
-/// An X key saved on `/admin/x-key` in the transcript of the Box's agent (#613, ADR-0009). A
+/// An X key saved on `/admin/x-key` in the transcript of the Box's agent (#613, ADR-0010). A
 /// value the Kitchen knows is removed whatever its shape.
 const SAVED_X_KEY: &str = "saved/x/key/of/any/shape";
 /// X's own shape: a run of `A`, then escapes such as `%2B` and `%3D`.
@@ -630,7 +630,7 @@ async fn an_x_key_saved_on_its_page_is_not_shown(app: Application) {
         .equals("chunk.entries.0.text", "curl with [secret] done");
 }
 
-/// ADR-0009 decision 7: a saved X key that cannot be decrypted (`APP_KEY` changed without
+/// ADR-0010 decision 7: a saved X key that cannot be decrypted (`APP_KEY` changed without
 /// `APP_PREVIOUS_KEYS`) does not make the session page an error, and the key in a transcript is
 /// still removed by its shape.
 #[laravel::test(app = kitchen)]

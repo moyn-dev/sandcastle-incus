@@ -6987,7 +6987,7 @@ relaunches or connects to a Box. **PASS:** every row.
 
 ## Phase 56 — Kitchen: the Link preview of an X post (#613, step 2, `kitchen/docs/adr/0008-link-boxes.md`) ⚠️ written, not yet run: no X API key exists yet, and no install has these steps
 
-Needs an X app's app-only key (with a spending limit), set by a Kitchen admin on `/admin/x-key` (ADR-0009), not in
+Needs an X app's app-only key (with a spending limit), set by a Kitchen admin on `/admin/x-key` (ADR-0010), not in
 `--env-file`, and `KITCHEN_SUMMARY_MODEL_URL`/`_KEY` for the summary. `$P` is the link of a public X post that opens a thread of the
 author's, at most seven days old, and links a public GitHub repository `$R`. Nothing in this phase launches a Box.
 **PASS:** every row.

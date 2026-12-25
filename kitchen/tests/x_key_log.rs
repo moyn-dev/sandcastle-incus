@@ -1,4 +1,4 @@
-//! What a save of X's key logs (#613, ADR-0009 decision 8): the admin's login and the outcome,
+//! What a save of X's key logs (#613, ADR-0010 decision 8): the admin's login and the outcome,
 //! never the key. Alone in its binary, as `tests/support/logs.rs` needs.
 
 mod support;
