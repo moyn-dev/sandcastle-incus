@@ -104,11 +104,11 @@ const RULES: &[Rule] = &[
     },
     // Prefixes rare enough to need no word boundary, so a token glued to a word is still one:
     // GitHub's personal, OAuth, user-to-server, server-to-server and refresh tokens, Anthropic's
-    // keys, GitLab's, Tailscale's, and the secret a Box renews its GitHub token with. GitHub's
+    // keys, GitLab's, Tailscale's, and the secrets a Box renews its GitHub token and reads a link with. GitHub's
     // installation token is `GHS`, the shape `InstallationToken` takes from GitHub, so a token
     // the Kitchen handed a Box goes whole, to its last character.
     Rule {
-        pattern: r"(?:jot_at_[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+|GHS|gh[pousr]_[A-Za-z0-9]{20,}|kitchen_box_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|tskey-[A-Za-z0-9-]{20,})",
+        pattern: r"(?:jot_at_[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+|GHS|gh[pousr]_[A-Za-z0-9]{20,}|kitchen_box_[A-Za-z0-9]{20,}|kitchen_read_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|tskey-[A-Za-z0-9-]{20,})",
         replacement: "[secret]",
     },
     // Model providers: OpenAI (`sk-..`), Google (`AIza..`), xAI, Hugging Face; npm.
