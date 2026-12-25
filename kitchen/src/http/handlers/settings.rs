@@ -2,11 +2,12 @@ use laravel::auth::Authenticated;
 use laravel::config::Section;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
-use serde_json::json;
+use serde_json::{Value, json};
 
-use crate::actions::{cleanup, github, jot, sc, t3_hub};
+use crate::actions::workstations::{self, Access};
+use crate::actions::{cleanup, github, jot, sc, workstation_keys};
 use crate::config::cleanup::Cleanup;
-use crate::models::{BoxRecord, CliToken, JotIdentity, KitchenPolicy, User};
+use crate::models::{BoxRecord, CliToken, JotIdentity, KitchenPolicy, User, WorkstationLink, WorkstationRule};
 
 /// Settings (#428): one page of cards that link to the pages the header once linked to, and to the
 /// ones reached from elsewhere. It moves none of them.
@@ -32,7 +33,7 @@ pub async fn show(
     repositories.dedup_by_key(|repository| repository.to_lowercase());
 
     let admin = user.can(KitchenPolicy::administer, ()).await?;
-    let hub = t3_hub::hub_of(&user).await?;
+    let app_url = laravel::config().app.url.trim_end_matches('/').to_owned();
 
     Ok(inertia::render(
         "Settings/Show",
@@ -51,20 +52,18 @@ pub async fn show(
                 "created_at": token.created_at.to_string(),
                 "last_used_at": token.last_used_at.map(|at| at.to_string()),
             })).collect::<Vec<_>>(),
-            mcp_url => format!("{}/mcp", laravel::config().app.url.trim_end_matches('/')),
+            mcp_url => format!("{app_url}/mcp"),
+            workstations => workstations_props(&user).await?,
+            sign_up_command => format!("sc workstation sign-up --kitchen {app_url}"),
+            access_levels => Access::ALL.iter().map(|access| access.as_flag()).collect::<Vec<_>>(),
             cleanup => json!({
                 "mode": cleanup::mode().await?,
                 "idle_days": rules.idle_days,
                 "stopped_days": rules.stopped_days,
                 "closed_days": rules.closed_days,
             }),
-            t3_hub => hub.map(|(hub, record)| json!({
-                "machine": record.machine,
-                "auto_link": hub.auto_link,
-            })),
             links => json!({
                 "jot": "/jot",
-                "t3_hub": "/t3-hub",
                 "cleanup": "/cleanup",
                 "statistics": "/stats",
                 "link_previews": "/links",
@@ -78,4 +77,75 @@ pub async fn show(
             }),
         },
     ))
+}
+
+/// The person's Workstations and rules for Settings. Never a key, a hash or a code: each row is
+/// built here field by field.
+async fn workstations_props(user: &User) -> laravel::Result<Value> {
+    let own = workstations::owned(user.id).await?;
+    let ids: Vec<u64> = own.iter().map(|workstation| workstation.id).collect();
+    let links = WorkstationLink::query()
+        .filter(WorkstationLink::workstation_id.is_in(ids))
+        .order_by(WorkstationLink::id.desc())
+        .get()
+        .await?;
+    let box_ids: Vec<u64> = links.iter().map(|link| link.box_id).collect();
+    let records = BoxRecord::query().filter(BoxRecord::id.is_in(box_ids)).get().await?;
+
+    let listed: Vec<Value> = own
+        .iter()
+        .map(|workstation| {
+            // The newest row of each Box: what the Workstation last reported for it.
+            let mut seen = Vec::new();
+            let reports: Vec<Value> = links
+                .iter()
+                .filter(|link| link.workstation_id == Some(workstation.id))
+                .filter(|link| {
+                    let first = !seen.contains(&link.box_id);
+                    seen.push(link.box_id);
+                    first
+                })
+                .map(|link| {
+                    let record = records.iter().find(|record| record.id == link.box_id);
+                    json!({
+                        "box": record.map(|record| record.box_id().to_string()),
+                        "machine": record.map(|record| record.machine.clone()),
+                        "result": link.last_result,
+                        "message": link.last_message,
+                        "link_until": link.link_until.map(|at| at.to_string()),
+                        "reported_at": link.reported_at.map(|at| at.to_string()),
+                    })
+                })
+                .collect();
+            json!({
+                "id": workstation.workstation_id(),
+                "name": workstation.name,
+                "access": workstation.access,
+                "hostname": workstation.hostname,
+                "source_ip": workstation.source_ip,
+                "created_at": workstation.created_at.to_string(),
+                "last_used_at": workstation.last_used_at.map(|at| at.to_string()),
+                "key_expired": workstation_keys::is_expired(workstation),
+                "links": reports,
+            })
+        })
+        .collect();
+
+    let rules: Vec<Value> = WorkstationRule::query()
+        .filter(WorkstationRule::user_id.eq(user.id))
+        .order_by(WorkstationRule::id.asc())
+        .get()
+        .await?
+        .iter()
+        .map(|rule| {
+            json!({
+                "id": rule.id,
+                "scope": rule.scope,
+                "subject": rule.subject,
+                "workstation_id": rule.workstation_id,
+            })
+        })
+        .collect();
+
+    Ok(json!({ "list": listed, "rules": rules }))
 }

@@ -23,7 +23,7 @@ pub async fn store(
         &user,
         &session,
         launch::numbered(&owner, &repo, "pull", number)?,
-        form.asked()?,
+        form.asked(&user).await?,
     )
     .await
 }

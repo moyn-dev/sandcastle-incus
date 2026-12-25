@@ -17,9 +17,9 @@ mod link_draft;
 mod pull_outcome;
 mod repository_secret;
 mod summary;
-mod t3_hub;
 mod user;
 mod warning;
+mod workstation;
 mod x_api_key;
 
 pub use agent_session::{
@@ -46,7 +46,7 @@ pub use link_draft::{LinkDraft, Repositories, StoredThread, SummaryState as Link
 pub use pull_outcome::{PullOutcome, TaskRefresh};
 pub use repository_secret::RepositorySecret;
 pub use summary::{Summary, SummaryState};
-pub use t3_hub::{HubAccess, T3Hub};
 pub use user::{KitchenPolicy, User, UserFactory};
 pub use warning::{Warning, WarningKind};
+pub use workstation::{SecretHash, Workstation, WorkstationLink, WorkstationRule, WorkstationSignUp};
 pub use x_api_key::XApiKey;

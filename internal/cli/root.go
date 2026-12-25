@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"github.com/moyn-dev/sandcastle-incus/internal/buildinfo"
 	"io"
@@ -288,6 +289,10 @@ func Execute(name string, args []string) int {
 		if executed == nil || executed.Name() != "update" {
 			maybePrintUpdateNotices(os.Stderr, refreshedUpdateState)
 		}
+		var status *exitStatusError
+		if errors.As(err, &status) {
+			return status.code
+		}
 		return 1
 	}
 	// `sc update` has already printed its authoritative status table. In
@@ -493,6 +498,7 @@ func NewRootCommand(config commandConfig) *cobra.Command {
 	root.AddCommand(newKitchenCommand(config, opts))
 	root.AddCommand(newUpdateJotLoginCommand(config, opts))
 	root.AddCommand(newBoxCommand(config, opts))
+	root.AddCommand(newWorkstationCommand(config, opts))
 	root.AddCommand(newFixCommand(config, opts))
 	root.AddCommand(newPayloadSyncCommand(config, opts))
 	root.AddCommand(newMachineLifecycleCommand(config, opts, "start", machine.ActionStart, false))
