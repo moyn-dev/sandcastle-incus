@@ -241,6 +241,24 @@ func TestKitchenDeployNoPublishLeavesTheHostnameAlone(t *testing.T) {
 	}
 }
 
+func TestKitchenDeployFetchDeny(t *testing.T) {
+	kitchen, sc, _ := kitchenTestFiles(t)
+	manager := &fakeKitchenManager{}
+	config := commandConfig{kitchen: manager}
+	args := kitchenDeployArgs(kitchen, sc, "--simulate-github-token", "sim", "--no-publish")
+	if _, _, err := executeAdminForTestWithConfigAndStderr(t, config,
+		append(args, "--fetch-deny", "203.0.113.9,2001:DB8::1", "--fetch-deny", "192.0.2.1")...); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(manager.deploys[0].Settings.FetchDeny, ","), "192.0.2.1,2001:db8::1,203.0.113.9"; got != want {
+		t.Fatalf("FetchDeny = %s, want %s", got, want)
+	}
+	_, _, err := executeAdminForTestWithConfigAndStderr(t, config, append(args, "--fetch-deny", "203.0.113.0/24")...)
+	if err == nil || !strings.Contains(err.Error(), "--fetch-deny") || len(manager.deploys) != 1 {
+		t.Fatalf("a range must be refused before the deploy: %v", err)
+	}
+}
+
 // Issue #277: the Kitchen sets up its own GitHub App, so a deploy needs no
 // client id. It asks nothing about one and prints the Kitchen's setup link.
 func TestKitchenDeployWithoutAClientIDPrintsTheSetupLink(t *testing.T) {

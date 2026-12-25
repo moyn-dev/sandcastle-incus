@@ -274,6 +274,9 @@ func (m *fakeKitchenMachine) ExecInstance(_ string, post api.InstanceExecPost, a
 
 // fakeKitchenHost is the admin side: the tenant's projects and the trust store.
 type fakeKitchenHost struct {
+	// addresses is the server's environment.addresses, remoteURL the remote's.
+	addresses []string
+	remoteURL string
 	TenantCreateServer
 	projects  map[string]*api.Project
 	machine   *fakeKitchenMachine
@@ -329,8 +332,13 @@ func (h *fakeKitchenHost) SupportsIdmappedMounts() bool { return true }
 func (h *fakeKitchenHost) GetServer() (*api.Server, string, error) {
 	server := &api.Server{}
 	server.Config = map[string]string{"core.https_address": ":8443"}
+	server.Environment.Addresses = h.addresses
 	server.Environment.Certificate = "-----BEGIN CERTIFICATE-----\nhost\n-----END CERTIFICATE-----\n"
 	return server, "", nil
+}
+
+func (h *fakeKitchenHost) GetConnectionInfo() (*incus.ConnectionInfo, error) {
+	return &incus.ConnectionInfo{URL: h.remoteURL}, nil
 }
 
 func (h *fakeKitchenHost) GetCertificates() ([]api.Certificate, error) { return h.trust, nil }

@@ -5,6 +5,14 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-25: `KITCHEN_FETCH_DENY`, how the deploy fills it (#613, step 4)
+
+- **Single addresses only, no CIDR.** ADR-0008 speaks of the host's addresses; a range would need the Kitchen to parse it too, for no case anyone has named.
+- **All addresses are kept, private ones included.** The Kitchen refuses those anyway, and a filter here would be a second table of ranges.
+- **The list is left out when empty**, so `--env-file` may name the setting; its value is unioned with the deploy's, not refused like the deploy's other names.
+- **A deploy without `--fetch-deny` keeps the old list and adds to it; with it, the list is written anew.** Without the first, a routine redeploy would drop an operator's address; without the second, nothing could ever be removed. Alternative: a second setting for the operator's addresses (rejected: one more name to keep in step).
+- **`sc-adm update` adds the host's addresses too**, although it rewrote no setting before: a Kitchen deployed before the setting would otherwise fetch without the list once updated. It only adds.
+
 ## 2026-12-25: articles are fetched directly, not through a reader (#613, step 4 design)
 
 - **thieso2 dropped the reader Machine and the proxy** (relayed on #613). ADR-0008 decisions 16 and 17 now say where the fetch runs, which the decision left to me: **the Kitchen fetches only for the preview**, which comes before any Box exists, behind a guard that resolves the host, accepts only globally reachable unicast addresses and connects to the address it checked; **a Link Box fetches pages itself**, and `kitchen-read` stays X-only. Alternatives: the Kitchen also fetches for the Box (rejected: a stranger-driven agent would choose URLs fetched from the Kitchen's network position, for no gain, since the Box already reaches the internet), or only the Box fetches (rejected: an article's preview would have no text, summary or repositories).

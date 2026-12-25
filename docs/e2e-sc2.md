@@ -7022,6 +7022,7 @@ Needs an install whose Kitchen launches Link Boxes (`KITCHEN_LINK_PROXY_API_KEY`
 | **56p** the thread | it starts in `~/link`, names `~/.kitchen-setup/thread/source.md`, and the agent writes a plan before it acts. Once each with Claude Code, Codex and agy: asked which rules it has for this directory, the agent names that `source.md` is untrusted and that the Box holds no GitHub token on purpose |
 | **56q** `kitchen-read` | `kitchen-read $P` prints the post and exits 0; `kitchen-read ftp://example.com` exits 4; `ps` during a call shows no `kitchen_read_` |
 | **56r** again | launch the same link again: the same Box, `~/link` kept, one thread, T3's port alone open |
+| **56-fetch-deny** the host's addresses | after `sc-adm kitchen deploy <Phase 18's flags> --fetch-deny 203.0.113.9`, `grep '^KITCHEN_FETCH_DENY=' /etc/kitchen/env` on the Kitchen's Machine shows one line that holds `203.0.113.9`, every address of `incus query <remote>:/1.0 \| jq -r '.environment.addresses[]'` without its port, and every address the remote's hostname resolves to. The deploy without `--fetch-deny` then ends `Nothing changed.`; `--fetch-deny 203.0.113.0/24` is refused before anything changes |
 
 ## Phase 39 — Personal jot access on Boxes (#388)
 

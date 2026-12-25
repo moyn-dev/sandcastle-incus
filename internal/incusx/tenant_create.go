@@ -1,6 +1,7 @@
 package incusx
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -84,6 +85,9 @@ type TenantCreator struct {
 	// Warnings receives what the operator must see although the command went
 	// on; nil is os.Stderr. Log is the verbose trace and is off by default.
 	Warnings io.Writer
+	// LookupIP resolves the Incus remote's hostname for a Kitchen's deploy;
+	// nil is the system's resolver.
+	LookupIP func(context.Context, string) ([]netip.Addr, error)
 }
 
 func NewTenantCreator(remote string) TenantCreator {
