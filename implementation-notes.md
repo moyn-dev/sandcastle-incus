@@ -16584,3 +16584,17 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
 - **One timestamp for `set_at` and `checked_at`**, so a save reads as one moment.
 - **`config::links::Links` prints a placeholder for the deploy key in `Debug`.** The derive would print `KITCHEN_X_BEARER_TOKEN` in any debug log of the section.
 - **ADR-0010 decision 3 is corrected**: the page decrypts the saved key once, only to say whether it is unreadable; it never shows it.
+
+## 2026-12-25: where a Workstation's task waits for approval (#626)
+
+- **Cause, measured on two scratch T3 0.1.17 servers on loopback.** A task a Workstation sends to a linked Box runs
+  at the sending thread's mode, capped by the access; `delegate_task` without `runtimeMode` inherits it and a broader
+  one is refused. T3 does not relay the remote child's approval (the parent sees `pendingApproval: null`). The Box's
+  settings play no part. The table is in the issue's comment.
+- **Kitchen side is text only**, as the coordinator decided: Settings, `docs/usage.html`, `kitchen/AGENTS.md` and a
+  dated correction in ADR-0009's facts. Alternatives: have the Launch set a Box default mode (rejected: the child's
+  mode comes from the parent, not from a Box default), or a Kitchen-side relay of approvals (rejected: it would
+  need T3's approval API over the link, which is T3's to fix).
+- **No test for the text.** The Settings card is static copy; the Rust tests check the page's props and the JS tests
+  check logic, and neither renders copy. Checked with `vp check` and `tsc --noEmit`, and by reading.
+- **The T3 report is drafted in the issue, not filed**, until thieso2 says where it goes.

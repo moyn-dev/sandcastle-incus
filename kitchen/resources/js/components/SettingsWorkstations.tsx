@@ -78,7 +78,8 @@ function WorkstationRow({ workstation, levels }: { workstation: ListedWorkstatio
                 {workstation.key_expired && ': unused for 90 days, so sign the machine up again or remove it'}
             </div>
             <div className="text-sm text-muted">
-                Pair a phone: run <code>t3 pair</code> on this machine.
+                Pair a phone: run <code>t3 pair</code> on this machine. Its linked Boxes do not show on the phone: the
+                link is for the Workstation&rsquo;s agents only.
             </div>
             {workstation.links.length > 0 && (
                 <ul aria-label={`Links of ${workstation.name}`} className="my-0 text-sm">
@@ -238,6 +239,13 @@ export default function SettingsWorkstations({
                     <code>auto-accept-edits</code> and <code>auto</code> give a link the same rights on the Box: only
                     the Workstation&rsquo;s own T3 tells them apart. Lowering the access or removing a Workstation ends
                     its sessions on your Boxes; {LEFT_BEHIND.charAt(0).toLowerCase() + LEFT_BEHIND.slice(1)}
+                </div>
+                <div className="py-2.5 text-sm text-muted">
+                    A task a Workstation sends to a Box runs at the mode of the Workstation thread that sends it, and at
+                    most at the access below: a thread at <code>approval-required</code> sends tasks that wait for
+                    approval, whatever the access. Approvals of such a task show only on the Box, not on the Workstation
+                    or a phone paired with it, because T3 does not pass them back over the link. Codex on a Box may
+                    refuse a task because it comes from another agent.
                 </div>
                 {workstations.length === 0 ? (
                     <div className="py-2.5 text-muted">None yet.</div>
