@@ -204,7 +204,8 @@ repositories' checks:
      `UPDATE` does; one that read first would fail at once beside another
      writer (#336). Holding the lock throughout, neither the writer nor
      another action interleaves into a state main cannot reach, and a hidden
-     row keeps its dismissal. Id bounds and re-checks at the write were tried
+     row keeps its dismissal. Hidden rows are judged only among the rows the
+     action's update selects. Id bounds and re-checks at the write were tried
      first and each opened a new interleaving.
    - **Access answers are stored as on main.** `visibility::store` writes
      every answer over the one before, dated when it is stored. Ordering

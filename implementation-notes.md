@@ -32,6 +32,14 @@ decisions live in `docs/adr/`. Newest first.
   the transaction never reads a stale snapshot, so the retries bought nothing: it is `db::transaction`
   now. The lock test holds the lock 2 s rather than 500 ms, so a slow start of the action still
   reaches the database while it is held.
+- **Review of c677c6c2.** The hidden rows were judged among all the person's open rows, so a
+  `NOT IN` list could grow with old rows the update never touched, up to SQLite's variable limit.
+  Each action now judges only the rows its update selects (`hidden_among`): "Dismiss all" the
+  counted, undismissed rows, "Show them again" the open, dismissed ones (its update now also
+  filters on `dismissed_at IS NOT NULL`, which changes no row). Not changed: in SQLite's rollback
+  journal, which only the tests use, `write_first` and `COMMIT` can each wait a busy timeout, where
+  main's one `UPDATE` shares one. Production runs WAL (`config::database` adds `journal_mode=wal`),
+  where the review could not reproduce a second wait.
 
 ## 2026-12-25: Access answers are stored as on main; bulk Warnings actions are one update (#554)
 

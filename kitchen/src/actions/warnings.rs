@@ -302,8 +302,9 @@ pub async fn dismiss(user: &User, which: Dismiss) -> laravel::Result<()> {
         Dismiss::All => {
             write_first(user).await?;
             // Only what the count counts: a hidden pull request's row keeps its dismissal as it is.
-            let hidden = hidden_of(user, now).await?;
-            update!(shown_query(user, now).filter(Warning::dismissed_at.is_null() & Warning::id.is_not_in(hidden)) {
+            let touched = || shown_query(user, now).filter(Warning::dismissed_at.is_null());
+            let hidden = hidden_among(touched(), user, now).await?;
+            update!(touched().filter(Warning::id.is_not_in(hidden)) {
                 dismissed_at: Some(now),
             })
             .await?;
@@ -320,10 +321,13 @@ pub async fn restore(user: &User) -> laravel::Result<()> {
     let now = Timestamp::from(laravel::now());
     db::transaction(async |_tx| {
         write_first(user).await?;
-        let hidden = hidden_of(user, now).await?;
-        update!(Warning::query().filter(
-            Warning::user_id.eq(user.id) & Warning::closed_at.is_null() & Warning::id.is_not_in(hidden)
-        ) {
+        let touched = || {
+            Warning::query().filter(
+                Warning::user_id.eq(user.id) & Warning::closed_at.is_null() & Warning::dismissed_at.is_not_null(),
+            )
+        };
+        let hidden = hidden_among(touched(), user, now).await?;
+        update!(touched().filter(Warning::id.is_not_in(hidden)) {
             dismissed_at: None::<Timestamp>,
         })
         .await?;
@@ -344,13 +348,11 @@ async fn write_first(user: &User) -> laravel::Result<()> {
     Ok(())
 }
 
-/// The person's open rows they may not see now (ADR-0007), which "Dismiss all" and "Show them
-/// again" leave as they are.
-async fn hidden_of(user: &User, now: Timestamp) -> laravel::Result<Vec<u64>> {
-    let rows = Warning::query()
-        .filter(Warning::user_id.eq(user.id) & Warning::closed_at.is_null())
-        .get()
-        .await?;
+/// Which of the rows `touched` selects the person may not see now (ADR-0007): the rows an action
+/// leaves as they are. Judged among the rows the action's update selects alone, so the list stays
+/// as short as those rows.
+async fn hidden_among(touched: db::Builder<Warning>, user: &User, now: Timestamp) -> laravel::Result<Vec<u64>> {
+    let rows = touched.get().await?;
     Ok(Allowed::of(user.id, &rows, now).await?.hidden.into_iter().collect())
 }
 
