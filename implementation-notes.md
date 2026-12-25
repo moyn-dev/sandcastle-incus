@@ -51,6 +51,13 @@ decisions live in `docs/adr/`. Newest first.
   emailed and must approve, and until then the installation "will continue to
   use the old permissions" ("Choosing permissions for a GitHub App",
   "Approving updated permissions for a GitHub App").
+## 2026-12-25: the pull-refresh tick logs each launcher's pass (#554)
+
+- **One INFO line per launcher per pass**, after their asks end, plus one totals line per pass. The totals line is cheap (the launchers' summaries are already collected by the stream), so it is in. Both are left out when nothing was due, so an idle Kitchen adds no line every 10 seconds; a launcher picked but left with no Box (all gated) is left out too.
+- **`ended`** names the first check that stopped the loop, in the loop's order: `pass-too-old` before `hourly-cap` (the two were one `if`, now split to tell them apart), then `no-token`, `waiting`, and after an ask `failure` before `reserve`/`missing-rate-limit-header`. `waiting` is a wait that came into force for the token read before the next Box (the brief's list had no word for it).
+- **`remaining`/`limit`** are the last answer in the pass that said them, so a launcher whose last ask was skipped still reports the quota known. `rate_until`/`backoff_until` are logged only while later than now.
+- **Asked vs. skipped**: an ask that failed counts as asked; `Asked::Skipped` (gated by then or lock held) is skipped.
+- **Test** through the existing `tests/support/logs.rs` capture, not a pure-function unit test.
 
 ## 2026-12-25: The background pull request refresh runs the card's own ask (#554)
 
