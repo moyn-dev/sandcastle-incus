@@ -26,13 +26,26 @@ decisions live in `docs/adr/`. Newest first.
   stale and unasked, where v0.96.0's card asks at once. The tick's failures wait only in its own `Hold`. A flag
   on `refresh` was chosen over a second copy of its body; the card passes `Asker::Card` and its behaviour is
   byte-identical (it never met `Reserved`, the only error the old check exempted).
-- **Readers apply the launcher's stored refusal** (`pull_status::refused`, `cached_for`), the card's own check,
-  rather than the tick dropping the cached status on a refusal: the card already keeps the status beside a
-  refusal, and the readers are where v0.96.0 hid it. The Warnings writer counts a refused Box as none, so its
-  rows close as gone; the count and page filter such rows at once (`warnings::without_refused`, one stored
-  answer per repository) so they do not show for the up-to-18 s until the writer runs. The count became a row
-  read instead of `COUNT(*)`: a person's open rows are few. The session judge (no viewer) keeps reading the
-  status unfiltered, as before; ADR-0007 lists it.
+- **Readers apply the launcher's stored refusal** (`pull_status::cached_for`), the card's own check, rather
+  than the tick dropping the cached status on a refusal: the card already keeps the status beside a refusal, and
+  the readers are where v0.96.0 hid it. **The writer does not**: an earlier round closed a refused Box's rows,
+  and access coming back then opened a new row without its dismissal. Hiding is the readers' job only, so
+  nothing stored changes on a refusal. The count and page filter by the person's refused Boxes, looked up
+  under each Box's own target (where the ask stores the refusal), and hide a row its cached status lists or
+  whose url is of that target. Filtering by the row's url missed a renamed repository. Cost: the row query, the
+  person's Boxes, one stored answer per repository and one status per refused Box, and nothing past the row
+  query without a pull request's row. The Dashboard stream reads it each second: 3 reads for 10 warnings of
+  one repository, against one `COUNT(*)` before; a frame reads more than that per Box, so it is not cached.
+- **The judge's evidence reads the status as the launcher would** (`page::pull` with no viewer means the Box's
+  launcher). Anyone who may see the Box can ask for the evaluation, not only the launcher, but the launcher
+  reads the answer, so their refusal applies whoever asked. A teammate then gets no pull request evidence
+  while the launcher is refused; the alternative leaked a private title and checks to the launcher.
+- **The tick's checks cache is its own** (`pull-checks-tick:`), chosen over not caching the tick's passes:
+  the same one-line change, and the tick keeps reusing its own pass for 10 minutes instead of asking for
+  checks and reviews on every pass. A card reads only what a card fetched, as in v0.96.0.
+- **A repository refusal at the reserve is kept** (`github::refused`, used by `repository_access` only): the
+  answer ends the ask anyway, so it is stored as the card stores it and the tick stops for the launcher. Other
+  `404`s at the reserve still end the ask with `Reserved`, since the ask would go on after them.
 - **A failure after an answer at the reserve waits for that answer's reset** when it is later than the
   backoff: a backoff must never shorten an observed reset.
 - **A `401` backs off like a server error** (a minute, doubling to 30), not a permanent rejection with a token

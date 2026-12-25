@@ -623,6 +623,15 @@ async fn what_github_said_of_the_pull_request_is_shown_and_sent(app: Application
     assert_eq!(refused.assert_inertia().prop("pull").expect("pull"), &json!(null));
     refused.assert_dont_see("pull/8");
 
+    // Nor does the judge, whose answer Lena reads: it gets nothing of the pull request either.
+    let http = model(answer(
+        json!({"verdict": "unknown", "reason": "Not shown.", "at": null}),
+    ));
+    judge(&app, &browser, opened).await?;
+    let question = asked(&http);
+    assert!(evidence(&question).iter().all(|item| item["kind"] != "pull_state"));
+    assert!(!question.contains("pull/8"));
+
     Ok(())
 }
 

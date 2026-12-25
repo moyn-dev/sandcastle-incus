@@ -56,25 +56,34 @@ those guarantees re-derived.
    limit headers, or that uses the launcher's last request of 600 an hour, the
    ask fails with `Reserved` before its next request. The ask then keeps
    nothing, as a card's failed ask keeps nothing, and notes no `<key>:failed`,
-   so the card shows no stale state for it. Cards are never limited: outside
-   the guard nothing changes.
+   so the card shows no stale state for it. The repository's answer is the
+   exception (`github::refused`): a refusal at the reserve is GitHub's answer,
+   so it is stored as the card stores it, the ask ends there, and the pass
+   stops for that launcher. Cards are never limited: outside the guard nothing
+   changes.
 5. **Backoff per launcher** (`pull-refresh:hold:<user>`): until the reset
    GitHub gave after the reserve or a rate limit (a minute without one), and
    from a minute doubling to 30 minutes after any other failure (`5xx`, a
    timeout, a `401`). A wait is never shortened (`Hold::wait_until`), and a
    failure after an answer at the reserve waits for that answer's reset too,
    when it is later than the backoff.
-6. **Readers apply the launcher's stored refusal as the card does.**
-   `pull_status::refused(viewer, record)` is the card's check: the viewer
-   launched the Box and GitHub's last answer to them (`visibility::stored`), of
-   any age, refuses the repository. `pull_status::cached_for(viewer, record)`
-   gives no status then. The Warnings writer counts such a Box as none, so its
-   pull requests are observed gone and their rows close on its next run; the
-   count and the Warnings page leave those rows out at once
-   (`warnings::without_refused`); the session page (`/stats/sessions/{id}`)
-   gives no `pull`. Another viewer gets what the card gives them. Without this,
-   a status the tick kept before GitHub revoked access would stay counted and
-   listed, which v0.96.0 never showed without a card.
+6. **Readers apply the launcher's stored refusal as the card does; the
+   writer does not.** `pull_status::cached_for(viewer, record)` is the card's
+   check: when the viewer launched the Box and GitHub's last answer to them
+   (`visibility::stored`, under the Box's own target), of any age, refuses the
+   repository, it gives no status. The count and the Warnings page leave out a
+   pull request's row when a refused Box of the person lists it in its cached
+   status or the row's url is of that Box's target
+   (`warnings::without_refused`). The refusal is looked up under the Box's
+   target, never under the pull request's url, which carries a renamed
+   repository's new name. The session page (`/stats/sessions/{id}`) gives no
+   `pull`, and the session judge's evidence reads the status as the Box's
+   launcher would (`page::pull` with no viewer), since the launcher reads the
+   judge's answer. Another viewer gets what the card gives them. The Warnings
+   writer treats a refused Box as v0.96.0 does: rows and dismissals stay as
+   they are, so access coming back finds them unchanged. Without the readers'
+   filter, a status the tick kept before GitHub revoked access would stay
+   counted and listed, which v0.96.0 never showed without a card.
 7. **Switch** `KITCHEN_PULL_REFRESH`, default on, read by the tick's `when`
    and by each pass. Nothing of the tick runs at boot.
 
@@ -98,13 +107,23 @@ those guarantees re-derived.
   spent into the reserve themselves; its answer stops the tick.
 - An ask stopped at the reserve wastes the answers it had.
 - Statuses a refusal hid stay cached as on the card (7 days); every reader that
-  shows them to their launcher applies the refusal (6). The session judge's
-  evidence (`evaluation.rs`, no viewer) reads the status unfiltered, as in
-  v0.96.0. **Dismiss all** may dismiss a row the refusal hides until the
-  writer closes it.
-- **A rerun on the same commit**: a pass is kept in `pull-checks:` for 10
-  minutes, so a rerun that fails on the same SHA can stay hidden behind it for
-  up to 10 minutes. A card open live behaves the same.
+  shows them to their launcher applies the refusal (6). Rows the refusal
+  hides stay open, and **Dismiss all** dismisses them too, so they stay
+  dismissed when access comes back. Anyone who may see a Box may ask for its
+  session's evaluation; the judge's evidence follows the launcher's refusal
+  whoever asks, so a teammate gets no pull request evidence while the
+  launcher is refused.
+- **The count's cost**: with no failing pull request's row it is the row
+  query alone. With one, it reads the person's Boxes, one stored answer per
+  repository of them and one cached status per refused Box. The Dashboard
+  stream builds a frame every second, so a person with 10 warnings of Boxes of
+  one repository costs 3 reads a second per stream (v0.96.0: one `COUNT(*)`).
+  The frame already reads more than that per Box.
+- **A rerun on the same commit**: the tick keeps its check answers under
+  `pull-checks-tick:`, apart from the cards' `pull-checks:`, so a card reuses
+  only a pass a card fetched, as in v0.96.0. The tick reuses its own pass for
+  10 minutes, so a rerun that fails on the same SHA can reach the Warnings up
+  to 10 minutes late when no card asks.
 - **Timing**: a Box is due 2 minutes after its last answer. Ahead of it, each
   four Boxes of other launchers whose GitHub takes the 60 s deadline cost a
   pass of about 59 s plus the gap to the next tick (up to 12 s), since no Box
@@ -113,14 +132,14 @@ those guarantees re-derived.
   slow passes, its own ask), and the Warnings tick (every 15 s, up to 3 s
   jitter) adds up to 18 s: about 6 minutes at worst. Without slow Boxes ahead
   it is about 2.5 minutes.
-- **A repository `404` at the reserve**: an ask whose previous answer left
-  only the reserve stops with `Reserved` before the repository is asked, so a
-  refusal is stored only on a later ask; until then the readers show the last
-  status, as v0.96.0's card would until its next ask.
+- **Another `404` at the reserve**: only the repository's answer is kept at the
+  reserve (4). A `404` or `403` of a later request at the reserve still ends
+  the ask with `Reserved`.
 - **A stop after partial writes**: an ask stopped at the reserve keeps no
   status, but the check, review and recent-pull caches and the task outcomes
-  it wrote before the stop stay. They are GitHub's own answers and are used
-  as a card's would be.
+  it wrote before the stop stay. They are GitHub's own answers; the check
+  and review answers are the tick's own (`pull-checks-tick:`), and the recent
+  pulls (40 s) and task outcomes are used as a card's would be.
 - **Checks on private repositories**: the stock App grants neither `checks`
   nor `statuses`, so a pull request of a private repository has `checks: none`
   after the tick, as on the card. Adding those permissions to the manifest is

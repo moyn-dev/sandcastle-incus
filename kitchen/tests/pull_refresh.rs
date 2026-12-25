@@ -212,7 +212,7 @@ async fn a_refused_launcher_gets_no_status_and_no_warning(app: Application) -> l
 /// The tick kept Gil's failing pull request, and its warning counts. GitHub then stops letting
 /// Gil read the repository: the tick's next ask stores the refusal and keeps the cached status,
 /// as a card's does. From then on Gil sees nothing of the pull request, as on the card: the count
-/// leaves it out at once, the page lists nothing of it, and the writer closes its row.
+/// leaves it out and the page lists nothing of it. The writer leaves its row as it is.
 #[laravel::test(app = simulated_app)]
 async fn a_refusal_after_a_kept_status_hides_its_warning_at_once(app: Application) -> laravel::Result<()> {
     let gil = simulated_sign_in(&app, "gil-refresh", "moyn-dev/kitchen#12").await;
@@ -253,11 +253,116 @@ async fn a_refusal_after_a_kept_status_hides_its_warning_at_once(app: Applicatio
     page.assert_inertia().equals("warnings", json!([])).etc();
     app.tick("warnings").await?;
     assert_eq!(warnings_count(&app, &gil).await, 0);
-    let open = Warning::query()
-        .filter(Warning::user_id.eq(record.user_id) & Warning::closed_at.is_null())
-        .count()
-        .await?;
-    assert_eq!(open, 0, "the writer closed the row");
+
+    Ok(())
+}
+
+/// Ida dismissed her failing pull request's warning. GitHub refuses her the repository for a
+/// while, then lets her read it again, and the pull request still fails on the same commit. Her
+/// dismissal holds: a refusal hides the row from the readers and changes nothing stored.
+#[laravel::test(app = simulated_app)]
+async fn access_coming_back_keeps_a_dismissal(app: Application) -> laravel::Result<()> {
+    let ida = simulated_sign_in(&app, "ida-refresh", "moyn-dev/kitchen#12").await;
+    let record = boxed("ida-refresh", "ida-kitchen-12", "pull", 12, "simulated/12").await?;
+    let _processes = listed(&["ida-kitchen-12"], &[]).await;
+    app.tick("pull-refresh").await?;
+    app.tick("warnings").await?;
+    let row = Warning::first_where(Warning::user_id.eq(record.user_id))
+        .await?
+        .expect("a warning");
+    app.post("/warnings/dismissals")
+        .with_cookies_from(&ida)
+        .json(json!({ "warning": row.id }))
+        .await;
+    assert_eq!(warnings_count(&app, &ida).await, 0, "dismissed");
+
+    app.post("/auth/simulate")
+        .form([
+            ("token", SIMULATE_TOKEN),
+            ("login", "ida-refresh"),
+            ("read", "moyn-dev/secret"),
+        ])
+        .await;
+    app.travel(3.minutes());
+    app.tick("pull-refresh").await?;
+    assert!(
+        visibility::denied(record.user_id, &record.target()?.repository).await?,
+        "refused"
+    );
+    app.tick("warnings").await?;
+
+    let ida = simulated_sign_in(&app, "ida-refresh", "moyn-dev/kitchen#12").await;
+    app.travel(3.minutes());
+    app.tick("pull-refresh").await?;
+    assert!(!visibility::denied(record.user_id, &record.target()?.repository).await?);
+    app.tick("warnings").await?;
+
+    assert_eq!(warnings_count(&app, &ida).await, 0, "still dismissed");
+    app.get("/warnings")
+        .with_cookies_from(&ida)
+        .await
+        .assert_inertia()
+        .equals("dismissed", 1)
+        .etc();
+
+    Ok(())
+}
+
+/// Jo's Box targets `moyn-dev/kitchen-old`, and the repository was renamed: its cached status
+/// lists the pull request under its new name. GitHub refuses Jo the Box's target, which is where
+/// the card's ask stores the refusal, so neither the count nor the page shows the pull request.
+#[laravel::test(app = simulated_app)]
+async fn a_refusal_hides_a_renamed_repositorys_pull_request(app: Application) -> laravel::Result<()> {
+    let jo = simulated_sign_in(&app, "jo-refresh", "").await;
+    let user = User::first_where(User::login.eq("jo-refresh")).await?.expect("Jo");
+    create!(BoxRecord {
+        machine: "jo-kitchen-12",
+        user_id: user.id,
+        owner: "moyn-dev",
+        repo: "kitchen-old",
+        kind: "pull",
+        number: 12_u64,
+        branch: "fix",
+        title: "Recorded title 12",
+        launched_at: laravel::now(),
+    })
+    .await?;
+    let record = BoxRecord::first_where(BoxRecord::machine.eq("jo-kitchen-12"))
+        .await?
+        .expect("recorded");
+    let pull = pull_status::PullStatus {
+        number: 12,
+        url: "https://github.com/moyn-dev/kitchen-new/pull/12".into(),
+        title: "Renamed pull request".into(),
+        state: pull_status::PullState::Open,
+        checks: pull_status::Checks::Failing,
+        review: pull_status::Review::Required,
+        mergeable: pull_status::Mergeable::Unknown,
+        head_sha: "abc".into(),
+        updated_at: "2026-12-16T11:00:00Z".into(),
+    };
+    let status = pull_status::BoxStatus {
+        pull: Some(pull.clone()),
+        pulls: vec![pull],
+        issue_state: None,
+        title: None,
+        stale: false,
+        checked_at: Some(Timestamp::from(laravel::now())),
+        refreshing: false,
+        github_hidden: false,
+        github_refused: false,
+    };
+    let key = format!("box-status:{}:{}", record.machine, record.target()?);
+    cache::store("database")?.put(&key, &status, 1.hours()).await?;
+    app.tick("warnings").await?;
+    assert_eq!(warnings_count(&app, &jo).await, 1);
+
+    visibility::store(user.id, &record.target()?.repository, github::RepositoryAccess::None).await?;
+
+    assert_eq!(warnings_count(&app, &jo).await, 0);
+    let page = app.get("/warnings").with_cookies_from(&jo).await;
+    page.assert_dont_see("Renamed pull request");
+    page.assert_inertia().equals("warnings", json!([])).etc();
 
     Ok(())
 }
@@ -481,6 +586,47 @@ async fn a_tick_beside_a_cards_ask_is_a_second_card(app: Application) -> laravel
     Ok(())
 }
 
+/// The tick finds pull request 21's checks passing. They are run again and fail on the same
+/// commit, which changes nothing of the pull request. The first card Alice opens asks GitHub for
+/// the checks, as it did before the tick, and shows the failure: it reuses no answer of the tick.
+#[laravel::test(app = live_app)]
+async fn a_card_never_reuses_the_ticks_checks(app: Application) -> laravel::Result<()> {
+    let rerun_failed = Arc::new(AtomicBool::new(false));
+    let failed = rerun_failed.clone();
+    let _http = client::fake()
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/commits/abc123/check-runs?*",
+            move |_: &Request| {
+                let conclusion = match failed.load(Ordering::SeqCst) {
+                    true => "failure",
+                    false => "success",
+                };
+                answer(json!({ "check_runs": [{ "status": "completed", "conclusion": conclusion }] }))
+            },
+        )
+        .with_github();
+    let alice = alice_through_github(&app).await;
+    boxed("alice", "alice-kitchen-7", "issues", 7, "issues/7").await?;
+    let _processes = listed(&["alice-kitchen-7"], &[]).await;
+    app.tick("pull-refresh").await?;
+    let checks = |status: Option<pull_status::BoxStatus>| status.expect("kept").pull.expect("21").checks;
+    assert_eq!(
+        checks(status_of("alice-kitchen-7").await?),
+        pull_status::Checks::Passing
+    );
+
+    rerun_failed.store(true, Ordering::SeqCst);
+    app.travel(30.seconds());
+    support::answered(&app, &alice, "/boxes/alice-kitchen-7/status").await;
+
+    assert_eq!(
+        checks(status_of("alice-kitchen-7").await?),
+        pull_status::Checks::Failing
+    );
+
+    Ok(())
+}
+
 // The budget.
 
 /// GitHub says Alice's token has a fifth of its hourly limit left. The tick stops asking for her
@@ -511,6 +657,32 @@ async fn a_launchers_last_fifth_of_their_rate_limit_is_left_to_them(app: Applica
     app.travel(2.minutes());
     app.tick("pull-refresh").await?;
     assert_eq!(sent_to_repos(&http), 2, "after it, and still at the reserve");
+
+    Ok(())
+}
+
+/// GitHub refuses Alice the repository in an answer that leaves her only her reserve. The refusal
+/// is GitHub's answer, so it is stored as a card stores it, and the tick asks nothing more for her.
+#[laravel::test(app = live_app)]
+async fn a_refusal_at_the_reserve_is_kept_and_ends_the_pass(app: Application) -> laravel::Result<()> {
+    let http = client::fake()
+        .with("api.github.com/repos/moyn-dev/kitchen", |_: &Request| {
+            client::response()
+                .status(404)
+                .header("x-ratelimit-limit", "5000")
+                .header("x-ratelimit-remaining", "1000")
+                .json(json!({ "message": "Not Found" }))
+        })
+        .with_github();
+    alice_through_github(&app).await;
+    let record = boxed("alice", "alice-kitchen-1", "pull", 31, "fix").await?;
+    boxed("alice", "alice-kitchen-2", "pull", 32, "fix").await?;
+    let _processes = listed(&["alice-kitchen-1", "alice-kitchen-2"], &[]).await;
+
+    app.tick("pull-refresh").await?;
+
+    assert!(visibility::denied(record.user_id, &record.target()?.repository).await?);
+    assert_eq!(sent_to_repos(&http), 1, "nothing after the answer at the reserve");
 
     Ok(())
 }

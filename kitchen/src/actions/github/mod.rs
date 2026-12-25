@@ -243,7 +243,7 @@ pub async fn repository_access(token: &Token, repository: &Repository) -> larave
     }
 
     let response = get(&api, token, &format!("/repos/{repository}")).await?;
-    if hidden(&response)? {
+    if refused(&response)? {
         return Ok(RepositoryAccess::None);
     }
     let repo: Repo = response.json()?;
@@ -757,6 +757,21 @@ fn hidden(response: &Response) -> laravel::Result<bool> {
     }
 
     Ok(hidden)
+}
+
+/// [`hidden`] for an answer that ends the ask when it refuses: the refusal is kept even when no
+/// request may follow it, as the card keeps it, and only an answer that does not refuse is
+/// [`Reserved`].
+fn refused(response: &Response) -> laravel::Result<bool> {
+    let stop = spent(response);
+    if classified(response)? {
+        return Ok(true);
+    }
+    if stop {
+        return Err(Reserved.into());
+    }
+
+    Ok(false)
 }
 
 fn classified(response: &Response) -> laravel::Result<bool> {

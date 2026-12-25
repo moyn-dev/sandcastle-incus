@@ -179,7 +179,14 @@ impl Launcher {
             .await;
             self.hold.spend(spent.requests, now());
             match asked {
-                Ok(None) => self.hold.streak = 0,
+                Ok(None) => {
+                    self.hold.streak = 0;
+                    // A refusal is kept at the reserve too, and ends the ask: no other may follow.
+                    if spent.requests > 0 && spent.quota.is_none_or(|quota| quota.kept()) {
+                        self.hold.failed(&laravel::Error::from(Reserved), spent, now());
+                        break;
+                    }
+                }
                 Ok(Some(error)) => {
                     self.hold.failed(&error, spent, now());
                     break;
