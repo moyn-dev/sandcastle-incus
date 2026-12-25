@@ -41,7 +41,7 @@ pub use image_build::{ImageBuild, ImageKind};
 pub use job::{Job, JobKind, JobLine, JobPhase, JobState, PhaseOutcome};
 pub use jot_identity::JotIdentity;
 pub use jot_token::JotToken;
-pub use link_draft::{LinkDraft, Repositories, StoredThread, SummaryState as LinkSummaryState};
+pub use link_draft::{LinkDraft, Repositories, StoredContent, SummaryState as LinkSummaryState};
 pub use pull_outcome::{PullOutcome, TaskRefresh};
 pub use repository_secret::RepositorySecret;
 pub use summary::{Summary, SummaryState};

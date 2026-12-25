@@ -17,10 +17,21 @@ export interface LinkThread {
 
 export type LinkAction = 'explain' | 'try_it' | 'rebuild';
 
+/** An article as the page shows it: the start of the text the Kitchen read. */
+export interface LinkPage {
+    title: string | null;
+    text: string;
+    cut: boolean;
+}
+
 export interface LinkDraft {
     id: number;
     url: string;
-    thread: LinkThread;
+    source: 'x' | 'web';
+    /** An X post's thread, else `null`. */
+    thread: LinkThread | null;
+    /** An article's text, `null` for an X post and for a page that was not read. */
+    page: LinkPage | null;
     summary_state: 'pending' | 'done' | 'none';
     summary_note: string | null;
     title: string | null;

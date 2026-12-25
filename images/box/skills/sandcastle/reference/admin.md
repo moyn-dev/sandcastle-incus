@@ -374,6 +374,7 @@ sc-adm kitchen deploy ... --1password-vault VAULT --1password-token-file F   # a
 sc-adm kitchen deploy ... --no-1password   # stop reading 1Password
 sc-adm kitchen deploy ... --ghcr-pull-token-file F   # every Box pulls from ghcr.io with this classic read:packages token
 sc-adm kitchen deploy ... --no-ghcr-pull   # drop the pull token
+sc-adm kitchen deploy ... --fetch-deny 203.0.113.9   # more public addresses the web fetch refuses (replaces earlier ones; the host's are added by itself)
 sc-adm kitchen deploy ... --box-token launcher   # a Box gets its launcher's GitHub token (default: app)
 sc-adm kitchen deploy ... --admission network    # everyone on the tailnet, any repo they can read (default: organization)
 sc-adm kitchen deploy ... --cleanup report   # Cleanup of idle Boxes: off (default), report or act

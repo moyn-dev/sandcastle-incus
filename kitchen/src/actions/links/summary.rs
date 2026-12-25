@@ -39,14 +39,14 @@ pub enum NoSummary {
 }
 
 /// A summary of `material`, or why there is none.
-pub async fn of(material: &Framed) -> Result<Summary, NoSummary> {
+pub async fn of(kind: &str, material: &Framed) -> Result<Summary, NoSummary> {
     let config = laravel::config();
     let brain = config.section::<Brain>();
     let links = config.section::<Links>();
     let (Some(url), Some(key)) = (brain.model_url.as_deref(), brain.model_key.as_deref()) else {
         return Err(NoSummary::NoModel);
     };
-    let prompt = prompt(material);
+    let prompt = prompt(kind, material);
     let answer = tokio::time::timeout(WAIT, model::ask_at(url, key, &links.model, &prompt))
         .await
         .map_err(|_| NoSummary::Slow)?
@@ -58,9 +58,9 @@ pub async fn of(material: &Framed) -> Result<Summary, NoSummary> {
     parse(&answer).ok_or(NoSummary::Failed)
 }
 
-fn prompt(material: &Framed) -> String {
+fn prompt(kind: &str, material: &Framed) -> String {
     format!(
-        "You summarize an X post and its thread for a person who decides whether to try what it \
+        "You summarize {kind} for a person who decides whether to try what it \
          describes. Answer with one JSON object and nothing else: \
          {{\"title\": <at most {MAX_TITLE} characters, one line>, \"summary\": <at most \
          {MAX_SUMMARY} characters of plain text>, \"repositories\": [<at most {MAX_REPOSITORIES} \

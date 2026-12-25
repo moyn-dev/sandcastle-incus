@@ -1,4 +1,5 @@
-//! The Link preview (#613, ADR-0008): a person pastes the link of an X post, reads the post, its
+//! The Link preview (#613, ADR-0008): a person pastes the link of an X post or an article, reads
+//! it, its
 //! summary and the proposed prompt, and edits the prompt. Every draft is its person's alone;
 //! another person's id is a `404`.
 
@@ -10,6 +11,7 @@ use serde_json::{Value, json};
 use crate::actions::github;
 use crate::actions::launch;
 use crate::actions::links::drafts::{self, Change, MAX_PROMPT};
+use crate::actions::links::material::{Content, Unread};
 use crate::actions::links::prompt::Action;
 use crate::config::links::Links;
 use crate::models::{LinkDraft, User};
@@ -111,6 +113,9 @@ pub async fn destroy(Authenticated(user): Authenticated<User>, Params(id): Param
     Ok(Redirect::to("/links"))
 }
 
+/// How much of an article the page shows: the Box gets all that was read.
+const SHOWN_TEXT: usize = 5_000;
+
 fn listed(draft: &LinkDraft) -> Value {
     json!({
         "id": draft.id,
@@ -123,10 +128,22 @@ fn listed(draft: &LinkDraft) -> Value {
 /// The draft as the page shows it. The post, title and summary are a stranger's or a model's
 /// text: the page renders them as text, and links only when `http(s)`.
 fn shown(draft: &LinkDraft) -> Value {
+    let (thread, page) = match &draft.thread.0 {
+        Content::Thread(thread) => (json!(thread), Value::Null),
+        Content::Page(page) => {
+            let start = &page.text[..page.text.floor_char_boundary(SHOWN_TEXT)];
+            let cut = page.cut || start.len() < page.text.len();
+            (Value::Null, json!({ "title": page.title, "text": start, "cut": cut }))
+        }
+        Content::Unread(Unread { .. }) => (Value::Null, Value::Null),
+    };
+
     json!({
         "id": draft.id,
         "url": draft.url,
-        "thread": draft.thread.0,
+        "source": draft.source,
+        "thread": thread,
+        "page": page,
         "summary_state": draft.summary_state,
         "summary_note": draft.summary_note,
         "title": draft.title,

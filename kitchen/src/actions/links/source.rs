@@ -1,8 +1,10 @@
-//! An X post from a pasted link (ADR-0008, decision 2). Parsed once at the boundary; the rest of
-//! the Kitchen takes a [`PostId`].
+//! A pasted link (ADR-0008, decision 2): an X post, or a web page. Parsed once at the boundary;
+//! the rest of the Kitchen takes a [`Link`].
 
 use std::fmt;
 use std::str::FromStr;
+
+use url::{Host, Url};
 
 /// X's id of a post: 1 to 19 digits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -100,6 +102,83 @@ pub fn x_post(text: &str) -> Result<PostId, NotAnXPost> {
     id.parse()
 }
 
+/// The longest web link the Kitchen takes.
+const MAX_URL: usize = 2048;
+
+/// What a pasted link is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Link {
+    X(PostId),
+    /// A web page's canonical URL.
+    Web(Url),
+}
+
+/// Why a pasted text is no link the Kitchen takes, a sentence for the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum NotALink {
+    #[error(transparent)]
+    X(NotAnXPost),
+    #[error("Paste the link of an X post or of an article, such as https://example.com/article.")]
+    Unrecognized,
+    #[error("Paste a link without a user name, a port of its own or an IP address.")]
+    Refused,
+}
+
+/// The link `text` is. Any other path on X's hosts is refused; every other `http` or `https` URL
+/// with a dotted host is a web page.
+pub fn link(text: &str) -> Result<Link, NotALink> {
+    let text = text.trim();
+    match x_post(text) {
+        Ok(id) => return Ok(Link::X(id)),
+        Err(article @ NotAnXPost::Article) => return Err(NotALink::X(article)),
+        Err(NotAnXPost::Unrecognized) => {}
+    }
+    let web = ["https://", "http://"]
+        .iter()
+        .any(|scheme| strip_prefix_ignore_case(text, scheme).is_some());
+    if !web || text.len() > MAX_URL {
+        return Err(NotALink::Unrecognized);
+    }
+    let mut url = Url::parse(text).map_err(|_| NotALink::Unrecognized)?;
+    if !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
+        return Err(NotALink::Refused);
+    }
+    let host = match url.host() {
+        Some(Host::Domain(host)) => host.trim_end_matches('.').to_owned(),
+        _ => return Err(NotALink::Refused),
+    };
+    if !host.contains('.') {
+        return Err(NotALink::Unrecognized);
+    }
+    if is_x_host(&host) {
+        return Err(NotALink::X(NotAnXPost::Unrecognized));
+    }
+    url.set_host(Some(&host)).map_err(|_| NotALink::Unrecognized)?;
+    url.set_fragment(None);
+    without_tracking(&mut url);
+
+    Ok(Link::Web(url))
+}
+
+/// Removes the `utm_*` parameters, and nothing else of the query.
+fn without_tracking(url: &mut Url) {
+    let Some(query) = url.query() else { return };
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|pair| !pair.is_empty() && !pair.to_ascii_lowercase().starts_with("utm_"))
+        .collect();
+    let kept = kept.join("&");
+    url.set_query((!kept.is_empty()).then_some(kept.as_str()));
+}
+
+fn is_x_host(host: &str) -> bool {
+    let host = host
+        .strip_prefix("www.")
+        .or_else(|| host.strip_prefix("mobile."))
+        .unwrap_or(host);
+    X_HOSTS.contains(&host)
+}
+
 fn media_tail(tail: &[&str]) -> bool {
     match tail {
         [] => true,
@@ -164,6 +243,48 @@ mod tests {
         ] {
             assert_eq!(id(text), Err(NotAnXPost::Unrecognized), "{text}");
         }
+    }
+
+    fn web(text: &str) -> Result<String, NotALink> {
+        match link(text)? {
+            Link::Web(url) => Ok(url.to_string()),
+            Link::X(id) => Ok(id.url()),
+        }
+    }
+
+    #[test]
+    fn a_web_link_is_canonical() {
+        for (text, canonical) in [
+            (
+                "HTTPS://Blog.Example.COM./a?utm_source=x&id=7&UTM_medium=y&s=1#top",
+                "https://blog.example.com/a?id=7&s=1",
+            ),
+            ("http://example.com:80?utm_a=1", "http://example.com/"),
+            ("https://bücher.example/ü", "https://xn--bcher-kva.example/%C3%BC"),
+        ] {
+            assert_eq!(web(text).as_deref(), Ok(canonical), "{text}");
+            assert_eq!(web(canonical).as_deref(), Ok(canonical), "{canonical}");
+        }
+    }
+
+    #[test]
+    fn what_is_no_web_link_is_refused() {
+        for text in ["example.com/a", "ftp://example.com/", "https://intranet/", "not a link"] {
+            assert_eq!(web(text), Err(NotALink::Unrecognized), "{text}");
+        }
+        for text in [
+            "https://user@example.com/",
+            "https://example.com:8443/",
+            "http://127.0.0.1/",
+            "http://2130706433/",
+            "http://[::1]/",
+        ] {
+            assert_eq!(web(text), Err(NotALink::Refused), "{text}");
+        }
+        for text in ["https://x.com/someone", "https://www.twitter.com/i/lists/1"] {
+            assert_eq!(web(text), Err(NotALink::X(NotAnXPost::Unrecognized)), "{text}");
+        }
+        assert_eq!(web("https://x.com/i/article/1"), Err(NotALink::X(NotAnXPost::Article)));
     }
 
     #[test]

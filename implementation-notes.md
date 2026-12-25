@@ -5,6 +5,34 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-25: article preview, security review fixes (#613, step 4)
+
+- **`sc-adm update` writes the deny list before it pushes binaries**, so nothing that can fail sits between the push and the migration except the push itself. A failed address lookup on update is a warning; a first deploy or a redeploy still fails on it, before anything is installed.
+- **The list is printed on stderr by deploy and update**, not put in the result, so JSON output keeps its shape. An update through the Auth App (`--via-auth`) prints it in the Auth App's log only.
+- **A failed `ipv4only.arpa` lookup refuses the name if it has any IPv6 answer**, since every answer must pass. Alternative: drop the IPv6 answers and connect over IPv4 (rejected: it would change that rule).
+- **A page's links take at most half of the material** (99,500 bytes), whole links only: 100 links of 2,048 bytes are more than the material holds.
+
+## 2026-12-25: `KITCHEN_FETCH_DENY`, how the deploy fills it (#613, step 4)
+
+- **Single addresses only, no CIDR.** ADR-0008 speaks of the host's addresses; a range would need the Kitchen to parse it too, for no case anyone has named.
+- **All addresses are kept, private ones included.** The Kitchen refuses those anyway, and a filter here would be a second table of ranges.
+- **The list is left out when empty**, so `--env-file` may name the setting; its value is unioned with the deploy's, not refused like the deploy's other names.
+- **A deploy without `--fetch-deny` keeps the old list and adds to it; with it, the list is written anew.** Without the first, a routine redeploy would drop an operator's address; without the second, nothing could ever be removed. Alternative: a second setting for the operator's addresses (rejected: one more name to keep in step).
+- **`sc-adm update` adds the host's addresses too**, although it rewrote no setting before: a Kitchen deployed before the setting would otherwise fetch without the list once updated. It only adds.
+## 2026-12-25: the article preview (#613, step 4)
+
+- **The HTML tokenizer alone extracts text; no tree is built**, against ADR-0008's first wording (an arena tree with element and depth limits), which the ADR now records. Measured with `scraper` 0.29 in release mode: 100,000 nested `div`s took 25 s, and 18 KB of unclosed `<b id=..>` elements made 1,003,005 nodes. Alternatives: count tags before parsing (does not bound the node count), or a parse on a thread that cannot be stopped. The tokenizer is quadratic in one tag's attributes, so it is fed 8 KB at a time under a 5 s limit.
+- **A refused address and an unreachable one read the same** to the person, so a preview does not tell what a name resolves to inside. The log has the kind.
+- **A `KITCHEN_FETCH_DENY` that does not parse stops every page fetch** (an error in the log), instead of refusing less than the operator meant. Refusing to start would take the whole Kitchen down over one setting.
+- **The tenant DNS suffix is not a refused name**: the Kitchen does not know it. Its names resolve to private addresses, which the address rule refuses. Project Domains are learned from the kept `sc ls` (`<box>.<domain>`), so right after a start, before the first listing, only the address rule covers them.
+- **NAT64 is detected at each resolution** that has an IPv6 answer, by resolving `ipv4only.arpa` (RFC 7050), rather than configured.
+- **The person's own limit of 80 refuses the preview** with a sentence; the Kitchen-wide budget gives a draft with the link alone, as the ADR says. A failed read never replaces the text a draft holds.
+- **A body over 2 MB is cut, not refused**: the first 2 MB are read and the draft says it was cut.
+- **The client keeps no idle connection**, so every fetch resolves and checks anew.
+- **A charset is taken from the `Content-Type` header only**; a page that names it in a `meta` tag alone is read as UTF-8.
+- **The deny list is logged at boot**, which also runs for console commands, on stderr.
+- **Not tested: an HTTPS fetch.** The tests' local server speaks plain HTTP; TLS to the checked address with the name as SNI is reqwest's behavior.
+
 ## 2026-12-25: articles are fetched directly, not through a reader (#613, step 4 design)
 
 - **thieso2 dropped the reader Machine and the proxy** (relayed on #613). ADR-0008 decisions 16 and 17 now say where the fetch runs, which the decision left to me: **the Kitchen fetches only for the preview**, which comes before any Box exists, behind a guard that resolves the host, accepts only globally reachable unicast addresses and connects to the address it checked; **a Link Box fetches pages itself**, and `kitchen-read` stays X-only. Alternatives: the Kitchen also fetches for the Box (rejected: a stranger-driven agent would choose URLs fetched from the Kitchen's network position, for no gain, since the Box already reaches the internet), or only the Box fetches (rejected: an article's preview would have no text, summary or repositories).

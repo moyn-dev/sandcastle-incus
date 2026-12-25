@@ -1,12 +1,12 @@
 //! What a Link Box reads through `kitchen-read` (ADR-0008, decisions 11 to 13): a public X post
-//! with its thread, framed as untrusted material. The read secret names the Box, and the answer
+//! with its thread (a web page it fetches itself), framed as untrusted material. The read secret names the Box, and the answer
 //! depends on the link alone: no other record of the Kitchen is read but the Box's launcher.
 
 use laravel::time::Timestamp;
 
 use super::budget::Caller;
 use super::material::{self, Framed};
-use super::source::{self, NotAnXPost};
+use super::source::{self, Link, NotALink, NotAnXPost};
 use super::x::{self, XRefused};
 use crate::actions::launch::{Target, read_secret_hash};
 use crate::actions::membership::{self, Standing};
@@ -20,8 +20,8 @@ pub enum ReadRefused {
     Left,
     #[error("The Kitchen cannot confirm the Box's launcher now. Try again later.")]
     Unconfirmed,
-    #[error("The Kitchen cannot read web pages yet. It reads links of X posts.")]
-    WebNotYet,
+    #[error("kitchen-read reads X links only: fetch this page on the Box.")]
+    WebPage,
     #[error("Give the link of an X post, such as https://x.com/someone/status/1234567890.")]
     NotALink,
     #[error(transparent)]
@@ -49,19 +49,12 @@ pub async fn read(secret: &str, url: &str) -> laravel::Result<Result<Framed, Rea
         Standing::Left => return Ok(Err(ReadRefused::Left)),
         Standing::Refused(_) => return Ok(Err(ReadRefused::Unconfirmed)),
     }
-    let id = match source::x_post(url) {
-        Ok(id) => id,
-        Err(article @ NotAnXPost::Article) => return Ok(Err(ReadRefused::Article(article))),
-        Err(NotAnXPost::Unrecognized) => {
-            let web = ["http://", "https://"]
-                .iter()
-                .any(|scheme| url.trim().to_ascii_lowercase().starts_with(scheme));
-            return Ok(Err(if web {
-                ReadRefused::WebNotYet
-            } else {
-                ReadRefused::NotALink
-            }));
-        }
+    let id = match source::link(url) {
+        Ok(Link::X(id)) => id,
+        Ok(Link::Web(_)) => return Ok(Err(ReadRefused::WebPage)),
+        // A post's link without its scheme is read; any other text on X's hosts is not.
+        Err(NotALink::X(article @ NotAnXPost::Article)) => return Ok(Err(ReadRefused::Article(article))),
+        Err(_) => return Ok(Err(ReadRefused::NotALink)),
     };
     let caller = Caller {
         user_id: launcher.id,
