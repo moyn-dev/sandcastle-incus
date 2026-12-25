@@ -17,13 +17,14 @@ pub enum Reconcile {
 
 /// Ends the Workstation links that a change made stale (ADR-0009, decision 15), off the web
 /// request that made the change. The reconcile is stateless, so a retry, or two changes before it
-/// runs, end as one. What it cannot reach now waits for the sweep.
+/// runs, end as one. What it cannot reach now waits for the sweep. It runs on the queue `sessions`
+/// (`kitchen-bake.service`), so a slow Box never holds up a Launch on the default worker.
 #[derive(Queueable)]
 pub struct ReconcileWorkstationLinks {
     pub of: Reconcile,
 }
 
-#[job(tries = 3, backoff = [30.seconds(), 2.minutes()], timeout = 10.minutes())]
+#[job(queue = "sessions", tries = 3, backoff = [30.seconds(), 2.minutes()], timeout = 10.minutes())]
 impl ReconcileWorkstationLinks {
     async fn handle(self) -> laravel::Result<()> {
         match self.of {

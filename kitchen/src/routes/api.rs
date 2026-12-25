@@ -93,11 +93,13 @@ fn workstations(route: &mut Router) {
         route
             .get("/workstation/boxes", workstation_boxes::index)
             .middleware(Timeout::after(60.seconds()));
-        // A fresh `sc ls`, a thread read, the switch and the mint, each with its own limit.
+        // A fresh `sc ls`, a thread read, the switch and the mint, each with its own limit: at most
+        // 285 s of `sc`. The request outlives them and ends before the Box lock's 360 s lease, so it
+        // is never dropped between a minted code and its recorded row.
         route
             .post("/workstation/boxes/{box}/pairing", workstation_pairings::store)
             .middleware(LimitBody::bytes(SMALL_BODY))
-            .middleware(Timeout::after(3.minutes()));
+            .middleware(Timeout::after(330.seconds()));
         // 60 reports a minute per Workstation, counted in the handler.
         route
             .post("/workstation/reports", workstation_reports::store)
