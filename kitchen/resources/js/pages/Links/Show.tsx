@@ -65,18 +65,20 @@ export default function Show({ draft, actions, max_prompt }: Props) {
         router.post(`/links/${draft.id}/launches`, {}, { onFinish: () => setLaunching(false) });
     };
 
-    const pasted = draft.thread.posts.find((post) => post.id === draft.thread.pasted);
-    const others = draft.thread.posts.filter((post) => post.id !== draft.thread.pasted);
+    const thread = draft.thread;
+    const pasted = thread?.posts.find((post) => post.id === thread.pasted);
+    const others = thread?.posts.filter((post) => post.id !== thread.pasted) ?? [];
+    const article = draft.source === 'web';
 
     return (
         <AppLayout>
             <p className="text-sm">
                 <Link href="/links">All drafts</Link>
             </p>
-            <h1>{draft.title ?? 'Preview of an X post'}</h1>
+            <h1>{draft.title ?? draft.page?.title ?? (article ? 'Preview of an article' : 'Preview of an X post')}</h1>
             <p className="text-sm">
                 <a href={draft.url} target="_blank" rel="noopener noreferrer nofollow">
-                    Open the post on X
+                    {article ? draft.url : 'Open the post on X'}
                 </a>
             </p>
 
@@ -89,12 +91,26 @@ export default function Show({ draft, actions, max_prompt }: Props) {
                     ))}
                 </details>
             )}
-            {draft.thread.cut && <p className="text-sm text-muted">{draft.thread.cut}</p>}
+            {thread?.cut && <p className="text-sm text-muted">{thread.cut}</p>}
+            {draft.page && (
+                <details>
+                    <summary>The article's text</summary>
+                    <p className="whitespace-pre-wrap">{draft.page.text}</p>
+                    {draft.page.cut && (
+                        <p className="text-sm text-muted">The Box gets more of it than is shown here.</p>
+                    )}
+                </details>
+            )}
+            {article && !draft.page && (
+                <p className="text-sm text-muted">
+                    The Kitchen did not read this page. The Box gets the link and fetches it itself.
+                </p>
+            )}
 
             <h2>Summary</h2>
             {draft.summary_state === 'pending' && <p className="text-sm text-muted">Writing the summary…</p>}
             {draft.summary_state === 'none' && (
-                <p className="text-sm text-muted">{draft.summary_note} The post and the prompt are below.</p>
+                <p className="text-sm text-muted">{draft.summary_note} The prompt is below.</p>
             )}
             {draft.summary && <p className="whitespace-pre-wrap">{draft.summary}</p>}
 
@@ -138,7 +154,7 @@ export default function Show({ draft, actions, max_prompt }: Props) {
                 onBlur={() => !saved && save(prompt)}
             />
             <p className="text-sm text-muted">
-                {saved ? 'Saved.' : 'Saving…'} The post goes to the Box as untrusted material, apart from this prompt.
+                {saved ? 'Saved.' : 'Saving…'} The source goes to the Box as untrusted material, apart from this prompt.
                 The Box holds no GitHub token.
             </p>
             <div className="mt-4 flex gap-3">
