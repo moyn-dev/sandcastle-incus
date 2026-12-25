@@ -292,17 +292,25 @@ pub async fn dismiss(user: &User, which: Dismiss) -> laravel::Result<()> {
             if allowed.shown(rows).is_empty() {
                 return Err(laravel::abort(404));
             }
-            update!(Warning::query().filter(Warning::id.eq(id)) {
+            // Main's filter again at the write: a row closed since it was read is a `404`.
+            let changed = update!(Warning::query().filter(
+                Warning::id.eq(id) & Warning::user_id.eq(user.id) & Warning::closed_at.is_null()
+            ) {
                 dismissed_at: Some(now),
             })
             .await?;
+            if changed == 0 {
+                return Err(laravel::abort(404));
+            }
         }
         Dismiss::All => {
             // Only what the count counts: a hidden pull request's row keeps its dismissal as it is.
             // One update, as on main, leaving out only the hidden rows, so it never interleaves
             // with "Show them again" into a state neither leaves.
-            let hidden = hidden_of(user, now).await?;
-            update!(shown_query(user, now).filter(Warning::dismissed_at.is_null() & Warning::id.is_not_in(hidden)) {
+            let (hidden, last) = hidden_of(user, now).await?;
+            update!(shown_query(user, now).filter(
+                Warning::dismissed_at.is_null() & Warning::id.is_not_in(hidden) & Warning::id.le(last)
+            ) {
                 dismissed_at: Some(now),
             })
             .await?;
@@ -316,8 +324,13 @@ pub async fn dismiss(user: &User, which: Dismiss) -> laravel::Result<()> {
 /// pull request's row keeps its dismissal, as "Dismiss all" leaves it undismissed (ADR-0007).
 pub async fn restore(user: &User) -> laravel::Result<()> {
     let now = Timestamp::from(laravel::now());
-    let hidden = hidden_of(user, now).await?;
-    update!(Warning::query().filter(Warning::user_id.eq(user.id) & Warning::closed_at.is_null() & Warning::id.is_not_in(hidden)) {
+    let (hidden, last) = hidden_of(user, now).await?;
+    update!(Warning::query().filter(
+        Warning::user_id.eq(user.id)
+            & Warning::closed_at.is_null()
+            & Warning::id.is_not_in(hidden)
+            & Warning::id.le(last)
+    ) {
         dismissed_at: None::<Timestamp>,
     })
     .await?;
@@ -326,13 +339,16 @@ pub async fn restore(user: &User) -> laravel::Result<()> {
 }
 
 /// The person's open rows they may not see now (ADR-0007), which "Dismiss all" and "Show them
-/// again" leave as they are.
-async fn hidden_of(user: &User, now: Timestamp) -> laravel::Result<Vec<u64>> {
+/// again" leave as they are, and the newest row id judged: a row the writer adds after it was not
+/// judged, so the update leaves it as it is too.
+async fn hidden_of(user: &User, now: Timestamp) -> laravel::Result<(Vec<u64>, u64)> {
     let rows = Warning::query()
         .filter(Warning::user_id.eq(user.id) & Warning::closed_at.is_null())
         .get()
         .await?;
-    Ok(Allowed::of(user.id, &rows, now).await?.hidden.into_iter().collect())
+    let last = rows.iter().map(|row| row.id).max().unwrap_or(0);
+    let hidden = Allowed::of(user.id, &rows, now).await?.hidden.into_iter().collect();
+    Ok((hidden, last))
 }
 
 /// The background tick `warnings`.

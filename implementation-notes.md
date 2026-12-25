@@ -22,6 +22,11 @@ decisions live in `docs/adr/`. Newest first.
   one dismissed). Each is now one update with main's filter that leaves out the person's hidden
   rows (`hidden_of`). No test drives two requests into that interleaving; the existing tests of
   hidden rows keeping their dismissals pass.
+- **Review of 3752f93d.** A single Dismiss checks `closed_at IS NULL` again in its update, as main
+  does, and is a `404` when nothing changed, so a row the writer closed after it was read stays
+  closed. The bulk updates also take only rows up to the newest id `hidden_of` judged
+  (`id <= last`): a row the writer added afterwards was never judged, so it is left as it is. No
+  test interleaves a request with the writer; the Warnings tests pass.
 
 ## 2026-12-25: A refusal always stands; only an allow is ordered (#554)
 
