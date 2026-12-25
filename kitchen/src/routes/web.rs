@@ -1,4 +1,4 @@
-use laravel::http::middleware::{PreventRequestForgery, Throttle, Timeout};
+use laravel::http::middleware::{LimitBody, PreventRequestForgery, Throttle, Timeout};
 use laravel::prelude::*;
 
 use crate::http::handlers::cli_approval;
@@ -9,7 +9,7 @@ use crate::http::handlers::{
     herdr_add, home, image_rebuilds, job_list, job_states, jobs, jot, launch, launches, links, pull_launch,
     repository_launch, repository_secrets, sc_connect, settings, sign_out, simulated_sign_in, stats,
     stats_session_evaluations, stats_session_exports, stats_session_ratings, stats_sessions, t3_hub_all_links,
-    t3_hub_links, t3_hubs, tools, warning_counts, warning_dismissals, warnings,
+    t3_hub_links, t3_hubs, tools, warning_counts, warning_dismissals, warnings, x_key,
 };
 use crate::http::handlers::{terminal, terminal_socket};
 
@@ -128,6 +128,16 @@ pub fn routes(route: &mut Router) {
         .middleware(Throttle::per_minute(30));
     route.get("/setup/github-app/callback", github_app_setup::callback);
     route.get("/admin/github-app", github_app::show);
+    // X's app-only key (#613, ADR-0009): a Kitchen admin's alone, in the browser only.
+    route.get("/admin/x-key", x_key::show);
+    route
+        .put("/admin/x-key", x_key::update)
+        .middleware(Throttle::per_minute(10).bucket("x-key"))
+        .middleware(LimitBody::bytes(4096));
+    route
+        .delete("/admin/x-key", x_key::destroy)
+        .middleware(Throttle::per_minute(10).bucket("x-key"))
+        .middleware(LimitBody::bytes(4096));
 
     route.get("/cleanup", cleanup::show);
     route.put("/cleanup/mode", cleanup_mode::update);

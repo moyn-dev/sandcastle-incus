@@ -81,16 +81,18 @@ pub fn configure() -> ApplicationBuilder {
                     DefaultPredicate::new().and(NotForContentType::const_new("application/zstd")),
                 )));
             });
-            // A Repository secret or jot token is kept as it was typed.
-            middleware.replace(TrimStrings::except(["value"]));
+            // A Repository secret or jot token is kept as it was typed; X's key is trimmed by its own
+            // parser (ADR-0009).
+            middleware.replace(TrimStrings::except(["value", "bearer_token"]));
         })
         .with_errors(|errors, _| {
             errors.render(|_: &GitHubTokenNeeded, request, _| {
                 cli_json::needs_github(request).or_else(|| github_sign_in::reauthorize(request))
             });
             errors.respond(cli_json::shaped);
-            // A Repository secret or jot token never goes back to the browser, not even as old input.
-            errors.dont_flash(["value"]);
+            // A Repository secret, jot token or X key never goes back to the browser, not even as old
+            // input.
+            errors.dont_flash(["value", "bearer_token"]);
         })
 }
 
