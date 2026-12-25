@@ -78,7 +78,8 @@ function WorkstationRow({ workstation, levels }: { workstation: ListedWorkstatio
                 {workstation.key_expired && ': unused for 90 days, so sign the machine up again or remove it'}
             </div>
             <div className="text-sm text-muted">
-                Pair a phone: run <code>t3 pair</code> on this machine.
+                Pair a phone: run <code>t3 pair</code> on this machine. The phone may list its linked Boxes and show
+                their threads, but answering an approval there takes the Box&rsquo;s own T3.
             </div>
             {workstation.links.length > 0 && (
                 <ul aria-label={`Links of ${workstation.name}`} className="my-0 text-sm">
@@ -238,6 +239,13 @@ export default function SettingsWorkstations({
                     <code>auto-accept-edits</code> and <code>auto</code> give a link the same rights on the Box: only
                     the Workstation&rsquo;s own T3 tells them apart. Lowering the access or removing a Workstation ends
                     its sessions on your Boxes; {LEFT_BEHIND.charAt(0).toLowerCase() + LEFT_BEHIND.slice(1)}
+                </div>
+                <div className="py-2.5 text-sm text-muted">
+                    A task a Workstation&rsquo;s agent sends to a Box with T3&rsquo;s <code>delegate_task</code> runs at
+                    a mode T3 chooses, never broader than the sending thread&rsquo;s mode or the Workstation&rsquo;s
+                    Access, so a thread at <code>approval-required</code> sends supervised tasks. In T3 0.1.17 the
+                    sending thread does not get such a task&rsquo;s approvals: answer them in the Box&rsquo;s T3. Codex
+                    on a Box may refuse a task because it comes from another agent.
                 </div>
                 {workstations.length === 0 ? (
                     <div className="py-2.5 text-muted">None yet.</div>

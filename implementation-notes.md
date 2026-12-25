@@ -16584,3 +16584,20 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
 - **One timestamp for `set_at` and `checked_at`**, so a save reads as one moment.
 - **`config::links::Links` prints a placeholder for the deploy key in `Debug`.** The derive would print `KITCHEN_X_BEARER_TOKEN` in any debug log of the section.
 - **ADR-0010 decision 3 is corrected**: the page decrypts the saved key once, only to say whether it is unreadable; it never shows it.
+
+## 2026-12-25: where a Workstation's task waits for approval (#626)
+
+- **Cause, measured on two scratch T3 0.1.17 servers on loopback.** A task a Workstation sends to a linked Box runs
+  at a mode never broader than the sending thread's or the access: without `runtimeMode` the parent's mode is the
+  ceiling, and a broader named mode is refused. The parent's `delegate_task` result carries no pending approval
+  (`pendingApproval: null`). The Box's settings played no part in the measured cases (T3 also lets a Box's project
+  default or provider narrow the mode). The table is in the issue's comment.
+- **The copy stays short and claims only the ceiling**, not T3's full choice of mode (project default, provider
+  capabilities), and only that the sending thread does not get approvals, not where else T3 shows them: four
+  reviews found each more detailed rule incomplete against T3's source.
+- **Kitchen side is text only**, as the coordinator decided: Settings, `docs/usage.html`, `kitchen/AGENTS.md` and a
+  dated correction in ADR-0009's facts. Alternatives: have the Launch set a Box default mode (rejected: a Box's project default can only narrow the mode below the parent's ceiling, never raise it), or a Kitchen-side relay of approvals (rejected: it would
+  need T3's approval API over the link, which is T3's to fix).
+- **No test for the text.** The Settings card is static copy; the Rust tests check the page's props and the JS tests
+  check logic, and neither renders copy. Checked with `vp check` and `tsc --noEmit`, and by reading.
+- **The T3 report is drafted in the issue, not filed**, until thieso2 says where it goes.
