@@ -550,7 +550,7 @@ func (c TenantCreator) DeployRegistry(ctx context.Context, req RegistryDeployReq
 		return result, err
 	}
 	result.ZotVersion = req.ZotVersion
-	written, restart, err := syncApplianceFiles(psrv, plan.Machine, registryRestartPendingPath, registryFiles(zot, htpasswd))
+	written, restart, err := syncApplianceFiles(psrv, plan.Machine, registryRestartPendingPath, registryFiles(zot, htpasswd), nil)
 	if err != nil {
 		return result, err
 	}

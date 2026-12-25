@@ -65,7 +65,7 @@ func TestKitchenEnvironmentNamesTheGHCRPullTokenOnlyWhenGiven(t *testing.T) {
 		t.Fatalf("a Kitchen without a pull token names %q", lines)
 	}
 	for _, name := range []string{"KITCHEN_GHCR_PULL_USER", "KITCHEN_GHCR_PULL_TOKEN"} {
-		if err := ValidateKitchenExtraEnv([]KitchenEnvLine{{name, "x"}}); err == nil {
+		if err := ValidateKitchenExtraEnv([]KitchenEnvLine{{Key: name, Value: "x"}}); err == nil {
 			t.Errorf("--env-file sets %s, past the scope check", name)
 		}
 	}

@@ -26,7 +26,7 @@ func (c TenantCreator) installKitchenOP(server applianceFileServer, instance, ar
 		return nil, fmt.Errorf("the 1Password CLI for %s is empty", arch)
 	}
 	c.log("install op, the 1Password CLI")
-	written, _, err := syncKitchenFiles(server, instance, []kitchenFile{{applianceFile{KitchenOPPath, op, 0o755}, false}})
+	written, _, err := syncKitchenFiles(server, instance, []kitchenFile{{applianceFile{KitchenOPPath, op, 0o755}, false}}, nil)
 	return written, err
 }
 

@@ -409,7 +409,22 @@ sc-adm kitchen destroy --yes               # Machine + credential; Launch Projec
   secret flag wins over the environment variable.
 - `--github-url <url>` points the Kitchen at a GitHub Enterprise Server.
   `--env-file <file>` adds `KEY=value` settings the command has no flag for
-  (the model proxy: `KITCHEN_PROXY_URL`, `KITCHEN_PROXY_API_KEY`).
+  (the model proxy: `KITCHEN_PROXY_URL`, `KITCHEN_PROXY_API_KEY`). A later
+  deploy keeps them without the file; a new `--env-file` line replaces the
+  kept one of the same name, and `--unset-env KEY` (repeatable) removes one.
+  A malformed `--env-file` line, one that is not UTF-8 systemd reads (a
+  noncharacter such as U+FDD0, a NUL or a line over 64 KiB included) or one whose
+  value is nothing but `=` (a padded token pasted on its own line) is refused
+  by its number only.
+  The deploy stops, naming only the line number, on a line of
+  `/etc/kitchen/env` it cannot read safely (a quoted value over several lines,
+  a trailing backslash, a lowercase name, CRLF endings, a non-ASCII space,
+  invalid UTF-8, a noncharacter, a NUL, an extra setting of nothing but `=`
+  that this run does not unset or replace): edit or remove that line on the Kitchen's Machine and deploy
+  again. It also stops when the file changed during the run ("run the deploy
+  again"), before its files and an existing Kitchen's record are written but
+  after the service user setup, the `op` install and a new `--launch-project`. That check narrows a race
+  between two deploys and does not close it: run one deploy at a time.
 - Brain summaries take the brain's token in `--brain-token-file` or
   `SANDCASTLE_KITCHEN_BRAIN_TOKEN` and the model's key in
   `--summary-model-key-file` or `SANDCASTLE_KITCHEN_SUMMARY_MODEL_KEY`. A
