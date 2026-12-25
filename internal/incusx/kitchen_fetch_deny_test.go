@@ -161,3 +161,12 @@ func TestKitchenFetchDenyWithoutAPublicAddressIsWarnedAbout(t *testing.T) {
 		})
 	}
 }
+
+// An --env-file KITCHEN_FETCH_DENY line that is no address list is refused
+// without its value: a token pasted there must not reach the output.
+func TestAnEnvFileFetchDenyLineIsRefusedWithoutItsValue(t *testing.T) {
+	err := ValidateKitchenExtraEnv([]KitchenEnvLine{{Key: kitchenFetchDenyEnv, Value: "ghp_pastedTokenNotAnAddress0123"}})
+	if err == nil || strings.Contains(err.Error(), "ghp_") {
+		t.Fatalf("err = %v", err)
+	}
+}

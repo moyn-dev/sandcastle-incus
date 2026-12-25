@@ -280,8 +280,10 @@ func ValidateKitchenExtraEnv(extra []KitchenEnvLine) error {
 	for _, line := range extra {
 		if line.Key == kitchenFetchDenyEnv {
 			// Unioned with the deploy's own list, so only its form is checked.
+			// The value is never quoted: a token pasted on the line would
+			// reach the output.
 			if _, err := ParseKitchenFetchDeny([]string{line.Value}); err != nil {
-				return fmt.Errorf("%s: %w", line.Key, err)
+				return fmt.Errorf("%s is not a list of IP addresses", line.Key)
 			}
 		} else if err := kitchenExtraEnvRefusal(line.Key); err != nil {
 			return err

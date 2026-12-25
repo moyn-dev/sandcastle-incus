@@ -496,6 +496,10 @@ async fn an_article_launches_a_link_box_with_its_text_framed_and_the_same_five_s
         ])
     );
     assert_eq!(lines.len(), 5);
+    assert_eq!(
+        &lines.iter().find(|(name, _)| name == "PROXY_API_KEY").unwrap().1,
+        BOX_KEY
+    );
     let files = sent(&processes);
     for part in [
         "thread/source.md",
