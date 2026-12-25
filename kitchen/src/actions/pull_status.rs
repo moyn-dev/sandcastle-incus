@@ -38,6 +38,11 @@ const REFRESH_LEASE_SECONDS: i64 = 120;
 const RETRY_SECONDS: i64 = 30;
 /// How long a person's Boxes of one repository share one list of its newest pull requests.
 const RECENT_SECONDS: i64 = 40;
+/// How old the launcher's own allow may be for their card to show a fresh status (ADR-0007): an
+/// ask stores the allow before it reads the pull requests, up to its deadline, and its status is
+/// fresh for [`FRESH_SECONDS`] after, so their own asks always qualify, and another viewer's fresh
+/// status is not shown on an allow older than this.
+const OWN_ALLOW_SECONDS: i64 = FRESH_SECONDS + REFRESH_DEADLINE_SECONDS;
 /// A status names this many pull requests at most: each open one costs four requests to GitHub.
 const PULLS: usize = 10;
 
@@ -136,7 +141,12 @@ pub struct BoxStatus {
 /// 30 seconds later. While the launcher's newest answer ([`visibility::stored`]) is a refusal, of
 /// any age, no status is shown however fresh, since another viewer may have just asked for it, and
 /// neither the title nor the issue state the Kitchen recorded, which a webhook keeps current. Only
-/// a newer allow, from an ask behind with the launcher's token, lifts it. A status that leaves
+/// a newer allow, from an ask behind with the launcher's token, lifts it. A fresh status is shown to
+/// the launcher only while their newest answer is an allow younger than [`OWN_ALLOW_SECONDS`]
+/// (ADR-0007): another viewer's ask may have written it after the launcher lost the repository,
+/// and nothing stored is no allow. Without such an allow the card leaves GitHub's fields out and
+/// asks nothing beside the fresh status, so another viewer's result is never overwritten: it fails
+/// closed until the status ages and the launcher's own ask answers. A status that leaves
 /// GitHub's fields out says so (`github_hidden`), and one that leaves them out for a refusal says
 /// that too (`github_refused`).
 pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<BoxStatus> {
@@ -155,7 +165,22 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
             .checked_at
             .is_some_and(|at| now().duration_since(at).as_secs() < FRESH_SECONDS)
     {
-        return Ok(last.clone());
+        if record.user_id != viewer.user.id || allows_fresh(answer) {
+            return Ok(last.clone());
+        }
+        // The launcher's allow is too old for another viewer's fresh status: nothing of GitHub is
+        // shown, not even the title and issue state a webhook recorded, and nothing is asked
+        // beside it (ADR-0007).
+        return Ok(hidden_if(
+            false,
+            true,
+            BoxStatus {
+                stale: false,
+                issue_state: None,
+                title: None,
+                ..stale(None, record)
+            },
+        ));
     }
     let failed_at: Option<Timestamp> = store.get(&failed_key(&key)).await.unwrap_or(None);
     // An older answer is never shown to the launcher, failed or not: only their own ask, which is
@@ -217,6 +242,13 @@ pub async fn card_would_ask(record: &BoxRecord) -> laravel::Result<bool> {
     let failed_at: Option<Timestamp> = store.get(&failed_key(&key)).await.unwrap_or(None);
 
     Ok(failed_at.is_none_or(|at| now().duration_since(at).as_secs() >= RETRY_SECONDS))
+}
+
+/// Whether the launcher's newest answer is an allow younger than [`OWN_ALLOW_SECONDS`]: only then
+/// does their card show a fresh status, since another viewer may have written it after the
+/// launcher lost the repository (ADR-0007). A refusal or no answer is no.
+fn allows_fresh(answer: Option<visibility::Stored>) -> bool {
+    answer.is_some_and(|answer| !answer.refuses() && now().duration_since(answer.at).as_secs() < OWN_ALLOW_SECONDS)
 }
 
 /// The status as `withheld` leaves it, marked `github_hidden`, and without the title and issue

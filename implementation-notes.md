@@ -5,6 +5,328 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-25: Each Warnings action is one transaction (#554)
+
+- **What.** `warnings::dismiss` (one and all) and `warnings::restore` run their read, the
+  visibility judgment (`Allowed::of`, which reads the cache, not the warnings table) and their
+  update in one transaction (first `db::transaction_with_attempts(3, …)`, now `db::transaction`, see below). The `id <= last` bound and the re-check at
+  the write are gone.
+- **Why.** Three review rounds (3752f93d, a2a964f0, 85fc06bc) each found an interleaving of the
+  writer and the actions that reached a state main cannot: a closed row dismissed, a newer row left
+  visible or a hidden dismissal cleared. Each guard closed one and opened another, because the
+  premise, that a read and a later update can be patched into acting as one, was false. A
+  transaction makes them one: SQLite cancels an attempt whose snapshot another write overtook
+  (`SQLITE_BUSY`/`BUSY_SNAPSHOT`, which the framework retries).
+- **Tests.** No test holds a write open across an action; the transaction's isolation is
+  SQLite's. The Warnings tests (hidden rows keep their dismissals, a hidden or closed row is a
+  `404`) pass inside it.
+- **Review of 9ced7280: write first.** A deferred transaction that reads first fails at once when
+  it upgrades to write beside another writer, the #336 problem, so under brief contention all three
+  attempts failed where main's one `UPDATE` waited. Each action now starts with
+  `UPDATE warnings SET user_id = user_id WHERE user_id = ?` (`write_first`), the same remedy as the
+  #336 patch. Test: `tests/warnings_lock.rs`, where a second connection holds the write lock for
+  500 ms in rollback-journal mode; without `write_first` "Dismiss all" fails with "database is
+  locked".
+- **Review of 5d0507b2: tried once.** Three attempts gave each a fresh 10 s busy wait, up to 30 s
+  where main's one `UPDATE` waits 10 s once and then fails. Holding the lock from the first write,
+  the transaction never reads a stale snapshot, so the retries bought nothing: it is `db::transaction`
+  now. The lock test holds the lock 2 s rather than 500 ms, so a slow start of the action still
+  reaches the database while it is held.
+- **Review of c677c6c2.** The hidden rows were judged among all the person's open rows, so a
+  `NOT IN` list could grow with old rows the update never touched, up to SQLite's variable limit.
+  Each action now judges only the rows its update selects (`hidden_among`): "Dismiss all" the
+  counted, undismissed rows, "Show them again" the open, dismissed ones (its update now also
+  filters on `dismissed_at IS NOT NULL`, which changes no row). Not changed: in SQLite's rollback
+  journal, which only the tests use, `write_first` and `COMMIT` can each wait a busy timeout, where
+  main's one `UPDATE` shares one. Production runs WAL (`config::database` adds `journal_mode=wal`),
+  where the review could not reproduce a second wait.
+
+## 2026-12-25: Access answers are stored as on main; bulk Warnings actions are one update (#554)
+
+- **What.** `visibility::store` is main's again: every answer replaces the one before, dated when
+  stored. The `asked` field, the `:writing` lock and their tests are gone
+  (`a_late_allow_never_undoes_a_newer_refusal`, `a_refusal_stands_over_an_allow_asked_later`,
+  `a_slow_refusal_holds_the_retry_from_its_answer`). `pull_status::refresh` and
+  `visibility::repository_access` take no start time.
+- **Why.** The review of e74fd572 showed the ordering's own lock was a regression: an allow waiting
+  250 ms for it could overwrite a refusal main would keep, and the wait could exhaust a card's
+  refresh budget and set the Box-wide failure marker. Each ordering rule since round 3 failed a
+  review. The race it was for, a slow allow stored after a newer refusal, is main's, so dropping
+  the ordering leaves main's behaviour, not a regression.
+- **Bulk Warnings actions.** "Dismiss all" and "Show them again" selected the visible rows and then
+  updated them by id, so the two could interleave into a state main cannot reach (one row shown,
+  one dismissed). Each is now one update with main's filter that leaves out the person's hidden
+  rows (`hidden_of`). No test drives two requests into that interleaving; the existing tests of
+  hidden rows keeping their dismissals pass.
+- **Review of 3752f93d.** A single Dismiss checks `closed_at IS NULL` again in its update, as main
+  does, and is a `404` when nothing changed, so a row the writer closed after it was read stays
+  closed. The bulk updates also take only rows up to the newest id `hidden_of` judged
+  (`id <= last`): a row the writer added afterwards was never judged, so it is left as it is. No
+  test interleaves a request with the writer; the Warnings tests pass.
+- **Review of a2a964f0: "Show them again" takes no id bound.** With the bound, a restore paused
+  after its read, then a new row and a "Dismiss all", ended with the old row shown and the new one
+  dismissed, which main cannot reach. The writer adds every row undismissed (`dismissed_at` is set
+  by a person alone), so a newer row restore did not judge was dismissed only by a "Dismiss all"
+  that judged it visible; restore clears it as main's restore would. A barrier test would need a
+  hook inside `restore`, so none was added.
+
+## 2026-12-25: A refusal always stands; only an allow is ordered (#554)
+
+- **What.** `visibility::store` writes a refusal unconditionally, as main does, and orders only
+  allows: an allow is written when no answer asked later is stored and its `:writing` lease still
+  holds, else dropped. The review of 3f3f0ed7 showed why ordering refusals is wrong: a request
+  delayed before GitHub judged it starts earlier but answers later, so its refusal is the newer
+  fact, and dropping it kept a revoked launcher's allow. A refusal over a newer allow only hides
+  until the next ask, so it fails closed.
+- **Removed.** `writes()` and its unit test, and `box_status::a_refusal_asked_after_a_slow_renewal_stands`,
+  whose probe of the Box's lock depended on task scheduling. With refusals unordered, a slow
+  renewal can no longer drop one, so that test proved nothing the new one does not. Test:
+  `box_status::a_refusal_stands_over_an_allow_asked_later`, which fails when refusals are ordered.
+- **Alternative.** Order refusals by when GitHub answered (the store time). Rejected, because the
+  store time of two answers says nothing more of GitHub's order, and an unordered refusal is
+  main's behaviour.
+
+## 2026-12-25: Review of choice A: hidden title, answers dated when stored (#554)
+
+- **A hidden card hides the recorded title and issue state.** Beside a fresh shared status, a
+  launcher without an allow under 80 s got `github_hidden: true` with the record's title, which a
+  webhook keeps current, so a title edited after they lost the repository showed. The card now
+  leaves both out there. Test: `box_status::a_launcher_sees_a_coworkers_fresh_status_only_after_their_own_allow`.
+- **Answers are ordered by ask start but dated when stored.** Dating a refusal by its ask's start
+  let a slow refusal's 30 s retry end early, so a retry beside a teammate's fresh status could set
+  the Box-wide failure marker that main's cooldown prevented. `Stored` gains `asked` (serde default,
+  so stored answers still read) for ordering, and `at` is the store time again, as on main.
+  Alternative: keep start dating and lengthen the retry. Rejected, because the ages of allows and
+  refusals would then differ from main for no gain. Test:
+  `box_status::a_slow_refusal_holds_the_retry_from_its_answer`.
+- **An ask is dated after its token.** `asked` is taken right before the request to GitHub, not
+  before the token: a grant's renewal can wait under its lock, and a refusal asked after it was
+  dropped beside an allow another Box stored meanwhile. Same in `visibility`. Test:
+  `box_status::a_refusal_asked_after_a_slow_renewal_stands`. That test now waits for the card's ask
+  to hold the Box's lock, however long it takes, instead of a fixed 200 ms.
+- **A write that outlived its lock fails closed.** `visibility::store` compared and wrote under a
+  10 s lease, so a write stalled past it could put an allow over a newer refusal. Before writing it
+  checks the lease (`lock.refresh()`): when lost, an allow is dropped and a refusal kept.
+  Alternative: retry the compare until the lease holds. Rejected, because dropping a late allow only
+  hides until the next ask. Test: the unit `visibility::a_write_that_outlived_its_lock_fails_closed`
+  pins the rule; the lease loss itself cannot be stalled in the fakes.
+- **Races the cache cannot close, as on main.** The cache has no conditional write, so a writer
+  that stalls after its lease check can still put a late allow over a newer refusal, and a request
+  that read an allow can pair it with a status published after a refusal (the card, and the
+  Warnings' title read). Main has both, wider: its `store` is unordered and unconditional, and `of`
+  reads the answer and then the status the same way. #611 narrows them. Closing them needs a
+  conditional write or one transaction over answer and status, which is larger than #611.
+- **The slow-renewal test opens the card again when its probe wins.** A probe that took the Box's
+  lock first could turn the card's one-shot ask away, so the loop asks the card again.
+
+## 2026-12-25: thieso2 chose A: decision 2 fails closed beside a teammate's status (#554)
+
+- **What.** The access-only ask (`Asks::Access`, its lock `<key>:access`,
+  `Asked::Renewed`), the launcher's own gate `<key>:access-failed` and the
+  tick's `launcher_read_at` skip and order are removed. The tick is main's
+  again (skip a Box whose shared status is under 2 minutes old, oldest
+  first), and `card_would_ask` is main's. The launcher's card hides a fresh
+  shared status on an allow older than 80 s and asks nothing beside it; behind
+  an older status it asks as main does, so no ask runs that main would not
+  run and a teammate's result is never overwritten. A tokenless launcher's
+  failing card ask sets the Box-wide `<key>:failed` again, as on main. Kept:
+  the reader filters (`ALLOWED_FOR` 10 min), the 80 s card rule, ordered
+  access answers, the Dismiss fixes, Statistics, `GET /app` overlap, the
+  sign-in note, `linkedText` and the decision-1 docs.
+- **Effect.** A launcher sees a failing-check warning only within 10 minutes
+  of their own last full check. While a teammate's open card keeps the status
+  fresh, nothing asks with the launcher's token, so their warning is hidden
+  until the status ages and their own card or the tick asks again; the same
+  row then returns, dismissed or not.
+- **Why.** Five review rounds found the reader filters sound, and every new
+  blocker in the machinery that re-asked the launcher's access beside a
+  teammate's fresh status (overwritten checks, reopened dismissals, held-back
+  cards, delayed status asks).
+- **Dropped.** B: one more fix round on the re-ask (recheck freshness under
+  the lock, a cooldown for refused re-asks), falling back to A if the next
+  review found another race; rejected because each of the last four rounds
+  found a new race in that machinery. C: ship without failing-check warnings
+  for private repositories and design access renewal in a follow-up; rejected
+  because it hides a useful signal from everyone.
+
+## 2026-12-25: The Kitchen's App asks for `checks: read` and `statuses: read` (#554)
+
+- **Review round 4: three rules, not a fifth patch.** Round 3's review found
+  a late allow undoing a newer refusal, a tokenless launcher's follow-up full
+  ask still writing the Box-wide `:failed`, and an access-only tick stamping
+  the status as tried. Premises written down and tested:
+  (a) the two locks race: true, but harmless once answers are ordered, so the
+  locks stay apart (a teammate's status ask never waits for a launcher's
+  access ask); (b) stored answers are unordered: true, `visibility::store`
+  overwrote with the write time. It now dates an answer by its ask's start and
+  keeps it only when no later-asked answer is stored, compared and written
+  under `<stored key>:writing`. Dating by the start also keeps the 80 s
+  `OWN_ALLOW_SECONDS` bound true. Without the lock the compare leaves the same
+  race in a smaller window; the lock costs two cache writes per stored answer.
+  (c) a launcher's own failure writes shared state: true for any ask kind. The
+  gate is now chosen by who failed: a launcher's failure before the status
+  read sets `<key>:access-failed`, which holds back all of their asks; only a
+  status-read failure sets `<key>:failed`. Teammates gate as before.
+  (d) an access-only ask stamps `tried`: true. `refresh_now` returns
+  `Asked::Renewed` for it, and the tick does not stamp it.
+  Rejected: one lock per Box for both kinds (a launcher's slow access ask
+  would block a teammate's status), and dropping the access-only ask (reopens
+  round 1's teammate polling and round 2's tokenless stall).
+- **Review round 3: renew the launcher's allow with an access-only ask.** The
+  premise of rounds 1 and 2 was that renewing the launcher's allow needs the
+  full status ask with their token. It also wrote shared state: the status
+  (its `checks` included) and the Box-wide 30 s failure gate. So a tokenless
+  launcher's poll held a teammate's card stale, and a launcher whose token
+  reads the repository but not its checks rewrote a teammate's failing result,
+  which closed a dismissed warning and reopened it undismissed. The allow
+  only ever came from `github::repository_access`, the first request of that
+  ask. So `pull_status` now has `Asks::Access`, which makes only that request
+  and stores only the allow or refusal under the Box's stored target. The
+  card uses it behind a fresh status it may not show the launcher. The tick
+  uses it while the shared status is younger than `pull_refresh::STALE_SECONDS`
+  (a status that new is what the tick would write anyway). Its lock
+  (`<key>:access`) and failure gate (`<key>:access-failed`, the card's only)
+  are its own. Alternatives: keep the full ask and skip writing on the
+  launcher's path (rejected: the ask still spends up to 48 requests for one
+  answer and can still fail into the gate); a per-launcher failure gate on
+  the full ask (rejected: the `checks` rewrite stays). One residual: a
+  launcher's card or the tick behind a status older than that still asks the
+  status with their token, as on main. A single "Dismiss" now applies the
+  same visibility filter as "Dismiss all": a hidden row is a `404`.
+
+- **thieso2's decisions (2026-12-25) on what the checks expose.** (1) Agents in
+  Boxes may read check results through a launcher token or a repository's
+  reviewed grant: no code change. (2) A launcher who lost a repository must
+  not see its failing-check warning or a fresh shared status on their card.
+  Readers cannot ask GitHub (the count streams every second), so they read the
+  launcher's stored answer for the Box's own repository and require an allow
+  within a window: 10 minutes for Warnings (`warnings::ALLOWED_FOR`, longer
+  than the tick's ~2-minute cadence so an active launcher's warnings do not
+  flicker), 80 s for the card (20 s freshness plus the 60 s ask deadline, so
+  the launcher's own asks always qualify). Alternatives: "no stored refusal"
+  (rejected: a teammate's status shows to a launcher never asked about) and
+  "the newest answer is an allow, any age" (rejected: with no token the
+  launcher is never asked again, so the window is unbounded). Following PR
+  #600's lessons, the filter is in readers only (rows and dismissals stay),
+  keyed by the Box's stored target (a rename is judged by the Box's name), per
+  Box (another allowed Box keeps a row shown), and for the launcher alone
+  (teammates, the session page and the judge are as before). "Dismiss all"
+  skips hidden rows, so access coming back restores them undismissed. The
+  count now reads its rows and, only when one is a failing pull request, the
+  launcher's Boxes' stored answers and statuses: cache reads, no GitHub
+  request. (3) Admin Statistics drop `checks_green` of outcomes outside the
+  page's `readable` set before counting; that set already comes from
+  `Visible::of` and the admin's own live asks, so no new GitHub request.
+- **Review follow-up: no sign-in App note in simulated sign-in.** Simulated
+  tokens read nothing with a sign-in App, so a client ID given beside
+  `KITCHEN_SIMULATE_GITHUB_TOKEN` shows no note (`sign_in == "configured"`).
+
+- **What**: `github_app::PULL_STATUS_PERMISSIONS` joins `permissions()`, so the
+  manifest asks for both, and the App page's per-installation check names them
+  while an installation has not granted them. The App's own read token
+  (`installations.rs`) already asked for them where granted; it now reads the
+  same constant instead of a copy.
+- **What a person sees before the grant**: the card keeps `checks: none`. The
+  card's ask cannot cheaply tell "not granted" from "no checks" (it runs with a
+  person's token; GitHub answers both the same), so no new card state. The App
+  page already lists each installation's granted permissions from GitHub at
+  every view, so that is where "not granted" shows, with the accept link.
+- **The stored App's permissions are left out for these two**: they are
+  GitHub's answer at registration and nothing reads them again, so a live App
+  that gets the permissions on GitHub would show "The App does not ask for the
+  permission checks: read" for good. Alternatives: refresh the App with
+  `GET /app` on every view (a second JWT request and a write, more than this
+  change needs), or leave the line (false after the operator acts). The
+  installation lines say it truly in both states, because an installation can
+  grant only what the App asks for.
+- **Review follow-up: the App's live permissions.** The App page now asks
+  `GET /app` (one more JWT request per view) for what the App asks for now,
+  so it can tell "the App does not ask yet: edit the App" from "the
+  installation has not accepted": the accept link shows only in the second
+  case. This replaces the earlier choice above of leaving the stored
+  permissions out for these two; the stored row is still not rewritten (the
+  page only reads). When `GET /app` fails, the old behaviour stays, and the
+  installation line names both steps in order.
+- **Review follow-up: a separate sign-in App.** A Kitchen deployed with
+  `--github-client-id` reads cards and runs the tick with people's sign-in
+  tokens, whose permissions are the sign-in App's, so the Kitchen's own App
+  granting the checks is not enough. The Kitchen has no key of that App, so
+  `GET /app` is not open to it; `GET /user/installations` with the admin's
+  own sign-in token lists the installations of the sign-in App the admin
+  reaches, with their granted permissions. One request per view, only for a
+  `configured` sign-in with a stored App. It cannot see installations the
+  admin does not reach; with no token, an error or no installation the page
+  says it could not read them and what the App needs. Alternative: only
+  document it (rejected: the page would show nothing wrong while every card
+  says `checks: none`).
+- **Review round 3: the sign-in App check is removed.** The page cannot
+  judge another App's grants from one person's token: an admin's retained
+  token may be of an older sign-in App and list that App's installations,
+  `GET /user/installations` pages at 100 (the round-2 code dropped
+  `total_count`), and a separate sign-in App with both grants worked while the
+  page blamed the Kitchen App. So `github::token_app_installations` and
+  `sign_in_app_missing` are gone, and a `configured` Kitchen with a stored App
+  shows one static note in `missing` (what the sign-in App needs, GitHub's
+  doc link). It goes in `missing`, not a new prop, so the page and
+  `sc kitchen github-app` show it with no Go change. The Kitchen App's lines
+  are neutral: what GitHub reports, and which source each permission covers
+  (Checks: check runs, Commit statuses: statuses), no claim that the grant is
+  the cause of `checks: none`, since one grant alone still reads its source.
+  The note shows only when the client ID given at deploy differs from the stored
+  App's: a deploy that gives the stored App's own client ID and secret names no
+  other App, and its grants are the ones the page lists.
+  `GET /app` is waited for 5 s at most: a GitHub that stalls on it would
+  otherwise cost the page its whole 30 s and its installations, where the live
+  page shows them. Its answer's owner `type` places the App's settings link
+  (permissions, Make public) under an organization or a person; without it the
+  page keeps its guess from the App's installation on its owner or
+  `KITCHEN_GITHUB_ORG`. The 5 s bound has no test: the HTTP fake answers at
+  once and cannot stall. It runs beside `sync` (`tokio::join!`), since
+  awaited after it, a slow installation listing plus 5 s could still pass the
+  page's 30 s where main's page answered. The settings link takes the owner's
+  `login` from `GET /app` too: an App transferred after the Kitchen stored it
+  has its settings under its new owner.
+  `GET /app` stays: it asks about the Kitchen's own App with its JWT, the App
+  whose installation tokens the outcome refresh reads checks with (and whose
+  user tokens sign people in when no client is given). URLs in `missing`
+  sentences are now links on the page.
+- **Research** (GitHub docs, 2026-12-25): a manifest is read only when an App
+  is registered, so an existing App takes the permissions only by hand
+  ("Modifying a GitHub App registration"); each installation's owner is
+  emailed and must approve, and until then the installation "will continue to
+  use the old permissions" ("Choosing permissions for a GitHub App",
+  "Approving updated permissions for a GitHub App").
+- **Review round 2: the tick judges the launcher's read, not the status's
+  age.** A teammate's open card refreshes the shared status every 45 s, and
+  the tick skipped any status under 2 minutes old, so a readable launcher's
+  allow aged past `ALLOWED_FOR` and their warning vanished. The tick now uses
+  `pull_status::launcher_read_at` (the status's check time, no later than the
+  launcher's allow; a refusal or nothing stored is never) for the skip and
+  the queue order. The tried key still limits each Box to one ask per 2
+  minutes, so a teammate's card adds no GitHub calls beyond what a Box nobody
+  views costs. A refused launcher whose teammate keeps the status fresh is
+  now asked about every 2 minutes too, which lifts the refusal once access
+  returns. Alternatives: renewing the allow from a teammate's ask (another
+  person's answer) or a separate allow-only ask (a second write path, the
+  premise ADR-0007 removed). `card_would_ask` keeps its own 20 s/80 s rule:
+  one timestamp for both would make the launcher's own card re-ask up to
+  60 s early.
+- **"Show them again" changes only rows shown.** It cleared every open
+  dismissal, hidden ones too, so a warning hidden by lost access came back
+  undismissed with the access. It now applies the same `Allowed` filter as
+  "Dismiss all".
+- **`GET /app` overlaps the whole page, not only the sync.** Joined with the
+  sync alone, a 5 s stall delayed the repository asks that follow the sync.
+  `status` now runs the sync, the uncovered-repository asks and the
+  installations' repository asks in one future joined with `GET /app`;
+  `missing` is split into the sentences that need `GET /app` (no GitHub) and
+  `uncovered` (asks). The ask order, and so which 25 repositories are asked,
+  is unchanged. The HTTP fake answers synchronously and cannot stall, so this
+  is verified by construction, not by a timing test.
+- **Funnel left as it is.** The cumulative funnel counts every merged task
+  under "Checks green", readable or not. It shows no check result beyond the
+  merge the admin already sees, and changing it would make the funnel
+  non-cumulative.
 ## 2026-12-25: the Link preview of an X post (#613, step 2)
 
 - **ADR-0008 after three security reviews.** The reviews added what the issue did not say: a Link Box masks every writable shared volume (`/workspace`'s private mirrors, and `/.sc/local`, which every Machine sources at SSH login), has a proxy key of its own, is never a T3 hub nor linked into one, and the reader takes its URL on stdin. None changed a Decision of the issue. thieso2 accepted the cookie risk (a Box page may set cookies for the Kitchen's domain): the session cookie is not renamed.

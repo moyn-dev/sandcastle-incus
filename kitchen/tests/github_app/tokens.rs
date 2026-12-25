@@ -102,7 +102,7 @@ async fn a_read_without_a_person_uses_a_read_only_token_the_app_minted(_app: App
             && exp - iat <= 600
             && request.data()["repositories"] == json!(["kitchen"])
             && request.data()["permissions"]
-                == json!({ "contents": "read", "issues": "read", "metadata": "read", "pull_requests": "read" })
+                == json!({ "checks": "read", "contents": "read", "issues": "read", "metadata": "read", "pull_requests": "read", "statuses": "read" })
     });
     http.assert_sent(|request| {
         request.url().ends_with("/repos/moyn-dev/kitchen/issues/5")
