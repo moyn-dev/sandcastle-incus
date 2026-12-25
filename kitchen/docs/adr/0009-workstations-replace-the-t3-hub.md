@@ -52,15 +52,19 @@ servers on loopback in this Box).
   restart.
 - Access `auto-accept-edits` leaves a delegated task waiting for an approval
   that only the Box shows. `auto` finishes it. **Corrected on 2026-12-25
-  (#626):** that holds only for a sending thread at `full-access`. The Box's
-  thread runs at the sending thread's mode, capped by the access. A
-  `delegate_task` without `runtimeMode` takes the parent's mode, and one
-  broader than the parent's is refused (`runtime_mode_escalation_denied`).
-  A parent at `approval-required` sends a supervised task at any access. T3
+  (#626):** the sending thread of that measurement ran at `full-access`, and
+  the result depends on the sending thread's mode. The Box's thread runs at
+  the sending thread's mode, capped by the access. A `delegate_task` without
+  `runtimeMode` takes the parent's mode, and one broader than the parent's is
+  refused (`runtime_mode_escalation_denied`). A parent at `approval-required`
+  sends a supervised task at every access that operates (`read-only` sends
+  none, decision 10). T3
   0.1.17 does not relay the remote child's approval. The parent's result says
   `workState: working`, `pendingApproval: null` until the wait times out,
   where a local child returns `pendingApproval` at once. A Codex child on the
-  Box may refuse a delegated task as coming from another agent.
+  Box may refuse a delegated task as coming from another agent. A linked Box
+  is no environment on a phone paired with the Workstation: the link is for
+  the Workstation's agents only.
 
 ## Decisions
 
