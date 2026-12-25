@@ -53,6 +53,11 @@ const CASES: &[(&str, &str, &str)] = &[
         "GH_RENEWAL_SECRET=[secret]",
     ),
     (
+        "a Link Box's read secret",
+        "secret kitchen_read_0123456789abcdefghijABCDEFGHIJ0123456789 sent",
+        "secret [secret] sent",
+    ),
+    (
         "GitHub fine-grained token",
         "github_pat_11AAAAAAA0abcdefghij_klmnopqrstuvwxyz0123456789",
         "[secret]",

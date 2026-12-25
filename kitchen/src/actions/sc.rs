@@ -357,6 +357,19 @@ pub fn refresh_behind() -> laravel::Result<()> {
 /// is T3's, which the tenant sidecar serves at the Box's own hostname. A create with host
 /// access that cannot start removes what it made, so it may be tried again with less.
 pub fn create(name: &BoxName, image: &str, access: HostAccess) -> laravel::Result<Process> {
+    Ok(sc(create_arguments(name, image, access)?).timeout(10.minutes()))
+}
+
+/// [`create`] for a Box for a link (#613): `--no-shared-volumes`, so the Box mounts no volume
+/// another Box can read or write. Every Launch of such a Box then asks [`shared_volumes`].
+pub fn create_without_shared_volumes(name: &BoxName, image: &str, access: HostAccess) -> laravel::Result<Process> {
+    let mut arguments = create_arguments(name, image, access)?;
+    arguments.push("--no-shared-volumes".to_owned());
+
+    Ok(sc(arguments).timeout(10.minutes()))
+}
+
+fn create_arguments(name: &BoxName, image: &str, access: HostAccess) -> laravel::Result<Vec<String>> {
     let mut arguments = vec![
         "create".to_owned(),
         path(name)?,
@@ -375,7 +388,51 @@ pub fn create(name: &BoxName, image: &str, access: HostAccess) -> laravel::Resul
         }
     }
 
-    Ok(sc(arguments).timeout(10.minutes()))
+    Ok(arguments)
+}
+
+/// What `sc shared-volumes <machine> --json` says a Machine mounts: every storage volume, shared
+/// or not.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SharedVolumes {
+    /// The Machine was created with `--no-shared-volumes`, and later commands keep it so.
+    pub no_shared_volumes: bool,
+    pub mounts: Vec<Mount>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Mount {
+    pub device: String,
+    pub source: String,
+    pub path: String,
+    pub readonly: bool,
+    /// The Machine's own scratch volume, as Sandcastle names it. An `sc` that does not say is
+    /// taken as no.
+    #[serde(default)]
+    pub own_scratch: bool,
+}
+
+/// Asks Sandcastle, never the Box, what the Box's Machine mounts.
+pub async fn shared_volumes(name: &BoxName) -> laravel::Result<SharedVolumes> {
+    let result = sc(["shared-volumes".to_owned(), path(name)?, "--json".to_owned()])
+        .timeout(30.seconds())
+        .run()
+        .await?;
+    if result.failed() {
+        return Err(ScFailed {
+            what: "Sandcastle did not say what the Box mounts".to_owned(),
+            output: format!("{}{}", result.output(), result.error_output()),
+        }
+        .into());
+    }
+
+    serde_json::from_str(&result.output()).map_err(|error| {
+        ScFailed {
+            what: format!("`sc shared-volumes --json` printed no list of mounts: {error}"),
+            output: String::new(),
+        }
+        .into()
+    })
 }
 
 /// `sc create --bare --no-scratch`: a Machine from an image that nothing connects to, made only

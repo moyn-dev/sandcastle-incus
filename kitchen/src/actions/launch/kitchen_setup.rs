@@ -377,6 +377,8 @@ const RESERVED: &[&str] = &[
     "GHCR_PULL_USER",
     "GHCR_PULL_TOKEN",
     "KITCHEN_GIT_CACHE",
+    "KITCHEN_READ_SECRET",
+    "KITCHEN_READ_URL",
 ];
 const RESERVED_PREFIXES: &[&str] = &["GH_REFRESH_", "GH_RENEWAL_"];
 

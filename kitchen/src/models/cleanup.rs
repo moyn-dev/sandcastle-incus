@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::box_record::TargetState;
 use crate::actions::github::Repository;
+use crate::actions::launch::stored_repository;
 
 /// A setting a Kitchen admin changed in a page. It wins over the deploy's value from then on.
 #[model(table = "kitchen_settings")]
@@ -150,7 +151,8 @@ impl NoteKind {
 }
 
 impl CleanupNote {
-    pub fn repository(&self) -> laravel::Result<Repository> {
-        Ok(format!("{}/{}", self.owner, self.repo).parse()?)
+    /// The repository, `None` for a note about a Box for a link.
+    pub fn repository(&self) -> laravel::Result<Option<Repository>> {
+        stored_repository(&self.owner, &self.repo)
     }
 }

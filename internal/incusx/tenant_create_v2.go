@@ -538,6 +538,10 @@ func ensureV2ProfilePair(server TenantResourceServer, plan tenant.CreatePlanV2, 
 	if err := migrateV2MachinesToHomeShare(server, log); err != nil {
 		return err
 	}
+	// Before the profile write: a new disk reaches running Machines at once.
+	if err := maskMarkedMachines(server, v2AppProfileDevices(plan)); err != nil {
+		return err
+	}
 	return ensureV2AppProfile(server, plan, projectShort)
 }
 

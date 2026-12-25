@@ -15,6 +15,7 @@ func newCreateCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	var image string
 	var vm bool
 	var homeShare bool
+	var noSharedVolumes bool
 	var bare bool
 	var hostnames []string
 	var aliases []string
@@ -42,18 +43,19 @@ func newCreateCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 				return err
 			}
 			return runCreateMachineV2(cmd.Context(), config, opts, summary, reference, createV2Options{
-				Image:       image,
-				VM:          vm,
-				DryRun:      dryRun,
-				HomeShare:   homeShare,
-				Bare:        bare,
-				Hostnames:   hostnames,
-				Aliases:     aliases,
-				NoScratch:   noScratch,
-				ScratchSize: scratchSize,
-				HostAccess:  hostAccess,
-				Port:        port,
-				PortSet:     cmd.Flags().Changed("port"),
+				Image:           image,
+				VM:              vm,
+				DryRun:          dryRun,
+				HomeShare:       homeShare,
+				NoSharedVolumes: noSharedVolumes,
+				Bare:            bare,
+				Hostnames:       hostnames,
+				Aliases:         aliases,
+				NoScratch:       noScratch,
+				ScratchSize:     scratchSize,
+				HostAccess:      hostAccess,
+				Port:            port,
+				PortSet:         cmd.Flags().Changed("port"),
 			})
 		},
 	}
@@ -67,6 +69,7 @@ func newCreateCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	// Profiles are only applied at create time, so this is a create-time
 	// decision: /workspace is shared for every machine, /home only on request.
 	command.Flags().BoolVar(&homeShare, "home-share", false, "mount the project's shared /home (adds the homeshare profile); without it the machine gets a local /home")
+	command.Flags().BoolVar(&noSharedVolumes, "no-shared-volumes", false, "mount no writable shared volume (no /workspace, shared /home or /.sc/local); /.sc/platform and /.sc/keys stay read-only")
 	// A bare machine has no way in, by design — say so on the flag itself,
 	// because `sc connect` to one can only ever time out waiting for sshd.
 	command.Flags().BoolVar(&bare, "bare", false, "no login user, no SSH key, no sshd — just the machine's hostname and a Caddy serving its tenant-CA leaf (sc connect will not work)")

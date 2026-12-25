@@ -104,11 +104,12 @@ async fn sweep(run: &CleanupRun, token: Option<Token>) -> laravel::Result<(RunSt
             (_, Action::Delete) => Some((NoteKind::WouldDelete, outlook.why().to_owned())),
         };
         if let Some((what, why)) = done {
+            let (owner, repo) = record.owner_and_repo()?;
             create!(CleanupNote {
                 cleanup_run_id: run.id,
                 machine: &record.machine,
-                owner: &record.owner,
-                repo: &record.repo,
+                owner: owner,
+                repo: repo,
                 what: what,
                 why: why,
                 created_at: laravel::now(),
@@ -237,7 +238,7 @@ async fn observe(record: &BoxRecord, running: bool, token: Option<&Token>) -> la
 /// the longer time.
 async fn target_state(record: &BoxRecord, token: Option<&Token>) -> Option<TargetState> {
     let number = record.number?;
-    let repository = record.target().ok()?.repository;
+    let repository = record.target().ok()?.repository()?.clone();
     if let Ok(Ok(Some(status))) = github_app::target_status(&repository, number).await {
         return Some(status.state);
     }
@@ -254,7 +255,17 @@ async fn stop_box(record: &BoxRecord, outlook: &Outlook) -> laravel::Result<Opti
             "its launcher is not known any more".to_owned(),
         )));
     };
-    let job = match jobs::start(JobKind::Stop, &record.name()?, &record.owner, &record.repo, &launcher).await? {
+    let (owner, repo) = record.owner_and_repo()?;
+    let job = match jobs::start(
+        JobKind::Stop,
+        &record.name()?,
+        &owner,
+        &repo,
+        &launcher,
+        record.audience(),
+    )
+    .await?
+    {
         Start::Started(job) => job,
         Start::Busy(_) => return Ok(None),
     };

@@ -44,7 +44,7 @@ pub async fn seen(source: GitHubSource<'_>, user: &User) -> laravel::Result<JobL
     let mut seen = Vec::new();
     for job in jobs {
         if viewer
-            .lists(job.user_id, job.audience(), &job.repository()?)
+            .lists(job.user_id, job.audience(), job.repository()?.as_ref())
             .await?
             .can_see()
         {

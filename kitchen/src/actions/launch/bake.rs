@@ -101,7 +101,9 @@ pub async fn bake(job: Job) -> laravel::Result<()> {
 }
 
 async fn phases(job: &Job, log: &mut JobLog, deadline: Instant) -> Result<(), Failure> {
-    let repository = job.repository()?;
+    let Some(repository) = job.repository()? else {
+        return run::stop("The bake's job names no repository.");
+    };
     let name: BoxName = job.machine.parse()?;
     match Redactor::of_repository(&repository).await {
         Ok(known) => log.redact_known(known),
@@ -121,7 +123,7 @@ async fn phases(job: &Job, log: &mut JobLog, deadline: Instant) -> Result<(), Fa
         repository_image::secrets_hash(found.iter().map(|found| (found.name.as_str(), found.value.as_str())));
     let alias = repository_image::alias_of(&repository);
     let base = base_image(&name, log).await?;
-    run::create(&name, setup, &[FromImage::box_image()], log).await?;
+    run::create(&name, setup, &[FromImage::box_image()], sc::create, log).await?;
     run::answer(&name).await?;
 
     log.begin(2, "files").await?;

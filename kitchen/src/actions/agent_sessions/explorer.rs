@@ -221,7 +221,7 @@ impl Visible {
                 continue;
             };
             if viewer
-                .lists(record.user_id, record.audience(), &target.repository)
+                .lists(record.user_id, record.audience(), target.repository())
                 .await?
                 .can_see()
             {
@@ -939,7 +939,7 @@ pub async fn open_archive(
     }
     .or_abort(404)?;
     let target = record.target().map_err(|_| laravel::abort(404))?;
-    let access = boxes::access(source, user, record.user_id, record.audience(), &target.repository).await?;
+    let access = boxes::access(source, user, record.user_id, record.audience(), target.repository()).await?;
     if !access.can_see() {
         return Err(laravel::abort(404));
     }

@@ -501,6 +501,7 @@ func NewRootCommand(config commandConfig) *cobra.Command {
 	root.AddCommand(newWorkstationCommand(config, opts))
 	root.AddCommand(newFixCommand(config, opts))
 	root.AddCommand(newPayloadSyncCommand(config, opts))
+	root.AddCommand(newSharedVolumesCommand(config, opts))
 	root.AddCommand(newMachineLifecycleCommand(config, opts, "start", machine.ActionStart, false))
 	root.AddCommand(newMachineLifecycleCommand(config, opts, "stop", machine.ActionStop, false))
 	root.AddCommand(newMachineLifecycleCommand(config, opts, "restart", machine.ActionRestart, false))

@@ -125,7 +125,8 @@ pub async fn status(source: GitHubSource<'_>, user: &User) -> laravel::Result<St
                 .get()
                 .await?
                 .into_iter()
-                .map(|record| format!("{}/{}", record.owner, record.repo).to_ascii_lowercase())
+                .filter_map(|record| record.target().ok()?.repository().map(ToString::to_string))
+                .map(|name| name.to_ascii_lowercase())
                 .collect();
             let mut shown = Vec::new();
             for installation in &installations {
@@ -444,19 +445,22 @@ async fn uncovered(installations: &[GitHubInstallation], asking: &mut Asking<'_>
     let mut missing = Vec::new();
     let mut uncovered: Vec<(String, String, bool)> = Vec::new();
     for record in BoxRecord::all().await? {
-        if installations
-            .iter()
-            .any(|installation| installation.covers(&record.owner, &record.repo))
+        // A Box for a link has no repository to cover.
+        let (owner, repo) = record.owner_and_repo()?;
+        if owner.is_empty()
+            || installations
+                .iter()
+                .any(|installation| installation.covers(&owner, &repo))
         {
             continue;
         }
         let own = record.user_id == asking.viewer.user.id;
         match uncovered
             .iter_mut()
-            .find(|(owner, repo, _)| *owner == record.owner && *repo == record.repo)
+            .find(|(known_owner, known_repo, _)| *known_owner == owner && *known_repo == repo)
         {
             Some((_, _, has_own)) => *has_own |= own,
-            None => uncovered.push((record.owner, record.repo, own)),
+            None => uncovered.push((owner, repo, own)),
         }
     }
     uncovered.sort();

@@ -5,6 +5,7 @@ use laravel::model::{create, update};
 use super::another::{self, Claimed, InvalidRequestKey, RequestKey};
 use super::run::UNREADABLE_VALUE;
 use super::{BoxName, FirstThread, InvalidBoxName, LaunchTarget, TargetKind};
+use crate::actions::boxes::Audience;
 use crate::actions::github::Repository;
 use crate::actions::jobs::{self, End, Start};
 use crate::actions::workstation_links;
@@ -300,13 +301,15 @@ async fn pick(
     match which {
         Which::Named(name) => {
             return Ok(match BoxRecord::of(user, name).await? {
-                Some(record) if record.is_for(target)? => Ok((name.clone(), kept(&record)?, Picked::Named)),
+                Some(record) if record.is_for(&target.clone().into())? => {
+                    Ok((name.clone(), kept(&record)?, Picked::Named))
+                }
                 _ => Err(Refusal::NotYourBox(name.clone(), target.clone())),
             });
         }
         Which::Another(Some(key)) => {
             if let Some(record) = BoxRecord::by_request(user, key).await? {
-                if !record.is_for(target)? {
+                if !record.is_for(&target.clone().into())? {
                     return Ok(Err(Refusal::RequestElsewhere(target.clone())));
                 }
                 return Ok(Ok((record.name()?, kept(&record)?, Picked::ByRequest)));
@@ -323,7 +326,7 @@ async fn pick(
     // name is the Machine, so the second would get into the first one's Box. The refusal does
     // not say whose Box or for what: that may be a repository this person cannot read.
     if let Some(record) = BoxRecord::first_where(BoxRecord::machine.eq(first.as_str())).await?
-        && (record.user_id != user.id || !record.is_for(target)?)
+        && (record.user_id != user.id || !record.is_for(&target.clone().into())?)
     {
         return Ok(Err(Refusal::Taken(first)));
     }
@@ -331,9 +334,14 @@ async fn pick(
     let Which::Another(request) = which else {
         return Ok(Ok((first, branch, Picked::First)));
     };
-    let (name, instance) = match another::free(&first, target, 2).await? {
+    let (name, instance) = match another::free(&first, 2).await? {
         Ok(found) => found,
-        Err(refusal) => return Ok(Err(refusal)),
+        Err(name) => {
+            return Ok(Err(Refusal::NoRoomForAnother {
+                target: target.clone(),
+                name,
+            }));
+        }
     };
 
     Ok(Ok((
@@ -439,7 +447,18 @@ pub async fn start(
         None => checked.name.clone(),
     };
     let repository = &checked.target.repository;
-    let mut job = match jobs::start(JobKind::Launch, &name, repository.owner(), repository.name(), user).await? {
+    // A first Launch has no record yet; a repository's Box is for its readers until something of
+    // the Launch makes it its launcher's alone.
+    let mut job = match jobs::start(
+        JobKind::Launch,
+        &name,
+        repository.owner(),
+        repository.name(),
+        user,
+        Audience::Repository,
+    )
+    .await?
+    {
         Start::Started(job) => job,
         Start::Busy(job) => {
             return Ok(Ok(Started {

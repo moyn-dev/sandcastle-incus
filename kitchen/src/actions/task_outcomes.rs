@@ -398,7 +398,7 @@ async fn branches_of(task: &TaskRefresh) -> laravel::Result<Vec<String>> {
         .await?;
     let made = boxes
         .into_iter()
-        .filter(|record| ours(&record.owner, &record.repo))
+        .filter(|record| record.owner_and_repo().is_ok_and(|(owner, repo)| ours(&owner, &repo)))
         .map(|record| record.branch)
         .chain(
             archives

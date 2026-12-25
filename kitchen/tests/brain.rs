@@ -1491,3 +1491,48 @@ async fn a_box_that_asked_for_siblings_is_archived_for_its_launcher_alone_and_ge
 
     Ok(())
 }
+
+/// ADR-0008, decision 4: what a Link Box said is its launcher's alone, and no page of it is in
+/// the brain, which more people read.
+#[laravel::test(app = brain_app)]
+async fn a_deleted_link_box_gets_no_page_and_its_archive_is_its_launchers_alone(
+    app: Application,
+) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let _processes = sc();
+    let http = client::fake().prevent_stray_requests();
+    sign_in(&app, "bob").await;
+    create!(BoxRecord {
+        machine: BOX,
+        user_id: User::first_where(User::login.eq("bob")).await?.expect("bob").id,
+        owner: "",
+        repo: "",
+        kind: "link",
+        branch: "",
+        launched_at: laravel::now(),
+        link_url: Some("https://x.com/i/status/1870000000000000020".to_owned()),
+    })
+    .await?;
+
+    let archive = delete_box(&app).await?;
+
+    assert_eq!(Summary::query().count().await?, 0);
+    assert!(http.sent().is_empty(), "neither the model nor the brain hears of it");
+    archive_page(&app, &archive).await.assert_ok();
+    let bob = sign_in(&app, "bob").await;
+    app.get("/?view=deleted").with_cookies_from(&bob).await.assert_see(BOX);
+    let carol = sign_in(&app, "carol").await;
+    app.get("/?view=deleted")
+        .with_cookies_from(&carol)
+        .await
+        .assert_ok()
+        .assert_dont_see(BOX);
+    for page in ["", "/download", &format!("/sessions/{SESSION}")] {
+        app.get(format!("/archives/{}{page}", archive.id))
+            .with_cookies_from(&carol)
+            .await
+            .assert_not_found();
+    }
+
+    Ok(())
+}

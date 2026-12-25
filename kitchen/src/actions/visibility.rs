@@ -87,9 +87,9 @@ impl<'a> Viewer<'a> {
         &mut self,
         launcher: u64,
         audience: Audience,
-        repository: &Repository,
+        repository: Option<&Repository>,
     ) -> laravel::Result<Access> {
-        let key = repository.to_string().to_ascii_lowercase();
+        let key = repository.map_or_else(String::new, |repository| repository.to_string().to_ascii_lowercase());
         if launcher != self.user.id && self.unanswered.contains(&key) {
             return Ok(Access::None);
         }
@@ -114,15 +114,26 @@ impl<'a> Viewer<'a> {
         &mut self,
         launcher: u64,
         audience: Audience,
-        repository: &Repository,
+        repository: Option<&Repository>,
     ) -> laravel::Result<Access> {
         let user = self.user;
 
-        boxes::decide(user, launcher, audience, self.repository_access(repository)).await
+        boxes::decide(user, launcher, audience, async {
+            match repository {
+                Some(repository) => self.repository_access(repository).await,
+                None => Ok(RepositoryAccess::None),
+            }
+        })
+        .await
     }
 
     /// Whether the person sees what `launcher` launched or started in `repository`.
-    pub async fn sees(&mut self, launcher: u64, audience: Audience, repository: &Repository) -> laravel::Result<bool> {
+    pub async fn sees(
+        &mut self,
+        launcher: u64,
+        audience: Audience,
+        repository: Option<&Repository>,
+    ) -> laravel::Result<bool> {
         Ok(self.access(launcher, audience, repository).await?.can_see())
     }
 
@@ -133,7 +144,7 @@ impl<'a> Viewer<'a> {
             .await?
             .or_abort(404)?;
         if !self
-            .sees(record.user_id, record.audience(), &record.target()?.repository)
+            .sees(record.user_id, record.audience(), record.target()?.repository())
             .await?
         {
             return Err(laravel::abort(404));

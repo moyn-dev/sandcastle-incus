@@ -56,7 +56,8 @@ use crate::models::{BoxRecord, PendingSecret, StoredSiblings, User};
 pub mod grants;
 pub mod handover;
 
-use self::handover::{Handover, Matched, SecretHash, Sends};
+pub use self::handover::SecretHash;
+use self::handover::{Handover, Matched, Sends};
 
 /// How a renewal secret starts, so a page or a summary that shows one redacts it by its shape.
 pub const SECRET_PREFIX: &str = "kitchen_box_";
@@ -676,7 +677,8 @@ pub async fn renew(secret: &str, client: IpAddr) -> laravel::Result<Result<BoxGi
     };
 
     let renewed = renew_for(&record).await?;
-    let repository = format!("{}/{}", record.owner, record.repo);
+    let (owner, repo) = record.owner_and_repo()?;
+    let repository = format!("{owner}/{repo}");
     match &renewed {
         // What became of each sibling is for the operator alone: no page shows a renewal.
         Ok(BoxGitHubToken::Installation(token)) if record.github_siblings.is_some() => {
@@ -769,7 +771,10 @@ async fn renew_for(record: &BoxRecord) -> laravel::Result<Result<BoxGitHubToken,
         Err(refused) => return Ok(Err(refused.into())),
     };
 
-    let repository = record.repository()?;
+    // A Box for a link holds no renewal secret, so none leads here.
+    let Some(repository) = record.target()?.repository().cloned() else {
+        return Ok(Err(RenewalRefused::Unknown));
+    };
     // A Box that got its launcher's token renews it from the grant while the Kitchen is in
     // `launcher` mode. Back in `app` mode it gets the App's token, as every other Box.
     if record.launcher_token && BoxTokenMode::now() == BoxTokenMode::Launcher {

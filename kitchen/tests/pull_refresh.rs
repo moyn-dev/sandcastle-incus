@@ -287,7 +287,7 @@ async fn a_refused_launcher_gets_no_status_and_no_warning(app: Application) -> l
     app.tick("pull-refresh").await?;
     app.tick("warnings").await?;
 
-    let stored = visibility::stored(record.user_id, &record.target()?.repository)
+    let stored = visibility::stored(record.user_id, record.target()?.repository().unwrap())
         .await?
         .expect("an answer");
     assert!(stored.refuses());
@@ -326,7 +326,7 @@ async fn access_coming_back_keeps_a_dismissal(app: Application) -> laravel::Resu
     app.travel(3.minutes());
     app.tick("pull-refresh").await?;
     assert!(
-        visibility::denied(record.user_id, &record.target()?.repository).await?,
+        visibility::denied(record.user_id, record.target()?.repository().unwrap()).await?,
         "refused"
     );
     app.tick("warnings").await?;
@@ -334,7 +334,7 @@ async fn access_coming_back_keeps_a_dismissal(app: Application) -> laravel::Resu
     let ida = simulated_sign_in(&app, "ida-refresh", "moyn-dev/kitchen#12").await;
     app.travel(3.minutes());
     app.tick("pull-refresh").await?;
-    assert!(!visibility::denied(record.user_id, &record.target()?.repository).await?);
+    assert!(!visibility::denied(record.user_id, record.target()?.repository().unwrap()).await?);
     app.tick("warnings").await?;
 
     assert_eq!(warnings_count(&app, &ida).await, 0, "still dismissed");
@@ -732,7 +732,7 @@ async fn a_refusal_at_the_reserve_is_kept_and_ends_the_pass(app: Application) ->
 
     app.tick("pull-refresh").await?;
 
-    assert!(visibility::denied(record.user_id, &record.target()?.repository).await?);
+    assert!(visibility::denied(record.user_id, record.target()?.repository().unwrap()).await?);
     assert_eq!(sent_to_repos(&http), 1, "nothing after the answer at the reserve");
 
     Ok(())
@@ -879,7 +879,7 @@ async fn the_tick_keeps_the_cards_refusal_cooldown(app: Application) -> laravel:
     let record = boxed("alice", "alice-kitchen-7", "issues", 7, "issues/7").await?;
     let _processes = listed(&["alice-kitchen-7"], &[]).await;
     support::answered(&app, &alice, "/boxes/alice-kitchen-7/status").await;
-    assert!(visibility::denied(record.user_id, &record.target()?.repository).await?);
+    assert!(visibility::denied(record.user_id, record.target()?.repository().unwrap()).await?);
     let by_the_card = sent_to_repos(&http);
 
     app.travel(29.seconds());

@@ -142,10 +142,11 @@ impl Allowed {
         }
         let mut listed = HashSet::new();
         for record in BoxRecord::query().filter(BoxRecord::user_id.eq(user_id)).get().await? {
-            let Ok(target) = record.target() else {
+            // A Box for a link has no repository, so no pull request of its can fail.
+            let Some(repository) = record.target().ok().and_then(|target| target.repository().cloned()) else {
                 continue;
             };
-            if !visibility::allowed_since(user_id, &target.repository, now - ALLOWED_FOR).await? {
+            if !visibility::allowed_since(user_id, &repository, now - ALLOWED_FOR).await? {
                 continue;
             }
             if let Some(status) = pull_status::cached(&record).await? {
@@ -769,8 +770,11 @@ async fn observe_pulls(records: &[&BoxRecord]) -> laravel::Result<PullsSeen> {
     let mut seen = PullsSeen::default();
     let mut freshest: BTreeMap<String, (Timestamp, PullStatus)> = BTreeMap::new();
     for record in records {
-        let repository = format!("{}/{}", record.owner, record.repo).to_ascii_lowercase();
-        seen.repositories.insert(repository);
+        // A Box for a link has no repository, so no pull request either.
+        let Some(repository) = record.target()?.repository().map(ToString::to_string) else {
+            continue;
+        };
+        seen.repositories.insert(repository.to_ascii_lowercase());
         let Some((status, at)) = pull_status::cached(record)
             .await?
             .and_then(|status| status.checked_at.filter(|_| !status.stale).map(|at| (status, at)))

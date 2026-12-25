@@ -399,6 +399,8 @@ type createV2Options struct {
 	VM        bool
 	DryRun    bool
 	HomeShare bool
+	// NoSharedVolumes masks every writable shared volume (create-time).
+	NoSharedVolumes bool
 	// Bare replaces the project profile's cloud-init with the bare document
 	// (hostname + Caddy leaf only). Create-time only, like the profile choice:
 	// cloud-init has already run by the time anything else could change it.
@@ -435,6 +437,9 @@ func runCreateMachineV2(ctx context.Context, config commandConfig, opts *rootOpt
 	}
 	if options.VM && options.HostAccess.Any() {
 		return fmt.Errorf("--nesting, --kvm and --vsock are for containers and cannot be combined with --vm")
+	}
+	if options.NoSharedVolumes && options.HomeShare {
+		return fmt.Errorf("--home-share and --no-shared-volumes cannot be combined: the shared /home is a writable shared volume")
 	}
 	image := strings.TrimSpace(options.Image)
 	if image != "" {
@@ -493,6 +498,7 @@ func runCreateMachineV2(ctx context.Context, config commandConfig, opts *rootOpt
 		Image:           image,
 		VM:              options.VM,
 		HomeShare:       options.HomeShare,
+		NoSharedVolumes: options.NoSharedVolumes,
 		Bare:            options.Bare,
 		DevImage:        devImage,
 		PublicHostnames: publicHostnames,
@@ -518,7 +524,7 @@ func runCreateMachineV2(ctx context.Context, config commandConfig, opts *rootOpt
 				outcomes[name.Hostname] = name.Outcome
 			}
 		}
-		payload := incusx.CreateMachineV2Result{Name: machine, Type: machineTypeLabel(options.VM), Project: request.IncusProject, Image: image, HomeShare: options.HomeShare, Bare: options.Bare, DevImage: request.DevImage && !options.Bare, PublicHostnames: publicHostnames, DefaultPort: options.Port}
+		payload := incusx.CreateMachineV2Result{Name: machine, Type: machineTypeLabel(options.VM), Project: request.IncusProject, Image: image, HomeShare: options.HomeShare, NoSharedVolumes: options.NoSharedVolumes, Bare: options.Bare, DevImage: request.DevImage && !options.Bare, PublicHostnames: publicHostnames, DefaultPort: options.Port}
 		if len(publicHostnames) > 0 {
 			payload.PublicHostname = publicHostnames[0]
 		}
@@ -935,7 +941,9 @@ func formatCreateMachineV2(remote string, summary tenant.Summary, project string
 	fmt.Fprintf(&builder, "Machine %s %s (%s, image %s).\n", machinePath(remote, summary.Tenant, project, result.Name), verb, result.Type, result.Image)
 	// /workspace is always shared; /home only with --home-share, so say which
 	// of the two shapes this machine got.
-	if result.HomeShare {
+	if result.NoSharedVolumes {
+		fmt.Fprintf(&builder, "Storage: no writable shared volume (no /workspace, shared /home or /.sc/local).\n")
+	} else if result.HomeShare {
 		fmt.Fprintf(&builder, "Storage: shared /workspace + shared /home (homeshare profile).\n")
 	} else {
 		fmt.Fprintf(&builder, "Storage: shared /workspace, machine-local /home (add --home-share for a shared /home).\n")

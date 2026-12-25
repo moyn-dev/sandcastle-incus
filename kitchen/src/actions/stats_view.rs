@@ -13,7 +13,7 @@ use crate::actions::archives;
 use crate::actions::box_list;
 use crate::actions::box_stats::{self, AgentStats, BoxStats, ModelStats, Range, Window};
 use crate::actions::github::GitHubSource;
-use crate::actions::launch::LaunchTarget;
+use crate::actions::launch::Target;
 use crate::actions::visibility::Viewer;
 use crate::models::{Archive, BoxId, BoxRecord, KitchenPolicy, User};
 
@@ -30,7 +30,7 @@ pub struct Subject {
     pub machine: String,
     pub box_id: Option<u64>,
     pub title: Option<String>,
-    pub target: LaunchTarget,
+    pub target: Target,
     pub state: State,
     /// The archive a deleted Box is read through.
     pub archive: Option<u64>,
@@ -65,7 +65,7 @@ pub async fn find(
         let mut viewer = Viewer::new(source, user);
         let record = viewer.find_box(machine).await?;
         let access = viewer
-            .access(record.user_id, record.audience(), &record.target()?.repository)
+            .access(record.user_id, record.audience(), record.target()?.repository())
             .await?;
 
         return Ok(Subject {
@@ -170,7 +170,7 @@ pub async fn overview(viewer: &mut Viewer<'_>, range: Range) -> laravel::Result<
     let mut candidates: Vec<Candidate> = Vec::new();
     for record in BoxRecord::query().order_by(BoxRecord::launched_at.desc()).get().await? {
         let seen = viewer
-            .lists(record.user_id, record.audience(), &record.target()?.repository)
+            .lists(record.user_id, record.audience(), record.target()?.repository())
             .await?
             .can_see();
         if seen || (everyone && record.audience().admits_others()) {

@@ -11,6 +11,10 @@
 #                                                         ~/.kitchen-setup/thread/: message, provider, model and
 #                                                         maybe title. That thread starts in place of the default
 #                                                         one, see the step thread
+#   box.sh link <proxy-url> <t3-port>                     a Link Box (kitchen/docs/adr/0008-link-boxes.md): no
+#                                                         repository and no GitHub token. It works in ~/link, with
+#                                                         box/link.md as its AGENTS.md and CLAUDE.md, and opens
+#                                                         T3's port alone
 #   box.sh branch <issues|pull> <n> [<branch>]            in a clone: switch to the branch for <n>, see branch()
 #   box.sh setup                                          in a clone: run the repo's mise task setup, if it has one
 #   box.sh tools                                          only the packages and the latest release of each tool of
@@ -1877,12 +1881,18 @@ if [ "${1:-}" = setup ]; then
   exit 0
 fi
 
-slug=$1 kind=$2 n=$3 proxy=$4 port=$5 own_branch=${6:-}
-own_branch_ok "$own_branch"
-work=$HOME/${slug#*/}
-# github-token.sh reads a bare repository name in an ask as one in this owner, as the Kitchen does.
-printf '%s\n' "$slug" > "$home/repository"
-if [ "$kind" = repo ]; then
+# A Link Box has no repository: slug stays empty, and the steps that need one are left out.
+if [ "${1:-}" = link ]; then
+  [[ $# = 3 && ${3:-} =~ ^[0-9]+$ ]] || { echo "usage: box.sh link <proxy-url> <t3-port>" >&2; exit 1; }
+  slug='' kind=link n='' proxy=$2 port=$3 work=$HOME/link
+else
+  slug=$1 kind=$2 n=$3 proxy=$4 port=$5 own_branch=${6:-}
+  own_branch_ok "$own_branch"
+  work=$HOME/${slug#*/}
+  # github-token.sh reads a bare repository name in an ask as one in this owner, as the Kitchen does.
+  printf '%s\n' "$slug" > "$home/repository"
+fi
+if [ "$kind" = repo ] || [ "$kind" = link ]; then
   title='' prompt=''
 elif [ "$kind" = pull ]; then
   title="PR #$n" prompt="please read pull request $n"
@@ -1896,80 +1906,106 @@ if [ -s "$home/thread/message" ]; then
   prompt=$(<"$home/thread/message") about="the launcher's message"
   # thread/started is the step's note that it handled this message; a Launch that sends a message sends no note.
   [ -e "$home/thread/started" ] || sent_thread=1
-  thread_title=${title:-${slug#*/}}
+  thread_title=${title:-${work##*/}}
   [ ! -s "$home/thread/title" ] || thread_title=$(<"$home/thread/title")
   [ ! -s "$home/thread/provider" ] || provider=$(<"$home/thread/provider")
   [ ! -s "$home/thread/model" ] || model=$(<"$home/thread/model")
 fi
 
+# The token is the Kitchen's GitHub App's, which cannot ask GitHub who the launcher is: the Launch names them.
+git_identity() {
+  git config --global user.name >/dev/null ||
+    git config --global user.name "${GH_GIT_NAME:?the launch sent no GH_GIT_NAME. Launch the box again}"
+  git config --global user.email >/dev/null ||
+    git config --global user.email "${GH_GIT_EMAIL:?the launch sent no GH_GIT_EMAIL. Launch the box again}"
+}
+
+# The repository's steps: its token's git setup, its clone, what its kitchen-setup.toml asks and its mise task setup.
+repository_steps() {
+  step "github: gh and git with the box's token, commits in the launcher's name"
+  before=$(git config --global --list 2>/dev/null || true)
+  # What `gh auth setup-git` writes, but through box/bin/git-credential-kitchen and box/bin/gh: git then gets a renewed
+  # token in programs that started with an older one, and a grant's token for a repository the box holds a grant for,
+  # which it tells by the path git sends with useHttpPath.
+  # GH_HOST, from the secrets of the Launch, is a GitHub Enterprise Server: gh then clones from it.
+  for host in github.com gist.github.com ${GH_HOST:+"$GH_HOST"}; do
+    git config --global --replace-all "credential.https://$host.helper" ''
+    git config --global --add "credential.https://$host.helper" "!'$home/box/bin/git-credential-kitchen'"
+    git config --global "credential.https://$host.useHttpPath" true
+  done
+  git_identity
+  # A new issues/<n> has no upstream until its first push; this gives it origin's branch of the same name.
+  git config --global push.autoSetupRemote true
+  [ "$before" != "$(git config --global --list)" ] || already
+
+  step "repo: $slug in $work, its branch and its mise tools"
+  # The branch and its commit, also of a clone without a commit. A fetch alone is no change to the clone.
+  at() { echo "$(git symbolic-ref -q --short HEAD || true) $(git rev-parse -q --verify HEAD || true)"; }
+  before=''
+  if [ -d "$work/.git" ]; then
+    before=$(cd "$work" && at)
+  else
+    # gh's git clone is box/bin/git's, which takes the git cache when the Launch turns it on.
+    gh repo clone "$slug" "$work"
+  fi
+  cd "$work"
+  # Before branch(): git's credential helper is gh through mise's shim, which stops in a directory it does not trust.
+  mise trust -q
+  branch "$kind" "$n" "$own_branch"
+  mise_tools
+  [ "$before" != "$(at)" ] || [ -n "$installed" ] || already
+  cd - >/dev/null
+
+  # A read-only Box whose launcher has a fork the Box's token can push to (GH_FORK from the Launch, #458) gets it as the
+  # remote fork. git's credential helper hands the Box's own token for it. A remote fork stays when a later Launch sends
+  # no GH_FORK: the person may have added it.
+  if [ -n "${GH_FORK:-}" ]; then
+    step "fork: the remote fork of $work is $GH_FORK"
+    fork_url="https://${GH_HOST:-github.com}/$GH_FORK.git"
+    # The URL as set, not as get-url gives it after url.<base>.insteadOf, which the git cache adds.
+    had=$(git -C "$work" config --get remote.fork.url || true)
+    if [ "$had" = "$fork_url" ]; then
+      already
+    elif [ -n "$had" ]; then
+      git -C "$work" remote set-url fork "$fork_url"
+    else
+      git -C "$work" remote add fork "$fork_url"
+    fi
+  fi
+
+  step "kitchen-setup.toml: what the repo asks of the box"
+  kitchen
+  # After the repo's file, which says which plugins it wants; a failure is a line, never the end of the Launch.
+  plugins update
+  step "setup: the repo's mise task"
+  # Not in a subshell: setup() sets setup_note for the thread.
+  cd "$work"
+  setup
+  cd - >/dev/null
+  [ -z "$setup_note" ] || kitchen_note+="${kitchen_note:+ }$setup_note"
+}
+
+# A Link Box runs a stranger's text, so it holds no GitHub token: no credential helper, and gh is not signed in. Its
+# agents' rule is box/link.md, in the directory its threads work in.
+link_steps() {
+  local before name
+  step "git: commits in the launcher's name, and no GitHub token"
+  before=$(git config --global --list 2>/dev/null || true)
+  git_identity
+  [ "$before" != "$(git config --global --list)" ] || already
+
+  step "link: $work, with the rule for its agents in AGENTS.md and CLAUDE.md"
+  wrote=''
+  mkdir -p "$work"
+  for name in AGENTS.md CLAUDE.md; do copy "$home/box/link.md" "$work/$name"; done
+  [ -n "$wrote" ] || already
+  kitchen_note=''
+  plugins update
+}
+
 one_stream
 tools launch
-
-step "github: gh and git with the box's token, commits in the launcher's name"
-before=$(git config --global --list 2>/dev/null || true)
-# What `gh auth setup-git` writes, but through box/bin/git-credential-kitchen and box/bin/gh: git then gets a renewed
-# token in programs that started with an older one, and a grant's token for a repository the box holds a grant for,
-# which it tells by the path git sends with useHttpPath.
-# GH_HOST, from the secrets of the Launch, is a GitHub Enterprise Server: gh then clones from it.
-for host in github.com gist.github.com ${GH_HOST:+"$GH_HOST"}; do
-  git config --global --replace-all "credential.https://$host.helper" ''
-  git config --global --add "credential.https://$host.helper" "!'$home/box/bin/git-credential-kitchen'"
-  git config --global "credential.https://$host.useHttpPath" true
-done
-# The token is the Kitchen's GitHub App's, which cannot ask GitHub who the launcher is: the Launch names them.
-git config --global user.name >/dev/null ||
-  git config --global user.name "${GH_GIT_NAME:?the launch sent no GH_GIT_NAME. Launch the box again}"
-git config --global user.email >/dev/null ||
-  git config --global user.email "${GH_GIT_EMAIL:?the launch sent no GH_GIT_EMAIL. Launch the box again}"
-# A new issues/<n> has no upstream until its first push; this gives it origin's branch of the same name.
-git config --global push.autoSetupRemote true
-[ "$before" != "$(git config --global --list)" ] || already
-
-step "repo: $slug in $work, its branch and its mise tools"
-# The branch and its commit, also of a clone without a commit. A fetch alone is no change to the clone.
-at() { echo "$(git symbolic-ref -q --short HEAD || true) $(git rev-parse -q --verify HEAD || true)"; }
-before=''
-if [ -d "$work/.git" ]; then
-  before=$(cd "$work" && at)
-else
-  # gh's git clone is box/bin/git's, which takes the git cache when the Launch turns it on.
-  gh repo clone "$slug" "$work"
-fi
-cd "$work"
-# Before branch(): git's credential helper is gh through mise's shim, which stops in a directory it does not trust.
-mise trust -q
-branch "$kind" "$n" "$own_branch"
-mise_tools
-[ "$before" != "$(at)" ] || [ -n "$installed" ] || already
-cd - >/dev/null
-
-# A read-only Box whose launcher has a fork the Box's token can push to (GH_FORK from the Launch, #458) gets it as the
-# remote fork. git's credential helper hands the Box's own token for it. A remote fork stays when a later Launch sends
-# no GH_FORK: the person may have added it.
-if [ -n "${GH_FORK:-}" ]; then
-  step "fork: the remote fork of $work is $GH_FORK"
-  fork_url="https://${GH_HOST:-github.com}/$GH_FORK.git"
-  # The URL as set, not as get-url gives it after url.<base>.insteadOf, which the git cache adds.
-  had=$(git -C "$work" config --get remote.fork.url || true)
-  if [ "$had" = "$fork_url" ]; then
-    already
-  elif [ -n "$had" ]; then
-    git -C "$work" remote set-url fork "$fork_url"
-  else
-    git -C "$work" remote add fork "$fork_url"
-  fi
-fi
-
-step "kitchen-setup.toml: what the repo asks of the box"
-kitchen
-# After the repo's file, which says which plugins it wants; a failure is a line, never the end of the Launch.
-plugins update
-step "setup: the repo's mise task"
-# Not in a subshell: setup() sets setup_note for the thread.
-cd "$work"
-setup
-cd - >/dev/null
-[ -z "$setup_note" ] || kitchen_note+="${kitchen_note:+ }$setup_note"
+if [ "$kind" = link ]; then link_steps; else repository_steps; fi
 
 # T3's provider instance for Antigravity, which runs `agy acp`. T3 has it off by default. T3 hands agy no
 # GEMINI_API_KEY from its own environment, only the instance's apiKey (T3 0.1.13), so the proxy's key goes into the
@@ -2237,7 +2273,7 @@ UNIT
 put "$HOME/.config/systemd/user/$unit" <<UNIT
 # Written by box/box.sh.
 [Unit]
-Description=T3 for ${title:-$slug} in $work
+Description=T3 for ${title:-${slug:-a link}} in $work
 
 [Service]
 ExecStartPre=/bin/sh -c 'if [ "\$\$(stat -c %%s $home/t3.log 2>/dev/null || echo 0)" -gt 10485760 ]; then mv -f $home/t3.log $home/t3.log.1; fi; echo "-- T3 starts \$\$(date -u +%%FT%%TZ)" >> $home/t3.log'
@@ -2376,7 +2412,7 @@ if systemctl --user -q is-active "$unit" 2>/dev/null && ! systemctl --user -q is
   wrote=1
 fi
 [ -n "$wrote" ] || already
-echo "T3 answers on http://$(hostname -f):$port (${title:-$slug})"
+echo "T3 answers on http://$(hostname -f):$port (${title:-${slug:-link}})"
 
 # T3's browser at a Launch: the note decides, with no T3 run. A Box the image set up for this T3 is `already` at once.
 # Else `box.sh browser` installs what is missing in the background, so the Launch does not wait; the next Launch
@@ -2402,9 +2438,14 @@ fi
 # The tenant sidecar ends HTTPS for the Box's names (ADR-0037): <box>.<domain> goes to the Box's default port, T3's,
 # which the Kitchen's sc create sets, and <port>-<box>.<domain> to a port on the Box's open list. The Box opens T3's
 # port at every Launch, and 8000 to 8999 once: a port the user closed stays closed, and ports-opened marks the range
-# as opened. A Box set up before had a router on its default port 3000 for its names. It goes once the default port,
-# which the guest API reads, is T3's, and stays while that port is another or cannot be read.
-step "ports: T3's port $port and 8000 to 8999 open behind the Box's HTTPS names"
+# as opened. A Link Box gets T3's port alone: what a stranger's text makes it serve is not published. A Box set up
+# before had a router on its default port 3000 for its names. It goes once the default port, which the guest API
+# reads, is T3's, and stays while that port is another or cannot be read.
+if [ "$kind" = link ]; then
+  step "ports: T3's port $port alone open behind the Box's HTTPS names"
+else
+  step "ports: T3's port $port and 8000 to 8999 open behind the Box's HTTPS names"
+fi
 wrote=''
 router=kitchen-router.service
 default_port=$(curl -fsS -m 5 --unix-socket /dev/incus/sock http://guest/1.0/config/user.sandcastle.v2.default-port 2>/dev/null ||
@@ -2422,7 +2463,7 @@ ports_opened=$home/ports-opened
 sc_port=$(command -v sc-port || echo /.sc/platform/bin/sc-port)
 open_ports() { if [ -x "$sc_port" ]; then "$sc_port" list; else ls -A "$ports_dir" 2>/dev/null; fi; }
 range=''
-[ -e "$ports_opened" ] || range=$(seq 8000 8999)
+[ "$kind" = link ] || [ -e "$ports_opened" ] || range=$(seq 8000 8999)
 # shellcheck disable=SC2086 # the range is meant to split
 mapfile -t closed < <(printf '%s\n' "$port" $range | sort -nu | grep -vxF -f <(open_ports || true))
 if [ "${#closed[@]}" = 0 ]; then
