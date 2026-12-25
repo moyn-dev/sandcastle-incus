@@ -50,7 +50,12 @@ instead, as the GitHub App's secrets are kept today.
    client that follows no redirect and does not retry, so the key reaches
    only `KITCHEN_X_API_URL` (the post reads of ADR-0008 use the same client).
    It is X's usage endpoint, which takes only an app-only key and reads no
-   post; step 1 confirms that the current plan does not bill it. X's answer:
+   post. Step 1 confirms with the real key that it answers `200` on the
+   current plan and does not bill it; if it answers `403` for a valid key,
+   the check moves to `GET /2/tweets/20` (one post read, billed), and this
+   decision is amended. Today's post reads in `links/x.rs` set no redirect
+   policy, so they move to the same client, with a test whose X answers
+   `302` to another host and sees no key sent there. X's answer:
 
    | X answers | The page says | Stored |
    |---|---|---|
@@ -75,18 +80,30 @@ instead, as the GitHub App's secrets are kept today.
    stays for tests, e2e stand-ins and Kitchens already set up that way.
    `DELETE` removes the row with a query that never loads the model, so it
    works when the key is unreadable; when the deploy setting is set, the
-   page then says that key applies. There is one reader,
-   `links::x_key().await`, which every user of the key calls: the preview,
-   `kitchen-read` from #617 and the page's status. It reads the row each
-   time, so the web server and the queue worker see a change at once; no
-   process caches the key, and no job payload carries it.
+   page then says that key applies. When both are set, the page says the
+   deploy setting is not used until the stored key is deleted, so an
+   operator who rotates a leaked key at deploy is not overridden unseen.
+   `sc-adm kitchen deploy` does not write `KITCHEN_X_BEARER_TOKEN`, so a
+   redeploy drops a deploy setting given with `--env-file`. There is one
+   reader of the key, `links::x_key().await`, which every user of the key
+   calls: the preview and `kitchen-read` from #617. Whether X is ready (the
+   link page's `x_ready`, the admin page's source) is `links::x_source()`, a
+   query of the row's presence beside the deploy setting that decrypts
+   nothing. Both read the row each time, so the web server and the queue
+   worker see a change at once; no process caches the key, and no job
+   payload carries it.
 
-6. **Redaction knows both keys.** `Redactor::of` adds the deploy setting
-   and the stored key when it can be read, whichever is in effect: the
-   deploy setting is still in `/etc/kitchen/env` when a stored key wins. The
-   key still goes only to X's API: no Box gets it, and a test asserts that
-   the stored key's value is in no `sc` command line, no `box.sh secrets`
-   input and no file sent to a Box.
+6. **Redaction knows both keys, and their shape.** `Redactor::of` adds the
+   deploy setting and the stored key when it can be read, whichever is in
+   effect: the deploy setting is still in `/etc/kitchen/env` when a stored
+   key wins. `redact` also removes anything shaped like an X app-only key
+   (a run of at least 20 `A` followed by 20 or more of `A-Za-z0-9%._-`), and
+   its bearer shape takes `%`, since X's keys hold `%2F` and `%3D` and the
+   shape stopped at the first one. So a key is hidden even when the Kitchen
+   cannot name it. The Kitchen hands the key only to X's API: no Box gets
+   it, and a test asserts that the stored key's value is in no `sc` command
+   line, no `box.sh secrets` input and no file sent to a Box. A person can
+   still put a key on a Box themselves, which is why redaction knows it.
 
 7. **An unreadable key stops X, not the rest.** After an `APP_KEY` change
    without the old key in `APP_PREVIOUS_KEYS` the row cannot be decrypted.
@@ -94,17 +111,19 @@ instead, as the GitHub App's secrets are kept today.
    `APP_PREVIOUS_KEYS`, as every other `Encrypted` column's is (AGENTS.md,
    "`APP_KEY`"): an X preview and `kitchen-read` refuse with it, the deploy
    setting is not used in its place, and the page says the stored key cannot
-   be read and must be saved again or deleted. **Redaction does not fail
-   closed on it**: `Redactor::of` leaves an unreadable X key out and logs one
-   `tracing::warn!` without the value. This is the one exception to "an
-   unreadable row is an error" and it is deliberate. That rule exists so no
-   page shows a value the Kitchen handed to a Box and can no longer name.
-   No Box is ever handed the X key, so it is in no transcript, archive or
-   Box's log, and nothing is left to hide. Failing closed would instead
-   make every session page, archive page, Launch log and bake of every
-   repository a `500` for an optional preview feature. A test pins this: an
-   unreadable X row leaves a session page readable and an X preview
-   refused.
+   be read, should be rotated at X (it is still live there) and saved again,
+   or deleted. **Redaction does not fail closed on it**: `Redactor::of`
+   leaves an unreadable X key out, relies on the X key shape of decision 6,
+   and logs one `tracing::warn!` without the value, at most once an hour
+   per process. This is the one exception to "an unreadable row is an
+   error" and it is deliberate. That rule exists so no page shows a value
+   the Kitchen handed to a Box and can no longer name. The Kitchen never
+   hands the X key to a Box, and a key a person put on one is still caught
+   by its shape. Failing closed would instead make every session page,
+   archive page, Launch log and bake of every repository a `500` for an
+   optional preview feature. Tests pin this: an unreadable X row leaves a
+   session page readable, a transcript holding the key shows it redacted,
+   and an X preview is refused.
 
 8. **What is logged.** Each `PUT` and `DELETE` logs `tracing::info!` with
    the admin's login and the outcome (`stored`, `stored without credit`,
@@ -125,8 +144,8 @@ instead, as the GitHub App's secrets are kept today.
   private key, and every Kitchen admin can replace it. An admin cannot read
   it back.
 - After an `APP_KEY` change without `APP_PREVIOUS_KEYS`, X previews stop
-  and the page says so; everything else works. The fix is to save the key
-  again or delete it.
+  and the page says so; everything else works. The fix is to rotate the key
+  at X and save it again, or delete it.
 - One more table. A rollback past this release ignores the table, and an X
   preview then needs `KITCHEN_X_BEARER_TOKEN` again.
 - A save spends one request of X's usage endpoint, whose limit is about 50
