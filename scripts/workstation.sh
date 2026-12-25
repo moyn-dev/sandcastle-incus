@@ -47,6 +47,11 @@
 #   --mcp NAME                 copy the MCP server NAME, with its token, from this computer's Claude Code
 #                              (repeatable)
 #   --kitchen-mcp URL          add a Kitchen's MCP server; it uses the machine's jot token (--jot-token)
+#   --kitchen-workstation URL  sign the machine up as a Workstation of the Kitchen at URL (sc workstation
+#                              sign-up: prints a code to type at the Kitchen) and install its service
+#                              sc-workstation, which links the Boxes the Kitchen gives it into the
+#                              machine's T3; needs T3 on the machine (--t3). A machine that has a key
+#                              already is not signed up again
 #   --gitea-token-file F       sign tea and git in to --gitea-url with the access token in F
 #   --gitea-url URL            default: https://git.moyn.dev
 #
@@ -64,7 +69,7 @@ step() { echo "== $*"; }
 op_token_file="" tailnet_node=0 jot_server="https://jot.moyn.dev" skip_login=0
 kitchen="" gh_token=0 jot_token=0 t3=0 pair=0 auto_pair=""
 t3_version="0.1.17" agy_version="1.5.31" # the pins of images/box/mise.toml
-git_email="" home_repo="" kitchen_mcp="" gitea_token_file="" gitea_url="https://git.moyn.dev"
+git_email="" home_repo="" kitchen_mcp="" kitchen_workstation="" gitea_token_file="" gitea_url="https://git.moyn.dev"
 sc_hosts=() admin_remotes=() ssh_hosts=() mcps=() target=""
 while (($#)); do
   case "$1" in
@@ -84,6 +89,7 @@ while (($#)); do
     --ssh-host) ssh_hosts+=("${2:?}"); shift 2 ;;
     --mcp) mcps+=("${2:?}"); shift 2 ;;
     --kitchen-mcp) kitchen_mcp="${2:?}"; shift 2 ;;
+    --kitchen-workstation) kitchen_workstation="${2:?}"; shift 2 ;;
     --gitea-token-file) gitea_token_file="${2:?}"; shift 2 ;;
     --gitea-url) gitea_url="${2:?}"; shift 2 ;;
     --auto-pair) if [[ ${2:-} =~ ^[0-9]+$ ]]; then auto_pair="$2"; shift 2; else auto_pair=8001; shift; fi ;;
@@ -100,6 +106,8 @@ for m in "${mcps[@]}"; do
   jq -e --arg m "$m" '.mcpServers[$m]' ~/.claude.json >/dev/null || die "no MCP server $m in ~/.claude.json"
 done
 [[ -z $kitchen || $kitchen == *:*/* ]] || die "--proxy-from-kitchen takes remote:project/instance"
+[[ -z $kitchen_workstation || $kitchen_workstation == https://* || $kitchen_workstation == http://* ]] ||
+  die "--kitchen-workstation takes the Kitchen's URL"
 command -v sc >/dev/null || die "sc is not installed here"
 
 sep=":"; [[ $target == /* ]] && sep="/"
@@ -459,6 +467,23 @@ if ((!skip_login)); then
   done
   ((jot_token)) || ssh -t "$host" "bash -lc 'jot ls --mine --server $jot_server >/dev/null 2>&1 || jot login --server $jot_server --device'"
   ((gh_token)) || ssh -t "$host" "bash -lc 'gh auth status >/dev/null 2>&1 || gh auth login --git-protocol https --web'"
+fi
+
+if [[ -n $kitchen_workstation ]]; then
+  step "Workstation of $kitchen_workstation"
+  # The sign-up waits for the person to type its code at the Kitchen, so it gets a terminal.
+  if on 'test -s ~/.config/sandcastle/workstation/key'; then
+    echo "the machine is a Workstation already: $(on 'bash -lc "sc workstation status" | head -1')"
+  else
+    ssh -t "$host" "bash -lc $(printf '%q' "sc workstation sign-up --kitchen $(printf '%q' "$kitchen_workstation")")"
+  fi
+  on 'bash -ls' <<'EOF'
+set -euo pipefail
+[ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" = yes ] || sudo loginctl enable-linger "$USER"
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+for _ in $(seq 10); do [ -S "$XDG_RUNTIME_DIR/systemd/private" ] && break; sleep 1; done
+sc workstation service install
+EOF
 fi
 
 step "check"
