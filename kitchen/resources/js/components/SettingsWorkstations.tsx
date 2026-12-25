@@ -245,10 +245,10 @@ export default function SettingsWorkstations({
                     the mode of the Workstation thread that sends it, and at most at the Workstation&rsquo;s Access.
                     Without a mode it takes the sending thread&rsquo;s; a broader one is refused (
                     <code>runtime_mode_escalation_denied</code>). So a thread at <code>approval-required</code> sends
-                    tasks that wait for approval at every Access that lets it send one (<code>read-only</code> sends
-                    none). T3 0.1.17 does not pass such an approval back over the link: it shows only on the Box, not on
-                    the Workstation or a phone paired with it. Codex on a Box may refuse a task because it comes from
-                    another agent.
+                    tasks that run supervised at every Access that lets it send one (<code>read-only</code> sends none).
+                    T3 0.1.17 does not pass an approval such a task asks for back over the link: it shows only on the
+                    Box, not on the Workstation or a phone paired with it. Codex on a Box may refuse a task because it
+                    comes from another agent.
                 </div>
                 {workstations.length === 0 ? (
                     <div className="py-2.5 text-muted">None yet.</div>
