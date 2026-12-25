@@ -56,25 +56,35 @@ pub fn of_content(content: &Content) -> String {
     }
 }
 
-/// The title, the text, and the page's links.
+/// The title, the text, and the page's links, within [`MAX_MATERIAL`]: the text gives way, so
+/// that [`frame`] never cuts the links.
 pub fn of_page(page: &Page) -> String {
-    let mut text = String::new();
-    if let Some(title) = &page.title {
-        text.push_str(&format!("# {title}\n\n"));
-    }
-    text.push_str(&page.text);
-    text.push('\n');
-    if page.cut {
-        text.push_str("\n(Cut here: the page is longer.)\n");
-    }
-    if !page.links.is_empty() {
-        text.push_str("\nLinks on the page:\n");
-        for link in &page.links {
-            text.push_str(&format!("- {link}\n"));
+    const CUT: &str = "\n(Cut here: the page is longer.)\n";
+    let title = page
+        .title
+        .as_ref()
+        .map(|title| format!("# {title}\n\n"))
+        .unwrap_or_default();
+    let mut links = String::new();
+    for link in &page.links {
+        // Whole links only, and never more than half of the material.
+        if links.len() + link.len() > MAX_MATERIAL / 2 {
+            break;
         }
+        links.push_str(&format!("- {link}\n"));
     }
+    if !links.is_empty() {
+        links.insert_str(0, "\nLinks on the page:\n");
+    }
+    let room = MAX_MATERIAL - title.len() - links.len() - CUT.len() - 1;
+    let text = &page.text[..page.text.floor_char_boundary(room)];
+    let cut = if page.cut || text.len() < page.text.len() {
+        CUT
+    } else {
+        ""
+    };
 
-    text
+    format!("{title}{text}\n{cut}{links}")
 }
 
 /// The thread as Markdown, oldest post first, each with its author, time and links.
@@ -154,5 +164,21 @@ mod tests {
         assert!(marker.starts_with("UNTRUSTED-") && marker != "UNTRUSTED-fake");
         assert_eq!(text.matches(marker).count(), 3, "{text}");
         assert!(text.trim_end().ends_with(marker));
+    }
+
+    #[test]
+    fn a_long_page_gives_up_text_and_keeps_its_links() {
+        let page = Page {
+            title: Some("Long".to_owned()),
+            text: "é".repeat(100_000),
+            links: (0..100)
+                .map(|i| format!("https://example.com/{i}/{}", "a".repeat(100)))
+                .collect(),
+            cut: false,
+        };
+        let material = of_page(&page);
+        assert!(material.len() <= MAX_MATERIAL, "{}", material.len());
+        assert!(material.contains("(Cut here: the page is longer.)"));
+        assert!(material.ends_with(&format!("- {}\n", page.links[99])));
     }
 }

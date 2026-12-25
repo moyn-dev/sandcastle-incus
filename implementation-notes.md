@@ -5,6 +5,13 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-25: article preview, security review fixes (#613, step 4)
+
+- **`sc-adm update` writes the deny list before it pushes binaries**, so nothing that can fail sits between the push and the migration except the push itself. A failed address lookup on update is a warning; a first deploy or a redeploy still fails on it, before anything is installed.
+- **The list is printed on stderr by deploy and update**, not put in the result, so JSON output keeps its shape. An update through the Auth App (`--via-auth`) prints it in the Auth App's log only.
+- **A failed `ipv4only.arpa` lookup refuses the name if it has any IPv6 answer**, since every answer must pass. Alternative: drop the IPv6 answers and connect over IPv4 (rejected: it would change that rule).
+- **A page's links take at most half of the material** (99,500 bytes), whole links only: 100 links of 2,048 bytes are more than the material holds.
+
 ## 2026-12-25: `KITCHEN_FETCH_DENY`, how the deploy fills it (#613, step 4)
 
 - **Single addresses only, no CIDR.** ADR-0008 speaks of the host's addresses; a range would need the Kitchen to parse it too, for no case anyone has named.
