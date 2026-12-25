@@ -282,7 +282,7 @@ pub async fn shown(viewer: &mut Viewer<'_>) -> laravel::Result<Shown> {
 /// writes: neither the writer nor another action changes the rows in between (ADR-0007).
 pub async fn dismiss(user: &User, which: Dismiss) -> laravel::Result<()> {
     let now = Timestamp::from(laravel::now());
-    db::transaction_with_attempts(ATTEMPTS, async |_tx| match which {
+    db::transaction(async |_tx| match which {
         Dismiss::One(id) => {
             write_first(user).await?;
             let rows = Warning::query()
@@ -318,7 +318,7 @@ pub async fn dismiss(user: &User, which: Dismiss) -> laravel::Result<()> {
 /// runs in one transaction, as `dismiss` does.
 pub async fn restore(user: &User) -> laravel::Result<()> {
     let now = Timestamp::from(laravel::now());
-    db::transaction_with_attempts(ATTEMPTS, async |_tx| {
+    db::transaction(async |_tx| {
         write_first(user).await?;
         let hidden = hidden_of(user, now).await?;
         update!(Warning::query().filter(
@@ -333,8 +333,9 @@ pub async fn restore(user: &User) -> laravel::Result<()> {
 }
 
 /// Starts an action's transaction with a write to the person's rows, so SQLite takes its write lock
-/// first and waits out the busy timeout for it, as main's one `UPDATE` does. A transaction that read
-/// first fails at once when it upgrades to write beside another writer (#336).
+/// first and waits out the busy timeout for it once, as main's one `UPDATE` does. A transaction that
+/// read first fails at once when it upgrades to write beside another writer (#336). Holding the lock
+/// from the start, the transaction never reads a stale snapshot, so it is tried once.
 async fn write_first(user: &User) -> laravel::Result<()> {
     let id = user.id;
     db::query!("UPDATE warnings SET user_id = user_id WHERE user_id = {id}")
@@ -342,10 +343,6 @@ async fn write_first(user: &User) -> laravel::Result<()> {
         .await?;
     Ok(())
 }
-
-/// How often a person's action on their warnings is tried when SQLite cancels it for a write that
-/// came between its read and its update.
-const ATTEMPTS: u32 = 3;
 
 /// The person's open rows they may not see now (ADR-0007), which "Dismiss all" and "Show them
 /// again" leave as they are.

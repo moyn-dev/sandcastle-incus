@@ -197,17 +197,15 @@ repositories' checks:
      review round found a new way for them to overwrite or hold back a
      teammate's shared result.
    - **Each Warnings action is one transaction.** "Dismiss", "Dismiss all"
-     and "Show them again" read the person's open rows, judge which are
-     hidden, and write, all in one `db::transaction_with_attempts`. SQLite
-     cancels and retries one whose rows another write changed in between, so
-     neither the writer nor another action interleaves into a state main
-     cannot reach, and a hidden row keeps its dismissal. Each transaction
-     starts with a write to the person's rows (`write_first`), so SQLite takes
-     the write lock first and waits out the busy timeout for it, as main's one
+     and "Show them again" each run in one `db::transaction`, tried once,
+     that first writes to the person's rows (`write_first`), then reads them,
+     judges which are hidden, and writes. The first write takes SQLite's
+     write lock and waits out the busy timeout for it once, as main's one
      `UPDATE` does; one that read first would fail at once beside another
-     writer (#336). Id bounds and
-     re-checks at the write were tried first and each opened a new
-     interleaving.
+     writer (#336). Holding the lock throughout, neither the writer nor
+     another action interleaves into a state main cannot reach, and a hidden
+     row keeps its dismissal. Id bounds and re-checks at the write were tried
+     first and each opened a new interleaving.
    - **Access answers are stored as on main.** `visibility::store` writes
      every answer over the one before, dated when it is stored. Ordering
      answers by when their request started was built and dropped: a request's

@@ -9,7 +9,7 @@ decisions live in `docs/adr/`. Newest first.
 
 - **What.** `warnings::dismiss` (one and all) and `warnings::restore` run their read, the
   visibility judgment (`Allowed::of`, which reads the cache, not the warnings table) and their
-  update in one `db::transaction_with_attempts(3, …)`. The `id <= last` bound and the re-check at
+  update in one transaction (first `db::transaction_with_attempts(3, …)`, now `db::transaction`, see below). The `id <= last` bound and the re-check at
   the write are gone.
 - **Why.** Three review rounds (3752f93d, a2a964f0, 85fc06bc) each found an interleaving of the
   writer and the actions that reached a state main cannot: a closed row dismissed, a newer row left
@@ -27,6 +27,11 @@ decisions live in `docs/adr/`. Newest first.
   #336 patch. Test: `tests/warnings_lock.rs`, where a second connection holds the write lock for
   500 ms in rollback-journal mode; without `write_first` "Dismiss all" fails with "database is
   locked".
+- **Review of 5d0507b2: tried once.** Three attempts gave each a fresh 10 s busy wait, up to 30 s
+  where main's one `UPDATE` waits 10 s once and then fails. Holding the lock from the first write,
+  the transaction never reads a stale snapshot, so the retries bought nothing: it is `db::transaction`
+  now. The lock test holds the lock 2 s rather than 500 ms, so a slow start of the action still
+  reaches the database while it is held.
 
 ## 2026-12-25: Access answers are stored as on main; bulk Warnings actions are one update (#554)
 

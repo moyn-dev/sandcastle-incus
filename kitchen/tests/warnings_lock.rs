@@ -50,8 +50,9 @@ impl Drop for OwnDatabase {
     }
 }
 
-/// Another writer holds the write lock for half a second while Ada dismisses all her warnings:
-/// the dismissal waits for it and succeeds, as main's did.
+/// Another writer holds the write lock for two seconds while Ada dismisses all her warnings, long
+/// enough for the dismissal to reach the database meanwhile: it waits for the lock and succeeds,
+/// as main's did.
 #[laravel::test(app = committing_app)]
 async fn dismiss_all_waits_for_another_writer(app: Application) -> laravel::Result<()> {
     let database = OwnDatabase::migrated(&app).await?;
@@ -75,7 +76,7 @@ async fn dismiss_all_waits_for_another_writer(app: Application) -> laravel::Resu
         .await
         .expect("the write lock");
     let held = async {
-        laravel::task::sleep(500.milliseconds()).await;
+        laravel::task::sleep(2.seconds()).await;
         sqlx::raw_sql("COMMIT").execute(&mut writer).await.expect("committed");
     };
     let (dismissed, ()) = tokio::join!(warnings::dismiss(&ada, Dismiss::All), held);
