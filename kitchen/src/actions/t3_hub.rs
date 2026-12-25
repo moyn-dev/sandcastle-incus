@@ -11,6 +11,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::actions::boxes::{self, Audience};
+use crate::actions::launch::LINK_KIND;
 use crate::actions::membership::{self, Standing};
 use crate::actions::pairing::PairingLinks;
 use crate::actions::sc::{self, Machine, MachineState};
@@ -29,7 +30,9 @@ pub async fn hub_of(user: &User) -> laravel::Result<Option<(T3Hub, BoxRecord)>> 
 /// such as their personal jot. A hub's agents drive every Box linked into it, so anyone else
 /// who reached the hub would drive the owner's Boxes through it.
 pub fn may_be_hub(owner: u64, record: &BoxRecord) -> bool {
-    record.user_id == owner && record.audience() == Audience::LauncherAlone
+    // A Box for a link is its launcher's alone and still no hub: a stranger's text drives it, and
+    // a hub's agents drive every Box linked into it (#613).
+    record.user_id == owner && record.audience() == Audience::LauncherAlone && record.kind != LINK_KIND
 }
 
 /// The sentence for a hub that is not its owner's alone, on the page and in the sweep's log.
@@ -109,6 +112,8 @@ pub enum LinkRefusal {
     HubNotPrivate(String),
     /// Only the hub's owner's own Boxes link into it.
     NotYours(String),
+    /// A Box for a link (#613) is never linked: the hub's agents would read its output.
+    LinkBox(String),
     /// The Box, or the hub, is not running.
     NotRunning(String),
     /// The Box has no HTTPS address, and T3 refuses plain http off loopback.
@@ -131,6 +136,9 @@ impl LinkRefusal {
         match self {
             Self::SpokeIsHub => "The hub is not linked into itself.".to_owned(),
             Self::HubNotPrivate(machine) => not_private(machine),
+            Self::LinkBox(machine) => format!(
+                "{machine} is a Box for a link, which a stranger's text drives, so it is never linked into a T3 hub."
+            ),
             Self::NotYours(machine) => format!("{machine} is not your Box. Only your own Boxes link into your T3 hub."),
             Self::NotRunning(machine) => format!("{machine} is not running. Launch it again to start it."),
             Self::NoHttpsOrigin(machine) => format!(
@@ -212,6 +220,9 @@ pub async fn link(
     }
     if spoke.user_id != hub.user_id {
         return Ok(Err(LinkRefusal::NotYours(spoke.machine.clone())));
+    }
+    if spoke.kind == LINK_KIND {
+        return Ok(Err(LinkRefusal::LinkBox(spoke.machine.clone())));
     }
     let Ok(machines) = sc::machines().await else {
         return Ok(Err(LinkRefusal::SandcastleSilent));
@@ -393,7 +404,7 @@ pub async fn forget_links_to(hub: &BoxRecord, machines: &[&str]) -> laravel::Res
 /// The Boxes of `owner` other than `hub`, by machine: the only Boxes the Kitchen links into it.
 pub async fn spokes_of(owner: u64, hub: &BoxRecord) -> laravel::Result<Vec<String>> {
     Ok(BoxRecord::query()
-        .filter(BoxRecord::user_id.eq(owner) & BoxRecord::id.ne(hub.id))
+        .filter(BoxRecord::user_id.eq(owner) & BoxRecord::id.ne(hub.id) & BoxRecord::kind.ne(LINK_KIND))
         .get()
         .await?
         .into_iter()

@@ -537,11 +537,16 @@ async fn launched(user: &User, target: &LaunchTarget, which: &Which) -> laravel:
 
     let mut done = Vec::new();
     for record in records {
-        let mut fits = candidates.iter().map(|candidate| record.is_for(candidate));
+        let mut fits = candidates
+            .iter()
+            .map(|candidate| record.is_for(&candidate.clone().into()));
         if !fits.try_fold(false, |any, fits| fits.map(|fits| any || fits))? {
             continue;
         }
-        let (name, target) = (record.name()?, record.target()?);
+        // A record that fits a candidate is a repository's.
+        let (name, Some(target)) = (record.name()?, record.target()?.launch_target().cloned()) else {
+            continue;
+        };
         if let Some(job) = jobs::unfinished(name.as_str()).await? {
             return Ok(Some(under_way(&job, name, target, found, false)));
         }

@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::actions::github::{self, GitHubTokenNeeded, Repository};
-use crate::actions::launch::{self, Checked, FirstThread, Found, LaunchTarget, Refusal, Which};
+use crate::actions::launch::{self, Checked, FirstThread, Found, LaunchTarget, Refusal, Target, Which};
 use crate::actions::{jobs, t3_hub};
 use crate::http::handlers::github_sign_in;
 use crate::http::list_page::{self, ListPage};
@@ -112,7 +112,7 @@ pub async fn page(user: &User, session: &Session, target: LaunchTarget) -> larav
             inertia::render(
                 "Launch/Show",
                 props! {
-                    target => target_props(&checked.target),
+                    target => target_props(&checked.target.clone().into()),
                     title => checked.title,
                     branch => checked.branch,
                     refusal => None::<String>,
@@ -141,7 +141,7 @@ pub async fn page(user: &User, session: &Session, target: LaunchTarget) -> larav
             inertia::render(
                 "Launch/Show",
                 props! {
-                    target => target_props(&target),
+                    target => target_props(&target.clone().into()),
                     title => None::<String>,
                     branch => String::new(),
                     refusal => refusal.to_string(),
@@ -167,7 +167,7 @@ async fn boxes_for(user: &User, target: &LaunchTarget) -> laravel::Result<Vec<Bo
     }
     let mut records = Vec::new();
     for record in BoxRecord::query().filter(mine).get().await? {
-        if record.is_for(target)? {
+        if record.is_for(&target.clone().into())? {
             records.push(record);
         }
     }
@@ -255,7 +255,21 @@ pub fn repository(owner: &str, repo: &str) -> laravel::Result<Repository> {
     format!("{owner}/{repo}").parse().map_err(|_| laravel::abort(404))
 }
 
-pub fn target_props(target: &LaunchTarget) -> Value {
+/// A target as the pages and `sc` name it. A link has no launch page of its own, so its `path`
+/// is the drafts, its `github_url` is the link itself, and `link` says so.
+pub fn target_props(target: &Target) -> Value {
+    let target = match target {
+        Target::Repository(target) => target,
+        Target::Link(link) => {
+            return json!({
+                "label": link.url().as_str(),
+                "noun": "link",
+                "path": "/links",
+                "github_url": link.url().as_str(),
+                "link": true,
+            });
+        }
+    };
     let web = laravel::config().social.github_url.trim_end_matches('/').to_owned();
 
     json!({

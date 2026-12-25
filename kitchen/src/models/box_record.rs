@@ -9,8 +9,8 @@ use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::actions::boxes::{self, Audience};
-use crate::actions::github::{self, Repository};
-use crate::actions::launch::{BoxName, LaunchTarget, Packages, RequestKey, Siblings};
+use crate::actions::github::{self, RepositoryAccess};
+use crate::actions::launch::{BoxName, LINK_KIND, Packages, RequestKey, Siblings, Target};
 use crate::actions::reach::{self, TokenFrom};
 use crate::models::User;
 
@@ -23,8 +23,8 @@ pub struct BoxRecord {
     pub machine: String,
     /// The launcher.
     pub user_id: u64,
-    pub owner: String,
-    pub repo: String,
+    owner: String,
+    repo: String,
     /// `repo`, `issues` or `pull`, the words of `box.sh` and of the Kitchen's URLs.
     pub kind: String,
     pub number: Option<u64>,
@@ -92,6 +92,15 @@ pub struct BoxRecord {
     /// The key the request for another Box carried, unique per person, so a retry finds this Box.
     #[serde(skip)]
     pub launch_request: Option<String>,
+    /// The canonical link of a Box for a link (#613), whose `owner` and `repo` are empty.
+    /// [`Self::target`] is the only reader of the three.
+    #[default]
+    #[serde(skip)]
+    pub link_url: Option<String>,
+    /// SHA-256 hex of the Link Box's read secret, which opens `/api/link/read` and nothing else.
+    #[default]
+    #[serde(skip)]
+    pub read_secret_hash: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -200,8 +209,23 @@ pub enum TargetState {
 
 impl BoxRecord {
     /// What the Box is for. A record only ever holds a target that was valid when it was written.
-    pub fn target(&self) -> laravel::Result<LaunchTarget> {
-        Ok(LaunchTarget::from_words(self.repository()?, &self.kind, self.number)?)
+    /// The only reader of `owner`, `repo` and `link_url` ([`Target::stored`]).
+    pub fn target(&self) -> laravel::Result<Target> {
+        Target::stored(
+            &self.owner,
+            &self.repo,
+            &self.kind,
+            self.number,
+            self.link_url.as_deref(),
+        )
+    }
+
+    /// The repository's owner and name as the jobs, archives and notes of this Box keep them:
+    /// both empty for a Box for a link.
+    pub fn owner_and_repo(&self) -> laravel::Result<(String, String)> {
+        Ok(self.target()?.repository().map_or_else(Default::default, |repository| {
+            (repository.owner().to_owned(), repository.name().to_owned())
+        }))
     }
 
     /// The work note, if it was taken since the last launch: a launch may have brought new work.
@@ -231,7 +255,9 @@ impl BoxRecord {
     /// launcher's own GitHub token each restrict the Box permanently, including after a relaunch
     /// without them.
     pub fn audience(&self) -> Audience {
-        Audience::alone(self.personal_jot || self.github_siblings.is_some() || self.launcher_token)
+        Audience::alone(
+            self.personal_jot || self.github_siblings.is_some() || self.launcher_token || self.kind == LINK_KIND,
+        )
     }
 
     /// The Box's visible ID. A relaunch keeps it; a launch after a delete gets a new one.
@@ -254,8 +280,14 @@ impl BoxRecord {
     }
 
     /// Whether the Box is for `target`. A repository's owner and name compare without case.
-    pub fn is_for(&self, target: &LaunchTarget) -> laravel::Result<bool> {
-        Ok(self.target()?.to_string().eq_ignore_ascii_case(&target.to_string()))
+    pub fn is_for(&self, target: &Target) -> laravel::Result<bool> {
+        let own = self.target()?;
+        Ok(match (&own, target) {
+            (Target::Repository(own), Target::Repository(other)) => {
+                own.to_string().eq_ignore_ascii_case(&other.to_string())
+            }
+            (own, other) => own == other,
+        })
     }
 
     /// The branch of its own another Box of an issue or a pull request works on (#547), which
@@ -265,11 +297,11 @@ impl BoxRecord {
             return Ok(None);
         }
 
-        Ok(self.target()?.another_branch(&self.name()?))
-    }
-
-    pub fn repository(&self) -> laravel::Result<Repository> {
-        Ok(format!("{}/{}", self.owner, self.repo).parse()?)
+        let name = self.name()?;
+        Ok(self
+            .target()?
+            .launch_target()
+            .and_then(|target| target.another_branch(&name)))
     }
 }
 
@@ -297,14 +329,14 @@ impl BoxPolicy {
 
 impl BoxPolicy {
     async fn access(user: &User, record: &BoxRecord, token: &Token) -> laravel::Result<boxes::Access> {
-        let repository = record.repository()?;
+        let target = record.target()?;
 
-        boxes::decide(
-            user,
-            record.user_id,
-            record.audience(),
-            github::repository_access(token, &repository),
-        )
+        boxes::decide(user, record.user_id, record.audience(), async {
+            match target.repository() {
+                Some(repository) => github::repository_access(token, repository).await,
+                None => Ok(RepositoryAccess::None),
+            }
+        })
         .await
     }
 }

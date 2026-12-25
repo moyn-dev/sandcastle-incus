@@ -6985,11 +6985,13 @@ relaunches or connects to a Box. **PASS:** every row.
 | **55h** a failed update | on a Box whose Launch logged `!! codex: <v> did not install: …; keeps <old>` (for example with `mise` unable to reach GitHub during the Launch), `/tools` lists it under **Failed updates** with the Box, `stayed at <old>, <v> did not arrive`, the reason and a link to the Launch's job; `GET /boxes/$B/history` has it in that Launch's `failed_updates`; the tool bundle's `!!` line and other warnings are not listed |
 | **55i** image history | after two Box image builds or two bakes of one repository with versions recorded, `/tools` shows **Image history** with each build newest first, the one new Boxes start from marked, and under the newer build each tool that moved, `from → to`, with the releases between; a build from before versions were recorded says `versions not recorded for this build`; a Repository image of a repository none of the shown Boxes has is not named; `sc kitchen tools` prints the same under `Image history:` |
 
-## Phase 56 — Kitchen: the Link preview of an X post (#613, step 2, `kitchen/docs/adr/0008-link-boxes.md`) ⚠️ written, not yet run: no X API key exists yet, and no install has these steps
+## Phase 56 — Kitchen: the Link preview of an X post and its Link Box (#613, steps 2 and 3, `kitchen/docs/adr/0008-link-boxes.md`) ⚠️ written, not yet run: no X API key exists yet, and no install has these steps
 
 Needs `KITCHEN_X_BEARER_TOKEN` (an X app's app-only key, with a spending limit) in `sc-adm kitchen deploy --env-file`,
 and `KITCHEN_SUMMARY_MODEL_URL`/`_KEY` for the summary. `$P` is the link of a public X post that opens a thread of the
-author's, at most seven days old, and links a public GitHub repository `$R`. Nothing in this phase launches a Box.
+author's, at most seven days old, and links a public GitHub repository `$R`. Rows 56g to 56l launch a Link Box and also
+need `KITCHEN_LINK_PROXY_API_KEY`, `KITCHEN_PROXY_URL`, and an `sc` and Box image with `--no-shared-volumes`,
+`sc shared-volumes`, `box.sh link` and `kitchen-read`.
 **PASS:** every row.
 
 | Step | Do, and what must be observed |
@@ -7001,6 +7003,12 @@ author's, at most seven days old, and links a public GitHub repository `$R`. Not
 | **56e** the key stays in the Kitchen | `grep -rF -f <(printenv KITCHEN_X_BEARER_TOKEN) /var/log/kitchen* storage/logs` on the Kitchen's Machine (the key never on a command line) finds nothing; no page prop holds it |
 | **56f** what it cost | the X developer console shows the posts this phase read; it matches one read for the post, one for the thread's first post, and the search's posts |
 | **56g** no shared volume (needs no X key) | on an install with this `sc`, `sc create <p>:nsv --no-shared-volumes --nesting --port 3773`, then `sc shared-volumes <p>:nsv --json`: `no_shared_volumes` is `true`, and `mounts` holds only `sc-platform` and `sc-keys` (both `readonly`) and the machine's own `scratch`. In the machine, `mountpoint -q /workspace` and `mountpoint -q /.sc/local` fail. `sc payload-sync`, `sc fix <p>:nsv` and `sc update --yes`, each followed by the same command, change nothing in `mounts`. `sc create <p>:x --no-shared-volumes --home-share` is refused and creates nothing. A machine created without the flag lists `workspace` and `sc-local` |
+| **56h** Launch | **Launch** on the draft opens the job page; the job ends done; the draft is gone; the Box is `<login>-x-<id>`, and its first thread has your prompt and reads `~/.kitchen-setup/thread/source.md` |
+| **56i** what the Box holds | in the Box: `gh auth status` fails, no `GH_TOKEN` or jot token is set, `git config user.email` is `<login>@users.noreply.github.com`, `sc shared-volumes <box> --json` on the operator's side lists only read-only `sc-platform`, `sc-keys` and its own `scratch`; the Kitchen-wide proxy key is nowhere on it |
+| **56j** read | in the Box `kitchen-read $P` prints the framed post; a second run spends no X post (developer console); a Web link says the Kitchen cannot read web pages yet |
+| **56k** again | pasting `$P` and launching once more reuses the Box; the read secret changed |
+| **56l** only its person | another person sees the Box in no list, job or warning, and `/boxes/<box>/pairing` answers `404`; it is not offered as a T3 hub or a hub link |
+| **56m** no key | without `KITCHEN_LINK_PROXY_API_KEY`, Launch answers the sentence that names it and creates nothing |
 
 ## Phase 39 — Personal jot access on Boxes (#388)
 

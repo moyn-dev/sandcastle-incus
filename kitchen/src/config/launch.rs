@@ -28,6 +28,12 @@ pub struct Launch {
     #[env("KITCHEN_PROXY_API_KEY")]
     pub proxy_api_key: Option<String>,
 
+    /// The model proxy key of the Boxes for a link (#613), with a spending limit of its own at the
+    /// proxy. Never the Kitchen-wide one: a stranger's text drives those Boxes. Without it no link
+    /// launches.
+    #[env("KITCHEN_LINK_PROXY_API_KEY")]
+    pub link_proxy_api_key: Option<String>,
+
     /// The account of `ghcr_pull_token`, Docker's user name for ghcr.io.
     #[env("KITCHEN_GHCR_PULL_USER")]
     pub ghcr_pull_user: Option<String>,

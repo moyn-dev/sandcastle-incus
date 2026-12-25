@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::actions::boxes::Audience;
 use crate::actions::github::Repository;
+use crate::actions::launch::stored_repository;
 
 /// One piece of background work on a Box: a launch, a delete or a stop, or a bake of a Repository
 /// image. Not the queue's job: that is
@@ -97,8 +98,9 @@ impl Job {
         Audience::alone(self.launcher_alone)
     }
 
-    pub fn repository(&self) -> laravel::Result<Repository> {
-        Ok(format!("{}/{}", self.owner, self.repo).parse()?)
+    /// The repository, `None` for a job of a Box for a link.
+    pub fn repository(&self) -> laravel::Result<Option<Repository>> {
+        stored_repository(&self.owner, &self.repo)
     }
 }
 

@@ -483,7 +483,9 @@ const Card = memo(function Card({ box, from, expired }: { box: HeldCard; from: L
                     </div>
                 )}
                 {threads?.t3 && !(box.reach && down) && <T3Version versions={threads.t3} />}
-                {relaunch && <ChangesLine changes={relaunch} open={() => setChanges({ confirm: null })} />}
+                {relaunch && !box.target.link && (
+                    <ChangesLine changes={relaunch} open={() => setChanges({ confirm: null })} />
+                )}
                 <RelaunchButton box={box} t3={threads?.t3 ?? null} busy={busy} from={from} ask={ask} act={action.act} />
                 {threads && <ThreadLines threads={threads} />}
             </section>

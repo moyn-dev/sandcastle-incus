@@ -124,9 +124,13 @@ pub async fn access(
     user: &User,
     launcher: u64,
     audience: Audience,
-    repository: &Repository,
+    repository: Option<&Repository>,
 ) -> laravel::Result<Access> {
     decide(user, launcher, audience, async {
+        // Without a repository, as for a Box for a link, nobody but the launcher is let in.
+        let Some(repository) = repository else {
+            return Ok(RepositoryAccess::None);
+        };
         let token = source.token(user).await?;
         github::repository_access(&token, repository).await
     })
@@ -144,7 +148,7 @@ pub async fn launchers_box(source: GitHubSource<'_>, user: &User, machine: &str)
         user,
         record.user_id,
         record.audience(),
-        &record.target()?.repository,
+        record.target()?.repository(),
     )
     .await?
     {

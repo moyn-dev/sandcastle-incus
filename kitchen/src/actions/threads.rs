@@ -166,7 +166,13 @@ async fn run(record: &BoxRecord, command: &str, input: String, wait: bool, known
     // sc collapses nonzero remote statuses. Keep T3's status on its own final line.
     let script = format!(
         "if [ -r ~/.kitchen-setup/shell.sh ]; then . ~/.kitchen-setup/shell.sh; fi\ncd \"$HOME\"/{} || exit 1\n{command} --json 2>&1\nprintf '\\n%s\\n' \"$?\"",
-        quoted(&record.repo)
+        // A Box for a link has no clone of its own repository: it works in `~/link`.
+        quoted(
+            record
+                .target()?
+                .repository()
+                .map_or("link", |repository| repository.name())
+        )
     );
     let process = sc::connect(&record.name()?, &script)?.input(input);
     let result = process

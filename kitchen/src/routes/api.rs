@@ -4,7 +4,7 @@ use laravel::prelude::*;
 
 use crate::http::guards::CliTokens;
 use crate::http::handlers::{
-    box_changes, box_github_grants, box_github_token, box_launch_history, box_t3, github_webhook, tools,
+    box_changes, box_github_grants, box_github_token, box_launch_history, box_t3, github_webhook, link_reads, tools,
 };
 use crate::http::handlers::{
     cli_archive_downloads, cli_archive_sessions, cli_archives, cli_box_deletes, cli_box_pairings, cli_box_sessions,
@@ -26,6 +26,13 @@ pub fn routes(route: &mut Router) {
         .post("/github-token/grants", box_github_grants::store)
         .middleware(LimitBody::bytes(4096))
         .middleware(Throttle::per_minute(30));
+
+    // A Link Box reads its source (#613). Its own bucket: the limits of X's posts are per Box.
+    route
+        .post("/link/read", link_reads::store)
+        .middleware(LimitBody::bytes(4096))
+        .middleware(Timeout::after(45.seconds()))
+        .middleware(Throttle::per_minute(30).bucket("link-reads"));
 
     route
         .post("/cli/sign-ins", cli_sign_ins::store)

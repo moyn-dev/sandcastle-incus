@@ -3,7 +3,7 @@ use laravel::time::Timestamp;
 
 use crate::actions::boxes::Audience;
 use crate::actions::github::Repository;
-use crate::actions::launch::LaunchTarget;
+use crate::actions::launch::{Target, stored_repository};
 
 /// What is kept of a deleted Box: its agent sessions as a `.tar.zst` in the Kitchen's storage,
 /// with a copy of the Box's record, which goes with the Box.
@@ -31,6 +31,10 @@ pub struct Archive {
     pub branch: String,
     pub title: Option<String>,
     pub launched_at: Timestamp,
+    /// The link of a Box for a link (#613), copied from its record.
+    #[default]
+    #[serde(skip)]
+    pub link_url: Option<String>,
     /// The size of the compressed file.
     pub bytes: u64,
     /// The tar the Box wrote, as the Box named it and the Kitchen checked it.
@@ -98,11 +102,18 @@ impl Archive {
         format!("archives/{file}")
     }
 
-    pub fn repository(&self) -> laravel::Result<Repository> {
-        Ok(format!("{}/{}", self.owner, self.repo).parse()?)
+    /// The repository, `None` for an archive of a Box for a link.
+    pub fn repository(&self) -> laravel::Result<Option<Repository>> {
+        stored_repository(&self.owner, &self.repo)
     }
 
-    pub fn target(&self) -> laravel::Result<LaunchTarget> {
-        Ok(LaunchTarget::from_words(self.repository()?, &self.kind, self.number)?)
+    pub fn target(&self) -> laravel::Result<Target> {
+        Target::stored(
+            &self.owner,
+            &self.repo,
+            &self.kind,
+            self.number,
+            self.link_url.as_deref(),
+        )
     }
 }

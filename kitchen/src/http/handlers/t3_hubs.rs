@@ -6,6 +6,7 @@ use laravel::task;
 use laravel::validation::invalid;
 use serde_json::{Value, json};
 
+use crate::actions::launch::LINK_KIND;
 use crate::actions::sc::{self, Machine, MachineState};
 use crate::actions::t3_hub::{self, PeerLink};
 use crate::actions::t3_hub_rows::{self, Attempt};
@@ -19,7 +20,7 @@ const READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(12);
 /// while one is pending (#447).
 pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     let own = BoxRecord::query()
-        .filter(BoxRecord::user_id.eq(user.id))
+        .filter(BoxRecord::user_id.eq(user.id) & BoxRecord::kind.ne(LINK_KIND))
         .order_by(BoxRecord::launched_at.desc())
         .get()
         .await?;
@@ -126,9 +127,12 @@ fn progress(batch: Option<t3_hub_rows::Batch>, machines: &[&str], attempts: &[Op
 }
 
 fn label(record: &BoxRecord) -> String {
-    match record.number {
-        Some(number) => format!("{}/{} #{number}", record.owner, record.repo),
-        None => format!("{}/{}", record.owner, record.repo),
+    let Ok(target) = record.target() else {
+        return record.machine.clone();
+    };
+    match (target.repository(), target.number()) {
+        (Some(repository), Some(number)) => format!("{repository} #{number}"),
+        _ => target.to_string(),
     }
 }
 

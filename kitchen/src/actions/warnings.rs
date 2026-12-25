@@ -670,8 +670,11 @@ async fn observe_pulls(records: &[&BoxRecord]) -> laravel::Result<PullsSeen> {
     let mut seen = PullsSeen::default();
     let mut freshest: BTreeMap<String, (Timestamp, PullStatus)> = BTreeMap::new();
     for record in records {
-        let repository = format!("{}/{}", record.owner, record.repo).to_ascii_lowercase();
-        seen.repositories.insert(repository);
+        // A Box for a link has no repository, so no pull request either.
+        let Some(repository) = record.target()?.repository().map(ToString::to_string) else {
+            continue;
+        };
+        seen.repositories.insert(repository.to_ascii_lowercase());
         let Some((status, at)) = pull_status::cached(record)
             .await?
             .and_then(|status| status.checked_at.filter(|_| !status.stale).map(|at| (status, at)))

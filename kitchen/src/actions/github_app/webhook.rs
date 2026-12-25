@@ -203,7 +203,11 @@ async fn update_boxes(kind: &str, full_name: &str, issue: &Issue, state: TargetS
     let mut updated = 0;
     for mut record in boxes {
         // GitHub compares repository names without case, and a Box keeps the name as launched.
-        if !format!("{}/{}", record.owner, record.repo).eq_ignore_ascii_case(full_name) {
+        if !record
+            .target()?
+            .repository()
+            .is_some_and(|repository| repository.to_string().eq_ignore_ascii_case(full_name))
+        {
             continue;
         }
         // GitHub does not deliver in order, and a delivery can be sent again much later.

@@ -12,6 +12,10 @@ pub struct FirstThread {
     pub title: Option<String>,
     /// A model as `start_thread` takes it: `claude-opus-5-5`, `gpt-…` or `provider/model`.
     pub model: Option<String>,
+    /// A link's source, framed as untrusted material (#613), which reaches the Box as
+    /// `thread/source.md` beside the message and never in it.
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 impl FirstThread {
@@ -22,6 +26,7 @@ impl FirstThread {
             message: given(message)?,
             title: given(title),
             model: given(model),
+            source: None,
         })
     }
 
@@ -35,6 +40,9 @@ impl FirstThread {
         ];
         if let Some(title) = &self.title {
             files.push(("thread/title", title.clone()));
+        }
+        if let Some(source) = &self.source {
+            files.push(("thread/source.md", source.clone()));
         }
         files
     }

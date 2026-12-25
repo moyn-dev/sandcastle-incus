@@ -3,8 +3,8 @@
 
 use laravel::db;
 
+use super::BoxName;
 use super::start::{Checked, Refusal, create_record};
-use super::{BoxName, LaunchTarget};
 use crate::actions::jobs;
 use crate::models::{BoxRecord, User};
 
@@ -38,18 +38,11 @@ impl RequestKey {
 
 /// The lowest Box number from `from` on whose name has no Box and no unfinished job, with the name.
 /// The names grow with the number, so a number whose name does not fit ends the search.
-pub(super) async fn free(
-    first: &BoxName,
-    target: &LaunchTarget,
-    from: u32,
-) -> laravel::Result<Result<(BoxName, u32), Refusal>> {
+pub(super) async fn free(first: &BoxName, from: u32) -> laravel::Result<Result<(BoxName, u32), String>> {
     let mut instance = from;
     loop {
         let Ok(name) = first.instance(instance) else {
-            return Ok(Err(Refusal::NoRoomForAnother {
-                target: target.clone(),
-                name: format!("{first}-i{instance}"),
-            }));
+            return Ok(Err(format!("{first}-i{instance}")));
         };
         let recorded = BoxRecord::query()
             .filter(BoxRecord::machine.eq(name.as_str()))
@@ -89,14 +82,19 @@ pub(super) async fn claim(
                 if let Some(key) = request
                     && let Some(record) = BoxRecord::by_request(user, key).await?
                 {
-                    if !record.is_for(target)? {
+                    if !record.is_for(&target.clone().into())? {
                         return Ok(Err(Refusal::RequestElsewhere(target.clone())));
                     }
                     return Ok(Ok(Claimed::ByRequest(record)));
                 }
-                (name, instance) = match free(first, target, instance + 1).await? {
+                (name, instance) = match free(first, instance + 1).await? {
                     Ok(found) => found,
-                    Err(refusal) => return Ok(Err(refusal)),
+                    Err(name) => {
+                        return Ok(Err(Refusal::NoRoomForAnother {
+                            target: target.clone(),
+                            name,
+                        }));
+                    }
                 };
             }
             Err(error) => return Err(error),

@@ -16,6 +16,17 @@ decisions live in `docs/adr/`. Newest first.
 
 - **`libsqlite3-sys` is a direct dependency and `box_database` has the crate's one `unsafe` block.** sqlx does not expose `sqlite3_db_config`, and defensive mode has no pragma. The alternative, rusqlite, would be a second SQLite binding in the tree. `trusted_schema` is set with the same call rather than a pragma, so SQLite answers the new state and the open fails if it did not take.
 - **The `sqlite3` reads on a Box are unchanged** (`agy::DUMP`, `activity.py`, `box_tar::PACK`). They run on the Box, on its own files, not in the Kitchen.
+## 2026-12-25: Link Boxes for X posts (#613, step 3)
+
+- **A job of its own, `LaunchLinkBox`**, not branches inside `run.rs`: the repository Launch takes a GitHub token and a repository everywhere. They share `machine`, `send_files` and `pair`.
+- **`BoxRecord.owner`/`repo` are private**, so the compiler holds "`target()` is the only reader". `archives.link_url` is a third new column (ADR named `boxes` only), so an archive can show its link.
+- **A unique index `(user_id, link_url)`** makes two launches at once reach one Box. `boxes.read_secret_hash` is unique too.
+- **`KITCHEN_PROXY_URL` is required with the key**: a key without the proxy does nothing.
+- **The read secret is stored before the secrets go over**, because the first thread may read before the connection ends. A Launch that fails after that has ended the old secret; launching again repairs it.
+- **The draft is deleted once the job is queued**, so the job carries the prompt, title and framed material. A Launch that fails leaves no draft; paste the link again to retry. The list's relaunch buttons are hidden for a link Box for the same reason.
+- **Cache key `links:x-thread:<canonical URL>`** holds only whole threads: one cut by a budget or a failed search is not cached, so the next read asks again. A cached read charges the caller the posts X billed for it.
+- **Endpoint statuses**: 400 usage, 403 unknown secret or a launcher who left, 503 membership unconfirmed or no X key, 422 a link it does not read, 404 no such post, 429 over budget, 502 X failed.
+- **Not in this change**: `box.sh link` and `kitchen-read` (images/box, another owner), `KITCHEN_READ_*` in `kitchen.py`'s reserved names (so no `kitchen_setup` fixture for them yet), and a `sc-adm kitchen deploy` flag for the key (it goes through `--env-file`).
 
 ## 2026-12-25: the Link preview of an X post (#613, step 2)
 

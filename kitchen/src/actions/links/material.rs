@@ -48,9 +48,20 @@ pub fn of_thread(thread: &Thread) -> String {
     text
 }
 
+/// The most material the Kitchen hands on, in bytes: with the frame, under 200 KB.
+pub const MAX_MATERIAL: usize = 199_000;
+
 /// `material` from `url`, fetched `at`, between two lines of a marker that the material does not
 /// hold.
 pub fn frame(url: &str, at: &str, material: &str) -> Framed {
+    let material = if material.len() > MAX_MATERIAL {
+        format!(
+            "{}\n(Cut here: the source is longer.)",
+            &material[..material.floor_char_boundary(MAX_MATERIAL - 100)]
+        )
+    } else {
+        material.to_owned()
+    };
     let marker = loop {
         let marker = format!("UNTRUSTED-{}", str::random(16));
         if !material.contains(&marker) {
