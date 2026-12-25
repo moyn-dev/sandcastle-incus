@@ -80,6 +80,10 @@ template (**Read and explain**, **Try it**, **Rebuild the experiment**), never
 from the post's or the summary's words. The person edits the prompt. A
 **Link draft** keeps a preview for its person alone, for seven days.
 _Avoid_: tweet (say X post), draft Box (a draft makes no Box).
+The **X key** is X's app-only Bearer Token the Kitchen reads posts with: the one
+a Kitchen admin **saved** on `/admin/x-key`, else the deploy setting
+`KITCHEN_X_BEARER_TOKEN`. It goes to X's API alone, never to a Box or a page.
+_Avoid_: X token, X secret.
 
 ## Untrusted material
 

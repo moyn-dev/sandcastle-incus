@@ -1,10 +1,12 @@
 use laravel::config::Section;
 
-/// Reading X posts and web pages for a Link preview (#613, ADR-0008). Without `KITCHEN_X_BEARER_TOKEN` the
-/// Kitchen refuses X links and says why.
-#[derive(Debug, Clone, Section)]
+/// Reading X posts and web pages for a Link preview (#613, ADR-0008). The key a Kitchen admin saved on
+/// `/admin/x-key` wins over `KITCHEN_X_BEARER_TOKEN` (ADR-0010); read it with
+/// `actions::links::x_key`, never from here.
+#[derive(Clone, Section)]
 pub struct Links {
-    /// X's app-only key (bearer token). The Kitchen sends it to X's API alone.
+    /// X's app-only key (bearer token) given at deploy, the fallback when no key is saved on the
+    /// page. The Kitchen sends it to X's API alone.
     #[env("KITCHEN_X_BEARER_TOKEN")]
     pub x_bearer_token: Option<String>,
 
@@ -30,8 +32,15 @@ pub struct Links {
     pub fetch_deny: Option<String>,
 }
 
-impl Links {
-    pub fn x_key(&self) -> Option<&str> {
-        self.x_bearer_token.as_deref().filter(|key| !key.trim().is_empty())
+impl std::fmt::Debug for Links {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Links")
+            .field("x_bearer_token", &self.x_bearer_token.as_ref().map(|_| "[set]"))
+            .field("x_api_url", &self.x_api_url)
+            .field("model", &self.model)
+            .field("daily_post_reads", &self.daily_post_reads)
+            .field("daily_page_fetches", &self.daily_page_fetches)
+            .field("fetch_deny", &self.fetch_deny)
+            .finish()
     }
 }

@@ -595,3 +595,72 @@ async fn a_box_that_asked_for_siblings_shows_its_sessions_to_its_launcher_alone(
     assert_eq!(box_calls(), asked_before, "the Box was not asked for anyone else");
     app.get(session_path(None)).with_cookies_from(&bob).await.assert_ok();
 }
+
+/// An X key saved on `/admin/x-key` in the transcript of the Box's agent (#613, ADR-0010). A
+/// value the Kitchen knows is removed whatever its shape.
+const SAVED_X_KEY: &str = "saved/x/key/of/any/shape";
+/// X's own shape: a run of `A`, then escapes such as `%2B` and `%3D`.
+const X_SHAPED_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAInventedSessionKey%2Bfake%3D0123456789";
+
+async fn save_x_key(key: &str) {
+    let admin = User::factory().create().await.unwrap();
+    let _x = laravel::http::client::fake().with("api.x.com/2/usage/tweets", 200);
+    let checked = app::actions::links::key::save(&admin, &app::actions::links::XKey::parse(key).unwrap())
+        .await
+        .unwrap();
+    assert!(checked.stores());
+}
+
+#[laravel::test(app = kitchen)]
+async fn an_x_key_saved_on_its_page_is_not_shown(app: Application) {
+    let bob = sign_in(&app, "bob", "moyn-dev/kitchen").await;
+    bobs_box().await;
+    save_x_key(SAVED_X_KEY).await;
+    append(
+        &format!("-home-dev-kitchen/{SESSION}.jsonl"),
+        &said("assistant", &format!("curl with {SAVED_X_KEY} done")),
+    );
+
+    app.get(session_path(None))
+        .with_cookies_from(&bob)
+        .await
+        .assert_ok()
+        .assert_dont_see("of/any/shape")
+        .assert_inertia()
+        .equals("chunk.entries.0.text", "curl with [secret] done");
+}
+
+/// ADR-0010 decision 7: a saved X key that cannot be decrypted (`APP_KEY` changed without
+/// `APP_PREVIOUS_KEYS`) does not make the session page an error, and the key in a transcript is
+/// still removed by its shape.
+#[laravel::test(app = kitchen)]
+async fn an_unreadable_x_key_leaves_the_session_page_readable_and_the_key_redacted(app: Application) {
+    let bob = sign_in(&app, "bob", "moyn-dev/kitchen").await;
+    bobs_box().await;
+    save_x_key(X_SHAPED_KEY).await;
+    let other = laravel::crypt::Encrypter::new(
+        laravel::crypt::Encrypter::generate_key(laravel::crypt::Cipher::Aes256Cbc),
+        laravel::crypt::Cipher::Aes256Cbc,
+    )
+    .unwrap();
+    let ciphertext = other.encrypt_string(X_SHAPED_KEY).unwrap();
+    laravel::db::table("x_api_keys")
+        .update(laravel::db::values! { bearer_token: ciphertext.as_str() })
+        .await
+        .unwrap();
+    append(
+        &format!("-home-dev-kitchen/{SESSION}.jsonl"),
+        &said(
+            "assistant",
+            &format!("export X={X_SHAPED_KEY}; curl -H \"x: {X_SHAPED_KEY}\""),
+        ),
+    );
+
+    app.get(session_path(None))
+        .with_cookies_from(&bob)
+        .await
+        .assert_ok()
+        .assert_dont_see("InventedSessionKey")
+        .assert_inertia()
+        .has_count("chunk.entries", 1);
+}

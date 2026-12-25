@@ -4,6 +4,7 @@
 
 pub mod budget;
 pub mod drafts;
+pub mod key;
 pub mod material;
 pub mod prompt;
 pub mod read;
@@ -12,3 +13,5 @@ pub mod source;
 pub mod summary;
 pub mod web;
 pub mod x;
+
+pub use key::{XKey, XKeyUnreadable, XSource, x_key, x_source};

@@ -30,7 +30,9 @@ pub async fn store(request: Request) -> laravel::Result<Response> {
 fn status(refused: &ReadRefused) -> StatusCode {
     match refused {
         ReadRefused::Unknown | ReadRefused::Left => StatusCode::FORBIDDEN,
-        ReadRefused::Unconfirmed | ReadRefused::X(XRefused::NoKey) => StatusCode::SERVICE_UNAVAILABLE,
+        ReadRefused::Unconfirmed | ReadRefused::X(XRefused::NoKey | XRefused::Unreadable(_)) => {
+            StatusCode::SERVICE_UNAVAILABLE
+        }
         ReadRefused::WebPage | ReadRefused::NotALink | ReadRefused::Article(_) => StatusCode::UNPROCESSABLE_ENTITY,
         ReadRefused::X(XRefused::NotFound) => StatusCode::NOT_FOUND,
         ReadRefused::X(XRefused::OverBudget(_)) => StatusCode::TOO_MANY_REQUESTS,

@@ -20,6 +20,7 @@ mod summary;
 mod user;
 mod warning;
 mod workstation;
+mod x_api_key;
 
 pub use agent_session::{
     Agent, AgentSession, AgentSessionCall, AgentSessionInsight, AgentSessionPrompt, AgentSessionRebuild, Tested,
@@ -48,3 +49,4 @@ pub use summary::{Summary, SummaryState};
 pub use user::{KitchenPolicy, User, UserFactory};
 pub use warning::{Warning, WarningKind};
 pub use workstation::{SecretHash, Workstation, WorkstationLink, WorkstationRule, WorkstationSignUp};
+pub use x_api_key::XApiKey;

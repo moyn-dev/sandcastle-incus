@@ -978,3 +978,24 @@ async fn a_link_box_lost_outside_the_kitchen_reads_nothing_more(app: Application
 
     Ok(())
 }
+
+// A saved X key the Kitchen cannot decrypt (ADR-0010 decision 7) stops a Box's read with a 503,
+// as no key does, and asks X nothing: the deploy setting does not stand in for it.
+#[laravel::test(app = link_app)]
+async fn a_saved_x_key_that_cannot_be_decrypted_stops_a_boxs_read(app: Application) -> laravel::Result<()> {
+    let processes = sc(&Project::default());
+    launched(&app).await?;
+    let secret = read_secret(&processes);
+    let http = x();
+    laravel::db::table("x_api_keys")
+        .insert(laravel::db::values! {
+            singleton: 1, bearer_token: "written with another key", set_by_login: "ada",
+            set_at: laravel::now(), checked_at: laravel::now()
+        })
+        .await?;
+
+    read(&app, &secret, URL).await.assert_status(503);
+    http.assert_nothing_sent();
+
+    Ok(())
+}

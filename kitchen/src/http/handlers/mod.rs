@@ -92,3 +92,4 @@ pub mod workstation_rules;
 pub mod workstation_sign_up_polls;
 pub mod workstation_sign_ups;
 pub mod workstations;
+pub mod x_key;

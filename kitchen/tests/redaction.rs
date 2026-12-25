@@ -169,6 +169,31 @@ const CASES: &[(&str, &str, &str)] = &[
         "my_bearer [secret] and Bearer:none",
     ),
     (
+        "bearer token with URL escapes",
+        "curl -H 'x: Bearer abcdefghijklmnopqr%2Bstuvwxyz%3D0123' https://x",
+        "curl -H 'x: Bearer [secret]' https://x",
+    ),
+    (
+        "X app-only key without its name",
+        "export X=1; echo AAAAAAAAAAAAAAAAAAAAAInventedXKey0%2Bnot%2Freal%3Dfake0123 done",
+        "export X=1; echo [secret] done",
+    ),
+    (
+        "X app-only key glued to JSON",
+        r#"{"k":"AAAAAAAAAAAAAAAAAAAAAInventedXKey0%2Bnot%2Freal%3Dfake0123"}"#,
+        r#"{"k":"[secret]"}"#,
+    ),
+    (
+        "X app-only key URL-decoded",
+        "echo AAAAAAAAAAAAAAAAAAAAAInventedXKey0+not/real=fake0123 done",
+        "echo [secret] done",
+    ),
+    (
+        "bearer token after an escaped space or a plus",
+        "?auth=Bearer%20abcdefghijklmnop0123&h=Bearer+abcdefghijklmnop0123",
+        "?auth=Bearer%20[secret]&h=Bearer+[secret]",
+    ),
+    (
         "public addresses and versions stay",
         "8.8.8.8 and v10.2.3 and 1.10.0.5",
         "8.8.8.8 and v10.2.3 and 1.10.0.5",

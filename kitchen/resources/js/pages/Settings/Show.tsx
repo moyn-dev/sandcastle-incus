@@ -31,6 +31,8 @@ interface Props {
         link_previews: string;
         sign_out: string;
         github_app: string | null;
+        /** X's app-only key (#613), for a Kitchen admin. */
+        x_key: string | null;
         secrets: { repository: string; href: string }[];
     };
 }
@@ -188,6 +190,12 @@ export default function Show({
                     {links.github_app && (
                         <Row action={<Link href={links.github_app}>Open</Link>}>
                             <Link href={links.github_app}>GitHub App</Link>
+                        </Row>
+                    )}
+                    {links.x_key && (
+                        <Row action={<Link href={links.x_key}>Open</Link>}>
+                            <Link href={links.x_key}>X key</Link>{' '}
+                            <span className="text-muted">for link previews of X posts</span>
                         </Row>
                     )}
                 </Card>

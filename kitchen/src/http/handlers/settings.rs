@@ -69,6 +69,7 @@ pub async fn show(
                 "link_previews": "/links",
                 "sign_out": "/sign-out",
                 "github_app": admin.then_some("/admin/github-app"),
+                "x_key": admin.then_some("/admin/x-key"),
                 "secrets": repositories.iter().map(|repository| json!({
                     "repository": repository,
                     "href": format!("/{repository}/secrets"),

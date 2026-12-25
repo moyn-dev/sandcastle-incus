@@ -12,9 +12,8 @@ use regex::Regex;
 use crate::actions::github::Repository;
 use crate::actions::github_app::InstallationToken;
 use crate::actions::transcript::{self, Entry, Session};
-use crate::actions::{given_secrets, one_password, repository_secrets};
+use crate::actions::{given_secrets, links, one_password, repository_secrets};
 use crate::config::launch::Launch;
-use crate::config::links::Links;
 use crate::models::{Archive, BoxRecord};
 
 /// One shape of a secret, and what it becomes. Named groups keep what stands before the value,
@@ -99,7 +98,7 @@ const RULES: &[Rule] = &[
         replacement: "${head}[secret]",
     },
     Rule {
-        pattern: r"(?i)(?P<kind>bearer)(?P<sp>\s+)[A-Za-z0-9._~+/=-]{16,}",
+        pattern: r"(?i)(?P<kind>bearer)(?P<sp>\s+|%20|\+)[A-Za-z0-9._~+/=%-]{16,}",
         replacement: "${kind}${sp}[secret]",
     },
     // Prefixes rare enough to need no word boundary, so a token glued to a word is still one:
@@ -114,6 +113,14 @@ const RULES: &[Rule] = &[
     // Model providers: OpenAI (`sk-..`), Google (`AIza..`), xAI, Hugging Face; npm.
     Rule {
         pattern: r"{B}(?:sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|xai-[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{30,})",
+        replacement: SECRET,
+    },
+    // X's app-only key (#613, ADR-0010 decision 6), also one the Kitchen cannot name: a run of
+    // `A`, then base64 with escapes such as `%2F` and `%3D`, or decoded as `+`, `/` and `=`. A
+    // base64 blob with 20 `A` in a row and then 20 more characters is hidden too: it garbles
+    // shown data and leaks nothing.
+    Rule {
+        pattern: r"{B}A{20,}[A-Za-z0-9%._+/=-]{20,}",
         replacement: SECRET,
     },
     // Others a Box is likely to hold: 1Password service accounts, Slack, AWS access key ids.
@@ -294,8 +301,9 @@ impl Redactor {
         let pull_token = launch.ghcr_pull_token.clone();
         // No Box gets the token, but a Launch's log holds what `op` says.
         let op_token = one_password::vault().map(|vault| vault.token().to_owned());
-        // No Box gets X's key either (#613); it is the Kitchen's alone.
-        let x_key = config.section::<Links>().x_key().map(str::to_owned);
+        // No Box gets X's key either (#613); it is the Kitchen's alone. Both the deploy setting and
+        // the saved key, since the deploy setting stays in the env file when the saved key wins.
+        let x_keys = links::key::known().await?;
 
         Ok(Self::knowing(
             given
@@ -305,7 +313,7 @@ impl Redactor {
                 .chain(link_proxy_key)
                 .chain(pull_token)
                 .chain(op_token)
-                .chain(x_key),
+                .chain(x_keys),
         ))
     }
 

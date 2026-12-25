@@ -6993,8 +6993,8 @@ relaunches or connects to a Box. **PASS:** every row.
 
 ## Phase 56 — Kitchen: the Link preview and the Link Box (#613, steps 2 to 4, `kitchen/docs/adr/0008-link-boxes.md`) ⚠️ written, not yet run: no X API key exists yet, and no install has these steps
 
-Needs `KITCHEN_X_BEARER_TOKEN` (an X app's app-only key, with a spending limit) in `sc-adm kitchen deploy --env-file`,
-and `KITCHEN_SUMMARY_MODEL_URL`/`_KEY` for the summary. `$P` is the link of a public X post that opens a thread of the
+Needs an X app's app-only key (with a spending limit), set by a Kitchen admin on `/admin/x-key` (ADR-0010), not in
+`--env-file`, and `KITCHEN_SUMMARY_MODEL_URL`/`_KEY` for the summary. `$P` is the link of a public X post that opens a thread of the
 author's, at most seven days old, and links a public GitHub repository `$R`. Rows 56g to 56l launch a Link Box and also
 need `KITCHEN_LINK_PROXY_API_KEY`, `KITCHEN_PROXY_URL`, and an `sc` and Box image with `--no-shared-volumes`,
 `sc shared-volumes`, `box.sh link` and `kitchen-read`.
@@ -7002,11 +7002,13 @@ need `KITCHEN_LINK_PROXY_API_KEY`, `KITCHEN_PROXY_URL`, and an `sc` and Box imag
 
 | Step | Do, and what must be observed |
 |---|---|
-| **56a** no key | on a Kitchen deployed without `KITCHEN_X_BEARER_TOKEN`, `/links` says `This Kitchen has no X API key, so it cannot read X posts.`, and pasting `$P` answers that sentence and stores no draft |
+| **56a** no key | on a Kitchen deployed without `KITCHEN_X_BEARER_TOKEN` and with no key saved on `/admin/x-key`, `/links` says `This Kitchen has no X API key, so it cannot read X posts.`, and pasting `$P` answers that sentence and stores no draft |
+| **56a2** the key is set on the page | as a Kitchen admin open Settings → **X key** (`/admin/x-key`): it says the Kitchen has no X key. A person who is no Kitchen admin gets `403` there and sees no link on Settings. Paste a wrong key: `X refused the key.`, nothing saved. Paste the real key: `The key is saved.`, the page names you, the time and when X accepted it, and shows no part of the key (view source too); `/links` now offers the field. `sc-adm kitchen deploy` again: the page still says the key saved on this page is in use |
 | **56b** a preview | with the key, pasting `$P` opens `/links/<n>`: the post first, then the thread's other posts of the author, a link to the post on X, within 10 seconds a summary, `$R` under Repositories, and a prompt that names `<https://x.com/i/status/<id>>` and `` `$R` `` and no word of the post or the summary |
 | **56c** an edit is kept | edit the prompt, close the tab, open `/links` and the draft: the edited prompt is there. Paste `$P` again: the same draft, the edited prompt kept. Pick **Try it**: the page asks first, then shows that action's prompt |
 | **56d** only its person | another person opening `/links/<n>` gets `404`, and their `/links` lists nothing of yours |
-| **56e** the key stays in the Kitchen | `grep -rF -f <(printenv KITCHEN_X_BEARER_TOKEN) /var/log/kitchen* storage/logs` on the Kitchen's Machine (the key never on a command line) finds nothing; no page prop holds it |
+| **56e** the key stays in the Kitchen | with the key in a file of mode 0600 on the operator's own computer (never on a command line), `sc connect -q <Kitchen Machine> -- bash -c 'grep -cF -f /dev/stdin <(journalctl --no-pager -u "kitchen*")' < <that file>` and `sc connect -q <Kitchen Machine> -- grep -rcF -f /dev/stdin <Kitchen dir>/storage/logs < <that file>` count no line; the job logs of a Launch after 56a2 hold no part of it; no page prop holds it |
+| **56a3** delete | **Delete the saved key**: `/links` says `This Kitchen has no X API key, so it cannot read X posts.` again (or, with `KITCHEN_X_BEARER_TOKEN` set, the page says that key applies). Save the key again for later phases |
 | **56f** what it cost | the X developer console shows the posts this phase read; it matches one read for the post, one for the thread's first post, and the search's posts |
 | **56g** no shared volume (needs no X key) | on an install with this `sc`, `sc create <p>:nsv --no-shared-volumes --nesting --port 3773`, then `sc shared-volumes <p>:nsv --json`: `no_shared_volumes` is `true`, and `mounts` holds only `sc-platform` and `sc-keys` (both `readonly`) and the machine's own `scratch`, which alone has `own_scratch: true`. In the machine, `mountpoint -q /workspace` and `mountpoint -q /.sc/local` fail. `sc payload-sync`, `sc fix <p>:nsv` and `sc update --yes`, each followed by the same command, change nothing in `mounts`. `sc create <p>:x --no-shared-volumes --home-share` is refused and creates nothing. A machine created without the flag lists `workspace` and `sc-local` |
 | **56h** Launch | **Launch** on the draft opens the job page; the job ends done; the draft is gone; the Box is `<login>-x-<id>`, and its first thread has your prompt and reads `~/.kitchen-setup/thread/source.md` |

@@ -16380,6 +16380,27 @@ A Launch job can run twice (`tries = 2`, or after an interruption), and both att
 - The login hint uses the remote's Auth Hostname when the config has one (`sc login <host>`), since `sc login` takes an auth host, not a remote name; otherwise `sc login <auth-host>`.
 - The share commands are disabled on v2 (#70), so the command-level test runs `sc route list`.
 
+## 2026-12-25: the X key is set on an admin page, not with --env-file (#613, ADR-0010)
+
+ADR-0008 decision 15 made X's app-only key a deploy setting, `KITCHEN_X_BEARER_TOKEN`. `sc-adm kitchen deploy` rewrites `/etc/kitchen/env` and keeps only the settings it knows, so a redeploy for the key would risk the model proxy and other extra settings. The coordinator asked for an admin page instead. Decision: a new ADR-0010 (not an amendment of ADR-0008, which step 3's branch also edits), one encrypted row in `x_api_keys`, set by a Kitchen admin on `/settings/x-key`, checked against X's usage endpoint before it is stored, never shown back. The deploy setting stays as the fallback. Alternatives: a `--x-key` deploy flag (the key would pass through the operator's shell and every redeploy would repeat it), storing without a check (a typo shows up only as a failed preview), showing the last four characters (part of a secret on a page for nothing). The branch starts from `origin/main` and touches no launch file, so it can merge before #617.
+
+ADR-0010 review (PASS WITH CHANGES) changed: the page moved to `/admin/x-key` beside `/admin/github-app`; `set_by` dropped (the login is enough); the status and `DELETE` never decrypt the row; X's `402` stores the key with a warning and `429` says to wait; the check's client follows no redirect; redaction always knows the deploy value and the stored one. One deliberate exception to "an unreadable `Encrypted` row is an error": redaction leaves an unreadable X key out instead of failing closed, because no Box is ever handed the key, so no page can show it, and failing closed would break every session page and bake for an optional feature. The stored key wins over the deploy setting, the reverse of the GitHub App's sign-in client, because here the deploy setting is the old way in and the only one a redeploy undoes.
+
+Second ADR-0010 review (PASS WITH CHANGES): the reason for not failing closed was too strong, since a person can put the key on a Box themselves. Redaction now also removes anything shaped like an X app-only key (a run of `A` and then `A-Za-z0-9%._-`), and the bearer shape takes `%`, so a key is hidden even when the Kitchen cannot decrypt it. Readiness (`x_ready`, the page's source) is a presence query that decrypts nothing; the page warns when both a stored key and the deploy setting exist; step 1 checks that the usage endpoint answers `200` with the real key and names the fallback check.
+
+## 2026-12-25: the X key page, built (#613, ADR-0010)
+
+Choices ADR-0010 does not make:
+
+- **"Unreadable" on the page is one decryption attempt whose value is dropped.** Decision 3 asks for both "whether it is unreadable" and "the status ... never decrypts the key". Nothing tells an unreadable row from a readable one without trying the key, so `handlers::x_key::show` reads the status from the plain columns (`key::saved`, a `db::table` select) and the source from `x_source` (presence), and asks `key::readable()` only when a row exists. That loads the row through the model, drops the key at once, and turns a decryption failure into `true`, so the page renders when the key is unreadable, which is what the decision protects. Alternative: verifying the payload's MAC by hand with `crypt::hmac`, which decrypts nothing but reimplements the framework's private payload format and does not exist for the GCM ciphers. Rejected as brittle.
+- **A refusal is a field error, a save is a flash.** X's `401`, `403`, `429` and no answer come back as the `bearer_token` validation error (`invalid!`), so the form shows them beside the field; `200` and `402` redirect to the page with the sentence as `status`. `bearer_token` is in `dont_flash`, so neither carries old input.
+- **`bearer_token` is in `TrimStrings::except` too.** `XKey::parse` trims, so one rule decides what is trimmed, whatever the middleware does.
+- **`checked_at` is when X answered, `set_at` when the row was written**, a moment later. A `402` also sets `checked_at`: X authenticated the key.
+- **The source is `page`, `deploy_setting` or `none` in the props** (snake case, as other enums); the page words them.
+- **The unreadable-key warning is a process-wide `Mutex<Option<Instant>>`**, not a cache row, because the ADR says "per process".
+- **The redirect test runs real listeners** on `127.0.0.1` (X, answering `302`) and `127.0.0.2` (another host). `client::fake()` answers before a transport is built, so a fake `302` proves nothing about the redirect policy. With the policy removed the test fails: the default client follows the redirect and the key is saved from the other host's `200`.
+- **The migration is named `2026_12_25_000613_create_x_api_keys_table.rs`**, the repository's issue-number convention, not the generator's clock time; it sorts after `..._000613_create_link_drafts_table.rs`.
+- **No e2e stand-in for X exists** in `internal/e2e` or `scripts`; the tests' fakes answer `/2/usage/tweets`. The `/settings/x-key` path in the note above was the draft's; the page is at `/admin/x-key`.
 ## 2026-12-25: `sc-adm kitchen deploy` keeps the `--env-file` settings (#622)
 
 thieso2 decided that a redeploy keeps the extra settings the Kitchen already has. Before, every deploy rewrote
@@ -16554,3 +16575,12 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
 ## 2026-12-25: a Link Box is on no Workstation's list (#613, after #612)
 
 #612 replaced the T3 hub with Workstations while step 3 was open. Step 3 had kept Link Boxes out of the hub (`may_be_hub`, `LinkRefusal::LinkBox`); the merge carries the same rule to Workstations in one place: `BoxRecord::link_to` answers `DontLink` for kind `link`, whatever `boxes.link_choice` holds. Every list, pairing and reconcile resolves through `link_facts`, which reads `link_to`, so no rule (an "everything else" rule included), own choice or Workstation launch reaches a Link Box. Alternatives: a check in `workstations::resolve` (it gets `BoxFacts`, which has no kind, and would need a new field on a pure function shared with launch previews) or refusing to store a choice for a Link Box (a stored row could still say otherwise). The read of the row is the one place every path goes through.
+
+## 2026-12-25: the X key page's security review, applied (#613, ADR-0010)
+
+- **Redaction knows each key also URL-decoded.** `key::known()` adds every known key with its `%XX` escapes decoded, when that differs, because an agent that decodes the key prints `+`, `/` and `=`. A small decoder in `key.rs` does it; the Kitchen has no percent-decoding crate, and one function did not earn one. The X key shape's tail takes `+`, `/` and `=` too, for a key the Kitchen does not know.
+- **The shape over-redacts on purpose.** A base64 blob with 20 `A` in a row and 20 more characters is hidden too. Requiring a non-`A` in the tail was considered; it narrows little and adds a lookahead the regex crate lacks. Hiding shown data leaks nothing.
+- **The bearer rule takes `%20` and `+` as the separator**, as a URL spells `Bearer <token>`.
+- **One timestamp for `set_at` and `checked_at`**, so a save reads as one moment.
+- **`config::links::Links` prints a placeholder for the deploy key in `Debug`.** The derive would print `KITCHEN_X_BEARER_TOKEN` in any debug log of the section.
+- **ADR-0010 decision 3 is corrected**: the page decrypts the saved key once, only to say whether it is unreadable; it never shows it.

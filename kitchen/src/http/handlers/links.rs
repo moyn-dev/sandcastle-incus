@@ -13,7 +13,7 @@ use crate::actions::launch;
 use crate::actions::links::drafts::{self, Change, MAX_PROMPT};
 use crate::actions::links::material::{Content, Unread};
 use crate::actions::links::prompt::Action;
-use crate::config::links::Links;
+use crate::actions::links::{self, XSource};
 use crate::models::{LinkDraft, User};
 
 #[laravel::input]
@@ -39,7 +39,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         "Links/Index",
         props! {
             drafts => drafts,
-            x_ready => laravel::config().section::<Links>().x_key().is_some(),
+            x_ready => links::x_source().await? != XSource::None,
         },
     ))
 }

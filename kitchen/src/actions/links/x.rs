@@ -1,17 +1,18 @@
-//! X's API with the Kitchen's app-only key (ADR-0008, decision 15). A post is
+//! X's API with the Kitchen's app-only key (ADR-0008 decision 15, ADR-0010). Every read goes
+//! through `key::request`, which follows no redirect and does not retry. A post is
 //! `GET /2/tweets/{id}`; its thread is the author's own posts in the conversation, from recent
 //! search, which covers seven days. Which fields hold what, and how an older thread is read, is
 //! step 1 of #613: until it runs against the real API, the tests use invented answers in X's
 //! documented shape.
 
 use laravel::cache;
-use laravel::http::client;
 use laravel::prelude::*;
 use laravel::time::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::budget::{self, Caller, Spent};
+use super::key::{self, XKey, XKeyUnreadable};
 use super::source::PostId;
 use crate::config::links::Links;
 
@@ -50,6 +51,8 @@ pub struct Thread {
 pub enum XRefused {
     #[error("This Kitchen has no X API key, so it cannot read X posts.")]
     NoKey,
+    #[error("{0}")]
+    Unreadable(XKeyUnreadable),
     #[error("X has no public post with this link. It may be deleted, or its author's posts may be protected.")]
     NotFound,
     #[error("{0}")]
@@ -80,11 +83,14 @@ fn until_midnight() -> laravel::time::Span {
 /// The post `id` and its thread, read with the Kitchen's key or from the day's cache. Every read
 /// counts against `caller`'s daily posts; only one X answered counts against the Kitchen's.
 pub async fn thread(caller: Caller, id: PostId) -> laravel::Result<Result<Thread, XRefused>> {
+    let key = match super::x_key().await {
+        Ok(Some(key)) => key,
+        Ok(None) => return Ok(Err(XRefused::NoKey)),
+        Err(error) if error.is::<XKeyUnreadable>() => return Ok(Err(XRefused::Unreadable(XKeyUnreadable))),
+        Err(error) => return Err(error),
+    };
     let config = laravel::config();
     let links = config.section::<Links>();
-    let Some(key) = links.x_key() else {
-        return Ok(Err(XRefused::NoKey));
-    };
     let store = cache::store("database")?;
     if let Some(kept) = store.get::<Kept>(&cache_key(id)).await? {
         let room = match budget::room_for_caller(caller).await? {
@@ -103,7 +109,7 @@ pub async fn thread(caller: Caller, id: PostId) -> laravel::Result<Result<Thread
     let mut whole = true;
     let api = links.x_api_url.trim_end_matches('/');
 
-    let answer = match get(key, &format!("{api}/2/tweets/{id}"), &[]).await {
+    let answer = match get(&key, &format!("{api}/2/tweets/{id}"), &[]).await {
         Ok(answer) => answer,
         Err(refused) => return Ok(Err(refused)),
     };
@@ -126,7 +132,7 @@ pub async fn thread(caller: Caller, id: PostId) -> laravel::Result<Result<Thread
                 whole = false;
                 cut = Some(format!("{over} The rest of the thread was not read."));
             }
-            Ok(_) => match get(key, &format!("{api}/2/tweets/{conversation}"), &[]).await {
+            Ok(_) => match get(&key, &format!("{api}/2/tweets/{conversation}"), &[]).await {
                 Ok(root) => match post_of(&root["data"], &root["includes"]) {
                     Some(first) => {
                         budget::spend(caller, Spent::posts(1)).await?;
@@ -156,7 +162,7 @@ pub async fn thread(caller: Caller, id: PostId) -> laravel::Result<Result<Thread
                 let most = (room - 1).min(THREAD_LIMIT as u64).to_string();
                 let query = format!("conversation_id:{conversation} from:{}", pasted.author_username);
                 let search = get(
-                    key,
+                    &key,
                     &format!("{api}/2/tweets/search/recent"),
                     &[("query", query.as_str()), ("max_results", most.as_str())],
                 )
@@ -255,16 +261,14 @@ fn kept_of(posts: Vec<Post>, first: &str, pasted: &str, most: usize) -> (Vec<Pos
     (kept, true)
 }
 
-async fn get(key: &str, url: &str, query: &[(&str, &str)]) -> Result<Value, XRefused> {
-    let response = client::get(url)
-        .token(key)
+async fn get(key: &XKey, url: &str, query: &[(&str, &str)]) -> Result<Value, XRefused> {
+    let response = key::request(url, key)
         .query(query)
         .query([
             ("tweet.fields", TWEET_FIELDS),
             ("expansions", "author_id"),
             ("user.fields", "name,username"),
         ])
-        .timeout(10.seconds())
         .await
         .map_err(|_| XRefused::Failed("no answer".to_owned()))?;
     match response.status().as_u16() {
