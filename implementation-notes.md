@@ -5,6 +5,15 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-25: the Box side of a Link Box (#613, step 3)
+
+- **The rule is a file, `images/box/link.md`**, copied to `~/link/AGENTS.md` and `CLAUDE.md` at every Launch, as `session.md` and `read-only.md` are files. It also covers what `kitchen-read` prints and a cloned repository's own instruction files, and says that only T3's port is open, since `session.md`, which every Box gets, says 8000 to 8999 are. ADR-0008 names neither. `session.md` itself is unchanged.
+- **`box/bin/gh` passes through on a Link Box.** It is first on `PATH` and stopped with "holds no GH_TOKEN". Now it runs the real `gh`, which says it is not signed in. It tells a Link Box by `KITCHEN_READ_SECRET` in `env`, which no other Box gets, instead of a marker file that a second Launch would have to keep in step.
+- **The Link Box's git identity never replaces one that is set**, as for a repository's Box.
+- **`kitchen-read` reads `env` itself** at every call, not the shell's environment: a Launch again replaces the read secret, and T3 keeps the environment it started with. It follows no redirect, so the secret goes to `KITCHEN_READ_URL` alone. Exit codes: 3 for 403, 4 for 422, 5 for 429, 2 for usage or no secret, 1 for the rest.
+- **The source is not touched by `box.sh`.** `thread/source.md` arrives with the other thread files in the Launch's tar.
+- **Not tested with a real Claude Code, Codex or agy on a Link Box.** The tests use stand-ins; a real T3 0.1.17 was checked to add the plain directory `~/link` and start a thread there. That each agent reads `~/link`'s instructions stays for Phase 56.
+
 ## 2026-12-25: the Link preview of an X post (#613, step 2)
 
 - **ADR-0008 after three security reviews.** The reviews added what the issue did not say: a Link Box masks every writable shared volume (`/workspace`'s private mirrors, and `/.sc/local`, which every Machine sources at SSH login), has a proxy key of its own, is never a T3 hub nor linked into one, and the reader takes its URL on stdin. None changed a Decision of the issue. thieso2 accepted the cookie risk (a Box page may set cookies for the Kitchen's domain): the session cookie is not renamed.

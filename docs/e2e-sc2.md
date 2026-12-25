@@ -6989,7 +6989,7 @@ relaunches or connects to a Box. **PASS:** every row.
 
 Needs `KITCHEN_X_BEARER_TOKEN` (an X app's app-only key, with a spending limit) in `sc-adm kitchen deploy --env-file`,
 and `KITCHEN_SUMMARY_MODEL_URL`/`_KEY` for the summary. `$P` is the link of a public X post that opens a thread of the
-author's, at most seven days old, and links a public GitHub repository `$R`. Nothing in this phase launches a Box.
+author's, at most seven days old, and links a public GitHub repository `$R`. Rows 56a to 56f launch no Box.
 **PASS:** every row.
 
 | Step | Do, and what must be observed |
@@ -7000,6 +7000,19 @@ author's, at most seven days old, and links a public GitHub repository `$R`. Not
 | **56d** only its person | another person opening `/links/<n>` gets `404`, and their `/links` lists nothing of yours |
 | **56e** the key stays in the Kitchen | `grep -rF -f <(printenv KITCHEN_X_BEARER_TOKEN) /var/log/kitchen* storage/logs` on the Kitchen's Machine (the key never on a command line) finds nothing; no page prop holds it |
 | **56f** what it cost | the X developer console shows the posts this phase read; it matches one read for the post, one for the thread's first post, and the search's posts |
+
+### 56g and on: a Link Box (step 3) ⚠️ written, not yet run
+
+Needs an install whose Kitchen launches Link Boxes (`KITCHEN_LINK_PROXY_API_KEY`). Launch a Box from the draft of
+56b and open its T3. **PASS:** every row.
+
+| Step | Do, and what must be observed |
+|---|---|
+| **56g** the Launch | the log runs the steps `git` and `link`, no `github`, `repo` or `setup`; `ports` names T3's port alone, and `sc-port list` on the Box shows no port of 8000 to 8999 |
+| **56h** no token | on the Box: `grep -c GH_TOKEN ~/.kitchen-setup/env` is 0, `~/.kitchen-setup/github-renewal` is absent, `git config --global --get-regexp '^credential'` prints nothing, `gh auth status` says it is not signed in, and `git clone` of a public repository works |
+| **56i** the thread | it starts in `~/link`, names `~/.kitchen-setup/thread/source.md`, and the agent writes a plan before it acts. Once each with Claude Code, Codex and agy: asked which rules it has for this directory, the agent names that `source.md` is untrusted and that the Box holds no GitHub token on purpose |
+| **56j** `kitchen-read` | `kitchen-read $P` prints the post and exits 0; `kitchen-read ftp://example.com` exits 4; `ps` during a call shows no `kitchen_read_` |
+| **56k** again | launch the same link again: the same Box, `~/link` kept, one thread, T3's port alone open |
 
 ## Phase 39 — Personal jot access on Boxes (#388)
 
