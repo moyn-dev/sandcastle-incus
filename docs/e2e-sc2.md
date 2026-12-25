@@ -6985,6 +6985,22 @@ relaunches or connects to a Box. **PASS:** every row.
 | **55h** a failed update | on a Box whose Launch logged `!! codex: <v> did not install: …; keeps <old>` (for example with `mise` unable to reach GitHub during the Launch), `/tools` lists it under **Failed updates** with the Box, `stayed at <old>, <v> did not arrive`, the reason and a link to the Launch's job; `GET /boxes/$B/history` has it in that Launch's `failed_updates`; the tool bundle's `!!` line and other warnings are not listed |
 | **55i** image history | after two Box image builds or two bakes of one repository with versions recorded, `/tools` shows **Image history** with each build newest first, the one new Boxes start from marked, and under the newer build each tool that moved, `from → to`, with the releases between; a build from before versions were recorded says `versions not recorded for this build`; a Repository image of a repository none of the shown Boxes has is not named; `sc kitchen tools` prints the same under `Image history:` |
 
+## Phase 56 — Kitchen: the Link preview of an X post (#613, step 2, `kitchen/docs/adr/0008-link-boxes.md`) ⚠️ written, not yet run: no X API key exists yet, and no install has these steps
+
+Needs `KITCHEN_X_BEARER_TOKEN` (an X app's app-only key, with a spending limit) in `sc-adm kitchen deploy --env-file`,
+and `KITCHEN_SUMMARY_MODEL_URL`/`_KEY` for the summary. `$P` is the link of a public X post that opens a thread of the
+author's, at most seven days old, and links a public GitHub repository `$R`. Nothing in this phase launches a Box.
+**PASS:** every row.
+
+| Step | Do, and what must be observed |
+|---|---|
+| **56a** no key | on a Kitchen deployed without `KITCHEN_X_BEARER_TOKEN`, `/links` says `This Kitchen has no X API key, so it cannot read X posts.`, and pasting `$P` answers that sentence and stores no draft |
+| **56b** a preview | with the key, pasting `$P` opens `/links/<n>`: the post first, then the thread's other posts of the author, a link to the post on X, within 10 seconds a summary, `$R` under Repositories, and a prompt that names `<https://x.com/i/status/<id>>` and `` `$R` `` and no word of the post or the summary |
+| **56c** an edit is kept | edit the prompt, close the tab, open `/links` and the draft: the edited prompt is there. Paste `$P` again: the same draft, the edited prompt kept. Pick **Try it**: the page asks first, then shows that action's prompt |
+| **56d** only its person | another person opening `/links/<n>` gets `404`, and their `/links` lists nothing of yours |
+| **56e** the key stays in the Kitchen | `grep -rF -f <(printenv KITCHEN_X_BEARER_TOKEN) /var/log/kitchen* storage/logs` on the Kitchen's Machine (the key never on a command line) finds nothing; no page prop holds it |
+| **56f** what it cost | the X developer console shows the posts this phase read; it matches one read for the post, one for the thread's first post, and the search's posts |
+
 ## Phase 39 — Personal jot access on Boxes (#388)
 
 The automated checks use dummy values. Run `cargo test --locked --test jot

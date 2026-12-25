@@ -36,13 +36,14 @@ async fn settings_links_to_the_pages_the_header_used_to(app: Application) -> lar
         .equals("links.jot", "/jot")
         .equals("links.cleanup", "/cleanup")
         .equals("links.statistics", "/stats")
+        .equals("links.link_previews", "/links")
         .equals("links.sign_out", "/sign-out")
         .equals("links.github_app", json!(null))
         .equals("github_signed_in", true)
         .equals("mcp_url", "https://kitchen.example.dev/mcp")
         .equals("cleanup.mode", "off")
         .etc();
-    for page in ["/jot", "/cleanup", "/stats", "/jobs", "/"] {
+    for page in ["/jot", "/cleanup", "/stats", "/links", "/jobs", "/"] {
         app.get(page).with_cookies_from(&browser).await.assert_ok();
     }
 

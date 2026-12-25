@@ -1,0 +1,286 @@
+//! The Link preview a person edits before a Launch (ADR-0008, decision 18). A draft is its
+//! person's alone: every function takes the person and finds only their rows.
+
+use laravel::auth::social::Token;
+use laravel::model::{create, update};
+use laravel::prelude::*;
+use laravel::task;
+use laravel::time::Timestamp;
+
+use super::material;
+use super::prompt::{self, Action};
+use super::repositories;
+use super::source::{self, NotAnXPost};
+use super::summary;
+use super::x::{self, XRefused};
+use crate::models::{LinkDraft, LinkSummaryState, Repositories, StoredThread, User};
+
+/// A person keeps at most this many drafts; a new one removes the oldest.
+pub const KEPT: usize = 50;
+/// A draft untouched this long is removed by the daily sweep.
+pub const KEPT_DAYS: i64 = 7;
+/// The longest prompt a person may write.
+pub const MAX_PROMPT: usize = 20_000;
+
+/// Why no preview was made, a sentence for the page.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Refused {
+    #[error(transparent)]
+    NotAnXPost(#[from] NotAnXPost),
+    #[error(transparent)]
+    X(#[from] XRefused),
+}
+
+/// The person's preview of the post `text` links to: X's post and thread now, the summary behind
+/// the page (`summary_state` is `pending` until it is written). A link the person previewed
+/// before keeps its draft, and the prompt they edited.
+pub async fn preview(user: &User, token: Token, text: &str) -> laravel::Result<Result<LinkDraft, Refused>> {
+    let id = match source::x_post(text) {
+        Ok(id) => id,
+        Err(not) => return Ok(Err(not.into())),
+    };
+    let thread = match x::thread(user, id).await? {
+        Ok(thread) => thread,
+        Err(refused) => return Ok(Err(refused.into())),
+    };
+    let url = id.url();
+
+    let draft = match find_by_url(user, &url).await? {
+        Some(draft) => {
+            update!(LinkDraft::query().filter(LinkDraft::id.eq(draft.id)) {
+                thread: StoredThread(thread),
+                summary_state: LinkSummaryState::Pending,
+                summary_note: None::<String>,
+            })
+            .await?;
+            find(user, draft.id)
+                .await?
+                .ok_or_else(|| laravel::Error::msg("the draft went away"))?
+        }
+        None => {
+            let action = Action::default();
+            let created = create!(LinkDraft {
+                user_id: user.id,
+                url: &url,
+                source: "x",
+                thread: StoredThread(thread),
+                summary_state: LinkSummaryState::Pending,
+                summary_note: None::<String>,
+                title: None::<String>,
+                summary: None::<String>,
+                repositories: Repositories::default(),
+                action: action,
+                prompt: prompt::proposed(action, &url, &[]),
+                edited: false,
+            })
+            .await;
+            match created {
+                Ok(draft) => {
+                    keep_newest(user).await?;
+                    draft
+                }
+                // A second request for the same link (a double click) made it first.
+                Err(error) => find_by_url(user, &url).await?.ok_or(error)?,
+            }
+        }
+    };
+
+    let (user_id, draft_id) = (user.id, draft.id);
+    task::background(async move {
+        if let Err(error) = summarize(user_id, draft_id, &token).await {
+            tracing::warn!(%error, draft = draft_id, "a link preview's summary failed");
+            give_up(draft_id).await?;
+        }
+        Ok(())
+    })?;
+
+    Ok(Ok(draft))
+}
+
+/// Writes the draft's summary and confirmed repositories, and the prompt again unless the person
+/// edited it. Runs behind the page; a failed or slow summary still leaves the post and the prompt.
+pub async fn summarize(user_id: u64, draft_id: u64, token: &Token) -> laravel::Result<()> {
+    let Some(draft) = LinkDraft::first_where(LinkDraft::id.eq(draft_id) & LinkDraft::user_id.eq(user_id)).await? else {
+        return Ok(());
+    };
+    let thread = &draft.thread.0;
+    let at = Timestamp::from(laravel::now()).to_string();
+    let framed = material::frame(&draft.url, &at, &material::of_thread(thread));
+
+    let summary = summary::of(&framed).await;
+    let mut names = repositories::linked_in(thread);
+    if let Ok(summary) = &summary {
+        names.extend(summary.repositories.iter().cloned());
+    }
+    let confirmed = repositories::confirmed(token, &names).await?;
+
+    write(draft.id, summary, &confirmed).await
+}
+
+/// Writes what [`summarize`] found: the summary, the repositories and, for the action the draft
+/// has now, the prompt unless the person edited it; `summary_state` last.
+pub async fn write(
+    draft_id: u64,
+    summary: Result<summary::Summary, summary::NoSummary>,
+    confirmed: &[String],
+) -> laravel::Result<()> {
+    let (state, note, title, text) = match summary {
+        Ok(summary) => (LinkSummaryState::Done, None, Some(summary.title), Some(summary.summary)),
+        Err(none) => (LinkSummaryState::None, Some(none.to_string()), None, None),
+    };
+    update!(LinkDraft::query().filter(LinkDraft::id.eq(draft_id)) {
+        summary_note: note,
+        title: title,
+        summary: text,
+        repositories: Repositories(confirmed.to_vec()),
+    })
+    .await?;
+    // The person's own words win: only a prompt the Kitchen wrote is written again, for the action
+    // the draft has now (the person may have picked another while the summary ran). An action
+    // picked after this read takes them in `change`.
+    if let Some(now) = LinkDraft::first_where(LinkDraft::id.eq(draft_id)).await? {
+        update!(LinkDraft::query().filter(
+            LinkDraft::id.eq(draft_id) & LinkDraft::edited.eq(false) & LinkDraft::action.eq(now.action)
+        ) {
+            prompt: prompt::proposed(now.action, &now.url, confirmed),
+        })
+        .await?;
+    }
+    // Last, so a page that stops polling at this state already has the prompt.
+    update!(LinkDraft::query().filter(LinkDraft::id.eq(draft_id)) { summary_state: state }).await?;
+
+    Ok(())
+}
+
+/// A summary that failed or was cut off by a restart: the page stops waiting and keeps the post
+/// and the prompt.
+pub async fn give_up(draft_id: u64) -> laravel::Result<()> {
+    update!(LinkDraft::query().filter(LinkDraft::id.eq(draft_id) & LinkDraft::summary_state.eq(LinkSummaryState::Pending)) {
+        summary_state: LinkSummaryState::None,
+        summary_note: Some(GAVE_UP.to_owned()),
+    })
+    .await?;
+
+    Ok(())
+}
+
+const GAVE_UP: &str = "The summary failed.";
+
+/// A draft whose summary has been pending this long was cut off (a restart) and is given up.
+pub const PENDING_FOR_MINUTES: i64 = 2;
+
+/// What the person changes on the page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    /// Their own prompt.
+    Prompt(String),
+    /// Another action: the Kitchen writes its prompt, in place of an edited one too. The page asks
+    /// the person before it sends this over an edited prompt.
+    Action(Action),
+}
+
+/// Applies `change` to the person's draft. `None` when the draft is not theirs.
+pub async fn change(user: &User, id: u64, change: Change) -> laravel::Result<Option<LinkDraft>> {
+    let Some(draft) = find(user, id).await? else {
+        return Ok(None);
+    };
+    match change {
+        Change::Prompt(text) => {
+            update!(LinkDraft::query().filter(LinkDraft::id.eq(draft.id)) {
+                prompt: text,
+                edited: true,
+            })
+            .await?;
+        }
+        Change::Action(action) => {
+            update!(LinkDraft::query().filter(LinkDraft::id.eq(draft.id)) {
+                action: action,
+                prompt: prompt::proposed(action, &draft.url, &draft.repositories.0),
+                edited: false,
+            })
+            .await?;
+            // A summary may have written the repositories since the read: the prompt follows them.
+            if let Some(now) = find(user, id).await?
+                && now.repositories != draft.repositories
+            {
+                update!(LinkDraft::query().filter(
+                    LinkDraft::id.eq(id) & LinkDraft::action.eq(action) & LinkDraft::edited.eq(false)
+                ) {
+                    prompt: prompt::proposed(action, &now.url, &now.repositories.0),
+                })
+                .await?;
+            }
+        }
+    }
+
+    find(user, id).await
+}
+
+/// The person's draft, or `None` for any other's. A summary pending for longer than
+/// [`PENDING_FOR_MINUTES`] is given up first.
+pub async fn find(user: &User, id: u64) -> laravel::Result<Option<LinkDraft>> {
+    let draft = LinkDraft::first_where(LinkDraft::id.eq(id) & LinkDraft::user_id.eq(user.id)).await?;
+    match draft {
+        Some(draft)
+            if draft.summary_state == LinkSummaryState::Pending
+                && draft.updated_at < Timestamp::from(laravel::now()) - PENDING_FOR_MINUTES.minutes() =>
+        {
+            give_up(draft.id).await?;
+            LinkDraft::first_where(LinkDraft::id.eq(id)).await
+        }
+        other => Ok(other),
+    }
+}
+
+async fn find_by_url(user: &User, url: &str) -> laravel::Result<Option<LinkDraft>> {
+    LinkDraft::first_where(LinkDraft::url.eq(url) & LinkDraft::user_id.eq(user.id)).await
+}
+
+/// The person's drafts, newest first.
+pub async fn of(user: &User) -> laravel::Result<Vec<LinkDraft>> {
+    LinkDraft::query()
+        .filter(LinkDraft::user_id.eq(user.id))
+        .order_by(LinkDraft::updated_at.desc())
+        .order_by(LinkDraft::id.desc())
+        .get()
+        .await
+}
+
+/// Removes the person's draft. `false` when it is not theirs.
+pub async fn remove(user: &User, id: u64) -> laravel::Result<bool> {
+    let removed = LinkDraft::query()
+        .filter(LinkDraft::id.eq(id) & LinkDraft::user_id.eq(user.id))
+        .delete()
+        .await?;
+
+    Ok(removed == 1)
+}
+
+/// Every draft of the person goes: a cut-off.
+pub async fn forget(user_id: u64) -> laravel::Result<()> {
+    LinkDraft::query()
+        .filter(LinkDraft::user_id.eq(user_id))
+        .delete()
+        .await?;
+
+    Ok(())
+}
+
+/// Removes every draft untouched for [`KEPT_DAYS`]. Daily, from the scheduler.
+pub async fn sweep() -> laravel::Result<u64> {
+    let before = Timestamp::from(laravel::now()) - (24 * KEPT_DAYS).hours();
+
+    LinkDraft::query()
+        .filter(LinkDraft::updated_at.lt(before))
+        .delete()
+        .await
+}
+
+async fn keep_newest(user: &User) -> laravel::Result<()> {
+    let drafts = of(user).await?;
+    for old in drafts.iter().skip(KEPT) {
+        LinkDraft::query().filter(LinkDraft::id.eq(old.id)).delete().await?;
+    }
+
+    Ok(())
+}
