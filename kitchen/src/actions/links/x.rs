@@ -15,7 +15,9 @@ use super::source::PostId;
 use crate::config::links::Links;
 use crate::models::User;
 
-const TWEET_FIELDS: &str = "created_at,conversation_id,author_id,entities,note_tweet,referenced_tweets";
+/// `article` is asked for so that step 1's recorded answers show what it holds; nothing reads it
+/// yet.
+const TWEET_FIELDS: &str = "created_at,conversation_id,author_id,entities,note_tweet,referenced_tweets,article";
 /// The most posts of a thread the Kitchen reads, the pasted post and its conversation's first
 /// post included.
 pub const THREAD_LIMIT: usize = 50;
@@ -101,9 +103,12 @@ pub async fn thread(user: &User, id: PostId) -> laravel::Result<Result<Thread, X
     if is_recent(posts.iter().filter_map(|post| post.created_at.as_deref()).min()) {
         match budget::room_for_posts(user, links).await? {
             Err(over) => cut = Some(format!("{over} The rest of the thread was not read.")),
+            // X returns 10 to 100 posts a search: with less room than that the thread stops here.
+            Ok(room) if room < 10 => {
+                cut = Some("Today's X budget leaves too little to read the rest of the thread.".to_owned());
+            }
             Ok(room) => {
-                // X takes 10 to 100; the room keeps a person near their day's posts.
-                let most = room.clamp(10, THREAD_LIMIT as u64).to_string();
+                let most = room.min(THREAD_LIMIT as u64).to_string();
                 let query = format!("conversation_id:{conversation} from:{}", pasted.author_username);
                 let search = get(
                     key,

@@ -114,30 +114,40 @@ pub async fn summarize(user_id: u64, draft_id: u64, token: &Token) -> laravel::R
     }
     let confirmed = repositories::confirmed(token, &names).await?;
 
+    write(draft.id, summary, &confirmed).await
+}
+
+/// Writes what [`summarize`] found: the summary, the repositories and, for the action the draft
+/// has now, the prompt unless the person edited it; `summary_state` last.
+pub async fn write(
+    draft_id: u64,
+    summary: Result<summary::Summary, summary::NoSummary>,
+    confirmed: &[String],
+) -> laravel::Result<()> {
     let (state, note, title, text) = match summary {
         Ok(summary) => (LinkSummaryState::Done, None, Some(summary.title), Some(summary.summary)),
         Err(none) => (LinkSummaryState::None, Some(none.to_string()), None, None),
     };
-    update!(LinkDraft::query().filter(LinkDraft::id.eq(draft.id)) {
+    update!(LinkDraft::query().filter(LinkDraft::id.eq(draft_id)) {
         summary_note: note,
         title: title,
         summary: text,
-        repositories: Repositories(confirmed.clone()),
+        repositories: Repositories(confirmed.to_vec()),
     })
     .await?;
     // The person's own words win: only a prompt the Kitchen wrote is written again, for the action
     // the draft has now (the person may have picked another while the summary ran). An action
-    // picked after this read takes the repositories just written.
-    if let Some(now) = LinkDraft::first_where(LinkDraft::id.eq(draft.id)).await? {
+    // picked after this read takes them in `change`.
+    if let Some(now) = LinkDraft::first_where(LinkDraft::id.eq(draft_id)).await? {
         update!(LinkDraft::query().filter(
-            LinkDraft::id.eq(draft.id) & LinkDraft::edited.eq(false) & LinkDraft::action.eq(now.action)
+            LinkDraft::id.eq(draft_id) & LinkDraft::edited.eq(false) & LinkDraft::action.eq(now.action)
         ) {
-            prompt: prompt::proposed(now.action, &now.url, &confirmed),
+            prompt: prompt::proposed(now.action, &now.url, confirmed),
         })
         .await?;
     }
     // Last, so a page that stops polling at this state already has the prompt.
-    update!(LinkDraft::query().filter(LinkDraft::id.eq(draft.id)) { summary_state: state }).await?;
+    update!(LinkDraft::query().filter(LinkDraft::id.eq(draft_id)) { summary_state: state }).await?;
 
     Ok(())
 }
@@ -189,6 +199,17 @@ pub async fn change(user: &User, id: u64, change: Change) -> laravel::Result<Opt
                 edited: false,
             })
             .await?;
+            // A summary may have written the repositories since the read: the prompt follows them.
+            if let Some(now) = find(user, id).await?
+                && now.repositories != draft.repositories
+            {
+                update!(LinkDraft::query().filter(
+                    LinkDraft::id.eq(id) & LinkDraft::action.eq(action) & LinkDraft::edited.eq(false)
+                ) {
+                    prompt: prompt::proposed(action, &now.url, &now.repositories.0),
+                })
+                .await?;
+            }
         }
     }
 
