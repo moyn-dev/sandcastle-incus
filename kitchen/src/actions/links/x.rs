@@ -103,12 +103,13 @@ pub async fn thread(user: &User, id: PostId) -> laravel::Result<Result<Thread, X
     if is_recent(posts.iter().filter_map(|post| post.created_at.as_deref()).min()) {
         match budget::room_for_posts(user, links).await? {
             Err(over) => cut = Some(format!("{over} The rest of the thread was not read.")),
-            // X returns 10 to 100 posts a search: with less room than that the thread stops here.
-            Ok(room) if room < 10 => {
+            // X returns 10 to 100 posts a search, and the search counts as one more: with less room
+            // than that the thread stops here.
+            Ok(room) if room < 11 => {
                 cut = Some("Today's X budget leaves too little to read the rest of the thread.".to_owned());
             }
             Ok(room) => {
-                let most = room.min(THREAD_LIMIT as u64).to_string();
+                let most = (room - 1).min(THREAD_LIMIT as u64).to_string();
                 let query = format!("conversation_id:{conversation} from:{}", pasted.author_username);
                 let search = get(
                     key,

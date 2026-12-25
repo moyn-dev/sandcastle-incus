@@ -476,8 +476,9 @@ async fn an_action_picked_while_the_summary_runs_keeps_its_prompt(app: Applicati
     let draft = settled().await?;
     let person = user("ada").await?;
 
-    // A summary read the draft (Explain) and asked the model; the person picks Try it; then the
-    // summary writes what it found.
+    // The person picks Try it before the summary writes what it found: the write takes the action
+    // the draft has then. (`change`'s own re-read, for a summary that writes between its read and
+    // its write, has no test: nothing can pause `change` there.)
     drafts::change(&person, draft.id, Change::Action(Action::TryIt)).await?;
     let found = vec!["acme/widgets".to_owned()];
     drafts::write(draft.id, Err(app::actions::links::summary::NoSummary::Slow), &found).await?;
@@ -529,8 +530,8 @@ async fn a_search_asks_for_no_more_than_the_day_allows_and_counts_what_x_billed(
     let _http = client::fake()
         .with("api.x.com/2/tweets/search/recent*", move |request: &Request| {
             *seen.lock().unwrap() = request.url().to_string();
-            // X returned five posts and the Kitchen reads one: X bills five.
-            json!({ "data": [], "includes": includes(), "meta": { "result_count": 5 } })
+            // X returned all ten it was asked for, and the Kitchen read none of them: X bills ten.
+            json!({ "data": [], "includes": includes(), "meta": { "result_count": 10 } })
         })
         .with("api.x.com/2/tweets/1870000000000000020*", {
             let reads = reads.clone();
@@ -540,13 +541,14 @@ async fn a_search_asks_for_no_more_than_the_day_allows_and_counts_what_x_billed(
 
     paste(&app, &ada, POST).await.assert_redirect();
     assert!(
-        asked.lock().unwrap().contains("max_results=11"),
+        asked.lock().unwrap().contains("max_results=10"),
         "{}",
         asked.lock().unwrap()
     );
     let day = Timestamp::from(laravel::now()).to_string()[..10].to_owned();
     let spent: Option<i64> = cache::store("database")?.get(&format!("links:x-posts:{day}")).await?;
-    assert_eq!(spent, Some(1 + 5 + 1));
+    // The post, the ten X returned and the search: the day's twelve, not one more.
+    assert_eq!(spent, Some(1 + 10 + 1));
 
     Ok(())
 }
