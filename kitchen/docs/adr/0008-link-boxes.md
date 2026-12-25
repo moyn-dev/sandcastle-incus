@@ -253,7 +253,10 @@ direct fetch (decisions 16 and 17). The decisions below say how.
       answer `429` "the Kitchen's X budget for today is spent" until midnight
       UTC; and `KITCHEN_DAILY_PAGE_FETCHES` page fetches a day (default 500),
       counted only for fetches that miss the cache, because under network
-      admission every GitHub account on the tailnet may preview.
+      admission every GitHub account on the tailnet may preview; after it,
+      an article's preview has the URL alone and says that the Kitchen's
+      page budget for today is spent. A preview is one fetch, its redirects
+      included.
     A thread read stops at its limit and says it is cut. The X developer
     app's own spending limit stays the hard stop. The shared cache still
     answers a hit faster than a miss; a Box can learn that some Box read a
@@ -296,7 +299,9 @@ direct fetch (decisions 16 and 17). The decisions below say how.
     - **Extraction runs in the Kitchen's process.** The body, within decision
       17's limits, is turned into plain text by a Rust HTML parser (no
       scripts, no styles, no sub-resources, no network), and only the text is
-      kept. It runs in `spawn_blocking` with a limit on elements and on
+      kept. The parser's tree is an arena (`scraper` over `ego-tree`, for
+      example), so neither a walk nor a drop recurses. It runs in
+      `spawn_blocking` with a limit on elements and on
       depth, walks the tree without recursion (a deep tree must not overflow
       the stack and end the server), and has a test with a million nested
       elements. A failure is a failed preview with the URL alone and the default
@@ -329,7 +334,9 @@ direct fetch (decisions 16 and 17). The decisions below say how.
     - also refuses the Incus host's and the Kitchen's own public addresses,
       which are global but reach the host's own services from inside
       (`KITCHEN_FETCH_DENY`, a deploy setting that `sc-adm kitchen deploy`
-      fills with the addresses it knows). When the network the Kitchen
+      fills from the Incus server's `environment.addresses` and the
+      addresses of the Incus remote's hostname, plus any the operator passes
+      with `--fetch-deny`; the Kitchen logs the list when it starts). When the network the Kitchen
       resolves through does NAT64, its prefix is refused as well. The guard
       assumes that no global prefix is routed into the tailnet from the
       Kitchen's Machine: today only `EgressSteeredPrefixes` (`10/8`,
@@ -348,14 +355,18 @@ direct fetch (decisions 16 and 17). The decisions below say how.
     - sends `Accept-Encoding: identity` and refuses any other
       `Content-Encoding`, reads the body with `stream()` and stops at 2 MB
       on the wire, and stops after 15 seconds in total across every hop, DNS
-      included. It accepts `text/html`, `text/plain` and `text/markdown`
+      included, enforced by one `tokio::time::timeout` around the whole
+      fetch, since the client's own timeout applies per chunk while it
+      streams. It accepts `text/html`, `text/plain` and `text/markdown`
       only. The extracted text is cut at 200 KB.
 
     The module uses the framework's HTTP client, a dedicated `Client` with
     `configure_transport` (`<docs>/http-client.md`, "Transport options"): a
     `dns_resolver` that resolves the name, applies the allow rule and returns
     only the checked addresses, so the check and the connection are one step
-    for every new connection, a pooled one included; `no_proxy()`; and
+    for every new connection, a pooled one included (an IP-literal host
+    skips the resolver, so the per-hop refusal of literals is its only
+    guard); `no_proxy()`; and
     `redirect(Policy::none())`. It is no exception to AGENTS.md. Its tests
     use a test resolver and a local server, never the internet, and cover
     each range, a name that resolves to a public and a private address at
@@ -366,8 +377,9 @@ direct fetch (decisions 16 and 17). The decisions below say how.
 ### Drafts
 
 18. **A draft is the preview, kept for its person.** Table `link_drafts`:
-    `id`, `user_id`, `url` (canonical), `source` (`x` or `web`), `material`
-    (the fetched public text, as the endpoint returns it), `summary`,
+    `id`, `user_id`, `url` (canonical), `source` (`x` or `web`), `thread`
+    (the fetched public text, unframed: it is framed at each use with a new
+    marker, as decision 8 says), `summary`,
     `title`, `repositories` (JSON), `prompt`, `action`, `edited`,
     `created_at`, `updated_at`. It holds no secret and no token. Only its
     person reads, changes or launches it (a policy on `user_id`; another
@@ -377,18 +389,6 @@ direct fetch (decisions 16 and 17). The decisions below say how.
     deletes theirs. A person keeps at most 50 drafts; a new one removes the
     oldest. The prompt is the person's own text and is not encrypted; it is
     shown to nobody else and logged nowhere.
-
-### Files from a Link Box
-
-20. **The Kitchen parses what a Box hands it, and a Link Box's root is the
-    stranger's.** Captures and archives (tar, zstd), transcripts and the T3
-    and agy SQLite databases are read in the Kitchen's process, which holds
-    `APP_KEY` and every grant. Every SQLite database from a Box, of any Box,
-    is opened read only with `trusted_schema=OFF` and SQLite's defensive
-    mode, and the existing size limits of the session store hold; a
-    database that fails to open is unreadable, never retried with weaker
-    settings. Parsing in a separate process is left for later and recorded
-    under Consequences.
 
 ### `sc` and MCP
 
@@ -402,6 +402,18 @@ direct fetch (decisions 16 and 17). The decisions below say how.
     which is the caller's own text. `sc box launch` opens the prompt in the
     editor unless `--yes`, as #613 says; with `--yes` the prompt is the
     Kitchen's template, which holds no stranger's text (decision 9).
+
+### Files from a Link Box
+
+20. **The Kitchen parses what a Box hands it, and a Link Box's root is the
+    stranger's.** Captures and archives (tar, zstd), transcripts and the T3
+    and agy SQLite databases are read in the Kitchen's process, which holds
+    `APP_KEY` and every grant. Every SQLite database from a Box, of any Box,
+    is opened read only with `trusted_schema=OFF` and SQLite's defensive
+    mode, and the existing size limits of the session store hold; a
+    database that fails to open is unreadable, never retried with weaker
+    settings. Parsing in a separate process is left for later and recorded
+    under Consequences.
 
 ## Consequences
 
@@ -429,8 +441,8 @@ direct fetch (decisions 16 and 17). The decisions below say how.
   Kitchen's daily cap.
 - `kitchen-read` reads only X. The Kitchen fetches public pages only for a
   signed-in person's preview, in the browser or through their CLI or MCP
-  token (decision 19), each counted against the person's 80 and the
-  Kitchen's daily cap, through decision 17's guard, which keeps the
+  token (decision 19), each counted against the person's 80 and, on a cache
+  miss, the Kitchen's daily cap, through decision 17's guard, which keeps the
   fetch from becoming a way into the tenant's network. The sites it reads see
   the Kitchen's own address; with no proxy nothing hides it.
 - Extraction runs in the Kitchen's process, which holds `APP_KEY`, the X key
