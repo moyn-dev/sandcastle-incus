@@ -31,10 +31,10 @@ use crate::actions::redact::{self, Redactor};
 use crate::actions::repository_image::{self, Choice};
 use crate::actions::repository_secrets::{self, Found, Missing};
 use crate::actions::sc::{self, ImageAlias, MachineState, ScFailed};
-use crate::actions::t3_hub;
+use crate::actions::workstation_links;
 use crate::config::box_token::BoxTokenMode;
 use crate::config::launch::Launch;
-use crate::models::{BoxRecord, GivenFrom, Job, JobState, LaunchOutcome, LaunchResult, PhaseOutcome, T3Hub, User};
+use crate::models::{BoxRecord, GivenFrom, Job, JobState, LaunchOutcome, LaunchResult, PhaseOutcome, User};
 
 const PAIRING: &str = "pairing";
 
@@ -96,19 +96,12 @@ pub(super) fn stop<T>(failure: impl Into<String>) -> Result<T, Failure> {
 
 /// Runs one attempt of a Launch and records how it ended. Returns an error only for a failure
 /// worth a second attempt.
-pub async fn run(
-    job: Job,
-    token: Token,
-    thread: Option<FirstThread>,
-    link_to_hub: Option<bool>,
-    update_t3: bool,
-) -> laravel::Result<()> {
+pub async fn run(job: Job, token: Token, thread: Option<FirstThread>, update_t3: bool) -> laravel::Result<()> {
     attempt(
         job,
         Carried {
             token: &token,
             thread,
-            link_to_hub,
             update_t3,
         },
         None,
@@ -145,15 +138,10 @@ async fn attempt(job: Job, carried: Carried<'_>, waited: Option<Waiting>) -> lar
     let Carried {
         token,
         thread,
-        link_to_hub,
         update_t3,
     } = carried;
     let begun = box_changes::history::launch_begins(&job, update_t3).await;
-    let launched = match tokio::time::timeout(
-        DEADLINE,
-        launch(&job, token, thread.clone(), link_to_hub, update_t3, &mut log),
-    )
-    .await
+    let launched = match tokio::time::timeout(DEADLINE, launch(&job, token, thread.clone(), update_t3, &mut log)).await
     {
         Ok(launched) => launched,
         Err(_) => {
@@ -177,7 +165,6 @@ async fn attempt(job: Job, carried: Carried<'_>, waited: Option<Waiting>) -> lar
             let carried = Carried {
                 token,
                 thread,
-                link_to_hub,
                 update_t3,
             };
             image_wait::enter(&job, build, waited.map(|waited| waited.since), carried, &mut log).await
@@ -196,42 +183,6 @@ async fn attempt(job: Job, carried: Carried<'_>, waited: Option<Waiting>) -> lar
             Err(error)
         }
     }
-}
-
-/// Links the Box into its launcher's T3 hub (#445) when the Launch asked to, or did not say and
-/// the hub takes new Boxes. Nothing here fails the Launch: a link that fails, and any error on
-/// the way, is one line in the log, and a log that cannot be written is one line in the
-/// Kitchen's own log.
-async fn link_into_hub(record: &BoxRecord, asked: Option<bool>, log: &mut JobLog) {
-    let line = match hub_link_line(record, asked).await {
-        Ok(None) => return,
-        Ok(Some(line)) => line,
-        Err(error) => format!("!! not linked into your T3 hub: {error}"),
-    };
-    if let Err(error) = log.say(line).await {
-        tracing::warn!(r#box = %record.machine, %error, "the Launch's line about the T3 hub was not written");
-    }
-}
-
-async fn hub_link_line(record: &BoxRecord, asked: Option<bool>) -> laravel::Result<Option<String>> {
-    let Some(hub) = T3Hub::first_where(T3Hub::user_id.eq(record.user_id)).await? else {
-        return Ok(None);
-    };
-    if hub.box_id == record.id || !asked.unwrap_or(hub.auto_link) {
-        return Ok(None);
-    }
-    let Some(hub_box) = BoxRecord::find(hub.box_id).await? else {
-        return Ok(None);
-    };
-
-    Ok(Some(match t3_hub::link(&hub_box, record, hub.access).await? {
-        Ok(_) => format!("Linked into your T3 hub {}.", hub_box.machine),
-        Err(refusal) => format!(
-            "!! not linked into your T3 hub {}: {}",
-            hub_box.machine,
-            refusal.message()
-        ),
-    }))
 }
 
 /// Ends a launch's job and notes the result on the Box's record.
@@ -254,7 +205,6 @@ async fn launch(
     job: &Job,
     token: &Token,
     thread: Option<FirstThread>,
-    link_to_hub: Option<bool>,
     update_t3: bool,
     log: &mut JobLog,
 ) -> Result<Launched, Failure> {
@@ -380,6 +330,13 @@ async fn launch(
         Chosen::Legacy => images(&for_box, &target.repository, state, log).await?,
     };
     machine(&name, state, &kitchen_setup.1, &from, log).await?;
+    if state != Some(MachineState::Running) {
+        // The Box runs now: a Workstation's stale link ends before anything else talks to it
+        // (ADR-0009, decision 15). It never fails the Launch; the sweep comes back to it.
+        if let Err(error) = workstation_links::reconcile_started(&record).await {
+            tracing::warn!(r#box = %record.machine, %error, "a started Box's Workstation links were not reconciled");
+        }
+    }
     // A new Machine notes its Dockerfile image, and one from another image notes none: the image
     // of an earlier Machine of the Box is no longer what the Box runs.
     if state.is_none() {
@@ -471,7 +428,6 @@ async fn launch(
                 paired_at: laravel::now()
             })
             .await?;
-            link_into_hub(&record, link_to_hub, log).await;
             let saw = Saw {
                 repository: &target.repository,
                 id: for_box.repository.id(),

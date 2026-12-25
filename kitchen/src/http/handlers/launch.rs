@@ -4,11 +4,13 @@ use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::actions::github::{self, GitHubTokenNeeded, Repository};
+use crate::actions::jobs;
 use crate::actions::launch::{self, Checked, FirstThread, Found, LaunchTarget, Refusal, Which};
-use crate::actions::{jobs, t3_hub};
+use crate::actions::workstations::{self, LinkChoice};
 use crate::http::handlers::github_sign_in;
 use crate::http::list_page::{self, ListPage};
-use crate::models::{BoxRecord, Job, JobKind, User};
+use crate::models::{BoxRecord, Job, JobKind, User, Workstation, WorkstationRule};
+use laravel::validation::invalid;
 
 /// The body of a launch page's button, or of a list's: where it came from, and the first
 /// thread the launcher gave in place of the default one (#438).
@@ -20,8 +22,6 @@ pub struct LaunchForm {
     message: Option<String>,
     title: Option<String>,
     model: Option<String>,
-    /// Whether to link the Box into the launcher's T3 hub (#445). Absent follows the hub.
-    pub link_to_hub: Option<bool>,
     /// The Dashboard's Update: restart T3 when the Launch installed another version of it.
     pub update_t3: Option<bool>,
     /// A list row's Launch again: the person's Box of that name, not the target's first one.
@@ -29,13 +29,29 @@ pub struct LaunchForm {
     /// "Launch another": another Box for the target (#547), with the key the page rendered.
     another: Option<bool>,
     request_id: Option<String>,
+    /// The Box's Link to (ADR-0009): `auto`, `none` or one of the person's Workstations. Absent
+    /// keeps a relaunched Box's choice.
+    link_to: Option<String>,
+}
+
+/// The Link to a form gave, looked up among the person's own Workstations. A word that names
+/// none of them is a field error on `link_to`.
+pub async fn link_to(user: &User, typed: Option<&str>) -> laravel::Result<Option<LinkChoice>> {
+    let Some(typed) = typed else {
+        return Ok(None);
+    };
+    match workstations::typed(user.id, typed).await? {
+        Some(choice) => Ok(Some(choice)),
+        None => invalid!(link_to => workstations::NOT_YOURS),
+    }
 }
 
 /// What a person asked a Launch from a page for, besides its target.
 pub struct Asked {
     pub back: Option<ListPage>,
     pub thread: Option<FirstThread>,
-    pub link_to_hub: Option<bool>,
+    /// The Box's Link to (ADR-0009). `None` keeps a relaunched Box's choice.
+    pub link: Option<LinkChoice>,
     pub update_t3: bool,
     pub which: Which,
 }
@@ -43,7 +59,8 @@ pub struct Asked {
 impl LaunchForm {
     /// What the form asks for. A Box name or request ID that cannot be one is a `422`, and so is
     /// a request ID without "Launch another", as on `/api/cli/launches`.
-    pub fn asked(self) -> laravel::Result<Asked> {
+    pub async fn asked(self, user: &User) -> laravel::Result<Asked> {
+        let link = link_to(user, self.link_to.as_deref()).await?;
         let which = Which::parse(
             self.machine.as_deref(),
             self.another == Some(true),
@@ -54,7 +71,7 @@ impl LaunchForm {
         Ok(Asked {
             thread: FirstThread::given(self.message.as_deref(), self.title.as_deref(), self.model.as_deref()),
             back: self.page,
-            link_to_hub: self.link_to_hub,
+            link,
             update_t3: self.update_t3 == Some(true),
             which,
         })
@@ -81,7 +98,7 @@ pub async fn store(
         &user,
         &session,
         numbered(&owner, &repo, "issues", number)?,
-        form.asked()?,
+        form.asked(&user).await?,
     )
     .await
 }
@@ -98,7 +115,10 @@ pub async fn page(user: &User, session: &Session, target: LaunchTarget) -> larav
                 .exists()
                 .await?;
             let mut boxes = Vec::new();
-            for record in boxes_for(user, &checked.target).await? {
+            let records = boxes_for(user, &checked.target).await?;
+            let first = records.iter().find(|record| record.machine == checked.name.as_str());
+            let link_to = link_props(user, &checked.target, first).await?;
+            for record in &records {
                 let job = jobs::unfinished(&record.machine).await?;
                 boxes.push(json!({
                     "machine": record.machine,
@@ -106,9 +126,6 @@ pub async fn page(user: &User, session: &Session, target: LaunchTarget) -> larav
                     "job": job.as_ref().map(job_summary),
                 }));
             }
-            let hub = t3_hub::hub_of(user)
-                .await?
-                .filter(|(_, record)| record.machine != checked.name.as_str());
             inertia::render(
                 "Launch/Show",
                 props! {
@@ -122,10 +139,7 @@ pub async fn page(user: &User, session: &Session, target: LaunchTarget) -> larav
                     })),
                     boxes => boxes,
                     request_id => laravel::str::random(32),
-                    hub => hub.map(|(hub, record)| json!({
-                        "machine": record.machine,
-                        "auto_link": hub.auto_link,
-                    })),
+                    link_to => link_to,
                 },
             )
             .into_response()
@@ -148,7 +162,7 @@ pub async fn page(user: &User, session: &Session, target: LaunchTarget) -> larav
                     r#box => None::<Value>,
                     boxes => Vec::<Value>::new(),
                     request_id => None::<String>,
-                    hub => None::<Value>,
+                    link_to => None::<Value>,
                 },
             )
             .with_status(status)
@@ -157,6 +171,36 @@ pub async fn page(user: &User, session: &Session, target: LaunchTarget) -> larav
     };
 
     Ok(page)
+}
+
+/// The launch page's Link to: the Box's own choice (`auto` for a Box not made yet), the person's
+/// Workstations, and the one Automatic gives this target by the person's rules, `None` for
+/// Don't link.
+async fn link_props(user: &User, target: &LaunchTarget, record: Option<&BoxRecord>) -> laravel::Result<Value> {
+    let own = workstations::owned(user.id).await?;
+    let rules: Vec<_> = WorkstationRule::query()
+        .filter(WorkstationRule::user_id.eq(user.id))
+        .get()
+        .await?
+        .iter()
+        .map(WorkstationRule::rule)
+        .collect();
+    let registered: Vec<_> = own.iter().map(Workstation::registered).collect();
+    let automatic = workstations::automatic(
+        user.id,
+        target.repository.owner(),
+        target.repository.name(),
+        record.and_then(|record| record.github_repository_id),
+        &rules,
+        &registered,
+    )
+    .and_then(|id| own.iter().find(|workstation| workstation.workstation_id() == id));
+
+    Ok(json!({
+        "choice": record.map_or(LinkChoice::Automatic, BoxRecord::link_to).word(),
+        "automatic": automatic.map(|workstation| workstation.name.clone()),
+        "workstations": workstations::named(&own),
+    }))
 }
 
 /// Every Box the person has for the target, the first one first and then by number.
@@ -202,7 +246,7 @@ async fn launch_from(user: &User, session: &Session, target: LaunchTarget, asked
     let Asked {
         back,
         thread,
-        link_to_hub,
+        link,
         update_t3,
         which,
     } = asked;
@@ -221,7 +265,7 @@ async fn launch_from(user: &User, session: &Session, target: LaunchTarget, asked
         }
     };
 
-    let started = match launch::start(user, &token, &checked, thread, link_to_hub, update_t3).await? {
+    let started = match launch::start(user, &token, &checked, thread, link, update_t3).await? {
         Ok(started) => started,
         Err(refusal) => {
             let to = back.map_or_else(|| Redirect::to(target.path()), ListPage::back);

@@ -14,7 +14,6 @@ pub struct AwaitDockerfileImage {
     /// The launcher's GitHub token, encrypted with `APP_KEY`.
     pub token: String,
     pub thread: Option<launch::FirstThread>,
-    pub link_to_hub: Option<bool>,
     pub waiting: Waiting,
 }
 
@@ -24,7 +23,7 @@ impl AwaitDockerfileImage {
     async fn handle(self) -> laravel::Result<()> {
         let token: Token = crypt::decrypt(&self.token)?;
 
-        launch::await_image(self.job, token, self.thread, self.link_to_hub, self.waiting).await
+        launch::await_image(self.job, token, self.thread, self.waiting).await
     }
 
     async fn failed(self, _error: &laravel::Error) -> laravel::Result<()> {

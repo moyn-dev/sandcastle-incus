@@ -1,3 +1,4 @@
+import type { NamedWorkstation } from '@/types/workstations';
 import type { ToastJob } from '@/types/lists';
 
 export interface SignedInUser {
@@ -15,5 +16,7 @@ export interface SharedProps {
     running_jobs?: number | null;
     /** How many warnings of the person's own Boxes are not dismissed; `null` for a guest. */
     warnings_count?: number | null;
+    /** The person's Workstations, for Link to; `null` for a guest. */
+    workstations?: NamedWorkstation[] | null;
     [key: string]: unknown;
 }

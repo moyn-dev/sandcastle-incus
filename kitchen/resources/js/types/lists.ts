@@ -1,5 +1,6 @@
 import type { JobState, JobSummary, MachineState, Target, Work } from '@/types/boxes';
 import type { ChangeSummary } from '@/types/changes';
+import type { LinkChoiceWord } from '@/types/workstations';
 
 /** Where an issue or a pull request stands on GitHub. */
 export type IssueState = 'open' | 'closed' | 'merged';
@@ -32,8 +33,14 @@ export interface ListedBox {
     work: Work | null;
     /** Set when herdr links are on and the Box runs. */
     herdr_link: string | null;
-    /** Set on the Box that is its launcher's T3 hub (#445); absent on every other. */
-    t3_hub?: boolean;
+    /** The Box's Link to, on the person's own Boxes alone. */
+    link_to?: BoxLinkTo | null;
+}
+
+/** A Box's Link to: its own choice, and the Workstation that links it now (`null` for none). */
+export interface BoxLinkTo {
+    choice: LinkChoiceWord;
+    workstation: string | null;
 }
 
 /** A job in the jobs list. */
