@@ -2721,4 +2721,54 @@ mv "$lb/mise.saved" "$lb/.local/bin/mise"
 rm "$lb/.kitchen-setup/env" 2>/dev/null
 paired=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" pair 2>&1; echo "rc=$?")
 exact "the pairing needs the secrets of a Launch before it" "rc=1" tail -1 <<<"$paired"
+
+# A Link Box (README.md, "A Link Box"), on a home of its own with the same stand-ins: what the Kitchen sends is
+# box.sh secrets without any GitHub token, box.sh link, box.sh pair.
+lk=$(mktemp -d)
+trap 'rm -rf "$box" "$kt" "$lb" "$lk"' EXIT
+mkdir -p "$lk/.kitchen-setup/thread" "$lk/.local/bin" "$lk/run/systemd"
+cp -r "$lb/.kitchen-setup/box" "$lk/.kitchen-setup/box"
+cp -r "$lb/stub" "$lb/sshd_config" "$lb/hostkey" "$lb/upstream" "$lk/"
+cp "$lb/.local/bin/mise" "$lk/.local/bin/mise"
+git config -f "$lk/.gitconfig" "url.file://$lk/upstream/.insteadOf" https://github.com/
+python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$lk/run/systemd/private"
+# box.sh pair asks T3 for the id of the pairing it made, which the other Launches' stand-in does not answer.
+# shellcheck disable=SC2016 # the stub expands them when it runs
+sed -i '1a [ "$1 $2 $3" != "auth pairing list" ] || exec jq -n --arg l "$(sed -n "s/^t3 pair --ttl [^ ]* --label //p" "$HOME/calls" | tail -1)" "[{id: \\"p1\\", label: \\$l}]"' "$lk/stub/t3"
+printf 'read this' > "$lk/.kitchen-setup/thread/message"
+printf 'A post' > "$lk/.kitchen-setup/thread/title"
+printf 'stranger text' > "$lk/.kitchen-setup/thread/source.md"
+on_lk() { env -i HOME="$lk" USER=tester PATH="$lk/stub:/usr/bin:/bin:$(dirname "$(command -v node)")" XDG_RUNTIME_DIR="$lk/run" KITCHEN_SELF_CGROUP="$lb/cgroup" KITCHEN_PROC="$lb/proc" KITCHEN_HERDR_CONFIG="$lb/platform-herdr.toml" "$@"; }
+link_launch() {
+  printf 'PROXY_API_KEY=pk\nKITCHEN_READ_SECRET=kitchen_read_x\nKITCHEN_READ_URL=https://kitchen.test/api/link/read\nGH_GIT_NAME=tester\nGH_GIT_EMAIL=tester@users.noreply.github.com\n' |
+    on_lk bash "$lk/.kitchen-setup/box/box.sh" secrets &&
+    on_lk bash "$lk/.kitchen-setup/box/box.sh" link https://proxy.test 3773 2>&1 &&
+    on_lk bash "$lk/.kitchen-setup/box/box.sh" pair 2>&1
+  echo "rc=$?"
+}
+linked=$(link_launch)
+exact "a Link Box's Launch exits 0 through pairing" "rc=0" tail -1 <<<"$linked"
+check "and runs no step that needs a repository" "-- packages -- kvm -- docker -- dhcp -- sshd -- tools -- check -- git -- link -- plugins -- proxy -- shells -- skill -- instructions -- compaction -- herdr -- t3 -- browser -- ports -- project -- thread" \
+  echo "$(grep -E '^-- [a-z0-9.-]+: ' <<<"$linked" | cut -d: -f1 | xargs)"
+check "and it pairs" "Pairing id: p1" echo "$linked"
+exact "it gets no renewal record and no repository" "0" sh -c "ls '$lk/.kitchen-setup/github-renewal' '$lk/.kitchen-setup/repository' 2>/dev/null | wc -l"
+check "its env holds the read secret" "KITCHEN_READ_SECRET=kitchen_read_x" cat "$lk/.kitchen-setup/env"
+check "commits carry the launcher's login" "tester@users.noreply.github.com" git config -f "$lk/.gitconfig" user.email
+exact "git gets no credential helper" "0" grep -c credential "$lk/.gitconfig"
+on_lk bash "$lk/.kitchen-setup/box/bin/gh" auth status
+exact "gh is the real one, with no token" "ghauthstatuswith,foranotherhostnone" tail -1 "$lk/calls"
+for f in AGENTS.md CLAUDE.md; do
+  exact "link/$f is the rule for its agents" "" diff images/box/link.md "$lk/link/$f"
+done
+exact "T3's port alone is opened" "3773" ls "$lk/ports.d"
+check "T3 serves ~/link" "ExecStart=/bin/bash $lk/.kitchen-setup/box/box.sh serve 3773 $lk/link" cat "$lk/.config/systemd/user/kitchen-t3.service"
+check "the first thread gets the person's message and title" "t3 thread start . read this --title A post --provider claudeAgent --model claude-opus-5-5" cat "$lk/calls"
+exact "the source stays as sent" "strangertext" cat "$lk/.kitchen-setup/thread/source.md"
+again=$(link_launch)
+exact "a second Launch of the same Link Box exits 0" "rc=0" tail -1 <<<"$again"
+check "and keeps the link directory" "$(printf -- '-- link: %s/link, with the rule for its agents in AGENTS.md and CLAUDE.md\n   already' "$lk")" echo "$again"
+check "and the one thread" "thread A post exists" echo "$again"
+exact "started once" "1" grep -c "^t3 thread start" "$lk/calls"
+exact "and still opens T3's port alone" "3773" ls "$lk/ports.d"
+check "box.sh link takes a proxy and a port" "usage: box.sh link <proxy-url> <t3-port>" on_lk bash "$lk/.kitchen-setup/box/box.sh" link https://proxy.test
 exit $bad
