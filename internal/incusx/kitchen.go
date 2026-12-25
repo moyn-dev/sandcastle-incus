@@ -205,6 +205,27 @@ var kitchenEnvKey = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 // file holds: capital letters, digits and _.
 func IsKitchenEnvName(key string) bool { return kitchenEnvKey.MatchString(key) }
 
+// IsKitchenEnvText reports whether systemd reads s as UTF-8. systemd refuses,
+// and logs to the journal, a line with invalid UTF-8, a surrogate or a
+// noncharacter (U+FDD0 to U+FDEF, and U+xFFFE and U+xFFFF in every plane),
+// so such a line is refused before it reaches the environment file.
+func IsKitchenEnvText(s string) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if (r >= 0xFDD0 && r <= 0xFDEF) || r&0xFFFE == 0xFFFE {
+			return false
+		}
+	}
+	return true
+}
+
+// IsKitchenEnvPadding reports whether a value starts with "=": a padded
+// Base32 or Base64 token pasted on a line of its own splits at its first
+// "=", and its body would pass for a setting name in the output.
+func IsKitchenEnvPadding(value string) bool { return strings.HasPrefix(value, "=") }
+
 // kitchenExtraEnvRefusal says why a name cannot be an extra setting: the
 // environment file cannot hold it, or the deploy writes it itself and its
 // value would silently lose to the later line. nil means it can.
@@ -618,6 +639,9 @@ func parseKitchenEnv(env string) ([]KitchenEnvLine, error) {
 		if !ok {
 			return entries, fmt.Errorf("line %d of %s is not a single-line NAME=value the deploy can read safely (a quoted value over several lines, a line continuation or an escape); edit it on the Kitchen's Machine and deploy again", i+1, KitchenEnvPath)
 		}
+		if ok && IsKitchenEnvPadding(value) {
+			return entries, fmt.Errorf("line %d of %s has a value that starts with \"=\", as a padded token pasted on a line of its own does; edit it on the Kitchen's Machine and deploy again", i+1, KitchenEnvPath)
+		}
 		if key != "" {
 			entries = append(entries, KitchenEnvLine{Key: key, Value: value, raw: raw})
 		}
@@ -634,7 +658,7 @@ const kitchenEnvSpace = " \t"
 func parseKitchenEnvLine(raw string) (key, value string, ok bool) {
 	// A carriage return or invalid UTF-8 is refused: systemd logs a value it
 	// cannot read as UTF-8 to the journal.
-	if strings.ContainsRune(raw, '\r') || !utf8.ValidString(raw) {
+	if strings.ContainsRune(raw, '\r') || !IsKitchenEnvText(raw) {
 		return "", "", false
 	}
 	// systemd trims ASCII whitespace only; a non-breaking space stays part

@@ -411,14 +411,16 @@ sc-adm kitchen destroy --yes               # Machine + credential; Launch Projec
   (the model proxy: `KITCHEN_PROXY_URL`, `KITCHEN_PROXY_API_KEY`). A later
   deploy keeps them without the file; a new `--env-file` line replaces the
   kept one of the same name, and `--unset-env KEY` (repeatable) removes one.
-  A malformed or non-UTF-8 `--env-file` line is refused by its number only.
+  A malformed `--env-file` line, one that is not UTF-8 systemd reads (a
+  noncharacter such as U+FDD0 included) or one whose value starts with `=`
+  (a padded token pasted on its own line) is refused by its number only.
   The deploy stops, naming only the line number, on a line of
   `/etc/kitchen/env` it cannot read safely (a quoted value over several lines,
   a trailing backslash, a lowercase name, CRLF endings, a non-ASCII space,
-  invalid UTF-8): edit or remove that line on the Kitchen's Machine and deploy
+  invalid UTF-8 or a noncharacter, a value starting with `=`): edit or remove that line on the Kitchen's Machine and deploy
   again. It also stops when the file changed during the run ("run the deploy
   again"), before its files and an existing Kitchen's record are written but
-  after the service user setup and the `op` install. That check narrows a race
+  after the service user setup, the `op` install and a new `--launch-project`. That check narrows a race
   between two deploys and does not close it: run one deploy at a time.
 - Brain summaries take the brain's token in `--brain-token-file` or
   `SANDCASTLE_KITCHEN_BRAIN_TOKEN` and the model's key in

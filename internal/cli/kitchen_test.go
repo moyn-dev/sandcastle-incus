@@ -878,6 +878,8 @@ func TestKitchenDeployTakesAGitHubAddressAndExtraSettings(t *testing.T) {
 		"a padded token on its own line": "# proxy\nc2stcHJveHktczNjcmV0LXRva2Vu==\n",
 		"a value that is not UTF-8":      "# proxy\nKITCHEN_PROXY_API_KEY=s3cret\xff\n",
 		"a lowercase name":               "# proxy\nkitchen_proxy=s3cret\n",
+		"a padded Base32 token":          "# proxy\nJBSWY3DPEHPK3PXP====\n",
+		"a value with a noncharacter":    "# proxy\nKITCHEN_PROXY_API_KEY=s3cret\uFDD0\n",
 	} {
 		if err := os.WriteFile(envFile, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
@@ -886,7 +888,7 @@ func TestKitchenDeployTakesAGitHubAddressAndExtraSettings(t *testing.T) {
 		_, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: refused},
 			kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret, "--no-publish", "--env-file", envFile)...)
 		if err == nil || len(refused.deploys) != 0 || !strings.Contains(err.Error(), "line 2") ||
-			strings.Contains(err.Error(), "c2stcHJve") || strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "kitchen_proxy") {
+			strings.Contains(err.Error(), "c2stcHJve") || strings.Contains(err.Error(), "JBSWY3DP") || strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "kitchen_proxy") {
 			t.Errorf("%s: err = %v, deploys = %d", name, err, len(refused.deploys))
 		}
 	}

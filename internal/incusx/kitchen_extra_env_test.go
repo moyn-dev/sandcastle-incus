@@ -296,6 +296,9 @@ func TestDeployKitchenRefusesNonASCIISpaceAndInvalidUTF8(t *testing.T) {
 		"a non-breaking space before a #":    " #=\"leaked\n",
 		"a value that is not UTF-8":          "KITCHEN_BYTES=\"leaked\xff\"\n",
 		"a comment that is not UTF-8":        "# leaked \xfe\n",
+		"a value with a noncharacter":        "KITCHEN_PROXY_API_KEY=\"leaked\uFDD0\"\n",
+		"a value with a plane noncharacter":  "KITCHEN_PROXY_API_KEY=\"leaked\U0010FFFF\"\n",
+		"a padded token on its own line":     "LEAKEDTOKENBODY======\n",
 	} {
 		host.machine.files[KitchenEnvPath] = kept0 + entry
 		host.machine.writes = nil

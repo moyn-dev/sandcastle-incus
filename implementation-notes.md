@@ -16373,6 +16373,17 @@ thieso2 decided that a redeploy keeps the extra settings the Kitchen already has
 - **Round 2 review: not done.** On a first deploy `saveRecord` runs twice and `Kitchen record` appears twice in
   Changed. The fix is one line, but the fake Incus host cannot run a first deploy (it never creates a Machine), so it
   has no test that fails without it; it was left for a change that extends the fake.
+- **Round 3 review: noncharacters.** `utf8.ValidString` accepts noncharacters (U+FDD0 to U+FDEF, U+xFFFE and
+  U+xFFFF), which systemd's `utf8_is_valid` refuses and logs with the value. `IsKitchenEnvText` refuses them too, in
+  `--env-file` and in the kept file. Alternative: refuse every non-ASCII byte; rejected because a proxy URL or a
+  comment may carry UTF-8.
+- **Round 3 review: a value that starts with `=`.** A padded Base32 token pasted on its own line (`ABCD====`)
+  splits into a valid upper-case name and `===`, and the name, which is the token's body, reached `ExtraEnv.Added`.
+  A value that starts with `=` is now refused by line number in `--env-file` and in the kept file. Alternatives:
+  only names with a known prefix (rejected: an extra setting may be any name the deploy does not own), or a
+  heuristic on the name's shape (rejected: guesses). A real value starting with `=` is rare enough to refuse.
+- **Round 3 review: docs.** A new `--launch-project` is created before the env file is read; the docs now say so
+  rather than moving the project step.
 
 ## 2026-12-25: the machine side of Workstations (#612)
 
