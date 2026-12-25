@@ -241,6 +241,24 @@ func TestKitchenDeployNoPublishLeavesTheHostnameAlone(t *testing.T) {
 	}
 }
 
+func TestKitchenDeployFetchDeny(t *testing.T) {
+	kitchen, sc, _ := kitchenTestFiles(t)
+	manager := &fakeKitchenManager{}
+	config := commandConfig{kitchen: manager}
+	args := kitchenDeployArgs(kitchen, sc, "--simulate-github-token", "sim", "--no-publish")
+	if _, _, err := executeAdminForTestWithConfigAndStderr(t, config,
+		append(args, "--fetch-deny", "203.0.113.9,2001:DB8::1", "--fetch-deny", "192.0.2.1")...); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(manager.deploys[0].Settings.FetchDeny, ","), "192.0.2.1,2001:db8::1,203.0.113.9"; got != want {
+		t.Fatalf("FetchDeny = %s, want %s", got, want)
+	}
+	_, _, err := executeAdminForTestWithConfigAndStderr(t, config, append(args, "--fetch-deny", "203.0.113.0/24")...)
+	if err == nil || !strings.Contains(err.Error(), "--fetch-deny") || len(manager.deploys) != 1 {
+		t.Fatalf("a range must be refused before the deploy: %v", err)
+	}
+}
+
 // Issue #277: the Kitchen sets up its own GitHub App, so a deploy needs no
 // client id. It asks nothing about one and prints the Kitchen's setup link.
 func TestKitchenDeployWithoutAClientIDPrintsTheSetupLink(t *testing.T) {
@@ -841,7 +859,7 @@ func TestKitchenDeployTakesAGitHubAddressAndExtraSettings(t *testing.T) {
 	t.Setenv(kitchenGitHubClientSecretEnv, "")
 	kitchen, sc, secret := kitchenTestFiles(t)
 	envFile := filepath.Join(t.TempDir(), "kitchen.env")
-	if err := os.WriteFile(envFile, []byte("# the model proxy\nKITCHEN_PROXY_URL=http://proxy.example.com\n\nKITCHEN_PROXY_API_KEY = k=1 \n"), 0o600); err != nil {
+	if err := os.WriteFile(envFile, []byte("# the model proxy\nKITCHEN_PROXY_URL=http://proxy.example.com\n\nKITCHEN_PROXY_API_KEY = k=1 \nKITCHEN_NOTE==literal\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	manager := &fakeKitchenManager{}
@@ -854,7 +872,7 @@ func TestKitchenDeployTakesAGitHubAddressAndExtraSettings(t *testing.T) {
 	if got.GitHubURL != "https://github.example.com" {
 		t.Fatalf("GitHub address = %q", got.GitHubURL)
 	}
-	want := []incusx.KitchenEnvLine{{Key: "KITCHEN_PROXY_URL", Value: "http://proxy.example.com"}, {Key: "KITCHEN_PROXY_API_KEY", Value: "k=1"}}
+	want := []incusx.KitchenEnvLine{{Key: "KITCHEN_PROXY_URL", Value: "http://proxy.example.com"}, {Key: "KITCHEN_PROXY_API_KEY", Value: "k=1"}, {Key: "KITCHEN_NOTE", Value: "=literal"}}
 	if !slices.Equal(got.Extra, want) {
 		t.Fatalf("extra settings = %+v", got.Extra)
 	}
@@ -869,6 +887,28 @@ func TestKitchenDeployTakesAGitHubAddressAndExtraSettings(t *testing.T) {
 		refused := &fakeKitchenManager{}
 		if _, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: refused},
 			kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret, "--no-publish", "--env-file", envFile)...); err == nil || len(refused.deploys) != 0 {
+			t.Errorf("%s: err = %v, deploys = %d", name, err, len(refused.deploys))
+		}
+	}
+	// A refused line is named by its number, never its content: a padded
+	// token pasted on a line of its own would split at its first =.
+	for name, content := range map[string]string{
+		"a padded token on its own line": "# proxy\nc2stcHJveHktczNjcmV0LXRva2Vu==\n",
+		"a value that is not UTF-8":      "# proxy\nKITCHEN_PROXY_API_KEY=s3cret\xff\n",
+		"a lowercase name":               "# proxy\nkitchen_proxy=s3cret\n",
+		"a padded Base32 token":          "# proxy\nJBSWY3DPEHPK3PXP====\n",
+		"a value with a noncharacter":    "# proxy\nKITCHEN_PROXY_API_KEY=s3cret\uFDD0\n",
+		"a value with a NUL":             "# proxy\nKITCHEN_PROXY_API_KEY=s3cret\x00\n",
+		"a value over 64 KiB":            "# proxy\nKITCHEN_PROXY_API_KEY=s3cret" + strings.Repeat("x", 64<<10) + "\n",
+	} {
+		if err := os.WriteFile(envFile, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		refused := &fakeKitchenManager{}
+		_, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: refused},
+			kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret, "--no-publish", "--env-file", envFile)...)
+		if err == nil || len(refused.deploys) != 0 || !strings.Contains(err.Error(), "line 2") ||
+			strings.Contains(err.Error(), "c2stcHJve") || strings.Contains(err.Error(), "JBSWY3DP") || strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "kitchen_proxy") {
 			t.Errorf("%s: err = %v, deploys = %d", name, err, len(refused.deploys))
 		}
 	}
@@ -1097,5 +1137,60 @@ func TestKitchenDeployRefusesPublishAndNoPublishTogether(t *testing.T) {
 		kitchenDeployArgs(kitchen, sc, "--simulate-github-token", "sim", "--publish", "--no-publish")...)
 	if err == nil || !strings.Contains(err.Error(), "exclude each other") || len(manager.deploys) != 0 {
 		t.Fatalf("err = %v, deploys = %d", err, len(manager.deploys))
+	}
+}
+
+// #622: --unset-env reaches the deploy, a deploy-owned name or one the same
+// run sets is refused before the deploy, and the output names the extra
+// settings without their values.
+func TestKitchenDeployUnsetsExtraSettingsByName(t *testing.T) {
+	t.Setenv(kitchenGitHubClientSecretEnv, "")
+	kitchen, sc, secret := kitchenTestFiles(t)
+	base := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret, "--no-publish")
+	manager := &fakeKitchenManager{}
+	if _, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager},
+		append(base, "--unset-env", "KITCHEN_PROXY_API_KEY", "--unset-env", "KITCHEN_DAILY_PAGE_FETCHES")...); err != nil {
+		t.Fatal(err)
+	}
+	if got := manager.deploys[0].Settings.UnsetExtra; !slices.Equal(got, []string{"KITCHEN_PROXY_API_KEY", "KITCHEN_DAILY_PAGE_FETCHES"}) {
+		t.Fatalf("UnsetExtra = %q", got)
+	}
+
+	envFile := filepath.Join(t.TempDir(), "kitchen.env")
+	if err := os.WriteFile(envFile, []byte("KITCHEN_PROXY_URL=http://p\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, args := range map[string][]string{
+		"a setting the deploy writes":   {"--unset-env", "KITCHEN_ADMINS"},
+		"a name the same run also sets": {"--env-file", envFile, "--unset-env", "KITCHEN_PROXY_URL"},
+	} {
+		refused := &fakeKitchenManager{}
+		if _, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: refused}, append(slices.Clone(base), args...)...); err == nil || len(refused.deploys) != 0 {
+			t.Errorf("%s: err = %v, deploys = %d", name, err, len(refused.deploys))
+		}
+	}
+
+	out := formatKitchenDeploy(incusx.KitchenDeployResult{ExtraEnv: incusx.KitchenExtraEnvChange{
+		Kept: []string{"KITCHEN_PROXY_URL"}, Added: []string{"KITCHEN_DAILY_PAGE_FETCHES"}, Removed: []string{"KITCHEN_PROXY_API_KEY"},
+	}}, reachedNothing)
+	for _, want := range []string{
+		"Extra settings kept: KITCHEN_PROXY_URL",
+		"Extra settings set by --env-file: KITCHEN_DAILY_PAGE_FETCHES",
+		"Extra settings removed by --unset-env: KITCHEN_PROXY_API_KEY",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// A redeploy that keeps the extra settings and changes nothing still ends
+// with "Nothing changed." (e2e 18g2).
+func TestKitchenDeployOutputEndsWithNothingChangedAfterKeptSettings(t *testing.T) {
+	out := strings.TrimSpace(formatKitchenDeploy(incusx.KitchenDeployResult{ExtraEnv: incusx.KitchenExtraEnvChange{
+		Kept: []string{"KITCHEN_PROXY_URL"},
+	}}, reachedNothing))
+	if lines := strings.Split(out, "\n"); lines[len(lines)-1] != "Nothing changed." {
+		t.Fatalf("the output does not end with Nothing changed.:\n%s", out)
 	}
 }

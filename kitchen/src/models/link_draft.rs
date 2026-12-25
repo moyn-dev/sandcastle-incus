@@ -4,8 +4,8 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::actions::links::material::Content;
 use crate::actions::links::prompt::Action;
-use crate::actions::links::x::Thread;
 
 /// A Link preview kept for its person (#613): only `actions::links::drafts` writes it, and only its
 /// person reads it. Every text in `thread`, `title` and `summary` is a stranger's or a model's.
@@ -13,11 +13,11 @@ use crate::actions::links::x::Thread;
 pub struct LinkDraft {
     pub id: u64,
     pub user_id: u64,
-    /// The canonical link, such as `https://x.com/i/status/42`.
+    /// The canonical link, such as `https://x.com/i/status/42` or an article's.
     pub url: String,
-    /// `x`; `web` arrives in step 4.
+    /// `x` or `web`.
     pub source: String,
-    pub thread: StoredThread,
+    pub thread: StoredContent,
     pub summary_state: SummaryState,
     /// Why there is no summary, a sentence for the page.
     pub summary_note: Option<String>,
@@ -42,7 +42,7 @@ pub enum SummaryState {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, db::Json)]
-pub struct StoredThread(pub Thread);
+pub struct StoredContent(pub Content);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, db::Json)]
 pub struct Repositories(pub Vec<String>);

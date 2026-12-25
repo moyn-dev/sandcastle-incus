@@ -33,7 +33,7 @@ fn status(refused: &ReadRefused) -> StatusCode {
         ReadRefused::Unconfirmed | ReadRefused::X(XRefused::NoKey | XRefused::Unreadable(_)) => {
             StatusCode::SERVICE_UNAVAILABLE
         }
-        ReadRefused::WebNotYet | ReadRefused::NotALink | ReadRefused::Article(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        ReadRefused::WebPage | ReadRefused::NotALink | ReadRefused::Article(_) => StatusCode::UNPROCESSABLE_ENTITY,
         ReadRefused::X(XRefused::NotFound) => StatusCode::NOT_FOUND,
         ReadRefused::X(XRefused::OverBudget(_)) => StatusCode::TOO_MANY_REQUESTS,
         ReadRefused::X(XRefused::Failed(_)) => StatusCode::BAD_GATEWAY,

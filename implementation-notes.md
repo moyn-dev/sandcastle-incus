@@ -5,6 +5,34 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-25: article preview, security review fixes (#613, step 4)
+
+- **`sc-adm update` writes the deny list before it pushes binaries**, so nothing that can fail sits between the push and the migration except the push itself. A failed address lookup on update is a warning; a first deploy or a redeploy still fails on it, before anything is installed.
+- **The list is printed on stderr by deploy and update**, not put in the result, so JSON output keeps its shape. An update through the Auth App (`--via-auth`) prints it in the Auth App's log only.
+- **A failed `ipv4only.arpa` lookup refuses the name if it has any IPv6 answer**, since every answer must pass. Alternative: drop the IPv6 answers and connect over IPv4 (rejected: it would change that rule).
+- **A page's links take at most half of the material** (99,500 bytes), whole links only: 100 links of 2,048 bytes are more than the material holds.
+
+## 2026-12-25: `KITCHEN_FETCH_DENY`, how the deploy fills it (#613, step 4)
+
+- **Single addresses only, no CIDR.** ADR-0008 speaks of the host's addresses; a range would need the Kitchen to parse it too, for no case anyone has named.
+- **All addresses are kept, private ones included.** The Kitchen refuses those anyway, and a filter here would be a second table of ranges.
+- **The list is left out when empty**, so `--env-file` may name the setting; its value is unioned with the deploy's, not refused like the deploy's other names.
+- **A deploy without `--fetch-deny` keeps the old list and adds to it; with it, the list is written anew.** Without the first, a routine redeploy would drop an operator's address; without the second, nothing could ever be removed. Alternative: a second setting for the operator's addresses (rejected: one more name to keep in step).
+- **`sc-adm update` adds the host's addresses too**, although it rewrote no setting before: a Kitchen deployed before the setting would otherwise fetch without the list once updated. It only adds.
+## 2026-12-25: the article preview (#613, step 4)
+
+- **The HTML tokenizer alone extracts text; no tree is built**, against ADR-0008's first wording (an arena tree with element and depth limits), which the ADR now records. Measured with `scraper` 0.29 in release mode: 100,000 nested `div`s took 25 s, and 18 KB of unclosed `<b id=..>` elements made 1,003,005 nodes. Alternatives: count tags before parsing (does not bound the node count), or a parse on a thread that cannot be stopped. The tokenizer is quadratic in one tag's attributes, so it is fed 8 KB at a time under a 5 s limit.
+- **A refused address and an unreachable one read the same** to the person, so a preview does not tell what a name resolves to inside. The log has the kind.
+- **A `KITCHEN_FETCH_DENY` that does not parse stops every page fetch** (an error in the log), instead of refusing less than the operator meant. Refusing to start would take the whole Kitchen down over one setting.
+- **The tenant DNS suffix is not a refused name**: the Kitchen does not know it. Its names resolve to private addresses, which the address rule refuses. Project Domains are learned from the kept `sc ls` (`<box>.<domain>`), so right after a start, before the first listing, only the address rule covers them.
+- **NAT64 is detected at each resolution** that has an IPv6 answer, by resolving `ipv4only.arpa` (RFC 7050), rather than configured.
+- **The person's own limit of 80 refuses the preview** with a sentence; the Kitchen-wide budget gives a draft with the link alone, as the ADR says. A failed read never replaces the text a draft holds.
+- **A body over 2 MB is cut, not refused**: the first 2 MB are read and the draft says it was cut.
+- **The client keeps no idle connection**, so every fetch resolves and checks anew.
+- **A charset is taken from the `Content-Type` header only**; a page that names it in a `meta` tag alone is read as UTF-8.
+- **The deny list is logged at boot**, which also runs for console commands, on stderr.
+- **Not tested: an HTTPS fetch.** The tests' local server speaks plain HTTP; TLS to the checked address with the name as SNI is reqwest's behavior.
+
 ## 2026-12-25: articles are fetched directly, not through a reader (#613, step 4 design)
 
 - **thieso2 dropped the reader Machine and the proxy** (relayed on #613). ADR-0008 decisions 16 and 17 now say where the fetch runs, which the decision left to me: **the Kitchen fetches only for the preview**, which comes before any Box exists, behind a guard that resolves the host, accepts only globally reachable unicast addresses and connects to the address it checked; **a Link Box fetches pages itself**, and `kitchen-read` stays X-only. Alternatives: the Kitchen also fetches for the Box (rejected: a stranger-driven agent would choose URLs fetched from the Kitchen's network position, for no gain, since the Box already reaches the internet), or only the Box fetches (rejected: an article's preview would have no text, summary or repositories).
@@ -10954,7 +10982,7 @@ The first live run of the Kitchen's e2e (`scripts/kitchen-e2e.sh`) needed three 
   setting. Rejected for now: each new setting would need a deploy change before it can be used. A name the
   deploy writes itself is refused, so a file cannot silently override `KITCHEN_ADMINS` or `APP_URL`. The file
   takes part in the sha256 comparison like every other line, so a second deploy with the same file changes
-  nothing.
+  nothing. (Since 2026-12-25, #622, a deploy without the file also keeps these lines; see that entry.)
 
 ## 2026-12-04 — a Box for a GitHub that is not github.com: `GH_HOST` (#255, #258, found by the e2e)
 
@@ -14755,7 +14783,8 @@ proves the same thing on the real path.
 
 **The setting is a systemd drop-in, not an `--env-file` line.** `sc-adm kitchen deploy` rewrites the env file and
 keeps only the settings it knows, so an extra line would vanish on the next deploy unless the operator passed the file
-again. A drop-in per Kitchen unit survives deploys and updates, and `unenroll` removes it.
+again. (No longer true since 2026-12-25, #622: a deploy keeps the extra lines. The drop-in stays, since `unenroll`
+removes it.) A drop-in per Kitchen unit survives deploys and updates, and `unenroll` removes it.
 
 **The tar is the request body, and the envelope travels in a header.** A JSON body would carry up to 80 MiB as base64
 in memory. The envelope (key, recipe path, commit, architecture, request ID) is at most 8 KiB, so it is checked before
@@ -16372,6 +16401,103 @@ Choices ADR-0010 does not make:
 - **The redirect test runs real listeners** on `127.0.0.1` (X, answering `302`) and `127.0.0.2` (another host). `client::fake()` answers before a transport is built, so a fake `302` proves nothing about the redirect policy. With the policy removed the test fails: the default client follows the redirect and the key is saved from the other host's `200`.
 - **The migration is named `2026_12_25_000613_create_x_api_keys_table.rs`**, the repository's issue-number convention, not the generator's clock time; it sorts after `..._000613_create_link_drafts_table.rs`.
 - **No e2e stand-in for X exists** in `internal/e2e` or `scripts`; the tests' fakes answer `/2/usage/tweets`. The `/settings/x-key` path in the note above was the draft's; the page is at `/admin/x-key`.
+## 2026-12-25: `sc-adm kitchen deploy` keeps the `--env-file` settings (#622)
+
+thieso2 decided that a redeploy keeps the extra settings the Kitchen already has. Before, every deploy rewrote
+`/etc/kitchen/env` from its flags, so a redeploy without `--env-file` dropped the model proxy.
+
+- **What is extra.** Every line of the current file whose name the deploy does not own: the same test
+  `ValidateKitchenExtraEnv` applies to `--env-file` (`kitchenExtraEnvRefusal`). The two names the deploy no longer
+  writes (`KITCHEN_GITHUB_CLIENT_ID`, `_SECRET`) and `KITCHEN_OP_BIN` stay owned, so an old file cannot carry them
+  forward. A hand-written line of an owned name is dropped, as before.
+- **Order and replace.** Kept lines stay in the file's order, a given line of the same name takes the kept one's place,
+  and new names follow. So a deploy with a subset of the earlier file writes the same bytes, changes nothing and does not
+  restart. Alternative: kept lines first, then the whole `--env-file`; rejected because it reorders the file and
+  restarts the units for no change. A name twice in a hand-edited file keeps its last value, as systemd reads it.
+- **Removing.** `--unset-env KEY`, repeatable. A name the Kitchen does not have is no error, so the same command run
+  again converges. An owned name and a name the same run also sets are refused before anything is deployed.
+- **The first deploy.** The file is read on every deploy, after the Machine exists. On a new Machine it is missing and
+  nothing is kept. The read used `cat … || true`, which made an unreadable file look empty; the deploy's read is now
+  `cat … || [ ! -e … ]`, so a file that is there and cannot be read stops the deploy before it writes anything. This is
+  also stricter for the settings `keepKitchenSettings` keeps (sign-in, 1Password, ghcr.io, box token, admission).
+  `sc-adm kitchen status` keeps main's lenient read: it only shows the admission, and falls back to the default.
+- **Names only.** `KitchenDeployResult.ExtraEnv` holds `kept`, `added` (every name this run's `--env-file` set, new
+  or replacing) and `removed` names, so neither the text nor the JSON output can carry a value. Errors name keys only.
+- **`sc-adm update`** already kept the file: `UpdateKitchen` never writes it. A test now pins that.
+- **Review fixes: which lines the deploy reads.** The first version split the file into physical lines and re-quoted
+  every kept value. A double-quoted value over several lines then lost its tail, and a line inside it such as `FRAG=…`
+  became a kept setting whose name was part of a value; single-quoted values gained literal quotes, and bare
+  backslashes changed meaning. Two ways out: a full parser that follows systemd's `EnvironmentFile=` state machine
+  (quotes, escapes, continuations over lines, comment continuations), or a strict reader that knows only lines whose
+  meaning is plain and refuses the deploy on any other. The strict reader is smaller and cannot misread: it accepts
+  comments (not ending in a backslash), blank lines, and one-line `NAME=value` with the value in double quotes (escapes
+  `\"`, `\\`, `\$`, `` \` `` only), in single quotes (no backslash), or bare (no quote, no backslash); whitespace
+  around the name is allowed, as systemd allows it. Any other line, `\r` included, refuses with its line number, never
+  its content. A kept line is written back byte for byte from what was read; only the lines of this run's
+  `--env-file` are quoted by the deploy. (Round 2 below: status and admission went back to main's reader.)
+- **Review fixes: refusals before writes.** For an existing Kitchen the record (which may carry a new hostname) is
+  saved only after the file is read, parsed and every refusal of the deploy is past (network admission on the
+  internet, the 1Password check), and the setup script runs after the read too. Starting a stopped Machine still comes
+  first, because the file cannot be read otherwise. A new Kitchen's record is still saved before its Machine is made.
+- **Review fixes: overlapping deploys.** No lock: `syncApplianceFiles` already reads every checksum right before it
+  writes, so the deploy passes the file as it read it, and a checksum that differs refuses with "changed during this
+  deploy … run the deploy again" before any file is written. The window left is the one between that checksum read
+  and the write, which a lock would close; the issue asked for the simple compare. (Round 2 below moved the compare
+  before the record save.)
+- **Review fixes: output.** An `--unset-env` argument that is no setting name is named by its position, never quoted:
+  a pasted `KEY=value` would print the value. The `Extra settings …` lines come before `Changed:` / `Nothing changed.`,
+  so a run that changes nothing still ends with `Nothing changed.`, as the e2e (18d, 18g2) reads it.
+- **Round 2 review: systemd's whitespace and UTF-8.** The strict reader trimmed with `strings.TrimSpace`, which also
+  trims Unicode spaces; systemd trims only ASCII whitespace. A name followed by a non-breaking space then read as a
+  duplicate of a valid name and dropped the working line, and a non-breaking space before `#` hid the start of a
+  multi-line value. The reader now trims only space and tab and refuses a line whose name is not valid after that. A
+  line that is not valid UTF-8 is refused too, kept or in `--env-file`, because systemd logs such a value to the
+  journal. Both refusals name the line number only.
+- **Round 2 review: status and admission read as main did.** With CRLF endings systemd and main read
+  `KITCHEN_ADMISSION="network"`, but the strict reader stopped at line 1, status reported `organization`, and
+  `kitchen admission organization` then reported success without a change. `kitchenEnvValues` is main's reader again,
+  used only by status and admission; only deploy uses the strict reader. CRLF stays a refusal for deploy, as do
+  lowercase names and multi-line values: main never wrote them, and usage.html says to edit or remove the line.
+- **Round 2 review: `--env-file` errors name the line only.** A line such as a padded base64 token was split at its
+  first `=` and the error quoted the part before it, which is most of the token. `kitchenExtraEnv` now checks the name
+  itself and names the line number. `IsKitchenEnvName` is exported for it rather than parsing `--env-file` in `incusx`.
+- **Round 2 review: the compare before the record.** For an existing Kitchen the record is now saved after
+  `syncKitchenFiles`, so a refusal for a file changed meanwhile leaves the record (and a new hostname) unchanged. The
+  setup script and the `op` install still run before the compare: moving them would restructure the deploy. A write
+  of the files that fails part-way leaves the old record, and the next deploy with the same flags converges. The
+  docs now say the compare narrows the race between two deploys and does not close it: run one at a time.
+- **Round 2 review: not done.** On a first deploy `saveRecord` runs twice and `Kitchen record` appears twice in
+  Changed. The fix is one line, but the fake Incus host cannot run a first deploy (it never creates a Machine), so it
+  has no test that fails without it; it was left for a change that extends the fake.
+- **Round 3 review: noncharacters.** `utf8.ValidString` accepts noncharacters (U+FDD0 to U+FDEF, U+xFFFE and
+  U+xFFFF), which systemd's `utf8_is_valid` refuses and logs with the value. `IsKitchenEnvText` refuses them too, in
+  `--env-file` and in the kept file. Alternative: refuse every non-ASCII byte; rejected because a proxy URL or a
+  comment may carry UTF-8.
+- **Round 3 review: a value that starts with `=`.** A padded Base32 token pasted on its own line (`ABCD====`)
+  splits into a valid upper-case name and `===`, and the name, which is the token's body, reached `ExtraEnv.Added`.
+  A value that starts with `=` is now refused by line number in `--env-file` and in the kept file. Alternatives:
+  only names with a known prefix (rejected: an extra setting may be any name the deploy does not own), or a
+  heuristic on the name's shape (rejected: guesses). A real value starting with `=` is rare enough to refuse.
+- **Round 5 review: kept lines have no size limit.** A 64 KiB `--env-file` line is written with two quotes, so the
+  same limit on kept lines refused the deploy's own output on the next run, and main wrote longer lines. Only
+  `--env-file` lines are limited now (`KitchenEnvMaxLine`); a kept line is copied as it is.
+- **Round 5 review: a padding line can be removed.** Main wrote `KITCHEN_NOTE===` as `KITCHEN_NOTE="=="`, which
+  the kept-file guard refused, even with `--unset-env KITCHEN_NOTE`. The guard now skips a name this run unsets or
+  replaces, so `--unset-env` is the way out; without it the deploy still refuses by line number rather than print a
+  name that may be a token's body. Alternative: keep the line and leave its name out of the output; rejected
+  because it adds an unnamed count to the JSON for a rare line.
+- **Round 4 review: the padding guard narrowed.** Refusing every value that starts with `=` broke what main
+  takes: `KITCHEN_NOTE==literal` in `--env-file`, and an owned value such as a simulated token `=test-token` in the
+  kept file. The guard now refuses only a value of nothing but `=` (the padding a token on its own line leaves), and
+  in the kept file only for extra settings, the ones reported by name. Alternative: no guard; rejected because the
+  token's body would be printed.
+- **Round 4 review: size and NUL.** systemd logs an assignment over its size limit (near `ARG_MAX`) with the value,
+  and refuses a whole file with a NUL. `IsKitchenEnvText` refuses a line over 64 KiB (the Kitchen's secret limit,
+  far below systemd's) and a NUL. Alternative: systemd's exact limit; rejected because it depends on the Machine's
+  `ARG_MAX`.
+- **Round 3 review: docs.** A new `--launch-project` is created before the env file is read; the docs now say so
+  rather than moving the project step.
+
 ## 2026-12-25: the machine side of Workstations (#612)
 
 ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, the pure `Converge`, T3, the service, the installer) and `internal/cli/workstation.go`. Choices the ADR does not make:

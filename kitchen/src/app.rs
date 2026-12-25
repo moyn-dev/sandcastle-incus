@@ -6,9 +6,11 @@ use tower_http::compression::CompressionLayer;
 use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
 
 use crate::actions::github::GitHubTokenNeeded;
+use crate::actions::links::web::Fetcher;
 use crate::actions::{attention, pull_refresh, warnings};
 use crate::config::attention::Attention;
 use crate::config::github::GitHub;
+use crate::config::links::Links;
 use crate::config::pull_refresh::PullRefresh;
 use crate::http::cli_json;
 use crate::http::handlers::github_sign_in;
@@ -26,6 +28,15 @@ pub fn configure() -> ApplicationBuilder {
             }
         })
         .with_migrations(migrations())
+        // The client for article previews (#613): one for the application, with its guard.
+        .with_services(|app| {
+            app.singleton(async |app| Ok(Fetcher::new(app.config().section::<Links>())));
+        })
+        // At boot, so the addresses it refuses are logged at start.
+        .booted(async |app| {
+            app.resolve::<Fetcher>().await?;
+            Ok(())
+        })
         .with_schema(laravel::db::schema!("database/schema"))
         .with_auth(|auth, _| {
             auth.session::<model::Users<User>>();

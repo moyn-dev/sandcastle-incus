@@ -1,5 +1,5 @@
-//! The repositories a preview offers (ADR-0008, decision 10): those the post links to or the
-//! summary names, each asked of GitHub with the person's own token. Only a repository that exists
+//! The repositories a preview offers (ADR-0008, decision 10): those the post or article links to
+//! or the summary names, each asked of GitHub with the person's own token. Only a repository that exists
 //! and is public is offered, under the name GitHub answers, so the preview never names a private
 //! one and a Link Box can clone each without a token.
 
@@ -7,21 +7,32 @@ use laravel::auth::social::Token;
 use laravel::http::client;
 use serde::Deserialize;
 
+use super::material::Content;
 use super::summary::{MAX_REPOSITORIES, is_repository_name};
-use super::x::Thread;
 use crate::actions::github::{self, Repository};
 
-/// `owner/name` of every `github.com` repository link in the thread, in order, once each.
-pub fn linked_in(thread: &Thread) -> Vec<String> {
-    let mut names = Vec::new();
-    for post in &thread.posts {
-        let words = post.text.split_whitespace().map(str::to_owned);
-        for url in post.links.iter().cloned().chain(words) {
-            if let Some(name) = github_repository(&url)
-                && !names.iter().any(|known: &String| known.eq_ignore_ascii_case(&name))
-            {
-                names.push(name);
+/// `owner/name` of every `github.com` repository link in the content, in order, once each.
+pub fn linked_in(content: &Content) -> Vec<String> {
+    let mut urls: Vec<&str> = Vec::new();
+    match content {
+        Content::Thread(thread) => {
+            for post in &thread.posts {
+                urls.extend(post.links.iter().map(String::as_str));
+                urls.extend(post.text.split_whitespace());
             }
+        }
+        Content::Page(page) => {
+            urls.extend(page.links.iter().map(String::as_str));
+            urls.extend(page.text.split_whitespace());
+        }
+        Content::Unread(_) => {}
+    }
+    let mut names = Vec::new();
+    for url in urls {
+        if let Some(name) = github_repository(url)
+            && !names.iter().any(|known: &String| known.eq_ignore_ascii_case(&name))
+        {
+            names.push(name);
         }
     }
 
@@ -98,7 +109,7 @@ async fn public(token: &Token, repository: &Repository) -> laravel::Result<Optio
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::actions::links::x::Post;
+    use crate::actions::links::x::{Post, Thread};
 
     #[test]
     fn repository_links_in_posts_and_text_are_found_once() {
@@ -125,6 +136,6 @@ mod tests {
             ],
             cut: None,
         };
-        assert_eq!(linked_in(&thread), vec!["acme/widgets", "other/tool"]);
+        assert_eq!(linked_in(&Content::Thread(thread)), vec!["acme/widgets", "other/tool"]);
     }
 }

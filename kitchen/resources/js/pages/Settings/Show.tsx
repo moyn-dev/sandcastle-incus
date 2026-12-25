@@ -27,7 +27,7 @@ interface Props {
         jot: string;
         cleanup: string;
         statistics: string;
-        /** The Link preview of an X post (#613). */
+        /** The Link preview (#613). */
         link_previews: string;
         sign_out: string;
         github_app: string | null;
@@ -169,7 +169,7 @@ export default function Show({
                     </Row>
                     <Row action={<Link href={links.link_previews}>Open</Link>}>
                         <Link href={links.link_previews}>Link previews</Link>{' '}
-                        <span className="text-muted">an X post, its summary and a prompt for a Box</span>
+                        <span className="text-muted">an X post or article, its summary and a prompt for a Box</span>
                     </Row>
                     <Row>
                         Repository secrets{' '}
