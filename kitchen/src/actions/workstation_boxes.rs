@@ -184,19 +184,32 @@ pub async fn pair(workstation: &Workstation, word: &str, renew: bool) -> laravel
         return Ok(Err(Refusal::NotRunning));
     };
 
-    let held = workstation_links::holding(&record, 0, || async { mint_for(workstation, &record, renew).await }).await?;
+    // The mint and its row run to their end as a task of their own: a Workstation that hangs up, or
+    // the request's timeout, must never drop a minted code before its row is written, since only the
+    // row lets the reconcile revoke what the code becomes (decisions 12 and 15).
+    let (owned_workstation, owned_record) = (workstation.clone(), record.clone());
+    let held = laravel::task::spawn(async move {
+        let held = workstation_links::holding(&owned_record, 0, || async {
+            mint_for(&owned_workstation, &owned_record, renew).await
+        })
+        .await?;
+        if let Some(Ok((_, _, link))) = &held {
+            workstation_links::read_window_later(link).await?;
+        }
+        Ok::<_, laravel::Error>(held)
+    })
+    .await
+    .unwrap_or_else(|failed| std::panic::resume_unwind(failed.into_panic()))?;
     let Some(minted) = held else {
         return Ok(Err(Refusal::WindowOpen {
             retry_after: BUSY_LIMIT_RETRY_SECONDS,
         }));
     };
 
-    let (code, expires_at, link) = match minted {
+    let (code, expires_at, _link) = match minted {
         Ok(minted) => minted,
         Err(refusal) => return Ok(Err(refusal)),
     };
-    workstation_links::read_window_later(&link).await?;
-
     Ok(Ok(Paired { url, code, expires_at }))
 }
 

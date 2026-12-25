@@ -10,7 +10,7 @@ pub struct RecordWorkstationWindow {
     pub box_id: u64,
 }
 
-#[job(timeout = 3.minutes())]
+#[job(queue = "sessions", timeout = 6.minutes())]
 impl RecordWorkstationWindow {
     async fn handle(self) -> laravel::Result<()> {
         let Some(record) = BoxRecord::find(self.box_id).await? else {

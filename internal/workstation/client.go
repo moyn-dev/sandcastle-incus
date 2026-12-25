@@ -28,6 +28,10 @@ const ListTimeout = 75 * time.Second
 // callTimeout is the limit of every other request.
 const callTimeout = 30 * time.Second
 
+// PairingTimeout outlasts the Kitchen's own limit on a pairing (330 s): its `sc` calls on the Box can
+// take minutes, and a code is only worth asking for when the answer is awaited.
+const PairingTimeout = 345 * time.Second
+
 // ErrUnauthorized is the Kitchen's 401: the key is wrong, expired or its Workstation removed.
 var ErrUnauthorized = errors.New("the Kitchen does not accept this Workstation's key (expired, or the Workstation was removed): sign the machine up again with `sc workstation sign-up --replace`")
 
@@ -140,7 +144,7 @@ func (c Client) Boxes(ctx context.Context, after string) (BoxList, error) {
 
 func (c Client) Pairing(ctx context.Context, box string, renew bool) (Pairing, error) {
 	var answer Pairing
-	err := c.do(ctx, http.MethodPost, "/api/workstation/boxes/"+url.PathEscape(box)+"/pairing", map[string]bool{"renew": renew}, &answer, callTimeout)
+	err := c.do(ctx, http.MethodPost, "/api/workstation/boxes/"+url.PathEscape(box)+"/pairing", map[string]bool{"renew": renew}, &answer, PairingTimeout)
 	return answer, err
 }
 
