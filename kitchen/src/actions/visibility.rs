@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use laravel::auth::social::Token;
 use laravel::cache;
 use laravel::prelude::*;
-use laravel::time::{Timestamp, ToSpan};
+use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::actions::boxes::{self, Access, Audience};
@@ -24,19 +24,12 @@ const STORE: &str = "database";
 /// How long an answer is stored: a refusal holds until a newer answer, so it outlives any idle
 /// stretch of a launcher's Dashboard.
 const STORED_DAYS: i64 = 7;
-/// How long one write of an answer holds its lock at most, and how long another waits for it.
-const WRITING_SECONDS: i64 = 10;
 
 /// GitHub's last answer to what a person may do with a repository.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Stored {
     pub access: RepositoryAccess,
-    /// When GitHub's answer was stored. A refusal's retry and an allow's age count from it.
     pub at: Timestamp,
-    /// When the ask that gave it started, which orders answers: an answer from an earlier ask
-    /// never replaces it. An answer stored before it was kept is ordered by `at`.
-    #[serde(default)]
-    pub asked: Option<Timestamp>,
 }
 
 impl Stored {
@@ -159,11 +152,8 @@ impl<'a> Viewer<'a> {
         if let Some(known) = self.answers.get(&key) {
             return Ok(*known);
         }
-        // The time is taken once the token is in hand, which may wait for a grant's renewal.
-        let token = self.token().await?;
-        let asked_at = Timestamp::from(laravel::now());
-        let answer = github::repository_access(token, repository).await?;
-        if let Err(error) = store(self.user.id, repository, answer, asked_at).await {
+        let answer = github::repository_access(self.token().await?, repository).await?;
+        if let Err(error) = store(self.user.id, repository, answer).await {
             tracing::warn!(%repository, %error, "a repository access was not stored");
         }
         self.answers.insert(key, answer);
@@ -191,41 +181,15 @@ fn stored_key(user_id: u64, repository: &Repository) -> String {
     )
 }
 
-/// Keeps GitHub's answer to what the person may do with the repository, which a live ask with
-/// their token, started at `asked_at`, just gave. A refusal always replaces the answer stored
-/// before, as on main: when an ask started says nothing of when GitHub judged it. An allow replaces
-/// it unless that one was asked for later, so a slow allow never undoes a newer refusal, and an
-/// allow that cannot be ordered is dropped: it fails closed (ADR-0007). The answer is dated when it
-/// is stored, as before, so a refusal's retry waits from GitHub's answer.
-pub async fn store(
-    user_id: u64,
-    repository: &Repository,
-    access: RepositoryAccess,
-    asked_at: Timestamp,
-) -> laravel::Result<()> {
-    let store = cache::store(STORE)?;
-    let key = stored_key(user_id, repository);
-    let answer = Stored {
+/// Keeps GitHub's answer to what the person may do with the repository, which a live ask just
+/// gave with their token. It replaces the answer stored before, a refusal among them.
+pub async fn store(user_id: u64, repository: &Repository, access: RepositoryAccess) -> laravel::Result<()> {
+    let stored = Stored {
         access,
         at: Timestamp::from(laravel::now()),
-        asked: Some(asked_at),
     };
-    if answer.refuses() {
-        return store.put(&key, &answer, STORED_DAYS.days()).await;
-    }
-    // Compared and written under one lock, so a slower ask never writes between the two.
-    let lock = store.lock(&format!("{key}:writing"), WRITING_SECONDS.seconds());
-    lock.block(WRITING_SECONDS.seconds())
-        .get(|| async {
-            let newer = stored(user_id, repository)
-                .await?
-                .is_some_and(|stored| stored.asked.unwrap_or(stored.at) > asked_at);
-            // An allow whose write outlived the lock may race a newer refusal: it is dropped.
-            if newer || !lock.refresh().await? {
-                return Ok(());
-            }
-            store.put(&key, &answer, STORED_DAYS.days()).await
-        })
+    cache::store(STORE)?
+        .put(&stored_key(user_id, repository), &stored, STORED_DAYS.days())
         .await
 }
 

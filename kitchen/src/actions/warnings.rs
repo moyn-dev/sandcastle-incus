@@ -299,13 +299,10 @@ pub async fn dismiss(user: &User, which: Dismiss) -> laravel::Result<()> {
         }
         Dismiss::All => {
             // Only what the count counts: a hidden pull request's row keeps its dismissal as it is.
-            let rows = shown_query(user, now)
-                .filter(Warning::dismissed_at.is_null())
-                .get()
-                .await?;
-            let allowed = Allowed::of(user.id, &rows, now).await?;
-            let ids: Vec<u64> = allowed.shown(rows).iter().map(|row| row.id).collect();
-            update!(Warning::query().filter(Warning::id.is_in(ids)) {
+            // One update, as on main, leaving out only the hidden rows, so it never interleaves
+            // with "Show them again" into a state neither leaves.
+            let hidden = hidden_of(user, now).await?;
+            update!(shown_query(user, now).filter(Warning::dismissed_at.is_null() & Warning::id.is_not_in(hidden)) {
                 dismissed_at: Some(now),
             })
             .await?;
@@ -319,18 +316,23 @@ pub async fn dismiss(user: &User, which: Dismiss) -> laravel::Result<()> {
 /// pull request's row keeps its dismissal, as "Dismiss all" leaves it undismissed (ADR-0007).
 pub async fn restore(user: &User) -> laravel::Result<()> {
     let now = Timestamp::from(laravel::now());
-    let rows = Warning::query()
-        .filter(Warning::user_id.eq(user.id) & Warning::closed_at.is_null() & Warning::dismissed_at.is_not_null())
-        .get()
-        .await?;
-    let allowed = Allowed::of(user.id, &rows, now).await?;
-    let ids: Vec<u64> = allowed.shown(rows).iter().map(|row| row.id).collect();
-    update!(Warning::query().filter(Warning::id.is_in(ids)) {
+    let hidden = hidden_of(user, now).await?;
+    update!(Warning::query().filter(Warning::user_id.eq(user.id) & Warning::closed_at.is_null() & Warning::id.is_not_in(hidden)) {
         dismissed_at: None::<Timestamp>,
     })
     .await?;
 
     Ok(())
+}
+
+/// The person's open rows they may not see now (ADR-0007), which "Dismiss all" and "Show them
+/// again" leave as they are.
+async fn hidden_of(user: &User, now: Timestamp) -> laravel::Result<Vec<u64>> {
+    let rows = Warning::query()
+        .filter(Warning::user_id.eq(user.id) & Warning::closed_at.is_null())
+        .get()
+        .await?;
+    Ok(Allowed::of(user.id, &rows, now).await?.hidden.into_iter().collect())
 }
 
 /// The background tick `warnings`.

@@ -196,19 +196,14 @@ repositories' checks:
      tick judging by the launcher's own read, were built and dropped: each
      review round found a new way for them to overwrite or hold back a
      teammate's shared result.
-   - **A refusal always stands; an allow is ordered.** A refusal is stored
-     over whatever answer was there, as on main: when a request started says
-     nothing of when GitHub judged it, and a refusal over a newer allow only
-     hides. An allow keeps when its request to GitHub started (`asked`, taken
-     once the token is in hand), and `visibility::store` writes it only when
-     no answer asked later is stored and it still holds the lock
-     `repository-access:<person>:<repo>:writing`; otherwise it is dropped and
-     fails closed. So a slow allow never undoes a newer refusal. The cache has
-     no conditional write, so an allow stalled after that check, or a request
-     that read an allow just before a refusal, can still show data once; main
-     has the same races, unordered. The answer is dated (`at`) when it is
-     stored, as on main, so a refusal's 30 s retry and an allow's age count
-     from GitHub's answer.
+   - **Access answers are stored as on main.** `visibility::store` writes
+     every answer over the one before, dated when it is stored. Ordering
+     answers by when their request started was built and dropped: a request's
+     start says nothing of when GitHub judged it, and each ordering rule
+     reviewed either dropped a newer refusal or let a waiting allow win.
+     Main's races remain, no wider: a slow allow stored after a newer refusal,
+     or a request that read an allow just before a refusal, can show data once
+     until the launcher's next ask.
    - **A hidden card hides the recorded title and issue state too.** Beside a
      fresh shared status without the launcher's own allow under 80 s, the card
      leaves out the title and issue state a webhook recorded, as well as

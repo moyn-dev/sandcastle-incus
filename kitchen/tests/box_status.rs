@@ -410,36 +410,6 @@ async fn a_launcher_sees_a_coworkers_fresh_status_only_after_their_own_allow(app
     Ok(())
 }
 
-/// A refusal's retry waits from GitHub's answer, not from when a slow ask started (ADR-0007): a
-/// refusal stored 12 seconds after its ask began holds Bob's card back for 30 seconds from then,
-/// so a quick retry beside another viewer's fresh status cannot fail for the whole Box.
-#[laravel::test(app = simulated_app)]
-async fn a_slow_refusal_holds_the_retry_from_its_answer(app: Application) -> laravel::Result<()> {
-    let bob = sign_in(&app, "bob").await;
-    let machine = boxed("bob", "pull", 12, "simulated/12").await?;
-    let record = BoxRecord::first_where(BoxRecord::machine.eq(&machine))
-        .await?
-        .expect("a Box");
-    let path = format!("/boxes/{machine}/status");
-    let started = Timestamp::from(laravel::now());
-    app.travel(12.seconds());
-    visibility::store(
-        record.user_id,
-        &record.target()?.repository,
-        github::RepositoryAccess::None,
-        started,
-    )
-    .await?;
-
-    app.travel(19.seconds());
-    app.get(&path)
-        .with_cookies_from(&bob)
-        .await
-        .assert_json(json!({ "refreshing": false, "github_refused": true }));
-
-    Ok(())
-}
-
 /// A launcher's cached GitHub fields count no longer than a status is fresh (#567): 25 seconds
 /// after GitHub last let Bob read the repository, and after it stopped, his status leaves them out
 /// while GitHub is asked behind it, as a status older than 20 seconds waited for GitHub before.
@@ -752,38 +722,6 @@ async fn a_status_waits_for_no_renewal_of_a_grant(app: Application) -> laravel::
         .assert_ok()
         .assert_json(json!({ "pull": null, "stale": false, "refreshing": true }));
     renewal.release().await?;
-
-    Ok(())
-}
-
-/// A refusal stands over an allow that was asked for later (ADR-0007): when an ask started says
-/// nothing of when GitHub judged it, and a refusal over a newer allow only hides. An allow asked
-/// for before a stored refusal never undoes it.
-#[laravel::test(app = simulated_app)]
-async fn a_refusal_stands_over_an_allow_asked_later(app: Application) -> laravel::Result<()> {
-    sign_in(&app, "bob").await;
-    let machine = boxed("bob", "pull", 12, "simulated/12").await?;
-    let record = BoxRecord::first_where(BoxRecord::machine.eq(&machine))
-        .await?
-        .expect("a Box");
-    let repository = record.target()?.repository.clone();
-    let first = Timestamp::from(laravel::now());
-    app.travel(3.seconds());
-    let later = Timestamp::from(laravel::now());
-
-    visibility::store(record.user_id, &repository, github::RepositoryAccess::Read, later).await?;
-    visibility::store(record.user_id, &repository, github::RepositoryAccess::None, first).await?;
-    let kept = visibility::stored(record.user_id, &repository)
-        .await?
-        .expect("an answer");
-    assert!(kept.refuses(), "the refusal stands");
-
-    let before = first - 1.seconds();
-    visibility::store(record.user_id, &repository, github::RepositoryAccess::Read, before).await?;
-    let kept = visibility::stored(record.user_id, &repository)
-        .await?
-        .expect("an answer");
-    assert!(kept.refuses(), "an allow asked for before the refusal does not undo it");
 
     Ok(())
 }

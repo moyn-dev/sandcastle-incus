@@ -345,11 +345,8 @@ async fn refresh(
                 (None, Asker::Tick) => github::own_token_now(&person).await?.ok_or(GitHubTokenNeeded)?,
             };
             let repository = &record.target()?.repository;
-            // Taken once the token is in hand: a grant's renewal may wait under its lock, and an
-            // answer is ordered by when its request to GitHub started (ADR-0007).
-            let asked_at = now();
             let access = github::repository_access(&token, repository).await?;
-            visibility::store(person.id, repository, access, asked_at).await?;
+            visibility::store(person.id, repository, access).await?;
             if access < RepositoryAccess::Read {
                 return Ok(());
             }

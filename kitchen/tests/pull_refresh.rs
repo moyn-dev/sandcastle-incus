@@ -228,61 +228,6 @@ async fn beside_a_teammates_fresh_status_a_launchers_warning_is_hidden_until_the
     Ok(())
 }
 
-/// A slow allow never undoes a newer refusal (ADR-0007). Alice's status is stale, so the tick asks
-/// with her token. GitHub still allows her, but the answer is slow: a newer ask, started 3 seconds
-/// later, stores GitHub's refusal first. The late allow is dropped, and Alice's warning stays
-/// hidden.
-#[laravel::test(app = live_app)]
-async fn a_late_allow_never_undoes_a_newer_refusal(app: Application) -> laravel::Result<()> {
-    let http = github_with_pull_21();
-    let alice = alice_through_github(&app).await;
-    let record = boxed("alice", "alice-kitchen-7", "issues", 7, "issues/7").await?;
-    let _processes = listed(&["alice-kitchen-7"], &[]).await;
-    app.tick("pull-refresh").await?;
-    app.tick("warnings").await?;
-    assert_eq!(warnings_count(&app, &alice).await, 1);
-
-    app.travel(3.minutes());
-    let asked_access = || {
-        http.sent()
-            .iter()
-            .filter(|request| request.url().ends_with("/repos/moyn-dev/kitchen"))
-            .count()
-    };
-    let before = asked_access();
-    // The allow's answer is held back while the newer refusal is stored.
-    let stored = format!("repository-access:{}:moyn-dev/kitchen", record.user_id);
-    let slow = cache::store("database")?.lock(&format!("{stored}:writing"), 1.minutes());
-    assert!(slow.acquire().await?);
-    let newer_refusal = async {
-        let store = cache::store("database")?;
-        while asked_access() == before {
-            tokio::task::yield_now().await;
-        }
-        app.travel(3.seconds());
-        let refusal = visibility::Stored {
-            access: github::RepositoryAccess::None,
-            at: Timestamp::from(laravel::now()),
-            asked: None,
-        };
-        store.put(&stored, &refusal, 7.days()).await?;
-        slow.release().await?;
-        Ok::<(), laravel::Error>(())
-    };
-    let (ticked, refused) = tokio::join!(app.tick("pull-refresh"), newer_refusal);
-    ticked?;
-    refused?;
-
-    let kept = visibility::stored(record.user_id, &record.target()?.repository)
-        .await?
-        .expect("an answer");
-    assert!(kept.refuses(), "the newer refusal stands");
-    app.tick("warnings").await?;
-    assert_eq!(warnings_count(&app, &alice).await, 0);
-
-    Ok(())
-}
-
 #[laravel::test(app = switched_off_app)]
 async fn switched_off_the_tick_asks_github_nothing(app: Application) -> laravel::Result<()> {
     let http = github_with_pull_21();

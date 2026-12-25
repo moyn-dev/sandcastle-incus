@@ -5,6 +5,24 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-25: Access answers are stored as on main; bulk Warnings actions are one update (#554)
+
+- **What.** `visibility::store` is main's again: every answer replaces the one before, dated when
+  stored. The `asked` field, the `:writing` lock and their tests are gone
+  (`a_late_allow_never_undoes_a_newer_refusal`, `a_refusal_stands_over_an_allow_asked_later`,
+  `a_slow_refusal_holds_the_retry_from_its_answer`). `pull_status::refresh` and
+  `visibility::repository_access` take no start time.
+- **Why.** The review of e74fd572 showed the ordering's own lock was a regression: an allow waiting
+  250 ms for it could overwrite a refusal main would keep, and the wait could exhaust a card's
+  refresh budget and set the Box-wide failure marker. Each ordering rule since round 3 failed a
+  review. The race it was for, a slow allow stored after a newer refusal, is main's, so dropping
+  the ordering leaves main's behaviour, not a regression.
+- **Bulk Warnings actions.** "Dismiss all" and "Show them again" selected the visible rows and then
+  updated them by id, so the two could interleave into a state main cannot reach (one row shown,
+  one dismissed). Each is now one update with main's filter that leaves out the person's hidden
+  rows (`hidden_of`). No test drives two requests into that interleaving; the existing tests of
+  hidden rows keeping their dismissals pass.
+
 ## 2026-12-25: A refusal always stands; only an allow is ordered (#554)
 
 - **What.** `visibility::store` writes a refusal unconditionally, as main does, and orders only
