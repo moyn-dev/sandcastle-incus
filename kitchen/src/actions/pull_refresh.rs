@@ -4,7 +4,9 @@
 //!
 //! The tick reads and writes nothing of a status itself. For each Box it picks it runs the card's
 //! own ask ([`pull_status::refresh_now`]), so a background refresh is a card of the launcher that
-//! was open: the same lock, deadline, repository check, keys and failure handling. It adds only:
+//! was open: the same lock, deadline, repository check, keys and failure handling. Beside a status
+//! younger than [`STALE_SECONDS`], which a teammate's card keeps fresh, that ask is the
+//! launcher's access alone and writes no status. It adds only:
 //!
 //! - **Which Boxes.** Running Boxes of the kept listing (`sc::kept`, never a new `sc ls`) whose
 //!   launcher's own read ([`pull_status::launcher_read_at`]: the status, no later than their

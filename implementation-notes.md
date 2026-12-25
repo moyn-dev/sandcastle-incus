@@ -7,6 +7,28 @@ decisions live in `docs/adr/`. Newest first.
 
 ## 2026-12-25: The Kitchen's App asks for `checks: read` and `statuses: read` (#554)
 
+- **Review round 3: renew the launcher's allow with an access-only ask.** The
+  premise of rounds 1 and 2 was that renewing the launcher's allow needs the
+  full status ask with their token. It also wrote shared state: the status
+  (its `checks` included) and the Box-wide 30 s failure gate. So a tokenless
+  launcher's poll held a teammate's card stale, and a launcher whose token
+  reads the repository but not its checks rewrote a teammate's failing result,
+  which closed a dismissed warning and reopened it undismissed. The allow
+  only ever came from `github::repository_access`, the first request of that
+  ask. So `pull_status` now has `Asks::Access`, which makes only that request
+  and stores only the allow or refusal under the Box's stored target. The
+  card uses it behind a fresh status it may not show the launcher. The tick
+  uses it while the shared status is younger than `pull_refresh::STALE_SECONDS`
+  (a status that new is what the tick would write anyway). Its lock
+  (`<key>:access`) and failure gate (`<key>:access-failed`, the card's only)
+  are its own. Alternatives: keep the full ask and skip writing on the
+  launcher's path (rejected: the ask still spends up to 48 requests for one
+  answer and can still fail into the gate); a per-launcher failure gate on
+  the full ask (rejected: the `checks` rewrite stays). One residual: a
+  launcher's card or the tick behind a status older than that still asks the
+  status with their token, as on main. A single "Dismiss" now applies the
+  same visibility filter as "Dismiss all": a hidden row is a `404`.
+
 - **thieso2's decisions (2026-12-25) on what the checks expose.** (1) Agents in
   Boxes may read check results through a launcher token or a repository's
   reviewed grant: no code change. (2) A launcher who lost a repository must

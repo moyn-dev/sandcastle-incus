@@ -175,16 +175,27 @@ repositories' checks:
      (`pull_status::launcher_read_at`: the status, no later than their allow),
      not by the status's age: a teammate's open card keeps the shared status
      fresh, and the tick still asks with the launcher's token every 2 minutes,
-     as for a Box nobody views, so their allow is renewed. A launcher
+     so their allow is renewed. Where the shared status is younger than the
+     tick's 2 minutes it asks **only the repository's access**
+     (`github::repository_access`, the one request the allow already came
+     from) and stores the allow or refusal; it writes no status, no `checks`
+     and no `<key>:failed`, so a launcher whose token reads the repository but
+     not its checks cannot rewrite a teammate's failing result and reopen a
+     dismissed warning as a new row. A single "Dismiss" judges its row like
+     "Dismiss all": a hidden row is a `404`. A launcher
      without a token (signed out, app mode after a restart) or in a long
      backoff loses the warning until their next ask.
    - **The card** (`pull_status::of`): a fresh status (under 20 s) is given to
      its launcher without asking only on an allow younger than 80 s
      (`OWN_ALLOW_SECONDS`, the 20 s freshness plus the 60 s deadline of one
      ask, so the launcher's own asks always qualify). Otherwise the card hides
-     GitHub's fields (`github_hidden`) and asks behind, as for an older
-     status. `card_would_ask` reads the same rule, so the tick asks where the
-     card would.
+     GitHub's fields (`github_hidden`). Behind a fresh status it asks the
+     repository's access alone (`Asks::Access`, its own lock `<key>:access`
+     and its own launcher-only gate `<key>:access-failed`), never the status,
+     so a launcher without a token, whose ask fails, never sets the Box-wide
+     30 s gate that would hold another viewer's card stale; behind an older
+     status it asks as before. `card_would_ask` reads the same rule, so the
+     tick asks where the card would.
    - **Residual window**: a launcher who lost access sees a failing-check
      warning for at most 10 minutes after their last allow, and a fresh
      status on their card for at most 80 s after it. That is GitHub's last

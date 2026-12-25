@@ -1135,3 +1135,26 @@ async fn another_readable_box_of_the_launcher_shows_what_a_refused_one_lists(app
 
     Ok(())
 }
+
+/// A single "Dismiss" judges the row as "Dismiss all" does: from a Warnings tab opened while
+/// allowed, a warning hidden since is not found, and keeps no dismissal once GitHub allows her again.
+#[laravel::test(app = simulated_app)]
+async fn dismissing_one_hidden_warning_is_not_found(app: Application) -> laravel::Result<()> {
+    let ada = sign_in(&app, &ada_with_pull(true)).await;
+    let (record, _) = launched_box("ada", "demo", 1).await?;
+    let answer: Answer = Arc::new(Mutex::new(t3(json!([]))));
+    let _processes = sandcastle_of(&fleet(&["ada-demo-1"]), &answer);
+    card(&app, &ada, &record).await;
+    app.tick("warnings").await?;
+    let failing = ids(&app, &ada).await;
+    assert_eq!(failing.len(), 1);
+
+    ada_may(&record, "moyn-dev/demo", RepositoryAccess::None).await?;
+    dismiss(&app, &ada, failing[0]).await.assert_not_found();
+    assert!(Warning::find(failing[0]).await?.unwrap().dismissed_at.is_none());
+
+    ada_may(&record, "moyn-dev/demo", RepositoryAccess::Write).await?;
+    assert_eq!(count(&app, &ada).await, 1, "not dismissed unseen");
+
+    Ok(())
+}

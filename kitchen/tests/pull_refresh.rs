@@ -179,6 +179,67 @@ async fn a_teammates_card_keeps_no_launchers_allow_from_being_renewed(app: Appli
     Ok(())
 }
 
+/// Ivy's token reads the repository but not its failing checks (a sign-in App without check
+/// permissions), while a teammate's card keeps the failing status fresh. The tick renews her allow
+/// alone and writes nothing of the status, so her dismissed warning stays the same, dismissed
+/// occurrence (ADR-0007).
+#[laravel::test(app = simulated_app)]
+async fn renewing_an_allow_beside_a_teammates_status_keeps_its_checks_and_a_dismissal(
+    app: Application,
+) -> laravel::Result<()> {
+    let ivy = simulated_sign_in(&app, "ivy-refresh", "moyn-dev/kitchen#12").await;
+    let record = boxed("ivy-refresh", "ivy-kitchen-12", "pull", 12, "simulated/12").await?;
+    let _processes = listed(&["ivy-kitchen-12"], &[]).await;
+    app.tick("pull-refresh").await?;
+    app.tick("warnings").await?;
+    let row = Warning::first_where(Warning::user_id.eq(record.user_id))
+        .await?
+        .expect("a warning");
+    app.post("/warnings/dismissals")
+        .with_cookies_from(&ivy)
+        .json(json!({ "warning": row.id }))
+        .await;
+    let teammates = status_of("ivy-kitchen-12").await?.expect("kept");
+
+    let ivy = simulated_sign_in(&app, "ivy-refresh", "").await;
+    let key = format!("box-status:{}:{}", record.machine, record.target()?);
+    for _ in 0..12 {
+        app.travel(1.minutes());
+        let fresh = pull_status::BoxStatus {
+            checked_at: Some(Timestamp::from(laravel::now())),
+            ..teammates.clone()
+        };
+        cache::store("database")?.put(&key, &fresh, 7.days()).await?;
+        app.tick("pull-refresh").await?;
+        app.tick("warnings").await?;
+    }
+
+    assert_eq!(warnings_count(&app, &ivy).await, 0, "still dismissed");
+    app.get("/warnings")
+        .with_cookies_from(&ivy)
+        .await
+        .assert_inertia()
+        .equals("dismissed", 1)
+        .etc();
+    assert_eq!(
+        Warning::query()
+            .filter(Warning::user_id.eq(record.user_id))
+            .get()
+            .await?
+            .len(),
+        1,
+        "one occurrence"
+    );
+    let kept = status_of("ivy-kitchen-12").await?.expect("kept");
+    assert_eq!(
+        kept.pull.map(|pull| pull.checks),
+        Some(pull_status::Checks::Failing),
+        "the teammate's checks"
+    );
+
+    Ok(())
+}
+
 #[laravel::test(app = switched_off_app)]
 async fn switched_off_the_tick_asks_github_nothing(app: Application) -> laravel::Result<()> {
     let http = github_with_pull_21();

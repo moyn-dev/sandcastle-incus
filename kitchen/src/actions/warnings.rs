@@ -283,15 +283,19 @@ pub async fn dismiss(user: &User, which: Dismiss) -> laravel::Result<()> {
     let now = Timestamp::from(laravel::now());
     match which {
         Dismiss::One(id) => {
-            let changed = update!(Warning::query().filter(
-                Warning::id.eq(id) & Warning::user_id.eq(user.id) & Warning::closed_at.is_null()
-            ) {
+            let rows = Warning::query()
+                .filter(Warning::id.eq(id) & Warning::user_id.eq(user.id) & Warning::closed_at.is_null())
+                .get()
+                .await?;
+            // A row the person may not see now is one they cannot dismiss, as "Dismiss all" skips it.
+            let allowed = Allowed::of(user.id, &rows, now).await?;
+            if allowed.shown(rows).is_empty() {
+                return Err(laravel::abort(404));
+            }
+            update!(Warning::query().filter(Warning::id.eq(id)) {
                 dismissed_at: Some(now),
             })
             .await?;
-            if changed == 0 {
-                return Err(laravel::abort(404));
-            }
         }
         Dismiss::All => {
             // Only what the count counts: a hidden pull request's row keeps its dismissal as it is.
