@@ -279,3 +279,68 @@ func TestDeployKitchenRefusedRenameKeepsTheRecord(t *testing.T) {
 		t.Fatalf("a refused rename changed the record to %+v, wrote %v", *host.record(t), host.machine.writes)
 	}
 }
+
+// systemd trims only ASCII whitespace and reads a line that is not UTF-8
+// into the journal. A non-breaking space around a name, or bytes that are
+// not UTF-8, refuse the deploy by line number: read leniently, the first
+// would pass for a valid name and drop the working line, and the second
+// would be kept.
+func TestDeployKitchenRefusesNonASCIISpaceAndInvalidUTF8(t *testing.T) {
+	host, _ := deployKitchenWithProxy(t)
+	creator := TenantCreator{Server: host}
+	kept0 := host.machine.files[KitchenEnvPath]
+	line := strings.Count(kept0, "\n") + 1
+	for name, entry := range map[string]string{
+		"a non-breaking space before =":      "KITCHEN_PROXY_URL =\"http://leaked\"\n",
+		"a non-breaking space before a name": " KITCHEN_OTHER=leaked\n",
+		"a non-breaking space before a #":    " #=\"leaked\n",
+		"a value that is not UTF-8":          "KITCHEN_BYTES=\"leaked\xff\"\n",
+		"a comment that is not UTF-8":        "# leaked \xfe\n",
+	} {
+		host.machine.files[KitchenEnvPath] = kept0 + entry
+		host.machine.writes = nil
+		_, err := creator.DeployKitchen(context.Background(), kitchenTestRequest("s3cret"))
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("line %d of %s", line, KitchenEnvPath)) || strings.Contains(err.Error(), "leaked") {
+			t.Errorf("%s: err = %v, want a refusal by line %d without content", name, err, line)
+		}
+		if len(host.machine.writes) != 0 {
+			t.Errorf("%s: a refused deploy wrote %v", name, host.machine.writes)
+		}
+	}
+}
+
+// Status and admission read the file as they always did: with CRLF line
+// endings, which systemd reads as LF, KITCHEN_ADMISSION="network" is network.
+func TestKitchenStatusAndAdmissionReadCRLF(t *testing.T) {
+	host, _ := deployKitchenWithProxy(t)
+	creator := TenantCreator{Server: host}
+	host.machine.files[KitchenEnvPath] = strings.ReplaceAll(
+		strings.Replace(host.machine.files[KitchenEnvPath], `KITCHEN_ADMISSION="organization"`, `KITCHEN_ADMISSION="network"`, 1),
+		"\n", "\r\n")
+	status, err := creator.KitchenStatus(context.Background(), "sc2", "acme")
+	if err != nil || status.Admission != "network" {
+		t.Fatalf("status = %+v, err = %v; want network", status, err)
+	}
+	change, err := creator.SetKitchenAdmission("sc2", "acme", "organization")
+	if err != nil || change.Previous != "network" || !change.Changed {
+		t.Fatalf("change = %+v, err = %v; want network changed to organization", change, err)
+	}
+}
+
+// A rename refused because the environment file changed during the deploy
+// leaves the record on the old hostname: the compare comes before the save.
+func TestDeployKitchenConcurrentChangeKeepsTheRecord(t *testing.T) {
+	host, _ := deployKitchenWithProxy(t)
+	recorded := *host.record(t)
+	host.machine.beforeSum = func() {
+		host.machine.files[KitchenEnvPath] += `KITCHEN_DAILY_PAGE_FETCHES="50"` + "\n"
+	}
+	renamed := kitchenTestRequest("s3cret")
+	renamed.Hostname = "cook.example.com"
+	if _, err := (TenantCreator{Server: host}).DeployKitchen(context.Background(), renamed); err == nil || !strings.Contains(err.Error(), "changed during this deploy") {
+		t.Fatalf("err = %v, want the overlapping write refused", err)
+	}
+	if *host.record(t) != recorded {
+		t.Fatalf("a refused rename changed the record to %+v", *host.record(t))
+	}
+}

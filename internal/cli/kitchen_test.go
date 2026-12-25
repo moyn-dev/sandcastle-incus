@@ -872,6 +872,24 @@ func TestKitchenDeployTakesAGitHubAddressAndExtraSettings(t *testing.T) {
 			t.Errorf("%s: err = %v, deploys = %d", name, err, len(refused.deploys))
 		}
 	}
+	// A refused line is named by its number, never its content: a padded
+	// token pasted on a line of its own would split at its first =.
+	for name, content := range map[string]string{
+		"a padded token on its own line": "# proxy\nc2stcHJveHktczNjcmV0LXRva2Vu==\n",
+		"a value that is not UTF-8":      "# proxy\nKITCHEN_PROXY_API_KEY=s3cret\xff\n",
+		"a lowercase name":               "# proxy\nkitchen_proxy=s3cret\n",
+	} {
+		if err := os.WriteFile(envFile, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		refused := &fakeKitchenManager{}
+		_, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: refused},
+			kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret, "--no-publish", "--env-file", envFile)...)
+		if err == nil || len(refused.deploys) != 0 || !strings.Contains(err.Error(), "line 2") ||
+			strings.Contains(err.Error(), "c2stcHJve") || strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "kitchen_proxy") {
+			t.Errorf("%s: err = %v, deploys = %d", name, err, len(refused.deploys))
+		}
+	}
 	refused := &fakeKitchenManager{}
 	if _, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: refused},
 		kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret, "--no-publish", "--github-url", "github.example.com")...); err == nil || len(refused.deploys) != 0 {

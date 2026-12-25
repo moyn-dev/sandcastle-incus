@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -403,7 +404,9 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 }
 
 // kitchenExtraEnv reads --env-file: KEY=value lines for settings the deploy
-// has no flag for. A value is taken as written, to the end of the line.
+// has no flag for. A value is taken as written, to the end of the line. A
+// line it refuses is named by its number, never its content: a token pasted
+// on a line of its own would otherwise reach the output.
 func kitchenExtraEnv(path string) ([]incusx.KitchenEnvLine, error) {
 	if path = strings.TrimSpace(path); path == "" {
 		return nil, nil
@@ -418,11 +421,15 @@ func kitchenExtraEnv(path string) ([]incusx.KitchenEnvLine, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		key, value, ok := strings.Cut(line, "=")
-		if !ok {
-			return nil, fmt.Errorf("%s line %d is not KEY=value", path, number+1)
+		// systemd logs a value that is not UTF-8 to the journal.
+		if !utf8.ValidString(line) {
+			return nil, fmt.Errorf("%s line %d is not valid UTF-8", path, number+1)
 		}
-		extra = append(extra, incusx.KitchenEnvLine{Key: strings.TrimSpace(key), Value: strings.TrimSpace(value)})
+		key, value, ok := strings.Cut(line, "=")
+		if key = strings.TrimSpace(key); !ok || !incusx.IsKitchenEnvName(key) {
+			return nil, fmt.Errorf("%s line %d is not KEY=value with a setting name of capital letters, digits and _", path, number+1)
+		}
+		extra = append(extra, incusx.KitchenEnvLine{Key: key, Value: strings.TrimSpace(value)})
 	}
 	if err := incusx.ValidateKitchenExtraEnv(extra); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)

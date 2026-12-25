@@ -16338,8 +16338,7 @@ thieso2 decided that a redeploy keeps the extra settings the Kitchen already has
   `\"`, `\\`, `\$`, `` \` `` only), in single quotes (no backslash), or bare (no quote, no backslash); whitespace
   around the name is allowed, as systemd allows it. Any other line, `\r` included, refuses with its line number, never
   its content. A kept line is written back byte for byte from what was read; only the lines of this run's
-  `--env-file` are quoted by the deploy. `sc-adm kitchen status` and `kitchen admission` read the entries before the
-  first unknown line and ignore the rest, so they never fail on a hand edit.
+  `--env-file` are quoted by the deploy. (Round 2 below: status and admission went back to main's reader.)
 - **Review fixes: refusals before writes.** For an existing Kitchen the record (which may carry a new hostname) is
   saved only after the file is read, parsed and every refusal of the deploy is past (network admission on the
   internet, the 1Password check), and the setup script runs after the read too. Starting a stopped Machine still comes
@@ -16347,10 +16346,33 @@ thieso2 decided that a redeploy keeps the extra settings the Kitchen already has
 - **Review fixes: overlapping deploys.** No lock: `syncApplianceFiles` already reads every checksum right before it
   writes, so the deploy passes the file as it read it, and a checksum that differs refuses with "changed during this
   deploy … run the deploy again" before any file is written. The window left is the one between that checksum read
-  and the write, which a lock would close; the issue asked for the simple compare.
+  and the write, which a lock would close; the issue asked for the simple compare. (Round 2 below moved the compare
+  before the record save.)
 - **Review fixes: output.** An `--unset-env` argument that is no setting name is named by its position, never quoted:
   a pasted `KEY=value` would print the value. The `Extra settings …` lines come before `Changed:` / `Nothing changed.`,
   so a run that changes nothing still ends with `Nothing changed.`, as the e2e (18d, 18g2) reads it.
+- **Round 2 review: systemd's whitespace and UTF-8.** The strict reader trimmed with `strings.TrimSpace`, which also
+  trims Unicode spaces; systemd trims only ASCII whitespace. A name followed by a non-breaking space then read as a
+  duplicate of a valid name and dropped the working line, and a non-breaking space before `#` hid the start of a
+  multi-line value. The reader now trims only space and tab and refuses a line whose name is not valid after that. A
+  line that is not valid UTF-8 is refused too, kept or in `--env-file`, because systemd logs such a value to the
+  journal. Both refusals name the line number only.
+- **Round 2 review: status and admission read as main did.** With CRLF endings systemd and main read
+  `KITCHEN_ADMISSION="network"`, but the strict reader stopped at line 1, status reported `organization`, and
+  `kitchen admission organization` then reported success without a change. `kitchenEnvValues` is main's reader again,
+  used only by status and admission; only deploy uses the strict reader. CRLF stays a refusal for deploy, as do
+  lowercase names and multi-line values: main never wrote them, and usage.html says to edit or remove the line.
+- **Round 2 review: `--env-file` errors name the line only.** A line such as a padded base64 token was split at its
+  first `=` and the error quoted the part before it, which is most of the token. `kitchenExtraEnv` now checks the name
+  itself and names the line number. `IsKitchenEnvName` is exported for it rather than parsing `--env-file` in `incusx`.
+- **Round 2 review: the compare before the record.** For an existing Kitchen the record is now saved after
+  `syncKitchenFiles`, so a refusal for a file changed meanwhile leaves the record (and a new hostname) unchanged. The
+  setup script and the `op` install still run before the compare: moving them would restructure the deploy. A write
+  of the files that fails part-way leaves the old record, and the next deploy with the same flags converges. The
+  docs now say the compare narrows the race between two deploys and does not close it: run one at a time.
+- **Round 2 review: not done.** On a first deploy `saveRecord` runs twice and `Kitchen record` appears twice in
+  Changed. The fix is one line, but the fake Incus host cannot run a first deploy (it never creates a Machine), so it
+  has no test that fails without it; it was left for a change that extends the fake.
 
 ## 2026-12-25: the machine side of Workstations (#612)
 

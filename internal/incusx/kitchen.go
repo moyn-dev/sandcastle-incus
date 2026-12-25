@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/lxc/incus/v6/shared/api"
 	localtls "github.com/lxc/incus/v6/shared/tls"
@@ -199,6 +200,10 @@ const (
 )
 
 var kitchenEnvKey = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
+
+// IsKitchenEnvName reports whether key is a name the Kitchen's environment
+// file holds: capital letters, digits and _.
+func IsKitchenEnvName(key string) bool { return kitchenEnvKey.MatchString(key) }
 
 // kitchenExtraEnvRefusal says why a name cannot be an extra setting: the
 // environment file cannot hold it, or the deploy writes it itself and its
@@ -620,13 +625,21 @@ func parseKitchenEnv(env string) ([]KitchenEnvLine, error) {
 	return entries, nil
 }
 
+// kitchenEnvSpace is the whitespace systemd trims around a name and a value;
+// \r and \n never reach parseKitchenEnvLine.
+const kitchenEnvSpace = " \t"
+
 // parseKitchenEnvLine reads one line; an empty key with ok is a blank line
 // or a comment.
 func parseKitchenEnvLine(raw string) (key, value string, ok bool) {
-	if strings.ContainsRune(raw, '\r') {
+	// A carriage return or invalid UTF-8 is refused: systemd logs a value it
+	// cannot read as UTF-8 to the journal.
+	if strings.ContainsRune(raw, '\r') || !utf8.ValidString(raw) {
 		return "", "", false
 	}
-	line := strings.TrimSpace(raw)
+	// systemd trims ASCII whitespace only; a non-breaking space stays part
+	// of the name and then fails kitchenEnvKey.
+	line := strings.Trim(raw, kitchenEnvSpace)
 	switch {
 	case line == "":
 		return "", "", true
@@ -635,10 +648,10 @@ func parseKitchenEnvLine(raw string) (key, value string, ok bool) {
 		return "", "", !strings.HasSuffix(line, `\`)
 	}
 	key, value, found := strings.Cut(line, "=")
-	if key = strings.TrimSpace(key); !found || !kitchenEnvKey.MatchString(key) {
+	if key = strings.Trim(key, kitchenEnvSpace); !found || !kitchenEnvKey.MatchString(key) {
 		return "", "", false
 	}
-	value = strings.TrimSpace(value)
+	value = strings.Trim(value, kitchenEnvSpace)
 	switch {
 	case value == "":
 		return key, "", true
@@ -682,11 +695,20 @@ func kitchenEnvMap(lines []KitchenEnvLine) map[string]string {
 	return values
 }
 
-// kitchenEnvValues reads the values of the entries it knows, up to the first
-// line it does not: for a reader that must not fail on a hand-edited file.
+// kitchenEnvValues reads the double-quoted values of an environment file as
+// kitchenEnv writes them, skipping every other line, for status and
+// admission. It is the reader they have always used, kept as it was: it
+// trims a CRLF line as systemd does, where parseKitchenEnv refuses it.
 func kitchenEnvValues(env string) map[string]string {
-	entries, _ := parseKitchenEnv(env)
-	return kitchenEnvMap(entries)
+	values := map[string]string{}
+	for _, line := range strings.Split(env, "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok || len(value) < 2 || !strings.HasPrefix(value, `"`) || !strings.HasSuffix(value, `"`) {
+			continue
+		}
+		values[key] = strings.NewReplacer(`\\`, `\`, `\"`, `"`).Replace(value[1 : len(value)-1])
+	}
+	return values
 }
 
 // kitchenEnvOnMachine reads the environment file on the Kitchen's running
@@ -1391,7 +1413,8 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 	// A new Kitchen's record is written before the Machine is made, so a
 	// deploy that fails later finds its own Machine again on the next run. An
 	// existing Kitchen's record, which may name a new hostname, waits until
-	// the environment file is read and every refusal is past.
+	// the environment file is read, every refusal is past and the files are
+	// written, so a refusal for a file changed meanwhile leaves it too.
 	if plan.Existing == nil {
 		if err := saveRecord(); err != nil {
 			return result, err
@@ -1476,12 +1499,12 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 		result.GHCRPullUser = strings.TrimSpace(settings.GHCRPullUser)
 		result.GHCRPullKept = !givenGHCRPull
 	}
-	if err := saveRecord(); err != nil {
-		return result, err
-	}
 	c.log("install the Kitchen, sc, the environment and the units")
 	written, restart, err := syncKitchenFiles(psrv, plan.Machine, kitchenFiles(plan, settings, binaries), map[string]string{KitchenEnvPath: env})
 	if err != nil {
+		return result, err
+	}
+	if err := saveRecord(); err != nil {
 		return result, err
 	}
 	result.Changed = append(result.Changed, written...)
