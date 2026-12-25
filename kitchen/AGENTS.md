@@ -370,7 +370,7 @@ Checked against the bundled docs. Re-check them after an upgrade.
 - **Launch** is `launch/link.rs` (`start_link`, job `LaunchLinkBox`), its own path beside `run.rs` with the shared `machine`, `send_files` and `pair`. The Box is found by `(user_id, link_url)`, never by name; the name is `<login>-x-<id in base 36>`, then `-i<n>`. The Launch deletes the draft. The draft's prompt is the first message, the framed material is `~/.kitchen-setup/thread/source.md`.
 - **The volume check** asks `sc shared-volumes`, never the Box, at every Launch before anything is handed over: `no_shared_volumes` and only read-only `sc-platform`/`sc-keys` and the `scratch` device that `sc` marks `own_scratch` (a missing field is no).
 - **`POST /api/link/read`** (`links::read`) takes `secret` and `url`. The read secret is stored as its SHA-256, replaced by each Launch, and opens no GitHub path; a renewal secret does not read. X answers are cached until midnight UTC (`links::x`), shared with previews: every read counts against the person's and the Box's day, only a miss against the Kitchen's.
-- **On no Workstation's list**: `BoxRecord::link_to` is Don't link for kind `link` whatever the row holds, so `workstations::resolve` never gives it a Workstation (`tests/link_boxes.rs`, `a_link_box_is_on_no_workstations_list_whatever_a_row_says`).
+- **On no Workstation's list**: `BoxRecord::link_to` is Don't link for kind `link` whatever the row holds, so `workstations::resolve` never gives it a Workstation; its card shows no Link to, and `PUT /boxes/{machine}/link` answers `422` (`tests/link_boxes.rs`, `a_link_box_is_on_no_workstations_list_whatever_a_row_says`).
 
 ### Cleanup and Kitchen admins
 

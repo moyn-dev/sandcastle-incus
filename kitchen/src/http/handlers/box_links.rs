@@ -4,6 +4,7 @@
 use laravel::auth::Authenticated;
 use laravel::prelude::*;
 
+use crate::actions::launch::LINK_KIND;
 use crate::actions::workstations;
 use crate::http::handlers::launch;
 use crate::http::list_page::ListPage;
@@ -29,6 +30,8 @@ pub async fn update(
         .await?
         .filter(|record| record.user_id == user.id)
         .or_abort(404)?;
+    // A Box for a link is on no Workstation's list (#613), so it has no Link to to change.
+    (record.kind != LINK_KIND).then_some(()).or_abort(422)?;
     let choice = launch::link_to(&user, Some(&form.link_to)).await?.or_abort(422)?;
     workstations::choose(&record, choice).await?;
 

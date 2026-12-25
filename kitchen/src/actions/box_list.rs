@@ -7,6 +7,7 @@ use serde_json::Value;
 use crate::actions::archives;
 use crate::actions::boxes::Access;
 use crate::actions::github::{self, IssueState};
+use crate::actions::launch::LINK_KIND;
 use crate::actions::pairing;
 use crate::actions::sc;
 use crate::actions::visibility::{self, Viewer};
@@ -313,7 +314,7 @@ pub async fn rows(
         let (owner, repo) = record.owner_and_repo()?;
         let link_to = own
             .as_ref()
-            .filter(|_| record.user_id == viewer.user.id)
+            .filter(|_| record.user_id == viewer.user.id && record.kind != LINK_KIND)
             .map(|own| LinkTo {
                 choice: record.link_to().word(),
                 workstation: own.resolve(&record).map(|workstation| workstation.name.clone()),

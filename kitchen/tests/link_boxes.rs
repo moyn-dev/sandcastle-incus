@@ -507,6 +507,16 @@ async fn a_link_box_is_on_no_workstations_list_whatever_a_row_says(app: Applicat
     let _processes = sc(&Project::default());
     let (browser, record) = launched(&app).await?;
     let (key, workstation) = support::workstations::workstation_of(&app, &browser, "auto").await;
+    app.post("/settings/workstation-rules")
+        .with_cookies_from(&browser)
+        .json(json!({ "scope": "everything_else", "workstation_id": workstation.id }))
+        .await
+        .assert_redirect_to("/settings");
+    app.put(&format!("/boxes/{}/link", record.machine))
+        .with_cookies_from(&browser)
+        .json(json!({ "link_to": workstation.name }))
+        .await
+        .assert_status(422);
     let record = support::workstations::choose(&record, &workstation).await;
 
     assert_eq!(record.link_to(), app::actions::workstations::LinkChoice::DontLink);
