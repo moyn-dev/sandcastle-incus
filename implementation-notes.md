@@ -5,6 +5,16 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-25: Workstations, slice R1: the hub removed and the foundation laid (#612)
+
+- **`boxes.link_workstation_id` is added with raw SQL.** The schema builder rebuilds a SQLite table for any foreign key in `alter`, and a rebuild of `boxes` cannot run in the migration's transaction while other tables reference it (the framework refuses with an error). SQLite's `ALTER TABLE .. ADD COLUMN .. REFERENCES workstations (id) ON DELETE SET NULL` adds it in place, because its default is `NULL`. The alternative, a migration on `&AnyConnection` outside a transaction, would rebuild `boxes` on every install for one column.
+- **Hashes are a `SecretHash` newtype.** `#[model]` derives `Debug` and refuses a second derive, so a model cannot hide one field from `Debug` itself. `SecretHash` (like `PendingSecret`) prints a placeholder, and `#[serde(skip)]` keeps it out of props.
+- **The pure inputs of `resolve` are their own types** (`BoxFacts`, `Rule`, `Registered`), not the models: a `#[model]` struct carries framework fields, so the unit tests could not build one. `BoxRecord::link_facts`, `WorkstationRule::rule` and `Workstation::registered` convert.
+- **A rule's subject is compared without case**, though it is stored in lower case, so a row written by hand cannot miss.
+- **A launch that finds the Box's job unfinished (`Start::Busy`) stores no choice**: it starts nothing, and the choice goes with the job it asked for.
+- **`workstation_links.user_id` has no foreign key.** A link row must outlive its person's cut-off until the reconcile has revoked its sessions (decision 15), so a cascade must not delete it.
+- **`sc::allow_linked_environments` stays** for decision 10, with no caller in this slice. `sc::environment_list`, `environment_link` and `environment_unlink` were the hub's alone and are gone. `sc::pair` (the pairing page) and `t3::revoke` (the Box's T3 page) have other callers.
+
 ## 2026-12-25: the pull-refresh tick logs each launcher's pass (#554)
 
 - **One INFO line per launcher per pass**, after their asks end, plus one totals line per pass. The totals line is cheap (the launchers' summaries are already collected by the stream), so it is in. Both are left out when nothing was due, so an idle Kitchen adds no line every 10 seconds; a launcher picked but left with no Box (all gated) is left out too.

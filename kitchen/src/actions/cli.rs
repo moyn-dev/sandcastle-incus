@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 
 use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, RateLimited};
 use crate::actions::launch::{self, BoxName, Checked, FirstThread, Found, LaunchTarget, Refusal, TargetKind, Which};
+use crate::actions::workstations::LinkChoice;
 use crate::actions::{github_grant, jobs, membership, sc};
 use crate::config::box_token::BoxTokenMode;
 use crate::models::{BoxRecord, CliSignIn, CliToken, Job, JobKind, LaunchResult, SignInState, User};
@@ -408,6 +409,7 @@ pub async fn launch(
     target: LaunchTarget,
     thread: Option<FirstThread>,
     which: &Which,
+    link: Option<LinkChoice>,
 ) -> laravel::Result<CliLaunch> {
     if let Some(launched) = launched(user, &target, which).await? {
         return Ok(keeping_threads(launched, thread.is_some()));
@@ -432,7 +434,7 @@ pub async fn launch(
 
     let with_thread = thread.is_some();
     Ok(
-        match launch::start(user, &github, &checked, thread, None, false).await? {
+        match launch::start(user, &github, &checked, thread, link, false).await? {
             Err(refusal) => CliLaunch::Refused(refusal),
             Ok(started) => {
                 let launched = under_way(

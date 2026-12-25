@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use app::actions::archives;
 use app::actions::visibility::Viewer;
 use app::jobs::DeleteBox;
-use app::models::{Archive, BoxRecord, Job, JobKind, JobLine, JobState, T3Hub, User, Work};
+use app::models::{Archive, BoxRecord, Job, JobKind, JobLine, JobState, User, Work};
 use laravel::auth::social::Token;
 use laravel::http::client;
 use laravel::model::create;
@@ -308,73 +308,6 @@ async fn the_launcher_deletes_a_box_after_its_sessions_are_archived(app: Applica
         .equals("job.box_id", box_id.as_str())
         .has_count("phases", 6)
         .etc();
-
-    Ok(())
-}
-
-/// Bob's T3 hub `bob-hub-1`, running beside the Box (#445).
-async fn bobs_running_hub(project: &Project) -> laravel::Result<()> {
-    project.0.lock().unwrap().push(("bob-hub-1".to_owned(), "running"));
-    let bob = User::first_where(User::login.eq("bob")).await?.expect("bob");
-    let hub = create!(BoxRecord {
-        machine: "bob-hub-1",
-        user_id: bob.id,
-        owner: "moyn-dev",
-        repo: "kitchen",
-        kind: "repo",
-        branch: "main",
-        title: "Hub",
-        launched_at: laravel::now(),
-        personal_jot: true,
-    })
-    .await?;
-    create!(T3Hub {
-        user_id: bob.id,
-        box_id: hub.id,
-    })
-    .await?;
-    Ok(())
-}
-
-#[laravel::test(app = simulated_app)]
-async fn a_t3_hub_that_does_not_answer_holds_up_no_delete(app: Application) -> laravel::Result<()> {
-    let _disk = storage::fake("local")?;
-    let project = Project::with("stopped");
-    let processes = sc(
-        &project,
-        OnBox::honest(),
-        &["sc connect -q *t3 environment list --json*"],
-    );
-    let (bob, _, _) = people(&app).await?;
-    bobs_running_hub(&project).await?;
-
-    app.delete(format!("/boxes/{BOX}")).with_cookies_from(&bob).await;
-
-    let job = Job::query().first().await?.expect("a delete job");
-    let log = stored_log().await?;
-    assert_eq!(job.state, JobState::Done, "{log}");
-    assert!(log.contains("!! the T3 hub did not unlink the Box: "), "{log}");
-    assert_eq!(ran(&processes, "t3 environment list"), 1);
-    assert_eq!(ran(&processes, "sc delete"), 1);
-
-    Ok(())
-}
-
-#[laravel::test(app = simulated_app)]
-async fn a_t3_hub_the_delete_cannot_read_holds_up_no_delete(app: Application) -> laravel::Result<()> {
-    let _disk = storage::fake("local")?;
-    let project = Project::with("stopped");
-    let processes = sc(&project, OnBox::honest(), &[]);
-    let (bob, _, _) = people(&app).await?;
-    laravel::db::query!("DROP TABLE t3_hubs").statement().await?;
-
-    app.delete(format!("/boxes/{BOX}")).with_cookies_from(&bob).await;
-
-    let job = Job::query().first().await?.expect("a delete job");
-    let log = stored_log().await?;
-    assert_eq!(job.state, JobState::Done, "{log}");
-    assert!(log.contains("!! the T3 hub did not unlink the Box: "), "{log}");
-    assert_eq!(ran(&processes, "sc delete"), 1);
 
     Ok(())
 }

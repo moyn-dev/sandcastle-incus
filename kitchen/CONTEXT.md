@@ -383,27 +383,22 @@ The HTTPS name a Box answers on, `<box>.<Project Domain>`, which it has when its
 Launch Project has a Project Domain. It reaches only the tenant's network. A Box
 without one is reached at its private address.
 
-## T3 hub
+## Workstation
 
-One Box of a person's own that only they reach (a personal jot, for example),
-chosen on the page `/t3-hub`, whose T3 links to their other Boxes, so the hub's
-agents can work on all of them. A person has at most one. Only their own Boxes
-link into it. The Kitchen keeps only the choice: which Box, whether a Launch links
-its Box by default, and what the hub's agents may do on a linked Box (T3's
-access: read only, approval required, auto-accept edits, full access).
-Whoever controls the hub controls every Box linked into it.
+A machine with T3 that a person registers with the Kitchen, such as their
+laptop. A small service on it asks the Kitchen which of the person's Boxes
+belong to it, and links them itself. The Kitchen never connects to a
+Workstation. A person may have several, one for business and one for private
+Boxes. ADR-0008 (`docs/adr/0008-workstations-replace-the-t3-hub.md`) records
+the design. It replaces the T3 hub.
 
-## Hub link
+## Link to
 
-A link from a T3 hub's T3 to one Box (`t3 environment link`), made with a
-short pairing code minted on that Box. On the Box it is a T3 session labelled
-`T3 Code · <hub hostname>`. The link is the hub's T3's own state, never the
-Kitchen's: the Kitchen reads it from the hub each time (`t3 environment list`)
-and derives where a Box stands: not linked, linked, waiting (the Box did not
-answer, usually because it is stopped) or broken (revoked on the Box; linking
-again replaces it). A Launch makes one, a delete ends it, and the sweep ends it
-when the Box's Machine is gone or the hub's owner left the organization. Moving
-or clearing the hub ends the old hub's links to the owner's Boxes.
+Which Workstation a Box belongs to: Automatic, Don't link, or one Workstation.
+It is the Box's own choice and stays at a relaunch. Automatic follows the
+person's rules: a repository rule, then an owner rule, then everything else.
+With no rule, a Box is not linked. A Launch only stores the choice. It never
+links. ADR-0008, decisions 5 to 8 and 14.
 
 ## Box token
 

@@ -34,7 +34,7 @@ pub async fn store(
             let asked = launch::Asked {
                 back: Some(form.page),
                 thread: None,
-                link_to_hub: None,
+                link: None,
                 update_t3: false,
                 which: Which::First,
             };

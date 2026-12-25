@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use crate::actions::cli::{self, CliLaunch};
 use crate::actions::github::GitHubSource;
 use crate::actions::launch::{self, BoxName, FirstThread, Found, LaunchTarget, Outcome, Refusal, Which};
+use crate::actions::workstations::LinkChoice;
 use crate::actions::{owners, sc};
 use crate::config::github::GitHub;
 use crate::models::User;
@@ -44,7 +45,7 @@ pub async fn store(
         input.as_ref().and_then(|input| input.request_id.as_deref()),
     );
     let (status, body) = match which {
-        Ok(which) => launch(&user, GitHubSource::Cli(&token), typed, thread, &which, &github).await?,
+        Ok(which) => launch(&user, GitHubSource::Cli(&token), typed, thread, &which, None, &github).await?,
         Err(invalid) => error(StatusCode::UNPROCESSABLE_ENTITY, &invalid.to_string()),
     };
     Ok((status, Json(body)).into_response())
@@ -56,6 +57,7 @@ pub(super) async fn launch(
     typed: &str,
     thread: Option<FirstThread>,
     which: &Which,
+    link: Option<LinkChoice>,
     github: &GitHub,
 ) -> laravel::Result<(StatusCode, Value)> {
     let org = github.org.as_deref().unwrap_or_default();
@@ -71,7 +73,7 @@ pub(super) async fn launch(
         Err(not_a_target) => return Ok(error(StatusCode::UNPROCESSABLE_ENTITY, &not_a_target.to_string())),
     };
 
-    Ok(match cli::launch(user, source, target, thread, which).await? {
+    Ok(match cli::launch(user, source, target, thread, which, link).await? {
         CliLaunch::Box {
             name,
             target,

@@ -138,7 +138,7 @@ async fn launch(user: &User, args: &Value) -> laravel::Result<Value> {
     let thread = launch::FirstThread::given(args["message"].as_str(), args["title"].as_str(), args["model"].as_str());
     let which = launch::Which::parse(None, args["new"] == true, args["request_id"].as_str())
         .map_err(|invalid| laravel::abort_with(422, invalid.to_string()))?;
-    let (status, mut answer) = cli_launches::launch(user, SOURCE, typed, thread, &which, github).await?;
+    let (status, mut answer) = cli_launches::launch(user, SOURCE, typed, thread, &which, None, github).await?;
     if status == StatusCode::PRECONDITION_REQUIRED {
         return Err(GitHubTokenNeeded.into());
     }

@@ -4,8 +4,9 @@ use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::actions::github::{self, GitHubTokenNeeded, Repository};
+use crate::actions::jobs;
 use crate::actions::launch::{self, Checked, FirstThread, Found, LaunchTarget, Refusal, Which};
-use crate::actions::{jobs, t3_hub};
+use crate::actions::workstations::LinkChoice;
 use crate::http::handlers::github_sign_in;
 use crate::http::list_page::{self, ListPage};
 use crate::models::{BoxRecord, Job, JobKind, User};
@@ -20,8 +21,6 @@ pub struct LaunchForm {
     message: Option<String>,
     title: Option<String>,
     model: Option<String>,
-    /// Whether to link the Box into the launcher's T3 hub (#445). Absent follows the hub.
-    pub link_to_hub: Option<bool>,
     /// The Dashboard's Update: restart T3 when the Launch installed another version of it.
     pub update_t3: Option<bool>,
     /// A list row's Launch again: the person's Box of that name, not the target's first one.
@@ -35,7 +34,8 @@ pub struct LaunchForm {
 pub struct Asked {
     pub back: Option<ListPage>,
     pub thread: Option<FirstThread>,
-    pub link_to_hub: Option<bool>,
+    /// The Box's Link to (ADR-0008). `None` keeps a relaunched Box's choice.
+    pub link: Option<LinkChoice>,
     pub update_t3: bool,
     pub which: Which,
 }
@@ -54,7 +54,7 @@ impl LaunchForm {
         Ok(Asked {
             thread: FirstThread::given(self.message.as_deref(), self.title.as_deref(), self.model.as_deref()),
             back: self.page,
-            link_to_hub: self.link_to_hub,
+            link: None,
             update_t3: self.update_t3 == Some(true),
             which,
         })
@@ -106,9 +106,6 @@ pub async fn page(user: &User, session: &Session, target: LaunchTarget) -> larav
                     "job": job.as_ref().map(job_summary),
                 }));
             }
-            let hub = t3_hub::hub_of(user)
-                .await?
-                .filter(|(_, record)| record.machine != checked.name.as_str());
             inertia::render(
                 "Launch/Show",
                 props! {
@@ -122,10 +119,6 @@ pub async fn page(user: &User, session: &Session, target: LaunchTarget) -> larav
                     })),
                     boxes => boxes,
                     request_id => laravel::str::random(32),
-                    hub => hub.map(|(hub, record)| json!({
-                        "machine": record.machine,
-                        "auto_link": hub.auto_link,
-                    })),
                 },
             )
             .into_response()
@@ -148,7 +141,6 @@ pub async fn page(user: &User, session: &Session, target: LaunchTarget) -> larav
                     r#box => None::<Value>,
                     boxes => Vec::<Value>::new(),
                     request_id => None::<String>,
-                    hub => None::<Value>,
                 },
             )
             .with_status(status)
@@ -202,7 +194,7 @@ async fn launch_from(user: &User, session: &Session, target: LaunchTarget, asked
     let Asked {
         back,
         thread,
-        link_to_hub,
+        link,
         update_t3,
         which,
     } = asked;
@@ -221,7 +213,7 @@ async fn launch_from(user: &User, session: &Session, target: LaunchTarget, asked
         }
     };
 
-    let started = match launch::start(user, &token, &checked, thread, link_to_hub, update_t3).await? {
+    let started = match launch::start(user, &token, &checked, thread, link, update_t3).await? {
         Ok(started) => started,
         Err(refusal) => {
             let to = back.map_or_else(|| Redirect::to(target.path()), ListPage::back);

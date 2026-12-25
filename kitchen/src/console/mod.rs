@@ -15,7 +15,6 @@ fn schedule(schedule: &mut Schedule) {
     schedule.call(cleanup_when_due).every_minute();
     schedule.call(bake_when_due).every_minute();
     schedule.call(sample_box_usage).every_minute();
-    schedule.call(sweep_t3_hubs).every_five_minutes();
     schedule.call(give_up_stalled_image_waits).every_minute();
     // What GitHub lists of the tools and packs a Launch installs, for every Box's preview (#548).
     schedule.call(refresh_upstream).every_thirty_minutes();
@@ -57,10 +56,6 @@ async fn read_box_images() -> laravel::Result<()> {
 
 async fn sample_box_usage() -> laravel::Result<()> {
     crate::actions::box_usage::sample().await
-}
-
-async fn sweep_t3_hubs() -> laravel::Result<()> {
-    crate::actions::t3_hub::sweep().await
 }
 
 async fn bake_when_due() -> laravel::Result<()> {

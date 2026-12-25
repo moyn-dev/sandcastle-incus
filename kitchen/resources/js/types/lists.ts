@@ -32,8 +32,6 @@ export interface ListedBox {
     work: Work | null;
     /** Set when herdr links are on and the Box runs. */
     herdr_link: string | null;
-    /** Set on the Box that is its launcher's T3 hub (#445); absent on every other. */
-    t3_hub?: boolean;
 }
 
 /** A job in the jobs list. */

@@ -771,7 +771,7 @@ pub fn pair(name: &BoxName, ttl: &str, label: &str) -> laravel::Result<Process> 
 }
 
 /// Turns on T3's linked environments on a Box, with the `jq` write of `box.sh`'s t3 step: T3 takes
-/// a T3 hub link only with them on at both ends (#447). Prints `already` when they were on, `on`
+/// a Workstation's link only with them on at both ends (ADR-0008, decision 10). Prints `already` when they were on, `on`
 /// when it turned them on, and the reason on a failure. T3 rereads the file, so it needs no restart.
 pub fn allow_linked_environments(name: &BoxName) -> laravel::Result<Process> {
     Ok(connect(name, ALLOW_LINKED_ENVIRONMENTS)?.timeout(30.seconds()))
@@ -794,33 +794,6 @@ if { cat "$f" 2>/dev/null || true; } | jq -s '(.[0] // {}) | if type == "object"
 else
   rm -f "$new"; echo "$f is not a JSON object"; exit 1
 fi"#;
-
-/// `t3 environment list --json` on a T3 hub (#445): the environments the hub's T3 links to.
-pub fn environment_list(hub: &BoxName) -> laravel::Result<Process> {
-    Ok(connect(hub, ". ~/.kitchen-setup/shell.sh && t3 environment list --json")?.timeout(30.seconds()))
-}
-
-/// `t3 environment link <url>` on a T3 hub, at T3's `access`. The pairing code is read from stdin,
-/// so it is in no command line the Kitchen runs: give it with `.input(..)`. T3's words go to
-/// stdout.
-pub fn environment_link(hub: &BoxName, url: &str, access: &str) -> laravel::Result<Process> {
-    let command = format!(
-        ". ~/.kitchen-setup/shell.sh && IFS= read -r code && t3 environment link {} --pairing-code \"$code\" --access {} 2>&1",
-        single_quoted(url),
-        single_quoted(access)
-    );
-    Ok(connect(hub, &command)?.timeout(1.minutes()))
-}
-
-/// `t3 environment unlink <id>` on a T3 hub: forgets the link and ends its session on the other
-/// end when that answers.
-pub fn environment_unlink(hub: &BoxName, environment_id: &str) -> laravel::Result<Process> {
-    let command = format!(
-        ". ~/.kitchen-setup/shell.sh && t3 environment unlink {} 2>&1",
-        single_quoted(environment_id)
-    );
-    Ok(connect(hub, &command)?.timeout(1.minutes()))
-}
 
 /// `word` as one word of the Box's shell, whatever it holds.
 fn single_quoted(word: &str) -> String {

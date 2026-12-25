@@ -16,9 +16,9 @@ mod jot_token;
 mod pull_outcome;
 mod repository_secret;
 mod summary;
-mod t3_hub;
 mod user;
 mod warning;
+mod workstation;
 
 pub use agent_session::{
     Agent, AgentSession, AgentSessionCall, AgentSessionInsight, AgentSessionPrompt, AgentSessionRebuild, Tested,
@@ -43,6 +43,6 @@ pub use jot_token::JotToken;
 pub use pull_outcome::{PullOutcome, TaskRefresh};
 pub use repository_secret::RepositorySecret;
 pub use summary::{Summary, SummaryState};
-pub use t3_hub::{HubAccess, T3Hub};
 pub use user::{KitchenPolicy, User, UserFactory};
 pub use warning::{Warning, WarningKind};
+pub use workstation::{SecretHash, Workstation, WorkstationLink, WorkstationRule, WorkstationSignUp};
