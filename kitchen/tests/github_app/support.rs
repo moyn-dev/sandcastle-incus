@@ -31,6 +31,19 @@ pub fn hand_registered_kitchen() -> Application {
         .create()
 }
 
+/// A Kitchen that simulates GitHub sign-in, deployed with a client ID and secret of another App.
+pub fn simulated_kitchen_with_another_client() -> Application {
+    app::testing::configure()
+        .with_envs([
+            ("KITCHEN_GITHUB_ORG", ORG),
+            ("KITCHEN_ADMINS", "alice"),
+            ("GITHUB_CLIENT_ID", "Iv23-by-hand"),
+            ("GITHUB_CLIENT_SECRET", "by-hand-secret"),
+            ("KITCHEN_SIMULATE_GITHUB_TOKEN", "simulate-me"),
+        ])
+        .create()
+}
+
 /// A Kitchen whose deploy gave the stored App's own client ID and secret (`Iv23-stored`).
 pub fn kitchen_given_its_own_client() -> Application {
     app::testing::configure()

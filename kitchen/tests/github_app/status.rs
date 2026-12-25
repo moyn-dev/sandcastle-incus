@@ -771,3 +771,28 @@ async fn a_sign_in_app_given_at_deploy_is_told_what_it_needs_for_the_checks(app:
 
     Ok(())
 }
+
+/// Simulated sign-in reads with simulated tokens, so a client ID given beside it names no App
+/// whose grants the cards need.
+#[laravel::test(app = simulated_kitchen_with_another_client)]
+async fn simulated_sign_in_gets_no_sign_in_app_note(app: Application) -> laravel::Result<()> {
+    let _http = github(json!([{
+        "id": 77,
+        "account": { "login": "moyn-dev" },
+        "repository_selection": "all",
+        "permissions": granted(),
+        "suspended_at": null,
+    }]));
+    stored_app().await?;
+    let alice = person("alice").await?;
+
+    app.get("/admin/github-app")
+        .acting_as(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("sign_in", "simulated")
+        .equals("missing", json!([]));
+
+    Ok(())
+}
