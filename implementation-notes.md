@@ -16382,6 +16382,14 @@ thieso2 decided that a redeploy keeps the extra settings the Kitchen already has
   A value that starts with `=` is now refused by line number in `--env-file` and in the kept file. Alternatives:
   only names with a known prefix (rejected: an extra setting may be any name the deploy does not own), or a
   heuristic on the name's shape (rejected: guesses). A real value starting with `=` is rare enough to refuse.
+- **Round 5 review: kept lines have no size limit.** A 64 KiB `--env-file` line is written with two quotes, so the
+  same limit on kept lines refused the deploy's own output on the next run, and main wrote longer lines. Only
+  `--env-file` lines are limited now (`KitchenEnvMaxLine`); a kept line is copied as it is.
+- **Round 5 review: a padding line can be removed.** Main wrote `KITCHEN_NOTE===` as `KITCHEN_NOTE="=="`, which
+  the kept-file guard refused, even with `--unset-env KITCHEN_NOTE`. The guard now skips a name this run unsets or
+  replaces, so `--unset-env` is the way out; without it the deploy still refuses by line number rather than print a
+  name that may be a token's body. Alternative: keep the line and leave its name out of the output; rejected
+  because it adds an unnamed count to the JSON for a rare line.
 - **Round 4 review: the padding guard narrowed.** Refusing every value that starts with `=` broke what main
   takes: `KITCHEN_NOTE==literal` in `--env-file`, and an owned value such as a simulated token `=test-token` in the
   kept file. The guard now refuses only a value of nothing but `=` (the padding a token on its own line leaves), and

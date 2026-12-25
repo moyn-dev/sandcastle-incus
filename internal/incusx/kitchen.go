@@ -205,18 +205,19 @@ var kitchenEnvKey = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 // file holds: capital letters, digits and _.
 func IsKitchenEnvName(key string) bool { return kitchenEnvKey.MatchString(key) }
 
-// kitchenEnvMaxLine is the longest line the deploy takes. systemd refuses,
-// and logs with its value, an assignment longer than its limit (near
-// ARG_MAX); 64 KiB is far below it and above any real setting.
-const kitchenEnvMaxLine = 64 << 10
+// KitchenEnvMaxLine is the longest --env-file line the deploy takes. systemd
+// refuses, and logs with its value, an assignment longer than its limit
+// (near ARG_MAX); 64 KiB is far below it and above any real setting. A kept
+// line has no limit: the deploy copies it as it is, as main left it.
+const KitchenEnvMaxLine = 64 << 10
 
-// IsKitchenEnvText reports whether systemd reads s as an assignment it takes.
-// systemd refuses, and logs to the journal, a line with invalid UTF-8, a
-// surrogate, a noncharacter (U+FDD0 to U+FDEF, and U+xFFFE and U+xFFFF in
-// every plane) or an assignment over its size limit, and refuses the whole
-// file on a NUL, so such a line is refused before it reaches the file.
+// IsKitchenEnvText reports whether systemd reads s as text. systemd refuses,
+// and logs to the journal, a line with invalid UTF-8, a surrogate or a
+// noncharacter (U+FDD0 to U+FDEF, and U+xFFFE and U+xFFFF in every plane),
+// and refuses the whole file on a NUL, so such a line is refused before it
+// reaches the file.
 func IsKitchenEnvText(s string) bool {
-	if len(s) > kitchenEnvMaxLine || strings.ContainsRune(s, 0) || !utf8.ValidString(s) {
+	if strings.ContainsRune(s, 0) || !utf8.ValidString(s) {
 		return false
 	}
 	for _, r := range s {
@@ -641,17 +642,19 @@ func kitchenArchiveDays(days int) int {
 // error that names its number and never its content: read as single lines,
 // part of a value would pass for a setting. The entries before it are
 // returned with the error.
-func parseKitchenEnv(env string) ([]KitchenEnvLine, error) {
+//
+// An extra setting whose value is nothing but "=" is refused too, unless
+// settled says this run removes or replaces it: its name may be the body of
+// a token pasted on a line of its own, and the output would print it.
+func parseKitchenEnv(env string, settled func(key string) bool) ([]KitchenEnvLine, error) {
 	var entries []KitchenEnvLine
 	for i, raw := range strings.Split(strings.TrimSuffix(env, "\n"), "\n") {
 		key, value, ok := parseKitchenEnvLine(raw)
 		if !ok {
 			return entries, fmt.Errorf("line %d of %s is not a single-line NAME=value the deploy can read safely (a quoted value over several lines, a line continuation or an escape); edit it on the Kitchen's Machine and deploy again", i+1, KitchenEnvPath)
 		}
-		// Only an extra setting is reported by name; a value the deploy
-		// owns is its own.
-		if ok && key != "" && kitchenExtraEnvRefusal(key) == nil && IsKitchenEnvPadding(value) {
-			return entries, fmt.Errorf("line %d of %s has a value of nothing but \"=\", as a padded token pasted on a line of its own has; edit it on the Kitchen's Machine and deploy again", i+1, KitchenEnvPath)
+		if key != "" && kitchenExtraEnvRefusal(key) == nil && IsKitchenEnvPadding(value) && !settled(key) {
+			return entries, fmt.Errorf("line %d of %s has a value of nothing but \"=\", as a padded token pasted on a line of its own has; remove it with --unset-env and its name, or edit it on the Kitchen's Machine, and deploy again", i+1, KitchenEnvPath)
 		}
 		if key != "" {
 			entries = append(entries, KitchenEnvLine{Key: key, Value: value, raw: raw})
@@ -1491,7 +1494,10 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 	if err != nil {
 		return result, err
 	}
-	current, err := parseKitchenEnv(env)
+	current, err := parseKitchenEnv(env, func(key string) bool {
+		return slices.Contains(settings.UnsetExtra, key) ||
+			slices.ContainsFunc(settings.Extra, func(line KitchenEnvLine) bool { return line.Key == key })
+	})
 	if err != nil {
 		return result, err
 	}

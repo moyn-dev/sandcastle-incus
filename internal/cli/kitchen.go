@@ -421,7 +421,7 @@ func kitchenExtraEnv(path string) ([]incusx.KitchenEnvLine, error) {
 			continue
 		}
 		// systemd logs a value that is not UTF-8 to the journal.
-		if !incusx.IsKitchenEnvText(line) {
+		if len(line) > incusx.KitchenEnvMaxLine || !incusx.IsKitchenEnvText(line) {
 			return nil, fmt.Errorf("%s line %d is not text systemd reads (invalid UTF-8, a noncharacter, a NUL, or longer than 64 KiB)", path, number+1)
 		}
 		key, value, ok := strings.Cut(line, "=")

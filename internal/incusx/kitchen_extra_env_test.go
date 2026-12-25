@@ -300,7 +300,6 @@ func TestDeployKitchenRefusesNonASCIISpaceAndInvalidUTF8(t *testing.T) {
 		"a value with a plane noncharacter":  "KITCHEN_PROXY_API_KEY=\"leaked\U0010FFFF\"\n",
 		"a padded token on its own line":     "LEAKEDTOKENBODY======\n",
 		"a value with a NUL":                 "KITCHEN_PROXY_API_KEY=\"leaked\x00\"\n",
-		"a value over 64 KiB":                "KITCHEN_PROXY_API_KEY=\"leaked" + strings.Repeat("x", 64<<10) + "\"\n",
 	} {
 		host.machine.files[KitchenEnvPath] = kept0 + entry
 		host.machine.writes = nil
@@ -361,5 +360,39 @@ func TestDeployKitchenKeepsValuesThatStartWithEquals(t *testing.T) {
 	}
 	if !strings.Contains(host.machine.files[KitchenEnvPath], "KITCHEN_NOTE=\"=literal\"\n") {
 		t.Fatalf("KITCHEN_NOTE was not kept:\n%s", host.machine.files[KitchenEnvPath])
+	}
+}
+
+// A kept line has no size limit: the deploy copies it as written, so a line
+// an earlier deploy wrote, quotes and all, never refuses the next one.
+func TestDeployKitchenKeepsALongLine(t *testing.T) {
+	host, _ := deployKitchenWithProxy(t)
+	creator := TenantCreator{Server: host}
+	long := "KITCHEN_LONG=\"" + strings.Repeat("x", KitchenEnvMaxLine) + "\""
+	host.machine.files[KitchenEnvPath] += long + "\n"
+	if _, err := creator.DeployKitchen(context.Background(), kitchenTestRequest("s3cret")); err != nil {
+		t.Fatalf("deploy refused a kept line of %d bytes: %v", len(long), err)
+	}
+	if !strings.Contains(host.machine.files[KitchenEnvPath], long+"\n") {
+		t.Fatal("the long line was not kept as written")
+	}
+}
+
+// A kept extra setting of nothing but "=" is refused by its line number,
+// unless this run removes or replaces it: --unset-env is the way out.
+func TestDeployKitchenPaddingLineCanBeUnset(t *testing.T) {
+	host, _ := deployKitchenWithProxy(t)
+	creator := TenantCreator{Server: host}
+	host.machine.files[KitchenEnvPath] += "LEAKEDTOKENBODY=\"==\"\n"
+	if _, err := creator.DeployKitchen(context.Background(), kitchenTestRequest("s3cret")); err == nil || strings.Contains(err.Error(), "LEAKED") {
+		t.Fatalf("err = %v, want a refusal by line number", err)
+	}
+	req := kitchenTestRequest("s3cret")
+	req.Settings.UnsetExtra = []string{"LEAKEDTOKENBODY"}
+	if _, err := creator.DeployKitchen(context.Background(), req); err != nil {
+		t.Fatalf("--unset-env of the line was refused: %v", err)
+	}
+	if strings.Contains(host.machine.files[KitchenEnvPath], "LEAKEDTOKENBODY") {
+		t.Fatal("the unset line is still in the file")
 	}
 }
