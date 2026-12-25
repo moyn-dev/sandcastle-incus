@@ -78,8 +78,8 @@ function WorkstationRow({ workstation, levels }: { workstation: ListedWorkstatio
                 {workstation.key_expired && ': unused for 90 days, so sign the machine up again or remove it'}
             </div>
             <div className="text-sm text-muted">
-                Pair a phone: run <code>t3 pair</code> on this machine. Its linked Boxes do not show on the phone: the
-                link is for the Workstation&rsquo;s agents only.
+                Pair a phone: run <code>t3 pair</code> on this machine. The phone may list its linked Boxes, but a link
+                makes no Box an environment the phone works in: it is for the Workstation&rsquo;s agents.
             </div>
             {workstation.links.length > 0 && (
                 <ul aria-label={`Links of ${workstation.name}`} className="my-0 text-sm">
@@ -242,8 +242,8 @@ export default function SettingsWorkstations({
                 </div>
                 <div className="py-2.5 text-sm text-muted">
                     A task a Workstation&rsquo;s agent sends to a Box with T3&rsquo;s <code>delegate_task</code> runs at
-                    the mode of the Workstation thread that sends it, and at most at the Workstation&rsquo;s Access.
-                    Without a mode it takes the sending thread&rsquo;s; a broader one is refused (
+                    the mode the task names, or without one at the mode of the Workstation thread that sends it, and
+                    never broader than that thread or the Workstation&rsquo;s Access: a broader one is refused (
                     <code>runtime_mode_escalation_denied</code>). So a thread at <code>approval-required</code> sends
                     tasks that run supervised at every Access that lets it send one (<code>read-only</code> sends none).
                     T3 0.1.17 does not pass an approval such a task asks for back over the link: it shows only on the
