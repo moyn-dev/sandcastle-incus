@@ -355,6 +355,11 @@ sc route status <hostname>
   client. Install `incus-client`.
 - **"Already logged in at …"** — the saved token still works. `--force` to
   re-authenticate.
+- **"CLI Auth Token is required: remote "X", selected by <path>"** — a
+  `.sandcastle.yml` (or old `.sandcastle` file) in this directory or a parent
+  selects a remote you are not logged in to; logging in to another remote does
+  not help. Log in to that remote, `sc remote switch` to one you are logged in
+  to, or remove the file.
 
 ## The Kitchen says `GitHub's rate limit for your account is used up`
 

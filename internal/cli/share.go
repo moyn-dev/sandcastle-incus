@@ -349,7 +349,7 @@ func shareClient(config commandConfig) (authShareClient, error) {
 		return config.authShares, nil
 	}
 	if strings.TrimSpace(config.adminConfig.AuthToken) == "" {
-		return nil, fmt.Errorf("CLI Auth Token is required; run sc login")
+		return nil, authTokenRequiredError(config)
 	}
 	baseURL := commandAuthHostname(config, "")
 	if baseURL == "" {

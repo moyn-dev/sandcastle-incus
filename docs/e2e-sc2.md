@@ -453,6 +453,12 @@ Login still collapses per-project remotes for the same install.
     changing files. Invalid YAML or missing required fields in the nearest file
     must fail with its path instead of using a parent/global fallback.
     `sc project list --json` **PASS:** valid JSON with `config_path`.
+    With a `.sandcastle.yml` (or an old `.sandcastle` file) that selects a remote
+    with no stored CLI Auth Token, `sc tenant list` **PASS:** fails naming that
+    remote and the file's path, and says to log in to it, `sc remote switch`, or
+    remove the file; with no selection file, or with `SANDCASTLE_REMOTE` set, it
+    says `CLI Auth Token is required; run sc login` as before (#299,
+    `TestMissingAuthToken*`).
     Regression coverage: `TestDirectorySwitchesAreIsolatedAndRememberProjects`,
     `TestDirectorySelectionWalkAndWrite`, `TestDirectorySelectionInvalidFileStopsLookup`.
 
