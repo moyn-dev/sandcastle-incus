@@ -204,7 +204,10 @@ repositories' checks:
      `repository-access:<person>:<repo>:writing`). A slow allow never undoes a
      newer refusal, whichever ask or page made either. A write that outlived
      the lock's 10 s lease fails closed: its allow is dropped and its refusal
-     kept, since a refusal over a newer allow only hides. The answer is still
+     kept, since a refusal over a newer allow only hides. The cache has no
+     conditional write, so a writer stalled after that check, or a request
+     that read an allow just before a refusal, can still show data once; main
+     has the same races, unordered. The answer is still
      dated (`at`) when it is stored, as on main, so a refusal's 30 s retry and
      an allow's age count from GitHub's answer.
    - **A hidden card hides the recorded title and issue state too.** Beside a

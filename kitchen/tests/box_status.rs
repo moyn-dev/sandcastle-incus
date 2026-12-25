@@ -802,7 +802,8 @@ async fn a_refusal_asked_after_a_slow_renewal_stands(app: Application) -> larave
     let renewal = cache::store("database")?.lock(&format!("github-grant:refresh:{}", user.id), 1.minute());
     assert!(renewal.acquire().await?);
 
-    app.get(format!("/boxes/{machine}/status"))
+    let path = format!("/boxes/{machine}/status");
+    app.get(&path)
         .with_cookies_from(&alice)
         .await
         .assert_json(json!({ "refreshing": true }));
@@ -811,7 +812,8 @@ async fn a_refusal_asked_after_a_slow_renewal_stands(app: Application) -> larave
         2.minutes(),
     );
     // The card's ask runs in the background: wait until it holds the Box's lock, however long a
-    // loaded machine takes, then give it time to reach the renewal it waits for.
+    // loaded machine takes, then give it time to reach the renewal it waits for. A probe that took
+    // the lock first may have turned that ask away, so the card is opened again for a new one.
     let mut waiting = false;
     for _ in 0..1000 {
         if !card.acquire().await? {
@@ -820,6 +822,7 @@ async fn a_refusal_asked_after_a_slow_renewal_stands(app: Application) -> larave
         }
         card.release().await?;
         laravel::task::sleep(10.milliseconds()).await;
+        app.get(&path).with_cookies_from(&alice).await.assert_ok();
     }
     assert!(waiting, "the card's ask waits for the renewal");
     laravel::task::sleep(200.milliseconds()).await;

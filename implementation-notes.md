@@ -29,6 +29,14 @@ decisions live in `docs/adr/`. Newest first.
   Alternative: retry the compare until the lease holds. Rejected, because dropping a late allow only
   hides until the next ask. Test: the unit `visibility::a_write_that_outlived_its_lock_fails_closed`
   pins the rule; the lease loss itself cannot be stalled in the fakes.
+- **Races the cache cannot close, as on main.** The cache has no conditional write, so a writer
+  that stalls after its lease check can still put a late allow over a newer refusal, and a request
+  that read an allow can pair it with a status published after a refusal (the card, and the
+  Warnings' title read). Main has both, wider: its `store` is unordered and unconditional, and `of`
+  reads the answer and then the status the same way. #611 narrows them. Closing them needs a
+  conditional write or one transaction over answer and status, which is larger than #611.
+- **The slow-renewal test opens the card again when its probe wins.** A probe that took the Box's
+  lock first could turn the card's one-shot ask away, so the loop asks the card again.
 
 ## 2026-12-25: thieso2 chose A: decision 2 fails closed beside a teammate's status (#554)
 
