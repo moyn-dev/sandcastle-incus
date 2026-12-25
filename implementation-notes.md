@@ -15985,3 +15985,21 @@ ADR-0008 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
 - **The T3 settings write** is a temp file and a rename in Go, not `box.sh`'s `jq` under `flock`: the machine may have no `jq`, and only this service writes the key. A file that is no JSON object is left alone and the service stops with that error.
 - **`--name`** is sent as the sign-up's `hostname` field, the label the approval page shows first; the wire has no other field for it.
 - **`scripts/workstation.sh --kitchen-workstation`** runs the sign-up even with `--skip-login`: the flag is the request. It skips the sign-up when the machine has a key.
+
+## 2026-12-25: the kitchen-e2e step for Workstations (#612)
+
+- **Where the Workstation runs.** A throwaway Machine `ws-e2e-612` in the Launch Project, made from
+  `kitchen-box-latest`, with this checkout's `sc` pushed to `/opt/ws-e2e/bin/sc`, and a scratch HOME and T3CODE_HOME
+  under `/tmp/ws-e2e-612`. The Box image already has T3 and node, the Machine resolves the Kitchen and trusts the
+  Tenant CA, and nothing on it is a real T3. The client has no T3, and installing T3 on the browser Machine would
+  download it on every run. The Machine is in the Launch Project, as `8f-try`'s is, because the Box image is there.
+- **Settings routes before R3.** The rules and the removal of a Workstation are driven through guessed routes
+  (`POST`/`DELETE /settings/workstations/rules`, `DELETE /settings/workstations/{W-n}`), each in one helper marked
+  `TODO(#612 R3)`, so they can be corrected in one place.
+- **Without HTTPS the step ends SKIP, not ok.** The harness has no Project Domain, so the Kitchen lists the Box with
+  `url: null` and refuses a pairing code with `409 not_running`. The step still checks the sign-up, the list, the
+  rule, the delete and the `401`, prints `NOT RUN` for the T3 half, and ends SKIP so that a run without a Project
+  Domain is never read as a pass of the links. Alternative: `ok` with `NOT RUN` lines, as `pages-f` does; rejected
+  because the links are the point of the step.
+- **One step, not one per row.** The rows share one Workstation and one Box, and one trap cleans them up on every
+  way out. Separate steps would each need their own sign-up and cleanup.

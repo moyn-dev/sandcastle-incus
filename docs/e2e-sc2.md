@@ -6714,14 +6714,21 @@ machine with T3 and `sc`, never a real workstation), and Boxes of one person.
 
 | Step | Do, and what must be observed |
 |---|---|
-| **47a** sign-up | on `W`, `sc workstation sign-up --kitchen $K` prints `$K/settings/workstations/approve` and a code `XXXX-XXXX`, and no link with the code in it. Typing the code there, naming `W` and keeping the access `auto` makes the command print the approving login and `W-<n>`. `~/.config/sandcastle/workstation/key` is mode `0600`. Settings lists `W` with its source address. A second poll gets `410` |
-| **47b** a new Workstation gets nothing | `sc workstation service install` on `W`; `sc workstation status` shows no link. With no rule naming `W`, launching a Box `S` links nothing: `t3 environment list --json` on `W` is unchanged |
-| **47c** a rule links, by itself | in Settings make the rule "repository `S`'s → `W`". Within seconds `W`'s `t3 environment list --json` lists `https://S.<Project Domain>` with access `auto`. On `S`, `t3 auth session list --json` has one new session whose scopes are `orchestration:read` and `orchestration:operate`, nothing more. The Kitchen's log and its database hold no pairing code |
+| **47a** sign-up (scripted as `612-workstation`, not yet run) | on `W`, `sc workstation sign-up --kitchen $K` prints `$K/settings/workstations/approve` and a code `XXXX-XXXX`, and no link with the code in it. Typing the code there, naming `W` and keeping the access `auto` makes the command print the approving login and `W-<n>`. `~/.config/sandcastle/workstation/key` is mode `0600`. Settings lists `W` with its source address. A second poll gets `410` |
+| **47b** a new Workstation gets nothing (scripted as `612-workstation`, not yet run) | `sc workstation service install` on `W`; `sc workstation status` shows no link. With no rule naming `W`, launching a Box `S` links nothing: `t3 environment list --json` on `W` is unchanged |
+| **47c** a rule links, by itself (scripted as `612-workstation`, not yet run) | in Settings make the rule "repository `S`'s → `W`". Within seconds `W`'s `t3 environment list --json` lists `https://S.<Project Domain>` with access `auto`. On `S`, `t3 auth session list --json` has one new session whose scopes are `orchestration:read` and `orchestration:operate`, nothing more. The Kitchen's log and its database hold no pairing code |
 | **47d** Link to at launch | launching a second Box `S2` with **Link to** "Don't link" leaves it unlinked whatever the rules say; the choice stays at a relaunch and can be changed on the card, after which `W` links it |
-| **47e** a changed rule | change the rule to Don't link: within a minute `S`'s session for `W` is revoked on `S` (the Kitchen's reconcile), and `W`'s service removes its link. A link made by hand on `W` to any other address is still listed |
+| **47e** a changed rule (scripted as `612-workstation`, not yet run) | change the rule to Don't link: within a minute `S`'s session for `W` is revoked on `S` (the Kitchen's reconcile), and `W`'s service removes its link. A link made by hand on `W` to any other address is still listed |
 | **47f** the Workstation is off | stop the service on `W`, launch a third Box under the rule, start the service: the Box is linked then. The Launch was not delayed or failed by the stopped Workstation. Restarting the service twice changes nothing |
-| **47g** delete | delete `S2` (Phase 25): `W`'s service removes its link. Remove `W` in Settings: its key gets `401` at once, its sessions on every running Box are revoked, and its rules read as Don't link |
+| **47g** delete (scripted as `612-workstation`, not yet run) | delete `S2` (Phase 25): `W`'s service removes its link. Remove `W` in Settings: its key gets `401` at once, its sessions on every running Box are revoked, and its rules read as Don't link |
 | **47h** another person's Box and other endpoints | with `W`'s key, `POST /api/workstation/boxes/B-<another person's Box>/pairing` and the same for a Box id that does not exist answer the same `404` body; the key gets `401` on `/api/cli/boxes` and `/mcp` |
+
+The runner step `612-workstation` (`scripts/kitchen-e2e/steps/77-workstations.sh`, `scripts/kitchen-e2e.sh run 612`)
+scripts 47a, 47b, 47c, 47e and 47g for one Box: a scratch T3 server and `sc workstation run` under a scratch HOME on
+a throwaway Machine from the Box image, never a real Workstation. It does not script 47d, 47f or 47h, the Settings
+check of 47a, the second poll's `410` or a link made by hand. It drives the rules and the removal through Settings
+routes guessed before slice R3 landed (`ws_rule`, `ws_rule_delete`, `ws_remove`, each marked `TODO(#612 R3)`).
+Without a Project Domain the Kitchen lists no HTTPS `url`, so the T3 half prints `NOT RUN` and the step ends SKIP.
 
 Feature coverage (`mise run kitchen:test`): `tests/workstations*.rs` (sign-up,
 the key on every route, another Workstation's Box, secrets in no log, row,
