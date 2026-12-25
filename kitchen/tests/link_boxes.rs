@@ -517,6 +517,19 @@ async fn a_link_box_is_on_no_workstations_list_whatever_a_row_says(app: Applicat
         .json(json!({ "link_to": workstation.name }))
         .await
         .assert_status(422);
+    let by_rule = support::workstations::ws_get(&app, &key, "/api/workstation/boxes")
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(by_rule["boxes"], json!([]));
+    let card = app.get("/?view=mine").with_cookies_from(&browser).await;
+    let rows = card.assert_inertia().prop("boxes").cloned().unwrap_or_default();
+    let row = rows
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["machine"] == json!(record.machine)))
+        .cloned()
+        .expect("the Link Box's row");
+    assert!(row.get("link_to").is_none_or(Value::is_null), "{row}");
     let record = support::workstations::choose(&record, &workstation).await;
 
     assert_eq!(record.link_to(), app::actions::workstations::LinkChoice::DontLink);
