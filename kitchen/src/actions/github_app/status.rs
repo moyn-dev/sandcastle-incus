@@ -7,12 +7,12 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{BOX_PERMISSIONS, EVENTS, ORGANIZATION_PERMISSIONS, PACKAGES, PULL_STATUS_PERMISSIONS, permissions};
-use crate::actions::github::{GitHubSource, Repository};
+use crate::actions::github::{self, GitHubSource, Repository};
 use crate::actions::visibility::Viewer;
 use crate::config::admission::Admission;
 use crate::config::box_token::BoxTokenMode;
 use crate::config::github::GitHub;
-use crate::models::{AccountType, BoxRecord, GitHubApp, GitHubInstallation, KitchenPolicy, User};
+use crate::models::{AccountType, BoxRecord, GitHubApp, GitHubInstallation, KitchenPolicy, Permissions, User};
 
 /// The props of `GitHubApp/Show`.
 #[derive(Debug, Serialize)]
@@ -102,8 +102,12 @@ pub async fn status(source: GitHubSource<'_>, user: &User) -> laravel::Result<St
         asked: Vec::new(),
         failed: false,
     };
-    let missing = match &app {
-        Some(app) => missing(app, &installations, admitted_org, admission, &mut asking).await?,
+    let web = config.social.github_url.trim_end_matches('/').to_owned();
+    let mut missing = match &app {
+        Some(app) => {
+            let settings = app_settings_url(app, &installations, org, &web);
+            missing(app, &installations, admitted_org, admission, &settings, &mut asking).await?
+        }
         None if sign_in == "missing" => vec!["The Kitchen has no GitHub App, so nobody can sign in.".to_owned()],
         None if sign_in == "configured" => vec![
             "The Kitchen signs people in with the client ID and secret given at deploy and has no GitHub App of its own, so it launches no Box: a Box gets its GitHub token from the App. Set the App up at /setup/github-app."
@@ -111,6 +115,9 @@ pub async fn status(source: GitHubSource<'_>, user: &User) -> laravel::Result<St
         ],
         None => Vec::new(),
     };
+    if app.is_some() && sign_in == "configured" {
+        missing.extend(sign_in_app_missing(&mut asking).await);
+    }
     let own: Vec<String> = BoxRecord::query()
         .filter(BoxRecord::user_id.eq(user.id))
         .get()
@@ -123,9 +130,8 @@ pub async fn status(source: GitHubSource<'_>, user: &User) -> laravel::Result<St
         shown.push(installation_props(installation, admitted_org, &own, &mut asking).await);
     }
 
-    let web = config.social.github_url.trim_end_matches('/').to_owned();
     let make_public = match (&app, admission) {
-        (Some(app), Admission::Network) => Some(make_public(app, &installations, org, &web)),
+        (Some(app), Admission::Network) => Some(make_public(app_settings_url(app, &installations, org, &web))),
         _ => None,
     };
     Ok(Status {
@@ -143,11 +149,11 @@ pub async fn status(source: GitHubSource<'_>, user: &User) -> laravel::Result<St
     })
 }
 
-/// The App's advanced settings, where its owner makes it public: under the organization's
-/// settings for an App an organization owns, else under the person's own. Whether the owner is an
-/// organization is the type of its installation on itself, when it has one, else whether it is
-/// `KITCHEN_GITHUB_ORG`, where the Kitchen creates its App when one is set.
-fn make_public(app: &GitHubApp, installations: &[GitHubInstallation], org: Option<&str>, web: &str) -> MakePublic {
+/// The App's settings on GitHub: under the organization's settings for an App an organization
+/// owns, else under the person's own. Whether the owner is an organization is the type of its
+/// installation on itself, when it has one, else whether it is `KITCHEN_GITHUB_ORG`, where the
+/// Kitchen creates its App when one is set.
+fn app_settings_url(app: &GitHubApp, installations: &[GitHubInstallation], org: Option<&str>, web: &str) -> String {
     let owner = app.owner.as_deref().unwrap_or_default();
     let on_owner = installations
         .iter()
@@ -157,12 +163,16 @@ fn make_public(app: &GitHubApp, installations: &[GitHubInstallation], org: Optio
         Some(kind) => kind == AccountType::Organization,
         None => org.is_some_and(|org| org.eq_ignore_ascii_case(owner)),
     };
-    let url = if organization {
-        format!("{web}/organizations/{owner}/settings/apps/{}/advanced", app.slug)
+    if organization {
+        format!("{web}/organizations/{owner}/settings/apps/{}", app.slug)
     } else {
-        format!("{web}/settings/apps/{}/advanced", app.slug)
-    };
+        format!("{web}/settings/apps/{}", app.slug)
+    }
+}
 
+/// The App's advanced settings, where its owner makes it public.
+fn make_public(settings: String) -> MakePublic {
+    let url = format!("{settings}/advanced");
     MakePublic {
         sentence: format!(
             "Any GitHub account installs the App only when it is public. A new App is created public under network admission; an App created before stays private until its owner makes it public: App settings → Advanced → Make public, at {url}. GitHub's API does not say whether an App is public, so this shows for every App."
@@ -299,19 +309,35 @@ async fn missing(
     installations: &[GitHubInstallation],
     admitted_org: Option<&str>,
     admission: Admission,
+    settings: &str,
     asking: &mut Asking<'_>,
 ) -> laravel::Result<Vec<String>> {
     let mut missing = Vec::new();
 
-    // The stored App's permissions are GitHub's answer when it was registered, never read again.
-    // An App registered before it asked for the checks gets them on GitHub, and only the
-    // installations, read at every view, can then say so.
+    // The stored App's permissions are GitHub's answer when it was registered. An owner adds the
+    // checks to an App registered before it asked for them on GitHub, so the page asks GitHub
+    // what the App asks for now. Without that answer it does not judge the checks by the stored
+    // permissions, which would stay wrong after the owner added them.
+    let asked_now = match super::installations::asked_now(app).await {
+        Ok(permissions) => Some(permissions),
+        Err(error) => {
+            tracing::warn!("could not ask GitHub what the App asks for: {error}");
+            None
+        }
+    };
+    let edit = format!("{settings}/permissions");
     let asked: Vec<_> = permissions()
         .into_iter()
-        .filter(|permission| !PULL_STATUS_PERMISSIONS.contains(permission))
+        .filter(|permission| asked_now.is_some() || !PULL_STATUS_PERMISSIONS.contains(permission))
         .collect();
-    for permission in app.permissions.missing(&asked) {
-        missing.push(format!("The App does not ask for the permission {permission}."));
+    for permission in asked_now.as_ref().unwrap_or(&app.permissions).missing(&asked) {
+        if is_pull_status(&permission) {
+            missing.push(format!(
+                "The App does not ask for the permission {permission} yet, so no installation can grant it, and a pull request of a private repository shows checks: none on its Box's card and in Warnings. The App's owner adds it at {edit} (Repository permissions: Checks and Commit statuses, Read-only), and then an owner of each account the App is installed on accepts it."
+            ));
+        } else {
+            missing.push(format!("The App does not ask for the permission {permission}."));
+        }
     }
     for event in EVENTS {
         if !app.events.0.iter().any(|subscribed| subscribed == event) {
@@ -341,11 +367,18 @@ async fn missing(
                 .iter()
                 .any(|(name, _)| permission.starts_with(&format!("{name}:")));
             let packages = permission.starts_with(&format!("{}:", PACKAGES.0));
-            let checks = PULL_STATUS_PERMISSIONS
-                .iter()
-                .any(|(name, _)| permission.starts_with(&format!("{name}:")));
+            let checks = is_pull_status(&permission);
+            let accept = match &asked_now {
+                // The App does not ask for it: its own line says so, and there is nothing to accept.
+                Some(asked_now) if checks && !asked_now.missing(&[pair(&permission)]).is_empty() => continue,
+                None if checks => format!(
+                    "If the App does not ask for it yet, its owner first adds it at {edit}. Then {}",
+                    lowercase_first(&who_accepts(installation))
+                ),
+                _ => who_accepts(installation),
+            };
             missing.push(format!(
-                "The installation on {account} has not granted the permission {permission}.{} {who} at {url}.",
+                "The installation on {account} has not granted the permission {permission}.{} {accept} at {url}.",
                 if for_boxes {
                     " A Box's GitHub token needs it, so a Launch that needs it fails until it is granted."
                 } else if packages {
@@ -356,7 +389,6 @@ async fn missing(
                     ""
                 },
                 account = installation.account,
-                who = who_accepts(installation),
                 url = super::accept_url(installation),
             ));
         }
@@ -414,4 +446,58 @@ async fn missing(
     }
 
     Ok(missing)
+}
+
+/// Whether a permission, as `name: level`, is one of [`PULL_STATUS_PERMISSIONS`].
+fn is_pull_status(permission: &str) -> bool {
+    PULL_STATUS_PERMISSIONS
+        .iter()
+        .any(|(name, _)| permission.starts_with(&format!("{name}:")))
+}
+
+/// A permission as `name: level` back as its pair. Only for names of [`PULL_STATUS_PERMISSIONS`].
+fn pair(permission: &str) -> (&str, &str) {
+    permission.split_once(": ").unwrap_or((permission, ""))
+}
+
+fn lowercase_first(sentence: &str) -> String {
+    let mut chars = sentence.chars();
+    chars
+        .next()
+        .map(|first| first.to_lowercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+/// What a sign-in App given at deploy (`--github-client-id`) lacks for a pull request's checks.
+/// The cards and the background refresh read a pull request with the token a person signed in
+/// with, which reads with that App's permissions, not the Kitchen's own App's. GitHub says what
+/// an installation of that App grants only to a token of that App: the admin's own, asked once
+/// per view. Without that answer the page says what the App needs and that it could not check.
+async fn sign_in_app_missing(asking: &mut Asking<'_>) -> Vec<String> {
+    let client = super::configured_client()
+        .map(|client| client.client_id)
+        .unwrap_or_default();
+    let steps = "Its owner adds them on GitHub (the App's settings, Permissions & events, Repository permissions: Checks and Commit statuses, Read-only), and then an owner of each account it is installed on accepts them.";
+    let installations = match asking.viewer.token().await {
+        Ok(token) => github::token_app_installations(token).await,
+        Err(error) => Err(error),
+    };
+    let installations = match installations {
+        Ok(installations) if !installations.is_empty() => installations,
+        Ok(_) | Err(_) => {
+            return vec![format!(
+                "People sign in with the GitHub App given at deploy (client ID {client}), and the Box cards and the background refresh read a pull request's checks with their sign-in tokens, so that App needs checks: read and statuses: read too. The Kitchen could not read what it grants with your GitHub token: sign out and in again, or check it on GitHub. Without them a pull request of a private repository shows checks: none. {steps}"
+            )];
+        }
+    };
+
+    let mut missing = Vec::new();
+    for (account, granted) in installations {
+        for permission in Permissions(granted).missing(PULL_STATUS_PERMISSIONS) {
+            missing.push(format!(
+                "The sign-in App given at deploy (client ID {client}) has not been granted the permission {permission} on {account}. The Box cards and the background refresh read a pull request's checks with people's sign-in tokens, so a pull request of a private repository there shows checks: none. {steps}"
+            ));
+        }
+    }
+    missing
 }

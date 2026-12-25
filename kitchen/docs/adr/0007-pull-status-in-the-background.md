@@ -184,7 +184,14 @@ starts each ask only with the launcher's own unexpired token (3).
   keeps the installation at its old permissions, its tokens cannot read a
   private repository's checks, and the card and the tick show `checks: none`
   as before. The card does not tell "not granted" from "no checks"; the
-  App's page (`/admin/github-app`, `sc kitchen github-app`) does, per
-  installation, from the permissions GitHub lists at every view. No Box's
-  token gets either permission. The operator's steps are in
+  App's page (`/admin/github-app`, `sc kitchen github-app`) does: it asks
+  GitHub what the App asks for now (`GET /app`) and, once the App asks,
+  names each installation that has not granted them. The card and the tick
+  read with people's sign-in tokens, so on a Kitchen deployed with a
+  separate sign-in App (`--github-client-id`) that App needs both
+  permissions too; the App's page reads what its installations that the
+  admin's token reaches grant (`GET /user/installations`) and says so when it
+  cannot. A `none` read just before the approval is cached under
+  `pull-checks:` for up to 10 minutes. No Box's token gets either permission
+  in `app` mode. The operator's steps are in
   `docs/admin-developer-quickstart.html`, "3c. Deploy the Kitchen".

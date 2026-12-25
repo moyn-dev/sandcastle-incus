@@ -25,6 +25,26 @@ decisions live in `docs/adr/`. Newest first.
   change needs), or leave the line (false after the operator acts). The
   installation lines say it truly in both states, because an installation can
   grant only what the App asks for.
+- **Review follow-up: the App's live permissions.** The App page now asks
+  `GET /app` (one more JWT request per view) for what the App asks for now,
+  so it can tell "the App does not ask yet: edit the App" from "the
+  installation has not accepted": the accept link shows only in the second
+  case. This replaces the earlier choice above of leaving the stored
+  permissions out for these two; the stored row is still not rewritten (the
+  page only reads). When `GET /app` fails, the old behaviour stays, and the
+  installation line names both steps in order.
+- **Review follow-up: a separate sign-in App.** A Kitchen deployed with
+  `--github-client-id` reads cards and runs the tick with people's sign-in
+  tokens, whose permissions are the sign-in App's, so the Kitchen's own App
+  granting the checks is not enough. The Kitchen has no key of that App, so
+  `GET /app` is not open to it; `GET /user/installations` with the admin's
+  own sign-in token lists the installations of the sign-in App the admin
+  reaches, with their granted permissions. One request per view, only for a
+  `configured` sign-in with a stored App. It cannot see installations the
+  admin does not reach; with no token, an error or no installation the page
+  says it could not read them and what the App needs. Alternative: only
+  document it (rejected: the page would show nothing wrong while every card
+  says `checks: none`).
 - **Research** (GitHub docs, 2026-12-25): a manifest is read only when an App
   is registered, so an existing App takes the permissions only by hand
   ("Modifying a GitHub App registration"); each installation's owner is

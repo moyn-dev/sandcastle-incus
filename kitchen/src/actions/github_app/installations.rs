@@ -215,6 +215,26 @@ pub(super) async fn forget(installation_id: u64) -> laravel::Result<()> {
     Ok(())
 }
 
+/// The permissions the App asks for now (`GET /app`). The stored App's are GitHub's answer at
+/// registration, and an owner may change them on GitHub after it.
+pub(super) async fn asked_now(app: &GitHubApp) -> laravel::Result<Permissions> {
+    #[derive(Deserialize)]
+    struct App {
+        #[serde(default)]
+        permissions: BTreeMap<String, String>,
+    }
+
+    let response = api(app, "/app")?.await?;
+    if !response.successful() {
+        return Err(laravel::Error::msg(format!(
+            "GitHub answered HTTP {} for the App",
+            response.status().as_u16()
+        )));
+    }
+
+    Ok(Permissions(response.json::<App>()?.permissions))
+}
+
 /// Asks GitHub where the App is installed and makes the records match: webhooks keep them
 /// current, and this repairs what a missed webhook left wrong.
 pub async fn sync(app: &GitHubApp) -> laravel::Result<Vec<GitHubInstallation>> {
