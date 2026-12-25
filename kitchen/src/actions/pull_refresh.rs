@@ -42,7 +42,7 @@ use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::actions::github::{self, RateLimited, Spent};
+use crate::actions::github::{self, Quota, RateLimited, Spent};
 use crate::actions::pull_status::{self, Asked};
 use crate::actions::sc::{self, MachineState};
 use crate::config::pull_refresh::PullRefresh;
@@ -74,11 +74,21 @@ pub async fn tick() -> laravel::Result<()> {
     }
     let started = Instant::now();
     let launchers = picked(now()).await?;
-    stream::iter(launchers)
+    let passes: Vec<Pass> = stream::iter(launchers)
         .map(|launcher| launcher.ask(started))
         .buffer_unordered(IN_FLIGHT)
-        .collect::<Vec<()>>()
+        .filter(|pass| std::future::ready(pass.picked > 0))
+        .collect()
         .await;
+    // A pass with nothing due logs nothing: it comes every 10 seconds.
+    if !passes.is_empty() {
+        tracing::info!(
+            launchers = passes.len(),
+            boxes_asked = passes.iter().map(|pass| pass.asked).sum::<u32>(),
+            requests = passes.iter().map(|pass| pass.requests).sum::<u32>(),
+            "the background refresh pass"
+        );
+    }
 
     Ok(())
 }
@@ -199,22 +209,41 @@ impl Launcher {
     /// Runs the card's ask for the launcher's Boxes one after another, until one fails, the last
     /// answer leaves the launcher only their reserve or does not say, the launcher has no token or
     /// hour's budget left, or the pass is too old. Each is checked before an ask, never within it.
-    async fn ask(mut self, started: Instant) {
-        for record in self.records {
-            if started.elapsed() >= Duration::from_secs(PASS_SECONDS) || self.hold.left(now()) == 0 {
+    async fn ask(mut self, started: Instant) -> Pass {
+        let mut pass = Pass {
+            picked: self.records.len(),
+            ..Pass::default()
+        };
+        for record in std::mem::take(&mut self.records) {
+            if started.elapsed() >= Duration::from_secs(PASS_SECONDS) {
+                pass.ended = Ended::PassTooOld;
+                break;
+            }
+            if self.hold.left(now()) == 0 {
+                pass.ended = Ended::HourlyCap;
                 break;
             }
             // Read again for each Box: one that ran out while the Box before was asked about is
             // not sent, as a card would not send it.
             let Some(token) = own_token(&self.user).await else {
+                pass.ended = Ended::NoToken;
                 break;
             };
             self.hold.adopt(&token);
             if self.hold.waits(now()) {
+                pass.ended = Ended::Waiting;
                 break;
             }
             let (asked, spent) = github::counted(pull_status::refresh_now(self.user.clone(), record.clone())).await;
             self.hold.spend(spent.requests, now());
+            pass.requests += spent.requests;
+            if spent.quota.is_some() {
+                pass.quota = spent.quota;
+            }
+            match asked {
+                Ok(Asked::Skipped) => pass.skipped += 1,
+                _ => pass.asked += 1,
+            }
             if !matches!(asked, Ok(Asked::Skipped))
                 && let Err(error) = tried(&record, &self.hold).await
             {
@@ -236,12 +265,89 @@ impl Launcher {
                     false
                 }
             };
-            if !self.hold.answered(spent, now()) || !next {
+            let answered = self.hold.answered(spent, now());
+            if !next {
+                pass.ended = Ended::Failure;
+                break;
+            }
+            if !answered {
+                pass.ended = match spent.quota {
+                    None => Ended::MissingHeader,
+                    Some(_) => Ended::Reserve,
+                };
                 break;
             }
         }
         if let Err(error) = self.hold.save(self.user.id).await {
             tracing::warn!(user = self.user.id, %error, "a launcher's GitHub budget was not kept");
+        }
+        // A launcher with no Box due this pass logs nothing.
+        if pass.picked == 0 {
+            return pass;
+        }
+        let now = now();
+        let until = |until: Option<Timestamp>| until.filter(|until| *until > now).map(tracing::field::display);
+        tracing::info!(
+            user = self.user.id,
+            boxes_picked = pass.picked,
+            boxes_asked = pass.asked,
+            boxes_skipped = pass.skipped,
+            requests = pass.requests,
+            remaining = pass.quota.map(|quota| quota.remaining),
+            limit = pass.quota.map(|quota| quota.limit),
+            ended = pass.ended.word(),
+            rate_until = until(self.hold.rate_until),
+            backoff_until = until(self.hold.backoff_until),
+            "a launcher's background refresh pass"
+        );
+
+        pass
+    }
+}
+
+/// What one launcher's part of a pass did, for its log line.
+#[derive(Debug, Default)]
+struct Pass {
+    picked: usize,
+    /// Boxes whose ask ran, answered or failed.
+    asked: u32,
+    /// Boxes the card would not ask about by then, or whose lock another ask held.
+    skipped: u32,
+    requests: u32,
+    /// What the last answer that said so said of the rate limit.
+    quota: Option<Quota>,
+    ended: Ended,
+}
+
+/// Why a launcher's asks in a pass ended.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    /// Every picked Box was asked about.
+    #[default]
+    Done,
+    Failure,
+    /// The last answer left the launcher only their reserve.
+    Reserve,
+    /// The last answer did not say what is left of the rate limit.
+    MissingHeader,
+    HourlyCap,
+    NoToken,
+    /// A wait came into force with the token read before the next Box.
+    Waiting,
+    PassTooOld,
+}
+
+impl Ended {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Failure => "failure",
+            Self::Reserve => "reserve",
+            Self::MissingHeader => "missing-rate-limit-header",
+            Self::HourlyCap => "hourly-cap",
+            Self::NoToken => "no-token",
+            Self::Waiting => "waiting",
+            Self::PassTooOld => "pass-too-old",
         }
     }
 }
@@ -429,7 +535,6 @@ fn now() -> Timestamp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::actions::github::Quota;
 
     fn at(seconds: i64) -> Timestamp {
         Timestamp::from_second(1_800_000_000 + seconds).unwrap()

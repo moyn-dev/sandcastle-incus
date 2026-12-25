@@ -1009,3 +1009,92 @@ async fn an_unreadable_grant_skips_only_its_launcher(app: Application) -> larave
 
     Ok(())
 }
+
+// The journal.
+
+/// The requests the tick sent to GitHub's API, the sign-in's left out.
+fn sent_to_api(http: &client::HttpFake) -> usize {
+    http.sent()
+        .iter()
+        .filter(|request| request.url().contains("api.github.com/repos/"))
+        .count()
+}
+
+/// A pass logs one line per launcher with what it asked and why it ended, and one with the totals;
+/// a pass with nothing due logs neither, and no line holds the token.
+#[laravel::test(app = live_app)]
+async fn a_pass_logs_one_line_per_launcher_and_its_totals(app: Application) -> laravel::Result<()> {
+    let http = github_with_pull_21();
+    alice_through_github(&app).await;
+    let alice = User::first_where(User::login.eq("alice")).await?.expect("alice");
+    boxed("alice", "alice-kitchen-7", "issues", 7, "issues/7").await?;
+    let _processes = listed(&["alice-kitchen-7"], &[]).await;
+    let (logged, _guard) = support::logs::capture();
+
+    app.tick("pull-refresh").await?;
+
+    let requests = sent_to_api(&http);
+    let lines = logged.holding("a launcher's background refresh pass");
+    assert_eq!(lines.len(), 1, "{}", logged.all());
+    let line = &lines[0];
+    for part in [
+        format!("user={}", alice.id),
+        "boxes_picked=1".to_owned(),
+        "boxes_asked=1".to_owned(),
+        "boxes_skipped=0".to_owned(),
+        format!("requests={requests}"),
+        format!("remaining={}", 5000 - requests),
+        "limit=5000".to_owned(),
+        "ended=\"done\"".to_owned(),
+    ] {
+        assert!(line.contains(&part), "{part} in {line}");
+    }
+    assert!(
+        !line.contains("rate_until") && !line.contains("backoff_until"),
+        "{line}"
+    );
+    let totals = logged.holding("the background refresh pass");
+    assert_eq!(totals.len(), 1, "{}", logged.all());
+    assert!(totals[0].contains("launchers=1 boxes_asked=1"), "{}", totals[0]);
+
+    app.tick("pull-refresh").await?;
+    assert_eq!(
+        logged.holding("background refresh pass").len(),
+        2,
+        "nothing due, nothing logged"
+    );
+    assert!(!logged.all().contains("ghu_alice"), "{}", logged.all());
+
+    Ok(())
+}
+
+/// An ask that leaves Alice only her reserve ends her part of the pass, and the line says so and
+/// until when she waits.
+#[laravel::test(app = live_app)]
+async fn a_stop_at_the_reserve_is_logged_with_its_reset(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with_github_left(&Arc::new(AtomicI64::new(1003)));
+    alice_through_github(&app).await;
+    boxed("alice", "alice-kitchen-a", "issues", 7, "issues/7").await?;
+    boxed("alice", "alice-kitchen-b", "issues", 7, "issues/7").await?;
+    let _processes = listed(&["alice-kitchen-a", "alice-kitchen-b"], &[]).await;
+    let (logged, _guard) = support::logs::capture();
+
+    app.tick("pull-refresh").await?;
+
+    let lines = logged.holding("a launcher's background refresh pass");
+    assert_eq!(lines.len(), 1, "{}", logged.all());
+    let line = &lines[0];
+    for part in [
+        "boxes_picked=2",
+        "boxes_asked=1",
+        "limit=5000",
+        "ended=\"reserve\"",
+        "rate_until=",
+    ] {
+        assert!(line.contains(part), "{part} in {line}");
+    }
+    assert!(!line.contains("backoff_until"), "{line}");
+    assert!(!logged.all().contains("ghu_alice"), "{}", logged.all());
+
+    Ok(())
+}
