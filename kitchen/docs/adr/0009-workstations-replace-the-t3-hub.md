@@ -60,8 +60,8 @@ servers on loopback in this Box).
   sends a supervised task at every access that operates (`read-only` sends
   none, decision 10). T3
   0.1.17 does not relay the remote child's approval. With `mode: "wait"` the
-  parent's result says `workState: working`, `pendingApproval: null` until
-  the wait times out,
+  result returned at the timeout says `workState: working`,
+  `pendingApproval: null` and `waitTimedOut: true`,
   where a local child returns `pendingApproval` at once. A Codex child on the
   Box may refuse a delegated task as coming from another agent. A linked Box
   is no environment on a phone paired with the Workstation: the link is for
