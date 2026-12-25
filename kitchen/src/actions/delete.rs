@@ -23,7 +23,6 @@ use crate::actions::jobs::{self, Begun, End, Start};
 use crate::actions::launch::BoxName;
 use crate::actions::sc::{self, MachineState, ScFailed};
 use crate::actions::stop;
-use crate::actions::t3_hub;
 use crate::jobs::{DeleteBox, DeleteIdleBox};
 use crate::models::{Archive, BoxRecord, CleanupMode, Job, JobKind, PhaseOutcome, User, Work};
 
@@ -348,26 +347,12 @@ async fn delete(job: &Job, asked_by: AskedBy, log: &mut JobLog, started: &mut bo
     {
         return stop(why);
     }
-    unlink_from_hub(&record, log).await;
     if run_logged(sc::delete(&name)?, log).await? != Some(0) {
         return stop("Sandcastle did not delete the Box. Its archive is kept; deleting again finishes the delete.");
     }
     sc::note(name.as_str(), None).await;
 
     finish(job, &record, &name, log).await
-}
-
-/// Ends the link of the launcher's T3 hub to the Box (#445). Nothing here stops the delete: an
-/// error is one line in the log, and a log that cannot be written is one line in the Kitchen's.
-async fn unlink_from_hub(record: &BoxRecord, log: &mut JobLog) {
-    let line = match t3_hub::unlink_from_hub(record).await {
-        Ok(None) => return,
-        Ok(Some(line)) => line,
-        Err(error) => format!("!! the T3 hub did not unlink the Box: {error}"),
-    };
-    if let Err(error) = log.say(line).await {
-        tracing::warn!(r#box = %record.machine, %error, "the delete's line about the T3 hub was not written");
-    }
 }
 
 /// Cleanup's delete started or asked the Box and learned nothing of its use: it did not start,

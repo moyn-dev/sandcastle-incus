@@ -229,7 +229,7 @@ mod tests {
     use super::LOST_AFTER_MINUTES;
     use crate::jobs::{
         AwaitDockerfileImage, BakeRepositoryImage, DeleteBox, DeleteIdleBox, LaunchBox, LaunchLinkBox,
-        RebuildDockerfileImage, StopBox,
+        RebuildDockerfileImage, ReconcileWorkstationLinks, StopBox,
     };
 
     /// The queue worker drops an attempt at its job's timeout, and that is what ends the work of
@@ -248,6 +248,10 @@ mod tests {
             ("StopBox", StopBox::options().timeout),
             ("BakeRepositoryImage", BakeRepositoryImage::options().timeout),
             ("RebuildDockerfileImage", RebuildDockerfileImage::options().timeout),
+            (
+                "ReconcileWorkstationLinks",
+                ReconcileWorkstationLinks::options().timeout,
+            ),
         ];
 
         for (job, timeout) in timeouts {

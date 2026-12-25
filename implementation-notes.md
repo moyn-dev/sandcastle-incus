@@ -52,6 +52,38 @@ decisions live in `docs/adr/`. Newest first.
 - **The source is not touched by `box.sh`.** `thread/source.md` arrives with the other thread files in the Launch's tar.
 - **Not tested with a real Claude Code, Codex or agy on a Link Box.** The tests use stand-ins; a real T3 0.1.17 was checked to add the plain directory `~/link` and start a thread there. That each agent reads `~/link`'s instructions stays for Phase 56.
 
+## 2026-12-25: Workstations, slice R2: sign-up, key, list, pairing, reports and the reconcile (#612)
+
+ADR-0009 decisions 1, 3, 4, 9 to 12 and 15 to 17 in the Kitchen. Choices the ADR does not make:
+
+- **The approval page has two steps.** A `POST` with the code alone shows the sign-up (hostname, version, source address, time); a second `POST` with `confirm`, the name and the access approves. The ADR says the page shows the sign-up's source address and time; on a single form the person would approve before the code had named a sign-up. An empty name is the hostname.
+- **A collected sign-up answers `410` through a cache tombstone.** The poll's transaction deletes the sign-up row (the ADR's conditional `DELETE`), so a later poll would find nothing and say "unknown". `workstation-sign-up:collected:<secret hash>`, kept 10 minutes in the `database` store, makes it `410`, as the wire says. Alternative: keep the row with a `collected_at`, which the ADR's `DELETE` rules out.
+- **The cap of 10 is checked in the approval's transaction** (Workstations plus approved, uncollected sign-ups), so two approvals at once cannot pass it. Over it is `409` on the confirm page.
+- **The key guard answers the person, and handlers read the row again** (`workstation_keys::current`). Two lookups per request, no cache, so a removal is `401` on the next request. An expired key (90 days unused) is `401` and leaves the row, as the ADR says Settings shows it.
+- **Limits not in the ADR.** Typing codes: 10 tries a minute per browser session, keyed by the SHA-256 of the session id (the raw id is a secret). Per Workstation: 30 lists and 10 pairing codes a minute, 2 lists held at once (an in-process counter). Kitchen-wide: 4 `sc` calls at once for pairing codes (a `Semaphore`, `try_acquire`; full is `429`, `Retry-After: 5`).
+- **The long poll** checks every 3 seconds for up to 50, under a 60-second route timeout. `version` is the first 16 bytes of the SHA-256 of the answer's JSON, as hex. `url` is the Box's `https` T3 origin only, else `null`: a Workstation outside the tenant network cannot use a private address.
+- **"A thread runs"** for the renewal rule is any thread state other than `Settled`, and an unreadable thread list counts as running. The ADR says "running" without naming T3's states; waiting for input loses control too.
+- **A renewal waits only when the Workstation already has a row on the Box** whose scopes are within its access now. With no row no session of it is left to take away: a lowered access has already revoked the wider one. An unknown `link_until` counts as the window's start plus 30 days.
+- **The pairing's lock is taken without waiting**, and a held lock is `409 window_open` with retry 5: a second request for the same Box is either another mint (whose window is then open) or a reconcile that ends in seconds.
+- **The window job is queued after the Box's lock is released.** On the sync queue (tests, and any Kitchen run that way) the job runs at once and would wait 60 seconds for the lock its own request holds. Queued after, it runs, finds the window open and does nothing; the sweep and the inline record in the next pairing cover it.
+- **The Box scripts are the Kitchen's own** (`src/actions/workstation_pairing.sh`, `workstation_links.sh`), sent with `bash -s -- <name>`, not `box.sh` subcommands: a Box keeps the `box.sh` of its last Launch, and every running Box must take part at once. The mint reads the window from `t3 auth pairing list`, because T3 0.1.17's `pairing create --json` has no `createdAt` (checked on a scratch T3). A pairing whose window cannot be read is revoked again.
+- **The reconcile reads the Box's record again under the lock.** A caller's copy can predate the choice that made the row stale (the window's job carries an id, but `reconcile_started` and the inline record carry a record).
+- **A Box without a link row is asked nothing**, membership included. `reconcile_started` runs after every Launch that made a Box run; asking `membership::standing` there sent one more GitHub request per Launch (`tests/launch.rs` pins them).
+- **Refused standing counts as not served.** A person GitHub cannot be asked about for 24 hours loses their links, as their terminal closes. `reconcile_removed` passes served, so the cut-off's own reconcile does not ask the membership again and recurse.
+- **The hook for a started Box** is one place in `launch/run.rs`: after `machine(..)` when the Box was not running before. It covers a Launch that creates a Box and the card's Start, which relaunches. `delete.rs` also starts a stopped Box, to pack it, and deletes it after, so it has no hook.
+- **A report with no row of that Workstation and Box is `204` and kept nowhere.** The message is cut to 300 characters without control characters. A hostile service could write a code into it; the Kitchen cannot tell a code from text, so that is not scrubbed.
+- **The cut-off race is tested with the interleaving the ADR worries about.** A second SQLite connection holds the write lock while the poll reads its approved sign-up, deletes the person's sign-ups as `withdraw_all_of` does and commits; the poll then deletes nothing and makes no key. Both plain orders run the real `membership::cut_off`.
+- **The secrets test is its own binary** (`tests/workstation_secrets.rs`), because `support::logs` only sees a test's lines when no earlier test in the binary reached the log statements first.
+
+## 2026-12-25: Workstations, slice R1: the hub removed and the foundation laid (#612)
+
+- **`boxes.link_workstation_id` is added with raw SQL.** The schema builder rebuilds a SQLite table for any foreign key in `alter`, and a rebuild of `boxes` cannot run in the migration's transaction while other tables reference it (the framework refuses with an error). SQLite's `ALTER TABLE .. ADD COLUMN .. REFERENCES workstations (id) ON DELETE SET NULL` adds it in place, because its default is `NULL`. The alternative, a migration on `&AnyConnection` outside a transaction, would rebuild `boxes` on every install for one column.
+- **Hashes are a `SecretHash` newtype.** `#[model]` derives `Debug` and refuses a second derive, so a model cannot hide one field from `Debug` itself. `SecretHash` (like `PendingSecret`) prints a placeholder, and `#[serde(skip)]` keeps it out of props.
+- **The pure inputs of `resolve` are their own types** (`BoxFacts`, `Rule`, `Registered`), not the models: a `#[model]` struct carries framework fields, so the unit tests could not build one. `BoxRecord::link_facts`, `WorkstationRule::rule` and `Workstation::registered` convert.
+- **A rule's subject is compared without case**, though it is stored in lower case, so a row written by hand cannot miss.
+- **A launch that finds the Box's job unfinished (`Start::Busy`) stores no choice**: it starts nothing, and the choice goes with the job it asked for.
+- **`workstation_links.user_id` has no foreign key.** A link row must outlive its person's cut-off until the reconcile has revoked its sessions (decision 15), so a cascade must not delete it.
+- **`sc::allow_linked_environments` stays** for decision 10, with no caller in this slice. `sc::environment_list`, `environment_link` and `environment_unlink` were the hub's alone and are gone. `sc::pair` (the pairing page) and `t3::revoke` (the Box's T3 page) have other callers.
 ## 2026-12-25: Each Warnings action is one transaction (#554)
 
 - **What.** `warnings::dismiss` (one and all) and `warnings::restore` run their read, the
@@ -16318,3 +16350,81 @@ A Launch job can run twice (`tries = 2`, or after an interruption), and both att
 - The file counts as the chooser only when the selected remote is still the file's own remote. The new in-memory field `config.Admin.DirectoryRemote` records the file's remote, because `SANDCASTLE_REMOTE` and commands that bind another remote (`sc ls /<install>` via `adminForRemote`) keep `DirectoryConfigPath` while changing `Remote`. A first version checked only `SANDCASTLE_REMOTE`, and review found it blamed the file for `sc ls /<other-install>`. Nothing is written to disk.
 - The login hint uses the remote's Auth Hostname when the config has one (`sc login <host>`), since `sc login` takes an auth host, not a remote name; otherwise `sc login <auth-host>`.
 - The share commands are disabled on v2 (#70), so the command-level test runs `sc route list`.
+
+## 2026-12-25: the machine side of Workstations (#612)
+
+ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, the pure `Converge`, T3, the service, the installer) and `internal/cli/workstation.go`. Choices the ADR does not make:
+
+- **`--replace` keeps `state.json`.** The brief says to write an empty `state.json`. A new Workstation on the same machine would then treat the service's own links as links made by hand: it could never unlink them, and it would refuse to link those Boxes again. So a sign-up writes `state.json` only when there is none. Alternative: wipe it and unlink everything first, which needs T3 and the old key at sign-up time.
+- **A Box that T3 already links by hand is left alone.** Linking it would replace the hand-made link in place (T3 replaces a link to the same address), which is touching an environment `state.json` does not hold. `Converge` answers `foreign` for it; the service reports `failed` once per message and links nothing. Alternative: adopt the link, which would let the service unlink it later.
+- **A link whose environment T3 no longer lists** is linked again with `renew: false` while its Box is on the list and runs, and forgotten (no `t3` call) once its Box leaves the list. **A changed address** of a Box is a renewal, and a renewal that makes another environment unlinks the old one, which is the service's own.
+- **The expiry** is T3's `expiresAt`, else what `state.json` recorded. A link that T3 lists with no `expiresAt` is recorded as ending 30 days after the link (the ADR's measured lifetime).
+- **Unlinked reports.** The Kitchen answers `404` to a report on a Box that is not on the list, which is every `unlinked` report. The service sends it anyway and takes the `404` as done.
+- **Retries.** `409 busy`, `409 window_open` and `429` defer the Box to `retry_after` (60 s when absent): the long poll is cut at that time and the last list converges again. `409 not_running` and `404` wait for the next list without a report. `409 relaunch_needed` and `links_off` are reported as failed. The same failure is reported once per Box until a link succeeds.
+- **A key that changed on disk** (a `--replace` while the service runs) is read again after a `401` before the service gives up, so the running service takes the new Workstation without a restart.
+- **Exit 3 under launchd.** launchd's `KeepAlive` cannot spare one exit status, so the agent sets `SC_WORKSTATION_STOP_EXIT=0` and `run` exits 0 there for a refused key or a missing sign-up, which `SuccessfulExit=false` does not restart. A machine that never signed up also exits 3, for the same reason as a refused key.
+- **The unit's `PATH`** is fixed at install: the directory of `t3` as found then, sc's own, `~/.local/bin`, mise's shims and the usual directories. A user service does not read a login shell's `PATH`. `ExecStart` keeps the `sc` on `PATH` when it is the running binary, so an update that replaces the file behind it still runs.
+- **The T3 settings write** is a temp file and a rename in Go, not `box.sh`'s `jq` under `flock`: the machine may have no `jq`, and only this service writes the key. A file that is no JSON object is left alone and the service stops with that error.
+- **`--name`** is sent as the sign-up's `hostname` field, the label the approval page shows first; the wire has no other field for it.
+- **`scripts/workstation.sh --kitchen-workstation`** runs the sign-up even with `--skip-login`: the flag is the request. It skips the sign-up when the machine has a key.
+
+## 2026-12-25: Workstations in Settings and Link to on every launch surface (#612, slice R3)
+
+- **Settings, not a page of its own.** The Workstations and the link rules are two cards on `/settings`, where the hub's link was, and `docs/usage.html` already says "Settings lists your Workstations". No navigation entry replaces the removed "T3 hub" one: the brief's "nav entries" is read as the AGENTS.md text of the navigation section. A separate `/settings/workstations` page was the alternative; it would add a page for two cards.
+- **The header sends `link_to` only once the person chose one.** Sending `auto` always would reset a relaunched Box's own choice every time the header relaunched it, which the issue forbids ("stays at a relaunch"). The launch page always sends it, because its select starts on the Box's current choice.
+- **`sc box launch --link-to` on a Box that is ready or launching** changes the Box's choice and reconciles it, though no Launch runs (`cli::launched` answers such a Box early, before `launch::start`). Ignoring the flag there was the alternative; it would silently drop what the person asked for.
+- **A name or a `W-<n>`.** `link_to` takes `auto`, `none`, a Workstation's exact name or its `W-<n>`, all among the caller's own. Forms send the `W-<n>` (names are not unique per person); the CLI and MCP send the name the person typed. Two Workstations of one person with the same name: the first by id wins.
+- **The card's change is a `404` to anyone but the launcher**, without asking GitHub whether they see the Box: there is nothing they may do with the answer, and the stop/delete `403` would take a GitHub call.
+- **Rule upsert.** Saving a rule for a subject that has one changes its target instead of a unique-key error. An owner subject is letters, digits and `-`; a repository subject must resolve on GitHub with the person's token, and its stored subject is GitHub's name in lower case.
+- **Any access change reconciles**, not only a lowering: a raise ends nothing (`within` holds) and costs one look at Boxes with link rows. The flash names the Boxes the Workstation had an `orchestration:operate` link to, read before the reconcile deletes those rows.
+- **The "Automatic" hint on the launch page** uses the existing first Box's `github_repository_id` when there is one, else the target's name as the page has it; a Box not launched yet has no GitHub id to match by, so a repository rule saved for a since-renamed repository may not match there until the Box exists.
+## 2026-12-25: the kitchen-e2e step for Workstations (#612)
+
+- **Where the Workstation runs.** A throwaway Machine `ws-e2e-612` in the Launch Project, made from
+  `kitchen-box-latest`, with this checkout's `sc` pushed to `/opt/ws-e2e/bin/sc`, and a scratch HOME and T3CODE_HOME
+  under `/tmp/ws-e2e-612`. The Box image already has T3 and node, the Machine resolves the Kitchen and trusts the
+  Tenant CA, and nothing on it is a real T3. The client has no T3, and installing T3 on the browser Machine would
+  download it on every run. The Machine is in the Launch Project, as `8f-try`'s is, because the Box image is there.
+- **Settings routes before R3.** The rules and the removal of a Workstation are driven through guessed routes
+  (`POST`/`DELETE /settings/workstations/rules`, `DELETE /settings/workstations/{W-n}`), each in one helper marked
+  `TODO(#612 R3)`, so they can be corrected in one place.
+- **Without HTTPS the step ends SKIP, not ok.** The harness has no Project Domain, so the Kitchen lists the Box with
+  `url: null` and refuses a pairing code with `409 not_running`. The step still checks the sign-up, the list, the
+  rule, the delete and the `401`, prints `NOT RUN` for the T3 half, and ends SKIP so that a run without a Project
+  Domain is never read as a pass of the links. Alternative: `ok` with `NOT RUN` lines, as `pages-f` does; rejected
+  because the links are the point of the step.
+- **One step, not one per row.** The rows share one Workstation and one Box, and one trap cleans them up on every
+  way out. Separate steps would each need their own sign-up and cleanup.
+
+## 2026-12-25: the review's fixes to Workstations (#612)
+
+- **The reconcile is a queued job.** A rule change, a Workstation's access change, the card's Link to, a Launch
+  whose Link to differs from the Box's, a removal and a cut-off queue `ReconcileWorkstationLinks { of:
+  Reconcile::Person | Box | Removed }` instead of running it in the web request: a reconcile is a few `sc connect`s
+  per Box and can wait 60 seconds for a Box's lock. The scope is one serde enum field, not two `Option`s, so a job
+  names exactly one of them. `tries = 3` (30 s, then 2 minutes), `timeout = 10.minutes()`: the reconcile is
+  stateless, so a retry is safe. It takes no `box_jobs` row and is listed in
+  `every_attempt_ends_long_before_its_job_is_given_up_as_lost` anyway, so its timeout stays checked. On the sync
+  queue it runs in place, so the tests keep their order. A dispatch that fails is logged, and the sweep comes back.
+- **The Box lock's lease is 360 seconds**, not 180. A pairing holds the lock across a reconcile of a closed window
+  (two `workstation-links` runs, 60 s each), the thread read (15 s), the switch (30 s), the mint (60 s) and the
+  revocation of a wider code (60 s): 285 s of `sc` timeouts. Alternative: no reconcile inside the mint, answering
+  `window_open` until the window's job ran. Rejected: the longer lease is one constant, and the other leaves a Box
+  unlinkable for up to the sweep's 5 minutes whenever the window's job failed.
+- **`within` refuses an empty scope list and one without `orchestration:read`.** Every access gives
+  `orchestration:read`, so a code without it is no link's; with `all` alone an empty list was within every access.
+- **A report's `link_until` is bounded** to between now and the row's window start plus 30 days, T3's session
+  life, so a hostile service cannot make Settings or the renewal rule read a link as longer than T3 allows. An
+  `unlinked` report is taken for a Box that left the list while it has a row of this Workstation (decision 11's
+  unlink happens exactly then); any other Box is still `404`. Reports are limited to 60 a minute per Workstation in
+  the handler (`rate_limit`), as pairings are, not by the person's route throttle.
+- **`sc workstation sign-up` takes plain `http` on a loopback host only**, and the sign-up's answer is
+  `Cache-Control: no-store`: it carries the polling secret.
+- **T3's settings keep their key order and numbers.** `AllowLinkedEnvironments` reads the top-level keys as
+  `json.RawMessage` in order and writes them back with `json.Indent`, so `9007199254740993` is not rounded through a
+  `float64`. It holds `flock` on `.kitchen-linked-environments.lock` beside the file, the lock the Kitchen's own write
+  on a Box takes, while it reads, merges and renames.
+
+## 2026-12-25: a Link Box is on no Workstation's list (#613, after #612)
+
+#612 replaced the T3 hub with Workstations while step 3 was open. Step 3 had kept Link Boxes out of the hub (`may_be_hub`, `LinkRefusal::LinkBox`); the merge carries the same rule to Workstations in one place: `BoxRecord::link_to` answers `DontLink` for kind `link`, whatever `boxes.link_choice` holds. Every list, pairing and reconcile resolves through `link_facts`, which reads `link_to`, so no rule (an "everything else" rule included), own choice or Workstation launch reaches a Link Box. Alternatives: a check in `workstations::resolve` (it gets `BoxFacts`, which has no kind, and would need a new field on a pure function shared with launch previews) or refusing to store a choice for a Link Box (a stored row could still say otherwise). The read of the row is the one place every path goes through.

@@ -503,19 +503,21 @@ async fn a_link_box_is_seen_and_reached_by_its_launcher_alone(app: Application) 
 }
 
 #[laravel::test(app = link_app)]
-async fn a_link_box_is_no_hub_and_is_linked_into_none(app: Application) -> laravel::Result<()> {
-    let processes = sc(&Project::default());
+async fn a_link_box_is_on_no_workstations_list_whatever_a_row_says(app: Application) -> laravel::Result<()> {
+    let _processes = sc(&Project::default());
     let (browser, record) = launched(&app).await?;
-    let machine = record.machine.clone();
+    let (key, workstation) = support::workstations::workstation_of(&app, &browser, "auto").await;
+    let record = support::workstations::choose(&record, &workstation).await;
 
-    app.put("/t3-hub")
-        .with_cookies_from(&browser)
-        .form([("machine", machine.as_str())])
+    assert_eq!(record.link_to(), app::actions::workstations::LinkChoice::DontLink);
+    let list = support::workstations::ws_get(&app, &key, "/api/workstation/boxes")
         .await
-        .assert_invalid(&["machine"]);
-    let refused = app::actions::t3_hub::link(&record, &record, app::models::HubAccess::default()).await?;
-    assert!(refused.is_err());
-    assert!(ran(&processes, "environment link").is_empty());
+        .assert_ok()
+        .json();
+    assert_eq!(list["boxes"], json!([]));
+    support::workstations::pairing(&app, &key, &record, false)
+        .await
+        .assert_not_found();
 
     Ok(())
 }

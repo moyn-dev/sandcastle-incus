@@ -156,7 +156,6 @@ fn attempt(
             job: job.clone(),
             token,
             thread: None,
-            link_to_hub: None,
             update_t3: None,
         })
         .into_future())

@@ -16,9 +16,6 @@ pub struct LaunchBox {
     /// The thread the launcher gave, started in place of the default one (#438). A job queued
     /// before it has none.
     pub thread: Option<launch::FirstThread>,
-    /// Whether to link the Box into the launcher's T3 hub (#445). `None`, also for a job queued
-    /// before it, follows the hub's own setting.
-    pub link_to_hub: Option<bool>,
     /// Whether to restart a T3 that runs another version than the installed one, which ends the
     /// Box's agent sessions. `None` for a job queued before it, as `false`.
     pub update_t3: Option<bool>,
@@ -33,14 +30,7 @@ impl LaunchBox {
     async fn handle(self) -> laravel::Result<()> {
         let token: Token = crypt::decrypt(&self.token)?;
 
-        launch::run(
-            self.job,
-            token,
-            self.thread,
-            self.link_to_hub,
-            self.update_t3 == Some(true),
-        )
-        .await
+        launch::run(self.job, token, self.thread, self.update_t3 == Some(true)).await
     }
 
     async fn failed(self, _error: &laravel::Error) -> laravel::Result<()> {

@@ -16,6 +16,8 @@ pub struct PastedLaunch {
     url: Option<String>,
     #[serde(rename = "return")]
     page: ListPage,
+    /// The header's Link to, sent only when the person chose one.
+    link_to: Option<String>,
 }
 
 pub async fn store(
@@ -31,10 +33,11 @@ pub async fn store(
         &owners::default_owner(),
     ) {
         Ok(target) if owners::admits(target.repository.owner()) => {
+            let link = launch::link_to(&user, form.link_to.as_deref()).await?;
             let asked = launch::Asked {
                 back: Some(form.page),
                 thread: None,
-                link_to_hub: None,
+                link,
                 update_t3: false,
                 which: Which::First,
             };

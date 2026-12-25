@@ -116,6 +116,7 @@ A step that only writes down what it saw has the result `recorded`, not `ok`: 18
 | Reaching anything over a tailnet, `sc login` without `--skip-setup` | a Tailscale auth key |
 | `sc-adm update --yes` replacing the Kitchen (second half of 18k) | a GitHub release that carries `kitchen-linux-<arch>.tar.gz`; none exists yet |
 | Real GitHub: a pairing link opened in a browser (launch-g) | a GitHub App and a browser. The group mock runs the same launch to its end |
+| A Workstation linking a Box in T3, its session on the Box, the revocation and the unlink (the T3 half of 612-workstation; its Kitchen half runs) | a Project Domain (Phase 27): T3 links only over HTTPS, so a Cloudflare token and a Public DNS Zone |
 | A Codex thread (mock-codex) | `kitchen-mock` does not serve OpenAI's `/v1/responses` |
 | Agents naming their skills (40b), agy answering through the proxy (the half of 40c that `40c-config` leaves out) | a model: `kitchen-mock` answers every request with one reply and serves no Gemini API |
 | A Launch across a new plugin release (40e) | a release of pstack or mattpocock-skills published between two Launches |

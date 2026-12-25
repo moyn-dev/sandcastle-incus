@@ -100,14 +100,14 @@ direct fetch (decisions 16 and 17). The decisions below say how.
    argument instead of reading the record. Only the launcher sees its row,
    jobs, sessions and archive, and reaches it in the Kitchen. The brain,
    Warnings and Statistics leave it out by `LauncherAlone` as they leave out
-   any launcher-alone Box, each with a test on a Link Box. **It is never
-   linked into a T3 hub**: `t3_hub::link` refuses kind `link`
-   (`LinkRefusal::LinkBox`), so `auto_link`, Link all, the per-Box route and
-   the sweep all pass it over, because the hub's agents would read a
-   stranger-driven Box's output. **It is never a hub**: `t3_hub::may_be_hub` refuses kind
-   `link`, so the hub page does not offer it and a stored choice of one links
-   nothing, because a hub's agents drive every Box linked into it. When #612
-   replaces the hub with Workstations, its rules follow both points.
+   any launcher-alone Box, each with a test on a Link Box. **It is on no
+   Workstation's list** (ADR-0009, workstations): `BoxRecord::link_to`
+   answers Don't link for kind `link` whatever `boxes.link_choice` holds, so
+   no rule, own choice or Workstation launch puts it on a list, and a
+   Workstation's pairing request for it is a `404`. A Workstation's agents
+   drive every Box on its list, and this Box's output comes from a
+   stranger's text. (Before #612 replaced the T3 hub, the hub refused it the
+   same way.)
 
 5. **Stored state.** `boxes.kind` takes the word `link`; `owner` and `repo`
    stay non-null and hold the empty string for a Link Box. A new nullable
