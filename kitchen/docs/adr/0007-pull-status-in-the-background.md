@@ -152,11 +152,11 @@ starts each ask only with the launcher's own unexpired token (3).
   the card's 60 s for its whole read. If GitHub is slow enough to miss it, the
   ask fails and keeps nothing, as a card's does today; the tick asks again 2
   minutes later.
-- The tick is checked in the journal (`journalctl -u kitchen`). Each pass
+- The tick is checked in the journal (`journalctl -u kitchen-web`). Each pass
   that had a Box due logs one INFO line per launcher, `a launcher's
   background refresh pass`, with `user` (the id), `boxes_picked`,
   `boxes_asked`, `boxes_skipped` (gated or lock held by then), `requests`,
-  the last answer's `remaining` and `limit` when it said them, `ended`
+  `remaining` and `limit` from the last answer in the pass that said them (with `ended="missing-rate-limit-header"` that is an earlier answer's), `ended`
   (`done`, `failure`, `reserve`, `missing-rate-limit-header`, `hourly-cap`,
   `no-token`, `waiting`, `pass-too-old`) and any wait in force,
   `rate_until` (GitHub's reset) or `backoff_until`; then one line with the
