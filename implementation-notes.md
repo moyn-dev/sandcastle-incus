@@ -5,6 +5,100 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-25: The background pull request refresh runs the card's own ask (#554)
+
+- **The premise dropped: the tick is not a second writer.** Four rounds of PR #600 gave the tick its own read,
+  publish, dating and concurrency beside the card's ask, and each review found blockers in what the round before
+  had added (stores, fences, carry-forward, rotation, dedupe, read-time ordering, a legacy key cutoff, two-step
+  admission, a boot hook that broke `migrate --force` on an empty database). The tick now awaits the card's ask
+  (`pull_status::refresh_now`, the body of `refresh_behind`), so a refresh is one more card of the launcher,
+  which v0.96.0 already supports. All of the earlier rounds' code and notes are gone; ADR-0007 records why.
+- **The smallest refactor that makes the ask callable**: `refresh_behind` spawned its body and swallowed the ask's
+  error. The body is now `refresh`, which returns that error as a value (`Option<laravel::Error>`) after logging
+  and noting it as before; `refresh_behind` spawns it unchanged. The tick needs the error to back off.
+- **The budget is counted by a task-local, not a parameter.** Threading a counter through `asked` and every
+  `github::pulls` call would change a dozen signatures the card shares. `github::counted` scopes one that
+  `github::hidden` updates; every live answer passes `hidden`, and outside the scope it does nothing. It limits
+  nothing (round 10, below): the tick judges the reserve and the hour's cap before each ask from the last
+  answer of the ask before.
+- **No failure of the tick notes `<key>:failed`** (`Asker::Tick`, a private enum of `pull_status`): that stamp
+  holds every card's next ask for 30 s, so a transient `502` of the tick would leave a card opened right after it
+  stale and unasked, where v0.96.0's card asks at once. The tick's failures wait only in its own `Hold`. A flag
+  on `refresh` was chosen over a second copy of its body; the card passes `Asker::Card` and its behaviour is
+  byte-identical.
+- **The tick is measured against a card that was open, not against no card** (ADR-0007, decided by
+  thieso2 on 2026-12-25): every reader must be as v0.96.0 would be if the launcher's card had asked at the
+  tick's times. Rounds 5 to 7 measured it against no card ever open, and added reader filters (refusal
+  filters in the Warnings count and page, the session page and the judge's input) and a `pull-checks-tick:`
+  key. Each brought new blockers (dismissals, a renamed repository, a refused stopped Box hiding another
+  Box's row, a teammate's judge losing evidence, the tick reusing an obsolete pass after a card saw a
+  failure). All are removed and the readers are main's again: the count is one `COUNT(*)`. Kept are only
+  the differences an open card would not suffer: no `<key>:failed` from the tick, the reserve, the token
+  rules, Box selection and the switch. Accepted under the baseline, as with a card: a refusal after a tick
+  read leaves the cached status visible to the same readers, an evaluation can carry tick-fetched evidence,
+  a card within 20 s of the tick shows its status, and the tick and cards reuse each other's checks.
+- **A failure whose last answer was at the reserve waits for that answer's reset** when it is later than the
+  backoff or a rate limit's own wait: neither may shorten an observed reset. A secondary limit's
+  `Retry-After: 60` in an answer at the reserve waits for the reserve's reset.
+- **A `401` backs off like a server error** (a minute, doubling to 30), not a permanent rejection. The wait is
+  the token's: a new sign-in or grant ends it (below).
+- **Round 9: where the tick still did what an open card would not.**
+  - *The card's gates.* The tick skips where the card would not ask (fresh answer, refusal within 30 s, a card's
+    `<key>:failed` within 30 s). Round 9 shared them with `of` through a `Gates` struct; round 10 undid that
+    (below). A skip notes no try, so the Box is asked once the gate ends rather than 2 minutes later.
+  - *The token per Box.* The tick read the token once per launcher and pass, so a token with 2 s left could be
+    sent for a second Box after it ran out. It is read again before each Box. A wait and a Box's last try carry a
+    SHA-256 digest of the token they were learned with (never the token), and a new token (a sign-in, a renewed
+    grant) clears them, since the card would ask at once with it. The hourly budget is kept across tokens: it
+    bounds the person's rate limit, which GitHub counts per person, and clearing it would let token churn
+    bypass it.
+  - *A card meeting a tick's lock.* Of the options (a card waits for a tick's lock; the tick leaves no gate so the
+    card's next poll asks), the second was chosen: it already held, and it is pinned by
+    `a_failed_tick_does_not_hold_back_the_card`, which fails if the tick notes `<key>:failed`.
+    The card's lost attempt is retried 3 s later within its 63 s follow-up run, and the tick holds the lock for at
+    most the 60 s deadline. Waiting would need a marker of the lock's holder and change the writer for cards, and
+    a test of it on the single-threaded test runtime could not order the tick's hold before the card's attempt
+    deterministically.
+  - *An unreadable grant.* A token that cannot be read (a grant of another `APP_KEY`) aborted `picked`, so every
+    pass failed. Now it skips only that launcher, warned once per launcher until it reads again (a process-wide
+    set: a warning every 10 s would flood the log).
+- **600 requests an hour per launcher stays** (from #554's "budget it"), counted from the answers of each ask.
+  The 5-minute cap and the admission counts are gone: the reserve and the hour bound the use, and the card's 60 s
+  deadline bounds a read.
+- **Round 10: the card's timing, gated Boxes, and a stop mid-ask.**
+  - *`of` is main's again, byte for byte.* Round 9's `Gates` read the refusal's age before the cache reads and
+    the `<key>:failed` before the fresh return, which moved the card's timing with the tick off. The tick reads
+    the same conditions in `pull_status::card_would_ask`, a copy of the three checks, so the card's order and
+    awaits do not depend on the tick. Card behaviour wins over sharing. No test pins the order: the harness's
+    clock moves only by `app.travel` from the test or from an HTTP fake, and `of` sends no request between the
+    refusal read and the cache reads, so no test can age a refusal across them.
+  - *Gates at selection.* Gated Boxes took both of a launcher's places and skipped without a try, so a third,
+    readable Box with failing checks was never asked. `picked` now calls `card_would_ask` before giving a Box a
+    place; a gated Box takes none and the next due Box does. `refresh_now` checks again before it asks, since a
+    card may have failed in between (`boxes_the_card_would_not_ask_about_take_no_place`).
+  - *Never stop mid-ask.* The guard failed an ask with `Reserved` mid-way while it held the Box's lock, so a card
+    polling then stayed on "checking" until ~108 s where a card would have published before 60 s. The reserve,
+    the missing header and the hour's cap are now judged only before an ask, from the last answer of the ask
+    before; an ask that starts runs to its end as a card's, ended only by GitHub's own rate limit, a `401` or
+    the deadline. The reserve bound becomes a fifth of the limit less at most one ask (48 requests), and the
+    hour's cap 600 plus at most one ask. `Reserved`, `github::refused` (a refusal at the reserve is now kept
+    like any answer) and the 600th answer discarded by the guard are gone. The missing-header stop also moved
+    between asks: mid-ask it would hold the lock without publishing, which a card never does.
+  - *GitHub's waits outlive a token.* A reset after the reserve or a rate limit (`Hold::rate_until`) is the
+    person's quota, which GitHub applies whatever token they hold, so a new token no longer clears it; only the
+    backoff after a failure (`backoff_until`) is the token's. Splitting the field was a few lines.
+  - *A token that expires during an ask* is used to the ask's end, as the card's newest token is: only the
+    token read before the next ask counts.
+  - *A launcher whose record or budget cannot be read* is warned once until it reads again, as an unreadable
+    grant is (`Trouble::Setup`), not on every pass.
+- **Round 11: the token is read under the lock.** `refresh_now` took the token the tick read before the ask, so
+  one with seconds left could run out while the ask waited for the Box's lock and still be sent, where a card
+  reads its token after it holds the lock. `refresh_now(launcher, record)` now takes no token: under the lock,
+  `Asker::Tick` reads `github::own_token_now` and fails without a request when there is none
+  (`a_token_that_runs_out_before_the_lock_is_held_is_never_sent`). The tick still reads the token before each Box,
+  to skip a launcher without one and to tell a new token from the one its waits were learned with. The test calls
+  `refresh_now` directly: nothing between the tick's read and the lock moves the test clock.
+
 ## 2026-12-24: The Kitchen patches laravel-rust-database 0.2.0 (#336)
 
 - **The copy lives in `kitchen/patches/laravel-rust-database-0.2.0/`**, pulled in by `[patch.crates-io]` with a path.

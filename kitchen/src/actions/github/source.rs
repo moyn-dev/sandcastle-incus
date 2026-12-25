@@ -1,5 +1,6 @@
 use laravel::auth::social::Token;
 use laravel::session::Session;
+use laravel::time::{Timestamp, ToSpan};
 
 use super::token::{GitHubTokenNeeded, recent, token};
 use crate::actions::{cli, github_grant};
@@ -42,4 +43,27 @@ impl GitHubSource<'_> {
             Self::Cli(cli_token) => cli::github_token(cli_token, user).await,
         }
     }
+}
+
+/// The person's own GitHub token as it is now, for work that asks in their name with nobody
+/// waiting (the `pull-refresh` tick, #554): the one [`GitHubSource::Mcp`] gives, without renewing
+/// it. In app mode and with simulated GitHub, the access token of the person's newest sign-in
+/// in this process's memory; in launcher mode, the grant's access token while it lasts another
+/// minute. A grant due for renewal is renewed by its own path, never here. `None` without one:
+/// never the App's token, never anyone else's.
+pub async fn own_token_now(user: &User) -> laravel::Result<Option<Token>> {
+    if BoxTokenMode::now().is_app() || super::is_simulated() {
+        return Ok(recent(user));
+    }
+    let Some(grant) = github_grant::read(user.id).await? else {
+        return Ok(None);
+    };
+    let lasts = grant.expires_at > Timestamp::from(laravel::now()) + 1.minute();
+
+    Ok(lasts.then(|| Token {
+        access: grant.access_token.to_string(),
+        expires_at: Some(grant.expires_at),
+        refresh: None,
+        scopes: Vec::new(),
+    }))
 }

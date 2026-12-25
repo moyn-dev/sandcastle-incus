@@ -6,9 +6,10 @@ use tower_http::compression::CompressionLayer;
 use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
 
 use crate::actions::github::GitHubTokenNeeded;
-use crate::actions::{attention, warnings};
+use crate::actions::{attention, pull_refresh, warnings};
 use crate::config::attention::Attention;
 use crate::config::github::GitHub;
+use crate::config::pull_refresh::PullRefresh;
 use crate::http::cli_json;
 use crate::http::handlers::github_sign_in;
 use crate::http::middleware::HandleInertiaRequests;
@@ -56,6 +57,14 @@ pub fn configure() -> ApplicationBuilder {
                 .name("warnings")
                 .jitter(3.seconds())
                 .when(|host| host.is_server() && laravel::config().section::<Attention>().tick);
+            // The pull request status of running Boxes, asked with each launcher's own token as a
+            // card of theirs asks (#554), so the warnings above see a failing pull request with no
+            // page open. `KITCHEN_PULL_REFRESH=false` turns it off; the tick reads it too.
+            ticks
+                .every(10.seconds(), pull_refresh::tick)
+                .name("pull-refresh")
+                .jitter(2.seconds())
+                .when(|host| host.is_server() && laravel::config().section::<PullRefresh>().on);
         })
         .with_middleware(|middleware, _| {
             // The deployed Kitchen listens on loopback behind the Machine's sidecar forwarder (or a

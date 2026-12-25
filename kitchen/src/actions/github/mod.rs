@@ -13,6 +13,7 @@ mod target_state;
 mod targets;
 mod token;
 
+use std::cell::Cell;
 use std::fmt;
 use std::str::FromStr;
 
@@ -30,7 +31,7 @@ pub use self::simulated::{
     reach as simulated_reach, remember as remember_simulated, remembered as remembered_simulated,
     set_access as set_simulated_access, set_member as set_simulated_member, set_trouble as set_simulated_trouble,
 };
-pub use self::source::GitHubSource;
+pub use self::source::{GitHubSource, own_token_now};
 pub use self::target_state::target_state;
 pub use self::targets::{PullRequest, default_branch, pull_request};
 pub use self::token::{
@@ -656,10 +657,70 @@ impl RateLimited {
     }
 }
 
+/// What an answer said of the hourly rate limit of the token that asked (#554).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Quota {
+    /// `x-ratelimit-remaining`.
+    pub remaining: i64,
+    /// `x-ratelimit-limit`.
+    pub limit: i64,
+    /// `x-ratelimit-reset`, when the hour's limit starts again.
+    pub reset: Option<Timestamp>,
+}
+
+impl Quota {
+    fn of(response: &Response) -> Option<Self> {
+        let number = |name: &str| response.header(name).and_then(|value| value.trim().parse::<i64>().ok());
+
+        Some(Self {
+            remaining: number("x-ratelimit-remaining")?,
+            limit: number("x-ratelimit-limit")?,
+            reset: number("x-ratelimit-reset").and_then(|at| Timestamp::from_second(at).ok()),
+        })
+    }
+
+    /// Whether what is left is the person's own: a fifth of the limit or less (1,000 of a
+    /// person's 5,000 an hour), which a background asker never spends.
+    pub fn kept(&self) -> bool {
+        self.remaining <= self.limit / 5
+    }
+}
+
+/// What the requests within [`counted`] spent and were told.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Spent {
+    /// Requests GitHub answered.
+    pub requests: u32,
+    /// What the last answer said of the rate limit, `None` when it said nothing.
+    pub quota: Option<Quota>,
+}
+
+tokio::task_local! {
+    static SPENT: Cell<Spent>;
+}
+
+/// Runs `asks` and counts the answers GitHub gave it, noting what the last one said of the
+/// token's rate limit (the `pull-refresh` tick, #554). It limits nothing: the tick judges its
+/// budget between asks, never within one, so an ask it starts runs as a card's does.
+pub async fn counted<T>(asks: impl Future<Output = T>) -> (T, Spent) {
+    SPENT
+        .scope(Cell::new(Spent::default()), async {
+            let answer = asks.await;
+            (answer, SPENT.with(Cell::get))
+        })
+        .await
+}
+
 /// GitHub answers `404` for what a person may not see, and `403` when the GitHub App may not see
 /// it. A rate limit is an error, not an answer. A `401` means the token no longer works, so the
-/// person must sign in again.
+/// person must sign in again. Within [`counted`] the answer is counted.
 fn hidden(response: &Response) -> laravel::Result<bool> {
+    let _ = SPENT.try_with(|spent| {
+        spent.set(Spent {
+            requests: spent.get().requests + 1,
+            quota: Quota::of(response),
+        })
+    });
     if let Some(limited) = RateLimited::of(response) {
         return Err(limited.into());
     }
