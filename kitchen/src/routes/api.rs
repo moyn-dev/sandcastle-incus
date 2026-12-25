@@ -98,10 +98,10 @@ fn workstations(route: &mut Router) {
             .post("/workstation/boxes/{box}/pairing", workstation_pairings::store)
             .middleware(LimitBody::bytes(SMALL_BODY))
             .middleware(Timeout::after(3.minutes()));
+        // 60 reports a minute per Workstation, counted in the handler.
         route
             .post("/workstation/reports", workstation_reports::store)
-            .middleware(LimitBody::bytes(SMALL_BODY))
-            .middleware(Throttle::per_minute(60).bucket("workstation-reports"));
+            .middleware(LimitBody::bytes(SMALL_BODY));
     });
 }
 

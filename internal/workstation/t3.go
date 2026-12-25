@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -114,10 +116,36 @@ func T3Settings() string {
 	return filepath.Join(home, "userdata", "settings.json")
 }
 
+// settingsLock is the lock file beside T3's settings that the Kitchen's own write on a Box
+// (`sc::allow_linked_environments`) takes too.
+const settingsLock = ".kitchen-linked-environments.lock"
+
+// settingsKey is one top-level key of T3's settings with its value as written.
+type settingsKey struct {
+	name  string
+	value json.RawMessage
+}
+
 // AllowLinkedEnvironments turns linkedEnvironmentsEnabled on in T3's settings and keeps every
-// other key. It answers whether it changed the file. A file that is no JSON object is left alone.
+// other key, in its order and with its value as written, so a large integer stays one. It holds
+// a lock file beside the settings while it reads, merges and renames, so two writers do not lose
+// each other's change. It answers whether it changed the file. A file that is no JSON object is
+// left alone.
 func AllowLinkedEnvironments(path string) (bool, error) {
-	settings := map[string]any{}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return false, err
+	}
+	lock, err := os.OpenFile(filepath.Join(filepath.Dir(path), settingsLock), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return false, err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return false, fmt.Errorf("lock %s: %w", lock.Name(), err)
+	}
+	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+
+	var keys []settingsKey
 	mode := os.FileMode(0o600)
 	data, err := os.ReadFile(path)
 	switch {
@@ -129,21 +157,79 @@ func AllowLinkedEnvironments(path string) (bool, error) {
 			mode = info.Mode().Perm()
 		}
 		if len(bytes.TrimSpace(data)) > 0 {
-			if err := json.Unmarshal(data, &settings); err != nil || settings == nil {
+			if keys, err = readSettingsKeys(data); err != nil {
 				return false, fmt.Errorf("%s is not a JSON object, so it is left alone and T3 takes no link until it is fixed", path)
 			}
 		}
 	}
-	if settings["linkedEnvironmentsEnabled"] == true {
-		return false, nil
+	found := false
+	for i, key := range keys {
+		if key.name != "linkedEnvironmentsEnabled" {
+			continue
+		}
+		if string(key.value) == "true" {
+			return false, nil
+		}
+		keys[i].value = json.RawMessage("true")
+		found = true
 	}
-	settings["linkedEnvironmentsEnabled"] = true
-	out, err := json.MarshalIndent(settings, "", "  ")
-	if err != nil {
+	if !found {
+		keys = append(keys, settingsKey{name: "linkedEnvironmentsEnabled", value: json.RawMessage("true")})
+	}
+	var compact bytes.Buffer
+	compact.WriteByte('{')
+	for i, key := range keys {
+		if i > 0 {
+			compact.WriteByte(',')
+		}
+		name, err := json.Marshal(key.name)
+		if err != nil {
+			return false, err
+		}
+		compact.Write(name)
+		compact.WriteByte(':')
+		compact.Write(key.value)
+	}
+	compact.WriteByte('}')
+	var out bytes.Buffer
+	if err := json.Indent(&out, compact.Bytes(), "", "  "); err != nil {
 		return false, err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return false, err
+	out.WriteByte('\n')
+	return true, writeFileAtomic(path, out.Bytes(), mode)
+}
+
+// readSettingsKeys reads a JSON object's top-level keys in order, each value compacted as written.
+func readSettingsKeys(data []byte) ([]settingsKey, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return nil, errors.New("not a JSON object")
 	}
-	return true, writeFileAtomic(path, append(out, '\n'), mode)
+	var keys []settingsKey
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		name, ok := token.(string)
+		if !ok {
+			return nil, errors.New("not a JSON object")
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, err
+		}
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, value); err != nil {
+			return nil, err
+		}
+		keys = append(keys, settingsKey{name: name, value: compact.Bytes()})
+	}
+	if token, err := decoder.Token(); err != nil || token != json.Delim('}') {
+		return nil, errors.New("not a JSON object")
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, errors.New("more than one JSON value")
+	}
+	return keys, nil
 }

@@ -9,6 +9,7 @@ use laravel::validation::{DatabaseRules, Rule, Rules, ValidatesRequest, invalid}
 use crate::actions::github::{self, Repository};
 use crate::actions::workstation_links;
 use crate::actions::workstations::RuleScope;
+use crate::jobs::Reconcile;
 use crate::models::{User, Workstation, WorkstationRule};
 
 #[laravel::input]
@@ -148,9 +149,7 @@ async fn own(user: &User, id: u64) -> laravel::Result<WorkstationRule> {
         .or_abort(404)
 }
 
-/// A reconcile that cannot run now is logged: the sweep comes back to it.
+/// Queues the reconcile of the person's Boxes.
 async fn reconcile(user: &User) {
-    if let Err(error) = workstation_links::reconcile_person(user).await {
-        tracing::warn!(user = user.id, %error, "a changed rule was not reconciled yet; the sweep tries again");
-    }
+    workstation_links::reconcile_later(Reconcile::Person(user.id)).await;
 }

@@ -314,8 +314,8 @@ pub async fn may_choose(launcher_id: u64, choice: LinkChoice) -> laravel::Result
     Ok(theirs.is_some())
 }
 
-/// Sets a Box's Link to and reconciles that Box, so a Workstation it left loses its sessions
-/// there. A reconcile that cannot run now is logged: the sweep comes back to it.
+/// Sets a Box's Link to and queues the reconcile of that Box, so a Workstation it left loses its
+/// sessions there.
 pub async fn choose(record: &crate::models::BoxRecord, choice: LinkChoice) -> laravel::Result<()> {
     let (stored, workstation) = choice.columns();
     let mut record = record.clone();
@@ -324,23 +324,21 @@ pub async fn choose(record: &crate::models::BoxRecord, choice: LinkChoice) -> la
         link_workstation_id: workstation,
     })
     .await?;
-    if let Err(error) = crate::actions::workstation_links::reconcile(&record).await {
-        tracing::warn!(r#box = %record.machine, %error, "a Box's Workstation links were not reconciled yet; the sweep tries again");
-    }
+    crate::actions::workstation_links::reconcile_later(crate::jobs::Reconcile::Box(record.id)).await;
 
     Ok(())
 }
 
 /// Removes a Workstation: its row goes, so its key fails at the next request, and its rules,
 /// the Box choices that named it and its link rows fall to `NULL` through the foreign keys
-/// (decision 8). The reconcile then ends its link sessions on every running Box; one that cannot
-/// run now is left to the sweep.
+/// (decision 8). The queued reconcile then ends its link sessions on every running Box; one that
+/// cannot run now is left to the sweep.
 pub async fn remove(workstation: &crate::models::Workstation) -> laravel::Result<()> {
     crate::models::Workstation::query()
         .filter(crate::models::Workstation::id.eq(workstation.id))
         .delete()
         .await?;
-    crate::actions::workstation_links::reconcile_removed(workstation.id).await;
+    crate::actions::workstation_links::reconcile_later(crate::jobs::Reconcile::Removed(workstation.id)).await;
 
     Ok(())
 }

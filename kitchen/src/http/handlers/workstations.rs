@@ -7,6 +7,7 @@ use laravel::prelude::*;
 
 use crate::actions::workstation_links;
 use crate::actions::workstations::{self, Access, WorkstationId};
+use crate::jobs::Reconcile;
 use crate::models::{BoxRecord, User, Workstation, WorkstationLink};
 
 #[laravel::input]
@@ -29,9 +30,7 @@ pub async fn update(
     let before = workstation.access;
     let operated = operated_on(&workstation).await?;
     update!(workstation { access: form.access }).await?;
-    if let Err(error) = workstation_links::reconcile_person(&user).await {
-        tracing::warn!(workstation = workstation.id, %error, "a Workstation's lowered access was not reconciled yet; the sweep tries again");
-    }
+    workstation_links::reconcile_later(Reconcile::Person(user.id)).await;
 
     let mut status = format!(
         "{} {} has the access {} now.",

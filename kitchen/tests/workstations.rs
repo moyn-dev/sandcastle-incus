@@ -2,10 +2,11 @@
 
 mod support;
 
-use app::actions::workstations::Access;
-use app::models::{Workstation, WorkstationLink, WorkstationSignUp};
+use app::actions::workstations::{Access, LinkChoice};
+use app::models::{BoxRecord, Workstation, WorkstationLink, WorkstationSignUp};
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
 use serde_json::json;
 use support::cli::*;
 use support::workstations::*;
@@ -344,10 +345,10 @@ async fn a_pairing_code_is_scoped_recorded_and_answered_once(app: Application) -
     assert_eq!(link.scopes, "orchestration:read");
     assert_eq!(link.workstation_id, Some(workstation.id));
 
-    pairing(&app, &key, &record, false)
-        .await
-        .assert_status(409)
-        .assert_json(json!({ "error": "window_open", "retry_after": 150 }));
+    let open = pairing(&app, &key, &record, false).await.assert_status(409).json();
+    assert_eq!(open["error"], "window_open");
+    let retry_after = open["retry_after"].as_i64().expect("retry_after");
+    assert!((148..=150).contains(&retry_after), "retry_after {retry_after}");
 
     Ok(())
 }
@@ -451,22 +452,35 @@ async fn a_report_is_kept_for_a_box_on_the_list_only(app: Application) -> larave
     project.run("bob-kitchen-7");
     pairing(&app, &key, &record, false).await.assert_ok();
 
-    ws_post(
-        &app,
-        &key,
-        "/api/workstation/reports",
-        json!({ "box": format!("B-{}", record.id), "result": "linked", "link_until": "2027-01-24T10:00:00Z", "message": "x".repeat(400) }),
-    )
-    .await
-    .assert_no_content();
-    let link = WorkstationLink::first_where(WorkstationLink::box_id.eq(record.id))
-        .await?
-        .unwrap();
+    let report = |link_until: String| {
+        let (app, key) = (&app, &key);
+        let body = json!({ "box": format!("B-{}", record.id), "result": "linked", "link_until": link_until, "message": "x".repeat(400) });
+        async move { ws_post(app, key, "/api/workstation/reports", body).await }
+    };
+    let row = || async {
+        WorkstationLink::first_where(WorkstationLink::box_id.eq(record.id))
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let window_start = row().await.window_start;
+    let in_twenty_days = window_start + (20 * 24).hours();
+    report(in_twenty_days.to_string()).await.assert_no_content();
+    let link = row().await;
     assert_eq!(link.last_result.as_deref(), Some("linked"));
     assert_eq!(link.last_message.unwrap().chars().count(), 300);
+    assert_eq!(link.link_until, Some(in_twenty_days));
 
     let list = ws_get(&app, &key, "/api/workstation/boxes").await.assert_ok().json();
-    assert_eq!(list["boxes"][0]["link_until"], "2027-01-24T10:00:00Z");
+    let listed: Timestamp = list["boxes"][0]["link_until"].as_str().unwrap().parse().unwrap();
+    assert_eq!(listed, in_twenty_days);
+
+    // A reported end is kept within T3's 30 days from the window, and never before now.
+    report("2099-01-01T00:00:00Z".to_owned()).await.assert_no_content();
+    assert_eq!(row().await.link_until, Some(window_start + (30 * 24).hours()));
+    let before = Timestamp::from(laravel::now());
+    report("2000-01-01T00:00:00Z".to_owned()).await.assert_no_content();
+    assert!(row().await.link_until.unwrap() >= before);
 
     ws_post(
         &app,
@@ -484,6 +498,69 @@ async fn a_report_is_kept_for_a_box_on_the_list_only(app: Application) -> larave
     )
     .await
     .assert_status(422);
+
+    Ok(())
+}
+
+/// Decision 11: the service unlinks a Box once it left the list, and reports that. The report is
+/// stored on the Box's row of this Workstation; nothing else is taken for a Box off the list.
+#[laravel::test(app = simulated_app)]
+async fn an_unlinked_report_is_kept_for_a_box_that_left_the_list(app: Application) -> laravel::Result<()> {
+    let project = Project::new();
+    let _processes = project.fake().prevent_stray_processes();
+    let browser = sign_in(&app, &bob()).await;
+    let (key, workstation) = workstation_of(&app, &browser, "auto").await;
+    let (record, _) = launched_box("bob", "kitchen", 7).await?;
+    let (never, _) = launched_box("bob", "kitchen", 8).await?;
+    choose(&record, &workstation).await;
+    project.run("bob-kitchen-7");
+    pairing(&app, &key, &record, false).await.assert_ok();
+    let mut left = BoxRecord::find(record.id).await?.unwrap();
+    let (stored, id) = LinkChoice::DontLink.columns();
+    update!(left {
+        link_choice: stored,
+        link_workstation_id: id,
+    })
+    .await?;
+    let report = |id: u64, result: &'static str| {
+        let (app, key) = (&app, &key);
+        async move {
+            ws_post(
+                app,
+                key,
+                "/api/workstation/reports",
+                json!({ "box": format!("B-{id}"), "result": result }),
+            )
+            .await
+        }
+    };
+
+    report(record.id, "linked").await.assert_not_found();
+    report(record.id, "unlinked").await.assert_no_content();
+    let link = WorkstationLink::first_where(WorkstationLink::box_id.eq(record.id))
+        .await?
+        .unwrap();
+    assert_eq!(link.last_result.as_deref(), Some("unlinked"));
+    report(never.id, "unlinked").await.assert_not_found();
+
+    Ok(())
+}
+
+/// Reports are limited per Workstation: one that sends too many does not hold up another
+/// Workstation of the same person.
+#[laravel::test(app = simulated_app)]
+async fn reports_are_limited_per_workstation(app: Application) -> laravel::Result<()> {
+    let browser = sign_in(&app, &bob()).await;
+    let (busy, _) = workstation_of(&app, &browser, "auto").await;
+    let (quiet, _) = workstation_of(&app, &browser, "auto").await;
+    let body = json!({ "box": "B-999999", "result": "linked" });
+    let path = "/api/workstation/reports";
+
+    for _ in 0..60 {
+        ws_post(&app, &busy, path, body.clone()).await.assert_not_found();
+    }
+    ws_post(&app, &busy, path, body.clone()).await.assert_status(429);
+    ws_post(&app, &quiet, path, body).await.assert_not_found();
 
     Ok(())
 }

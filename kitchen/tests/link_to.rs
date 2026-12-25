@@ -250,3 +250,37 @@ async fn mcp_launch_box_takes_link_to(app: Application) -> laravel::Result<()> {
 
     Ok(())
 }
+
+/// A relaunch whose Link to differs from the Box's choice queues the Box's reconcile, as the
+/// card's choice does (decision 15): the Workstation the Box left loses its session there.
+#[laravel::test(app = simulated_app)]
+async fn a_relaunch_with_another_choice_ends_the_old_workstations_link(app: Application) -> laravel::Result<()> {
+    use app::jobs::{LaunchBox, ReconcileWorkstationLinks};
+    use support::workstations::{Project, choose, pairing, workstation_of};
+
+    let queue = queue::fake().except::<ReconcileWorkstationLinks>();
+    let project = Project::new();
+    let _processes = project.fake().prevent_stray_processes();
+    let browser = sign_in(&app, &bob()).await;
+    let (key, laptop) = workstation_of(&app, &browser, "auto").await;
+    let (record, _) = launched_box("bob", "kitchen", 7).await?;
+    let record = choose(&record, &laptop).await;
+    project.run("bob-kitchen-7");
+    pairing(&app, &key, &record, false).await.assert_ok();
+    project.redeem("bob-kitchen-7", "link-session");
+    app.travel(3.minutes());
+    project.advance(180);
+
+    let browser = sign_in(&app, &bob()).await;
+    app.post("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&browser)
+        .json(json!({ "link_to": "none" }))
+        .await
+        .assert_redirect();
+
+    queue.assert_pushed::<LaunchBox>();
+    assert_eq!(choice_of("bob-kitchen-7").await?, Some(LinkChoice::DontLink));
+    assert_eq!(project.t3("bob-kitchen-7").revoked_sessions, ["link-session"]);
+
+    Ok(())
+}

@@ -280,7 +280,10 @@ pub enum Reported {
 }
 
 /// Stores what the service did for a Box on the list, on the Box's newest link row of this
-/// Workstation (decision 11). For display only: no revocation depends on it.
+/// Workstation (decision 11). For display only: no revocation depends on it. An `unlinked` report
+/// is also taken for a Box that left the list and still has a row of this Workstation, which is
+/// when the service unlinks it. `link_until` is kept between now and the row's window start
+/// plus T3's 30 days.
 pub async fn report(
     workstation: &Workstation,
     word: &str,
@@ -298,8 +301,13 @@ pub async fn report(
             Err(_) => return Ok(Reported::Invalid("link_until", "Give link_until as an RFC 3339 time.")),
         },
     };
-    let Some(record) = on_list(workstation, word).await? else {
-        return Ok(Reported::NotOnList);
+    let record = match on_list(workstation, word).await? {
+        Some(record) => record,
+        None if result == "unlinked" => match left_list(workstation, word).await? {
+            Some(record) => record,
+            None => return Ok(Reported::NotOnList),
+        },
+        None => return Ok(Reported::NotOnList),
     };
     let message: Option<String> = message.map(|message| {
         message
@@ -310,6 +318,7 @@ pub async fn report(
     });
 
     if let Some(mut link) = latest_link(workstation, &record).await? {
+        let link_until = link_until.map(|at| bounded(at, link.window_start));
         update!(link {
             link_until: link_until,
             last_result: result,
@@ -320,6 +329,27 @@ pub async fn report(
     }
 
     Ok(Reported::Stored)
+}
+
+/// A reported link end, no later than T3's 30 days from the window and no earlier than now.
+fn bounded(at: Timestamp, window_start: Timestamp) -> Timestamp {
+    let now = Timestamp::from(laravel::now());
+    at.min(window_start + (LINK_DAYS * 24).hours()).max(now)
+}
+
+/// The Box a word names when it is not on the list but has a link row of this Workstation.
+async fn left_list(workstation: &Workstation, word: &str) -> laravel::Result<Option<BoxRecord>> {
+    let Ok(id) = word.parse::<BoxId>() else {
+        return Ok(None);
+    };
+    let Some(record) = BoxRecord::find(id.0).await? else {
+        return Ok(None);
+    };
+    if record.user_id != workstation.user_id {
+        return Ok(None);
+    }
+
+    Ok(latest_link(workstation, &record).await?.map(|_| record))
 }
 
 async fn latest_link(workstation: &Workstation, record: &BoxRecord) -> laravel::Result<Option<WorkstationLink>> {

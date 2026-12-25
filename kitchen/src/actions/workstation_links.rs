@@ -21,6 +21,7 @@ use crate::actions::membership::{self, Standing};
 use crate::actions::sc::{self, Machine, MachineState};
 use crate::actions::t3;
 use crate::actions::workstations::{self, Access, Registered};
+use crate::jobs::{Reconcile, ReconcileWorkstationLinks};
 use crate::models::{BoxRecord, User, Workstation, WorkstationLink, WorkstationRule};
 
 const STORE: &str = "database";
@@ -29,8 +30,11 @@ const STORE: &str = "database";
 /// Box's clock; the margin covers the job's own delay.
 pub const WINDOW_MARGIN_SECONDS: i64 = 30;
 
-/// One reconcile or mint of a Box at a time: each is a few `sc connect`s at most.
-const BOX_LOCK_SECONDS: i64 = 180;
+/// One reconcile or mint of a Box at a time. The lease covers the longest holder with margin: a
+/// pairing reconciles a closed window first (two `workstation-links` runs, 60 s each), reads the
+/// threads (15 s), turns links on (30 s), mints (60 s) and may revoke a wider code (60 s), 285 s
+/// of `sc` timeouts in all.
+const BOX_LOCK_SECONDS: i64 = 360;
 const BOX_LOCK_WAIT_SECONDS: i64 = 60;
 
 /// The person's rules and Workstations, read once to resolve any of their Boxes.
@@ -235,8 +239,8 @@ pub async fn reconcile_started(record: &BoxRecord) -> laravel::Result<()> {
     locked(record, Run::Running, served).await
 }
 
-/// Reconciles each of the person's Boxes that has a link row. A later slice calls it after a
-/// rule or a Box's choice changed.
+/// Reconciles each of the person's Boxes that has a link row, after a rule or a Workstation's
+/// access changed.
 pub async fn reconcile_person(user: &User) -> laravel::Result<()> {
     let records = BoxRecord::query().filter(BoxRecord::user_id.eq(user.id)).get().await?;
     let mut asked = None;
@@ -255,15 +259,19 @@ pub async fn reconcile_person(user: &User) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Reconciles the Boxes that had a link row of a Workstation just removed. Its rows are stale
-/// whatever the membership, so it asks none. A failure is logged: the sweep comes back to it.
-pub async fn reconcile_removed(workstation_id: u64) {
-    if let Err(error) = reconcile_removed_now(workstation_id).await {
-        tracing::warn!(workstation = workstation_id, %error, "a removed Workstation's links were not reconciled yet; the sweep tries again");
+/// Queues a reconcile (`ReconcileWorkstationLinks`), so no web request waits for a Box. A
+/// dispatch that fails is logged: the sweep comes back to it. On the sync queue the reconcile runs
+/// here, and its failure is logged the same way.
+pub async fn reconcile_later(of: Reconcile) {
+    let dispatched = ReconcileWorkstationLinks { of }.dispatch().await;
+    if let Err(error) = dispatched {
+        tracing::warn!(?of, %error, "Workstation links were not reconciled yet; the sweep tries again");
     }
 }
 
-async fn reconcile_removed_now(workstation_id: u64) -> laravel::Result<()> {
+/// Reconciles the Boxes that had a link row of a Workstation just removed. Its rows are stale
+/// whatever the membership, so it asks none.
+pub async fn reconcile_removed(workstation_id: u64) -> laravel::Result<()> {
     let box_ids: BTreeSet<u64> = WorkstationLink::query()
         .filter(WorkstationLink::was_workstation.eq(workstation_id))
         .get()
@@ -487,9 +495,11 @@ async fn served(user_id: u64) -> laravel::Result<bool> {
     Ok(matches!(membership::standing(&user).await?, Standing::Served))
 }
 
-/// Whether every one of `scopes` is one the access gives.
+/// Whether `scopes` are a link's within the access: every one is one the access gives, and they
+/// hold `orchestration:read`, which every access gives. An empty list is no link's.
 pub fn within(scopes: &[String], access: Access) -> bool {
-    scopes.iter().all(|scope| access.scopes().contains(&scope.as_str()))
+    scopes.iter().any(|scope| scope == "orchestration:read")
+        && scopes.iter().all(|scope| access.scopes().contains(&scope.as_str()))
 }
 
 pub fn scopes_of(link: &WorkstationLink) -> Vec<String> {
@@ -646,5 +656,10 @@ mod tests {
         assert!(!within(&operate, Access::ReadOnly));
         assert!(within(&operate, Access::ApprovalRequired));
         assert!(!within(&["terminal:operate".to_owned()], Access::FullAccess));
+        assert!(!within(&[], Access::FullAccess), "an empty list is refused");
+        assert!(
+            !within(&["orchestration:operate".to_owned()], Access::Auto),
+            "a list without orchestration:read is refused"
+        );
     }
 }

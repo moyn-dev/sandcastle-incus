@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -38,6 +40,27 @@ var workstationPollFloor = time.Second
 
 // workstationSignUpLimit is the longest a sign-up waits for its approval.
 const workstationSignUpLimit = 10 * time.Minute
+
+// checkKitchenURL takes an https URL, or an http one on a loopback host only: the sign-up's
+// answer carries the polling secret and then the key.
+func checkKitchenURL(kitchen string) error {
+	parsed, err := url.Parse(kitchen)
+	if err != nil || parsed.Host == "" {
+		return errors.New("--kitchen takes the Kitchen's URL, such as https://kitchen.example.ts.net")
+	}
+	switch parsed.Scheme {
+	case "https":
+		return nil
+	case "http":
+		host := parsed.Hostname()
+		if ip := net.ParseIP(host); host == "localhost" || (ip != nil && ip.IsLoopback()) {
+			return nil
+		}
+		return fmt.Errorf("--kitchen %s is plain http: the key would cross the network unencrypted; give its https URL", kitchen)
+	default:
+		return errors.New("--kitchen takes the Kitchen's URL, such as https://kitchen.example.ts.net")
+	}
+}
 
 func workstationDir() workstation.Dir {
 	return workstation.Dir(filepath.Join(scconfig.DefaultConfigDir(), "workstation"))
@@ -74,8 +97,8 @@ func newWorkstationSignUpCommand(config commandConfig, opts *rootOptions) *cobra
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			kitchen = strings.TrimRight(strings.TrimSpace(kitchen), "/")
-			if !strings.HasPrefix(kitchen, "https://") && !strings.HasPrefix(kitchen, "http://") {
-				return errors.New("--kitchen takes the Kitchen's URL, such as https://kitchen.example.ts.net")
+			if err := checkKitchenURL(kitchen); err != nil {
+				return err
 			}
 			dir := workstationDir()
 			if dir.HasKey() && !replace {

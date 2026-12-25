@@ -16026,3 +16026,32 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
   because the links are the point of the step.
 - **One step, not one per row.** The rows share one Workstation and one Box, and one trap cleans them up on every
   way out. Separate steps would each need their own sign-up and cleanup.
+
+## 2026-12-25: the review's fixes to Workstations (#612)
+
+- **The reconcile is a queued job.** A rule change, a Workstation's access change, the card's Link to, a Launch
+  whose Link to differs from the Box's, a removal and a cut-off queue `ReconcileWorkstationLinks { of:
+  Reconcile::Person | Box | Removed }` instead of running it in the web request: a reconcile is a few `sc connect`s
+  per Box and can wait 60 seconds for a Box's lock. The scope is one serde enum field, not two `Option`s, so a job
+  names exactly one of them. `tries = 3` (30 s, then 2 minutes), `timeout = 10.minutes()`: the reconcile is
+  stateless, so a retry is safe. It takes no `box_jobs` row and is listed in
+  `every_attempt_ends_long_before_its_job_is_given_up_as_lost` anyway, so its timeout stays checked. On the sync
+  queue it runs in place, so the tests keep their order. A dispatch that fails is logged, and the sweep comes back.
+- **The Box lock's lease is 360 seconds**, not 180. A pairing holds the lock across a reconcile of a closed window
+  (two `workstation-links` runs, 60 s each), the thread read (15 s), the switch (30 s), the mint (60 s) and the
+  revocation of a wider code (60 s): 285 s of `sc` timeouts. Alternative: no reconcile inside the mint, answering
+  `window_open` until the window's job ran. Rejected: the longer lease is one constant, and the other leaves a Box
+  unlinkable for up to the sweep's 5 minutes whenever the window's job failed.
+- **`within` refuses an empty scope list and one without `orchestration:read`.** Every access gives
+  `orchestration:read`, so a code without it is no link's; with `all` alone an empty list was within every access.
+- **A report's `link_until` is bounded** to between now and the row's window start plus 30 days, T3's session
+  life, so a hostile service cannot make Settings or the renewal rule read a link as longer than T3 allows. An
+  `unlinked` report is taken for a Box that left the list while it has a row of this Workstation (decision 11's
+  unlink happens exactly then); any other Box is still `404`. Reports are limited to 60 a minute per Workstation in
+  the handler (`rate_limit`), as pairings are, not by the person's route throttle.
+- **`sc workstation sign-up` takes plain `http` on a loopback host only**, and the sign-up's answer is
+  `Cache-Control: no-store`: it carries the polling secret.
+- **T3's settings keep their key order and numbers.** `AllowLinkedEnvironments` reads the top-level keys as
+  `json.RawMessage` in order and writes them back with `json.Indent`, so `9007199254740993` is not rounded through a
+  `float64`. It holds `flock` on `.kitchen-linked-environments.lock` beside the file, the lock the Kitchen's own write
+  on a Box takes, while it reads, merges and renames.

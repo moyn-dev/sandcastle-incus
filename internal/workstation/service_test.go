@@ -320,6 +320,40 @@ func TestWorkstationAllowLinkedEnvironmentsKeepsTheOtherKeys(t *testing.T) {
 	}
 }
 
+func TestWorkstationAllowLinkedEnvironmentsKeepsKeyOrderAndLargeIntegers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "userdata", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	before := `{"zeta":9007199254740993,"linkedEnvironmentsEnabled":false,"alpha":{"b":1.50,"a":[12345678901234567890]},"mid":"x"}`
+	if err := os.WriteFile(path, []byte(before), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := AllowLinkedEnvironments(path); err != nil || !changed {
+		t.Fatalf("changed %v, %v", changed, err)
+	}
+	data, _ := os.ReadFile(path)
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, data); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"zeta":9007199254740993,"linkedEnvironmentsEnabled":true,"alpha":{"b":1.50,"a":[12345678901234567890]},"mid":"x"}`
+	if compact.String() != want {
+		t.Fatalf("settings\n%s\nwant\n%s", compact.String(), want)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(path), ".kitchen-linked-environments.lock")); err != nil {
+		t.Fatalf("no lock file beside the settings: %v", err)
+	}
+	for _, bad := range []string{`{"a":1} {"b":2}`, `{"a":}`, `"x"`} {
+		if err := os.WriteFile(path, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := AllowLinkedEnvironments(path); err == nil {
+			t.Fatalf("%s was rewritten", bad)
+		}
+	}
+}
+
 func TestWorkstationServiceInstallWritesTheUnitOnceAndUninstalls(t *testing.T) {
 	bin := t.TempDir()
 	stub := "#!/bin/sh\necho \"$*\" >> \"" + filepath.Join(bin, "calls") + "\"\n"

@@ -7,11 +7,12 @@ use super::run::UNREADABLE_VALUE;
 use super::{BoxName, FirstThread, InvalidBoxName, LaunchTarget, TargetKind};
 use crate::actions::github::Repository;
 use crate::actions::jobs::{self, End, Start};
+use crate::actions::workstation_links;
 use crate::actions::workstations::LinkChoice;
 use crate::actions::{github, github_app, owners, redact};
 use crate::config::admission::Admission;
 use crate::config::box_token::BoxTokenMode;
-use crate::jobs::LaunchBox;
+use crate::jobs::{LaunchBox, Reconcile};
 use crate::models::{AccountType, BoxRecord, Job, JobKind, User};
 
 /// A Launch Target a person may launch, with what GitHub says about it and the Box it is for.
@@ -461,8 +462,11 @@ pub async fn start(
         if job.box_id.is_none() {
             update!(job { box_id: record.id }).await?;
         }
-        // A new Box starts on Automatic, the column's default. A link never runs here (decision 14).
-        if let Some(link) = link {
+        // A new Box starts on Automatic, the column's default. A link never runs here (decision
+        // 14), but a changed choice queues the Box's reconcile, as the card's does (decision 15).
+        if let Some(link) = link
+            && record.link_to() != link
+        {
             let (stored, workstation) = link.columns();
             let mut record = record;
             update!(record {
@@ -470,6 +474,7 @@ pub async fn start(
                 link_workstation_id: workstation,
             })
             .await?;
+            workstation_links::reconcile_later(Reconcile::Box(record.id)).await;
         }
         // The queue's table is at rest, so the token is encrypted in the payload.
         LaunchBox {

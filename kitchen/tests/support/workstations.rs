@@ -245,14 +245,16 @@ fn at(second: i64) -> String {
     Timestamp::from_second(second).expect("a time").to_string()
 }
 
-/// A machine starts a sign-up.
+/// A machine starts a sign-up. The answer carries the polling secret, so it is never cached.
 pub async fn start_sign_up(app: &Application) -> Value {
-    app.post("/api/workstation/sign-ups")
+    let answer = app
+        .post("/api/workstation/sign-ups")
         .header("accept", "application/json")
         .json(json!({ "hostname": HOSTNAME, "t3_version": "0.1.17" }))
-        .await
-        .assert_ok()
-        .json()
+        .await;
+    answer.assert_ok();
+    assert_eq!(answer.header("cache-control"), Some("no-store"));
+    answer.json()
 }
 
 /// The person types the code, then approves with a name and an access.

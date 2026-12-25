@@ -6724,10 +6724,12 @@ machine with T3 and `sc`, never a real workstation), and Boxes of one person.
 | **47h** another person's Box and other endpoints | with `W`'s key, `POST /api/workstation/boxes/B-<another person's Box>/pairing` and the same for a Box id that does not exist answer the same `404` body; the key gets `401` on `/api/cli/boxes` and `/mcp` |
 
 The runner step `612-workstation` (`scripts/kitchen-e2e/steps/77-workstations.sh`, `scripts/kitchen-e2e.sh run 612`)
-scripts 47a, 47b, 47c, 47e and 47g for one Box: a scratch T3 server and `sc workstation run` under a scratch HOME on
-a throwaway Machine from the Box image, never a real Workstation. It does not script 47d, 47f or 47h, the Settings
-check of 47a, the second poll's `410` or a link made by hand. It drives the rules and the removal through Settings
-routes guessed before slice R3 landed (`ws_rule`, `ws_rule_delete`, `ws_remove`, each marked `TODO(#612 R3)`).
+scripts 47a, 47b, 47c, 47e and 47g for one Box, and of 47d the launch with Link to "Don't link" (the deleted Box
+launched again with `link_to=none` under the rule that names `W` is not on `W`'s list): a scratch T3 server and
+`sc workstation run` under a scratch HOME on a throwaway Machine from the Box image, never a real Workstation. It does
+not script the rest of 47d, 47f or 47h, the Settings check of 47a, the second poll's `410` or a link made by hand. It
+drives the rules and the removal through R3's Settings routes (`ws_rule`, `ws_rule_delete`, `ws_remove`); the
+cleanup deletes the rule by the id the Settings page's props carry.
 Without a Project Domain the Kitchen lists no HTTPS `url`, so the T3 half prints `NOT RUN` and the step ends SKIP.
 
 Feature coverage (`mise run kitchen:test`): `tests/workstations*.rs` (sign-up,

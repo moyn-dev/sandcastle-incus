@@ -188,3 +188,17 @@ func TestWorkstationBoxLaunchSendsLinkToOnlyWhenGiven(t *testing.T) {
 		t.Fatal("an empty --link-to was taken")
 	}
 }
+
+func TestWorkstationSignUpRefusesPlainHTTPOffLoopback(t *testing.T) {
+	config := workstationTestRun(t)
+	for _, kitchen := range []string{"http://kitchen.example.ts.net", "http://100.64.0.9:8080", "ftp://kitchen.example", "kitchen.example"} {
+		if _, _, err := executeForTestWithConfigAndStderr(t, config, "workstation", "sign-up", "--kitchen", kitchen); err == nil {
+			t.Fatalf("--kitchen %s was taken", kitchen)
+		}
+	}
+	for _, kitchen := range []string{"https://kitchen.example.ts.net", "http://localhost:8000", "http://127.0.0.1:8000", "http://[::1]:8000"} {
+		if err := checkKitchenURL(kitchen); err != nil {
+			t.Fatalf("--kitchen %s: %v", kitchen, err)
+		}
+	}
+}

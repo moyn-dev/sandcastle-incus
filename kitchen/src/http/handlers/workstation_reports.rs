@@ -1,4 +1,5 @@
 use laravel::prelude::*;
+use laravel::rate_limit::{self, Limit};
 use serde_json::json;
 
 use crate::actions::workstation_boxes::{self, Reported};
@@ -15,6 +16,11 @@ pub struct Report {
 /// What a Workstation's service did for a Box (ADR-0009, decision 11), for display only.
 pub async fn store(request: Request) -> laravel::Result<Response> {
     let workstation = workstation_keys::current(&request).await?;
+    rate_limit::attempt(
+        &format!("workstation-reports:{}", workstation.id),
+        Limit::per_minute(60),
+    )
+    .await??;
     let report = request.parse::<Report>().ok();
     let field = |pick: fn(&Report) -> &Option<String>| report.as_ref().and_then(|report| pick(report).clone());
     let word = field(|report| &report.r#box).unwrap_or_default();

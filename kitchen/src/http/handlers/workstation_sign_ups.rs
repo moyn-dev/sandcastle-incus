@@ -26,12 +26,16 @@ pub async fn store(request: Request) -> laravel::Result<Response> {
     let sign_up = &begun.sign_up;
     let app_url = laravel::config().app.url.trim_end_matches('/').to_owned();
 
-    Ok(Json(json!({
-        "user_code": sign_up.user_code,
-        "secret": begun.secret,
-        "url": format!("{app_url}/settings/workstations/approve"),
-        "interval": INTERVAL,
-        "expires_in": sign_up.expires_at.as_second() - sign_up.created_at.as_second(),
-    }))
-    .into_response())
+    // The answer carries the polling secret.
+    Ok((
+        [("Cache-Control", "no-store")],
+        Json(json!({
+            "user_code": sign_up.user_code,
+            "secret": begun.secret,
+            "url": format!("{app_url}/settings/workstations/approve"),
+            "interval": INTERVAL,
+            "expires_in": sign_up.expires_at.as_second() - sign_up.created_at.as_second(),
+        })),
+    )
+        .into_response())
 }

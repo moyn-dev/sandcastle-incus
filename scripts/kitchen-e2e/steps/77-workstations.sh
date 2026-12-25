@@ -33,10 +33,14 @@ ws_rule() {
   matches "$out" '^(200|204|30[23]) ' "the rule $2 $3 -> $4"
 }
 
-# ws_rule_delete <jar> <scope> <subject>: remove a rule. Used by the cleanup, so it never fails.
+# ws_rule_delete <jar> <scope> <subject>: delete a rule by its id, which the Settings page's props carry
+# (`workstations.rules[]`, subjects in lower case). Used by the cleanup, so it never fails.
 ws_rule_delete() {
-  # Rules are deleted by id; the cleanup sets the subject to Don't link instead, which links nothing.
-  browser "post $1 /settings/workstation-rules -d scope=$2 -d subject=$3 -d workstation_id=" || true
+  local id
+  id="$(browser "page $1 /settings | jq -r --arg scope '$2' --arg subject '$3' '.props.workstations.rules[]? | select(.scope == \$scope and .subject == \$subject) | .id'" 9>/dev/null)" || true
+  [ -n "$id" ] || { echo "   no rule $2 $3 to delete"; return 0; }
+  # R3's route: DELETE /settings/workstation-rules/{id} (kitchen/src/http/handlers/workstation_rules.rs).
+  browser "post $1 /settings/workstation-rules/$id -X DELETE" || true
 }
 
 # ws_remove <jar> <W-n>: remove a Workstation in Settings.
@@ -114,9 +118,10 @@ ws_service_start() {
   ws "rm -f $WS_DIR/service.rc; setsid sh -c 'sc workstation run >>$WS_DIR/service.log 2>&1; echo \$? >$WS_DIR/service.rc' </dev/null >/dev/null 2>&1 &" >&9
 }
 
+# ws_launch [curl arguments…]: launch $WS_BOX from the launch page, as alice, and wait for its job.
 ws_launch() {
   github_signin alice alice >/dev/null
-  rc_of browser "post alice /$WS_REPO"
+  rc_of browser "post alice /$WS_REPO $*"
   local job
   job="$(job_path "$out")"
   [ -n "$job" ] || fail "the launch of $WS_REPO did not redirect to a job page"
@@ -247,7 +252,7 @@ EOF
     echo "NOT RUN: the revocation on the Box and the unlink on the Workstation (no link was made)."
   fi
 
-  # 47g: linked again, then the Box deleted: the link goes with it.
+  # 47g, the delete: linked again, then the Box deleted: the link goes with it.
   ws_rule alice repository "$WS_REPO" "$WS_ID"
   ws_wait 30 "the Kitchen lists $WS_BOX again" ws_lists "$WS_BOX"
   [ "$linked" = 0 ] || ws_wait 120 "the scratch T3 links $url again" ws_links_to "$url"
@@ -264,7 +269,14 @@ EOF
     echo "NOT RUN: the unlink of a deleted Box on the Workstation (no link was made)."
   fi
 
-  # 47g: the Workstation removed. Its key gets 401, and its service stops with exit 3.
+  # 47d, in part: the Box launched again with Link to "Don't link" is not on the list, whatever the rule says.
+  ws_launch -d link_to=none
+  rc_of kitchen_db "select link_choice from boxes where machine = '$WS_BOX';"
+  same "$out" none "the Box's Link to after a launch with link_to none"
+  rc_of ws_list
+  hasnt "$out" "\"name\":\"$WS_BOX\"" "the list of $WS_ID, under a rule that names it"
+
+  # 47g, the removal: the Workstation removed. Its key gets 401, and its service stops with exit 3.
   github_signin alice alice >/dev/null
   ws_remove alice "$WS_ID"
   WS_ID=""
