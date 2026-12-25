@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -34,4 +35,23 @@ func selectionSource(config commandConfig) string {
 		return "Selection file: " + path
 	}
 	return fmt.Sprintf("Selection file: none (.sandcastle.yml not found; global fallback: %s / Incus defaults)", scconfig.DefaultConfigPath())
+}
+
+// authTokenRequiredError is the error for a command that needs the CLI Auth
+// Token of the selected remote and has none. When a selection file chose that
+// remote, "run sc login" alone misleads (the person may just have logged in
+// to another remote), so it names the remote, the file, and the ways on.
+func authTokenRequiredError(config commandConfig) error {
+	path := config.adminConfig.DirectoryConfigPath
+	remote := strings.TrimSpace(config.adminConfig.Remote)
+	// The file chose the remote only if it still is the file's remote:
+	// SANDCASTLE_REMOTE or a path such as `sc ls /<install>` can pick another.
+	if path == "" || remote == "" || remote != config.adminConfig.DirectoryRemote {
+		return errors.New("CLI Auth Token is required; run sc login")
+	}
+	login := "sc login <auth-host>"
+	if host := strings.TrimSpace(config.adminConfig.AuthHostname); host != "" {
+		login = "sc login " + host
+	}
+	return fmt.Errorf("CLI Auth Token is required: remote %q, selected by %s, has no stored CLI Auth Token; log in to it (%s), select another remote (sc remote switch <name>), or remove %s", remote, path, login, path)
 }

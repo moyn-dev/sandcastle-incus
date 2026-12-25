@@ -40,6 +40,9 @@ const (
 
 type Admin struct {
 	DirectoryConfigPath string // nearest .sandcastle.yml read; empty means global fallback
+	// DirectoryRemote is the remote that file selects. Remote differs from it
+	// when the environment or a command chose another remote.
+	DirectoryRemote string
 	// PositionLevel is the Current Position's level from the nearest
 	// .sandcastle.yml ("root", "remote", "tenant", "project"); empty when no
 	// selection file was read, which means the project level.
