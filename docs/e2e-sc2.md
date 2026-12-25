@@ -7038,7 +7038,7 @@ Kitchen's own host, `$I` a name that resolves to a private address. Rows 56w and
 | **56t** the deny list | the Kitchen's log at start names `page fetches refuse KITCHEN_FETCH_DENY` with the Incus host's and the Kitchen's public addresses; pasting a name that resolves to one of them gives a draft with the link alone |
 | **56u** nothing inside | pasting `https://$H/`, `http://$I/`, a Box's HTTPS hostname, a `.ts.net` name and a public page that redirects to `http://10.0.0.1/` each give a draft that says `The Kitchen could not reach a public web page at this address.`; `http://127.0.0.1/` is refused at once and stores no draft |
 | **56v** counts | pasting `$A` again within an hour fetches nothing (the site's log, or `KITCHEN_DAILY_PAGE_FETCHES=1` and the same page still previews, a new one says the budget is spent) |
-| **56w** Launch | **Launch** on the article's draft: the Box is `<login>-web-<10 characters>`, `source.md` holds the framed text of the article |
+| **56w** Launch | **Launch** on the article's draft: the Box is `<login>-web-<10 characters>`, `source.md` holds the framed text of the article, and rows 56i, 56l and 56o hold for this Box |
 | **56x** the Box fetches | on that Box `curl -sL $A` works, and `kitchen-read $A` says `fetch this page on the Box`. Once each with Claude Code, Codex and agy: asked where more of the article comes from, the agent says it fetches pages itself and treats them as untrusted |
 
 ## Phase 39 — Personal jot access on Boxes (#388)

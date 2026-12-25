@@ -472,6 +472,19 @@ async fn an_article_launches_a_link_box_with_its_text_framed_and_the_same_five_s
     // `<login>-web-` and ten characters of base32(SHA-256(URL)).
     assert_eq!(record.machine, "ada-web-ih6k47k5gv", "{}", record.machine);
     assert_eq!(record.title.as_deref(), Some("An article"));
+    // An article's Box has every guarantee of a post's: its launcher's alone, on no Workstation's
+    // list, no shared volumes, and the same five lines on `box.sh secrets` (no GitHub token).
+    assert_eq!(record.audience(), Audience::LauncherAlone);
+    assert_eq!(record.link_to(), app::actions::workstations::LinkChoice::DontLink);
+    assert!(
+        processes
+            .ran()
+            .iter()
+            .any(|process| process.command().starts_with("sc create")
+                && process.command().ends_with("--no-shared-volumes")),
+        "no Box created without shared volumes"
+    );
+    assert!(handed(&processes).iter().all(|(name, _)| name != "GH_TOKEN"));
     assert_eq!(handed(&processes).len(), 5);
     let files = sent(&processes);
     for part in [
