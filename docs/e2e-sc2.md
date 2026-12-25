@@ -7010,6 +7010,19 @@ need `KITCHEN_LINK_PROXY_API_KEY`, `KITCHEN_PROXY_URL`, and an `sc` and Box imag
 | **56l** only its person | another person sees the Box in no list, job or warning, and `/boxes/<box>/pairing` answers `404`; it is not offered as a T3 hub or a hub link |
 | **56m** no key | without `KITCHEN_LINK_PROXY_API_KEY`, Launch answers the sentence that names it and creates nothing |
 
+### 56n and on: the Box side of a Link Box (step 3) ⚠️ written, not yet run
+
+Needs an install whose Kitchen launches Link Boxes (`KITCHEN_LINK_PROXY_API_KEY`). Launch a Box from the draft of
+56b and open its T3. **PASS:** every row.
+
+| Step | Do, and what must be observed |
+|---|---|
+| **56n** the Launch | the log runs the steps `git` and `link`, no `github`, `repo` or `setup`; `ports` names T3's port alone, and `sc-port list` on the Box shows no port of 8000 to 8999 |
+| **56o** no token | on the Box: `grep -c GH_TOKEN ~/.kitchen-setup/env` is 0, `~/.kitchen-setup/github-renewal` is absent, `git config --global --get-regexp '^credential'` prints nothing, `gh auth status` says it is not signed in, and `git clone` of a public repository works |
+| **56p** the thread | it starts in `~/link`, names `~/.kitchen-setup/thread/source.md`, and the agent writes a plan before it acts. Once each with Claude Code, Codex and agy: asked which rules it has for this directory, the agent names that `source.md` is untrusted and that the Box holds no GitHub token on purpose |
+| **56q** `kitchen-read` | `kitchen-read $P` prints the post and exits 0; `kitchen-read ftp://example.com` exits 4; `ps` during a call shows no `kitchen_read_` |
+| **56r** again | launch the same link again: the same Box, `~/link` kept, one thread, T3's port alone open |
+
 ## Phase 39 — Personal jot access on Boxes (#388)
 
 The automated checks use dummy values. Run `cargo test --locked --test jot

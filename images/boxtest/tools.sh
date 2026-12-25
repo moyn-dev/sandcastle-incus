@@ -45,6 +45,10 @@ TOML
 kp() { python3 images/box/kitchen.py "$@"; }
 check "the features of kitchen-setup.toml" "nesting required" kp features "$kt/kitchen-setup.toml"
 check "the secrets of kitchen-setup.toml, a line each" "$(printf 'CLOUDFLARE_TOKEN\toptional\tDNS:Edit on the test zone')" kp secrets "$kt/kitchen-setup.toml"
+for n in KITCHEN_READ_SECRET KITCHEN_READ_URL; do
+  printf '[secrets.%s]\ndescription = "x"\n' "$n" > "$kt/reserved.toml"
+  check "a repository may not ask for $n" "[secrets] $n is the Kitchen's own" kp box "$kt/reserved.toml"
+done
 check "what box.sh reads of kitchen-setup.toml" "packages=incus" kp box "$kt/kitchen-setup.toml"
 check "a missing kitchen-setup.toml is an empty one" "packages=''" kp box "$kt/nope.toml"
 check "this repository's own kitchen-setup.toml is read" "nesting=required" kp box kitchen-setup.toml
@@ -659,6 +663,60 @@ fi
 rm "$state/kitchen-setup.toml"
 check "a repo without kitchen-setup.toml gets nothing" "the repo has no kitchen-setup.toml" kitchen
 
+
+# kitchen-read (README.md, "A Link Box") with the real curl, against a stand-in for the Kitchen's POST
+# /api/link/read: it notes the form it got and answers the status and the body that $kr/answer holds.
+kr=$(mktemp -d)
+mkdir -p "$kr/.kitchen-setup" "$kr/stub"
+cat > "$kr/kitchen.py" <<'PY'
+import http.server, sys, urllib.parse
+d = sys.argv[1]
+class Kitchen(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        form = urllib.parse.parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        with open(d + "/form", "w") as f:
+            f.write(" ".join(f"{k}={v[0]}" for k, v in sorted(form.items())))
+        status, body = open(d + "/answer").read().split(" ", 1)
+        self.send_response(int(status))
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Location", "http://127.0.0.1:1/elsewhere")
+        self.end_headers()
+        self.wfile.write(body.encode())
+    def log_message(self, *a):
+        pass
+server = http.server.HTTPServer(("127.0.0.1", 0), Kitchen)
+with open(d + "/port", "w") as f:
+    f.write(str(server.server_port))
+server.serve_forever()
+PY
+python3 -I "$kr/kitchen.py" "$kr" &
+kr_server=$!
+for _ in $(seq 100); do [ -s "$kr/port" ] && break; sleep 0.1; done
+# shellcheck disable=SC2016 # the stub expands them when it runs
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" >> "$HOME/argv"\nexec /usr/bin/curl "$@"\n' > "$kr/stub/curl"
+chmod +x "$kr/stub/curl"
+printf 'KITCHEN_READ_SECRET=kitchen_read_0123456789012345678901234567890123456789\nKITCHEN_READ_URL=http://127.0.0.1:%s/api/link/read\n' \
+  "$(cat "$kr/port")" > "$kr/.kitchen-setup/env"
+# shellcheck disable=SC2329 # check calls it
+kread() { env -i HOME="$kr" PATH="$kr/stub:/usr/bin:/bin" bash images/box/bin/kitchen-read "$@"; echo " rc=$?"; }
+printf '200 the post' > "$kr/answer"
+# shellcheck disable=SC2016 # the url is sent as written
+url='https://x.com/a/status/1?s=20&t=$(id)'
+exact "kitchen-read prints the Kitchen's text" "thepostrc=0" kread "$url"
+exact "and sends the secret and the url as form fields, as given" "secret=kitchen_read_0123456789012345678901234567890123456789url=$url" cat "$kr/form"
+exact "the secret is in no command line" "0" grep -c kitchen_read_ "$kr/argv"
+for answer in "403 3" "422 4" "429 5" "500 1" "302 1"; do
+  printf '%s why not' "${answer% *}" > "$kr/answer"
+  check "kitchen-read exits ${answer#* } on ${answer% *}, with the reason" "$(printf 'why not\nkitchen-read: the Kitchen answered %s\n rc=%s' "${answer% *}" "${answer#* }")" kread "$url"
+done
+exact "and prints nothing on stdout then" "" sh -c "env -i HOME='$kr' PATH=/usr/bin:/bin bash images/box/bin/kitchen-read https://x.com/a/status/1 2>/dev/null"
+check "kitchen-read takes one url" "usage: kitchen-read <url>" kread
+kill "$kr_server"
+wait "$kr_server" 2>/dev/null
+check "a Kitchen that does not answer is exit 1" "$(printf 'the Kitchen did not answer\n rc=1')" kread "$url"
+: > "$kr/.kitchen-setup/env"
+check "a Box without a read secret says so" "$(printf 'only a Link Box does\n rc=2')" kread "$url"
+rm -rf "$kr"
 
 # A whole Launch as the Kitchen runs it (images/box/README.md): box.sh secrets, the main form, box.sh pair, in a
 # home made for the test. Every program the Box would run that changes the machine or reaches the network is a
@@ -2664,4 +2722,53 @@ rm "$lb/.kitchen-setup/env" 2>/dev/null
 paired=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" pair 2>&1; echo "rc=$?")
 exact "the pairing needs the secrets of a Launch before it" "rc=1" tail -1 <<<"$paired"
 
+# A Link Box (README.md, "A Link Box"), on a home of its own with the same stand-ins: what the Kitchen sends is
+# box.sh secrets without any GitHub token, box.sh link, box.sh pair.
+lk=$(mktemp -d)
+trap 'rm -rf "$box" "$kt" "$lb" "$lk"' EXIT
+mkdir -p "$lk/.kitchen-setup/thread" "$lk/.local/bin" "$lk/run/systemd"
+cp -r "$lb/.kitchen-setup/box" "$lk/.kitchen-setup/box"
+cp -r "$lb/stub" "$lb/sshd_config" "$lb/hostkey" "$lb/upstream" "$lk/"
+cp "$lb/.local/bin/mise" "$lk/.local/bin/mise"
+git config -f "$lk/.gitconfig" "url.file://$lk/upstream/.insteadOf" https://github.com/
+python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$lk/run/systemd/private"
+# box.sh pair asks T3 for the id of the pairing it made, which the other Launches' stand-in does not answer.
+# shellcheck disable=SC2016 # the stub expands them when it runs
+sed -i '1a [ "$1 $2 $3" != "auth pairing list" ] || exec jq -n --arg l "$(sed -n "s/^t3 pair --ttl [^ ]* --label //p" "$HOME/calls" | tail -1)" "[{id: \\"p1\\", label: \\$l}]"' "$lk/stub/t3"
+printf 'read this' > "$lk/.kitchen-setup/thread/message"
+printf 'A post' > "$lk/.kitchen-setup/thread/title"
+printf 'stranger text' > "$lk/.kitchen-setup/thread/source.md"
+on_lk() { env -i HOME="$lk" USER=tester PATH="$lk/stub:/usr/bin:/bin:$(dirname "$(command -v node)")" XDG_RUNTIME_DIR="$lk/run" KITCHEN_SELF_CGROUP="$lb/cgroup" KITCHEN_PROC="$lb/proc" KITCHEN_HERDR_CONFIG="$lb/platform-herdr.toml" "$@"; }
+link_launch() {
+  printf 'PROXY_API_KEY=pk\nKITCHEN_READ_SECRET=kitchen_read_x\nKITCHEN_READ_URL=https://kitchen.test/api/link/read\nGH_GIT_NAME=tester\nGH_GIT_EMAIL=tester@users.noreply.github.com\n' |
+    on_lk bash "$lk/.kitchen-setup/box/box.sh" secrets &&
+    on_lk bash "$lk/.kitchen-setup/box/box.sh" link https://proxy.test 3773 2>&1 &&
+    on_lk bash "$lk/.kitchen-setup/box/box.sh" pair 2>&1
+  echo "rc=$?"
+}
+linked=$(link_launch)
+exact "a Link Box's Launch exits 0 through pairing" "rc=0" tail -1 <<<"$linked"
+check "and runs no step that needs a repository" "-- packages -- kvm -- docker -- dhcp -- sshd -- tools -- check -- git -- link -- plugins -- proxy -- shells -- skill -- instructions -- compaction -- herdr -- t3 -- browser -- ports -- project -- thread" \
+  echo "$(grep -E '^-- [a-z0-9.-]+: ' <<<"$linked" | cut -d: -f1 | xargs)"
+check "and it pairs" "Pairing id: p1" echo "$linked"
+exact "it gets no renewal record and no repository" "0" sh -c "ls '$lk/.kitchen-setup/github-renewal' '$lk/.kitchen-setup/repository' 2>/dev/null | wc -l"
+check "its env holds the read secret" "KITCHEN_READ_SECRET=kitchen_read_x" cat "$lk/.kitchen-setup/env"
+check "commits carry the launcher's login" "tester@users.noreply.github.com" git config -f "$lk/.gitconfig" user.email
+exact "git gets no credential helper" "0" grep -c credential "$lk/.gitconfig"
+on_lk bash "$lk/.kitchen-setup/box/bin/gh" auth status
+exact "gh is the real one, with no token" "ghauthstatuswith,foranotherhostnone" tail -1 "$lk/calls"
+for f in AGENTS.md CLAUDE.md; do
+  exact "link/$f is the rule for its agents" "" diff images/box/link.md "$lk/link/$f"
+done
+exact "T3's port alone is opened" "3773" ls "$lk/ports.d"
+check "T3 serves ~/link" "ExecStart=/bin/bash $lk/.kitchen-setup/box/box.sh serve 3773 $lk/link" cat "$lk/.config/systemd/user/kitchen-t3.service"
+check "the first thread gets the person's message and title" "t3 thread start . read this --title A post --provider claudeAgent --model claude-opus-5-5" cat "$lk/calls"
+exact "the source stays as sent" "strangertext" cat "$lk/.kitchen-setup/thread/source.md"
+again=$(link_launch)
+exact "a second Launch of the same Link Box exits 0" "rc=0" tail -1 <<<"$again"
+check "and keeps the link directory" "$(printf -- '-- link: %s/link, with the rule for its agents in AGENTS.md and CLAUDE.md\n   already' "$lk")" echo "$again"
+check "and the one thread" "thread A post exists" echo "$again"
+exact "started once" "1" grep -c "^t3 thread start" "$lk/calls"
+exact "and still opens T3's port alone" "3773" ls "$lk/ports.d"
+check "box.sh link takes a proxy and a port" "usage: box.sh link <proxy-url> <t3-port>" on_lk bash "$lk/.kitchen-setup/box/box.sh" link https://proxy.test
 exit $bad

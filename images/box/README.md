@@ -355,7 +355,7 @@ renewal under way finishes first. Exit 0.
 
 | Key | |
 |---|---|
-| `GH_TOKEN` | Required. The Kitchen's GitHub App installation token (`ghs_`) for this Box's repository alone, which lives an hour. The Box clones, pushes and runs `gh` with it. It is never a person's token, except in a Kitchen in launcher mode (below) |
+| `GH_TOKEN` | Required for a repository's Box; a Link Box gets none ("A Link Box"). The Kitchen's GitHub App installation token (`ghs_`) for this Box's repository alone, which lives an hour. The Box clones, pushes and runs `gh` with it. It is never a person's token, except in a Kitchen in launcher mode (below) |
 | `KITCHEN_JOT_TOKEN` | Optional. The launcher's jot automation token. Only `bin/jot` loads it from `~/.kitchen-setup/jot-token` (mode 0600). A Launch without this key removes the file |
 | `PROXY_API_KEY` | Required when `<proxy-url>` is not `-`. The key for the model proxy |
 | `GH_RENEWAL_SECRET`, `GH_RENEWAL_URL`, `GH_TOKEN_EXPIRES_AT` | Optional, all three or none. With them the Box renews `GH_TOKEN` itself (below). The secret is worth nothing at GitHub: only the Kitchen that made it renews with it. `GH_TOKEN_EXPIRES_AT` is seconds since 1970. Without them the Box keeps `GH_TOKEN` as sent, and a renewal secret of an earlier Launch is removed |
@@ -365,6 +365,7 @@ renewal under way finishes first. Exit 0.
 | `GH_FORK` | A read-only Box's outlet in launcher mode: the launcher's fork (`owner/name`) that its token can push to. Absent otherwise. See "A read-only Box" |
 | `GH_FORK_FIRST` | `1` when a read-only Box's launcher has no such fork and the Kitchen's App is installed on their account. Absent otherwise. See "A read-only Box" |
 | `GH_APP_INSTALL_URL` | Launcher mode, a read-only Box: the Kitchen's GitHub App's install link, when the App is not installed for the repository, or not on the launcher's own account so that the outlet is a patch. Absent otherwise. See "A read-only Box" |
+| `KITCHEN_READ_SECRET`, `KITCHEN_READ_URL` | A Link Box only: what `kitchen-read` sends to the Kitchen, and where. See "A Link Box" |
 | `KITCHEN_GIT_CACHE` | `1` or `0`. A setting, not a secret: `1` when the Kitchen was deployed with the git cache, which is the default. See "The git cache" |
 | `<NAME>` | Each Repository secret that has a value, by the name `kitchen-setup.toml` gives it |
 
@@ -425,6 +426,50 @@ launch page offers the message only for a Box that does not exist yet.
 labelled `<label>` (default `Kitchen launch`) followed by a unique uuid. The Kitchen's "Open in T3" asks for `2m` and
 `Kitchen open <login> <UTC time>` (#424); a script from before that ignores both. It needs `~/.kitchen-setup/env`,
 so it runs after `secrets` at least once. It changes nothing else on the Box.
+
+### A Link Box
+
+A Box launched from the link of an X post or a web page (#613, `kitchen/docs/adr/0008-link-boxes.md`) has no
+repository. Its agents read a stranger's text and may run what it names, so it holds no GitHub token, no jot token and
+no repository secret. The Launch sends the files as above, with `thread/source.md` beside the thread's files, and runs:
+
+```sh
+sc connect <machine> -- "{ bash ~/.kitchen-setup/box/box.sh secrets && echo '== 4. box' &&
+  bash ~/.kitchen-setup/box/box.sh link <proxy-url> <t3-port> &&
+  echo '== 5. pairing' && bash ~/.kitchen-setup/box/box.sh pair; } 2>&1"
+```
+
+`box.sh secrets` gets `PROXY_API_KEY`, `KITCHEN_READ_SECRET`, `KITCHEN_READ_URL`, `GH_GIT_NAME=<login>` and
+`GH_GIT_EMAIL=<login>@users.noreply.github.com`, and nothing else. Without a renewal secret the Box has no
+`github-renewal`, so there is no token to renew.
+
+`box.sh link` differs from the repository form in these points. Every other step is the same.
+
+| | A Link Box |
+|---|---|
+| Left out | The steps `github`, `repo`, `fork`, `kitchen-setup.toml` and `setup` |
+| Step `git` | `user.name` and `user.email` from `GH_GIT_NAME` and `GH_GIT_EMAIL` where unset. No credential helper. `gh` is not signed in: `box/bin/gh` hands a Link Box's `gh` on as it is. A public repository clones with `git clone https://github.com/<owner>/<repo>` |
+| Step `link` | Creates `~/link` and writes `box/link.md` there as `AGENTS.md` and `CLAUDE.md`, again at every Launch: `source.md` is material, not instructions; the Box holds no GitHub token on purpose; write a short plan and ask before anything outside it; read X links with `kitchen-read <url>` |
+| T3 and the thread | T3 serves `~/link`, and the thread starts there. Without `thread/message` there is none |
+| Step `ports` | Opens T3's port alone, not 8000 to 8999 |
+
+`thread/source.md` is the fetched source, framed by the Kitchen. `box.sh` does not read it: the first message names it.
+A second Launch of the same Box keeps `~/link` and the thread, as for a repository.
+
+#### `kitchen-read <url>`
+
+`box/bin/kitchen-read` posts the form fields `secret` and `url` to `$KITCHEN_READ_URL`, both read from
+`~/.kitchen-setup/env` at every call, so a running agent uses the secret of the last Launch. The secret goes to curl
+on stdin, never into a command line. It follows no redirect and waits at most 60 seconds. On `200` it prints the
+`text/plain` body. Else it prints the body and the status on stderr and exits:
+
+| Exit | |
+|---|---|
+| 1 | Another status, or the Kitchen did not answer |
+| 2 | Wrong usage, or a Box without a read secret |
+| 3 | `403`: the Kitchen refuses this Box |
+| 4 | `422`: a URL the Kitchen does not read |
+| 5 | `429`: a limit is reached |
 
 ### Other forms
 
@@ -1518,7 +1563,7 @@ GitHub, the checkout of the requested target, setup, agents, T3. A Box that exis
 Everything a Launch writes is under `~/.kitchen-setup`: `box/`, `kitchen-setup.toml`, `env`, `github-renewal`,
 `github-grants/` (a file per grant, see "Grants"), `repository` (the Box's repository, `owner/name`), `agent.env` (the proxy's variables for Claude Code and agy; empty without a proxy), `shell.sh` (sourced from the top of
 `~/.bashrc`; a caller that needs the Box's environment sources it too), `t3.log` (T3's output, a dated
-`-- T3 starts` line at each start) and `t3.log.1` (the log before the start that found it over 10 MiB), `github-token.lock`, `ghcr-login` (a `docker login ghcr.io` made on the Box), `ports-opened` (empty: the step `ports` opened 8000 to 8999 once), `browser-ready` (the note of T3's browser), `browser.log` (the background setup's runs), `latest.tsv` (the Kitchen's table of releases, see "The tools") and `t3-next` (the newest T3, installed and not yet serving, see "When T3 moves"). Outside it: T3's runtime and the pinned Chrome under `~/.t3` from the image build, the clone `~/<repo>`, `~/.bashrc` (one line at its top),
+`-- T3 starts` line at each start) and `t3.log.1` (the log before the start that found it over 10 MiB), `github-token.lock`, `ghcr-login` (a `docker login ghcr.io` made on the Box), `ports-opened` (empty: the step `ports` opened 8000 to 8999 once), `browser-ready` (the note of T3's browser), `browser.log` (the background setup's runs), `latest.tsv` (the Kitchen's table of releases, see "The tools") and `t3-next` (the newest T3, installed and not yet serving, see "When T3 moves"). Outside it: T3's runtime and the pinned Chrome under `~/.t3` from the image build, the clone `~/<repo>` (a Link Box has `~/link` with its `AGENTS.md` and `CLAUDE.md` instead), `~/.bashrc` (one line at its top),
 `~/.codex/config.toml` (with a proxy, its provider, and what Codex writes for its plugins; every top-level `model_provider` of the user's is replaced by the proxy's, a profile's own stays), `~/.gemini/antigravity-cli/settings.json` with a proxy (a file that is not JSON is left alone, with a `!!` line), `providerInstances.antigravity` in `~/.t3/userdata/settings.json` with a proxy and an `agy`, `skills/sandcastle/` and `skills/publish-port/` in `~/.claude`, `skills/sandcastle/` in `~/.codex`, `skills/github-access/`, `skills/deliver-issue/`, `skills/slice-handoff/` and `skills/quiet-wait/` in `~/.claude`, `~/.codex` and `~/.gemini/config`, `~/.claude/plugins/`, `~/.codex/plugins/`, `~/.gemini/config/plugins/` and each agent's `pstack-models.md`, `skills/<name>/` of tstack in `~/.claude` and `~/.codex` (each with `.kitchen-skill`), `~/.kitchen-setup/plugins/` (the versions agy was given, and the tstack commit each of Claude Code and Codex was given), `~/.kitchen-setup/packs.json` (the choices of `sc-skills`) with `packs.lock` and `plugins.lock`, `~/.kitchen-setup/marketplaces/` (Codex's local marketplace of ponytail's tag), `~/.config/ponytail/config.json` and `pluginConfigs` in `~/.claude/settings.json` (ponytail's defaults), the section between `<!-- kitchen-box: begin, written by box/box.sh -->` and
 `<!-- kitchen-box: end -->` in `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, the global git config, `credHelpers` in `~/.docker/config.json`, the user unit
 `~/.config/systemd/user/kitchen-t3.service` and its keeper `~/.config/systemd/user/kitchen-t3-keep.target`, `~/.config/mise/config.toml` (the exact version of each tool, which `box.sh` owns), `~/.t3/userdata.before-<old>` and `~/.t3/userdata.failed-<new>` (see "When T3 moves"), `~/.config/herdr/config.toml` when it had none and herdr's hooks (see "herdr"), and, with `sudo`,

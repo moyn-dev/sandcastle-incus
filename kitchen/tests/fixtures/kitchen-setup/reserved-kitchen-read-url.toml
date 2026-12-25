@@ -1,0 +1,4 @@
+# expect: refused: [secrets] KITCHEN_READ_URL is the Kitchen's own; a repository may not ask for it
+[secrets.KITCHEN_READ_URL]
+description = "d"
+required = false
