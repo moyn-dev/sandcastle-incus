@@ -95,11 +95,13 @@ instead, as the GitHub App's secrets are kept today.
 
 6. **Redaction knows both keys, and their shape.** `Redactor::of` adds the
    deploy setting and the stored key when it can be read, whichever is in
-   effect: the deploy setting is still in `/etc/kitchen/env` when a stored
-   key wins. `redact` also removes anything shaped like an X app-only key
-   (a run of at least 20 `A` followed by 20 or more of `A-Za-z0-9%._-`), and
-   its bearer shape takes `%`, since X's keys hold `%2F` and `%3D` and the
-   shape stopped at the first one. So a key is hidden even when the Kitchen
+   effect, each also URL-decoded: the deploy setting is still in
+   `/etc/kitchen/env` when a stored key wins, and an agent that decodes a
+   key prints `+`, `/` and `=`. `redact` also removes anything shaped like
+   an X app-only key (a run of at least 20 `A` followed by 20 or more of
+   `A-Za-z0-9%._+/=-`), and its bearer shape takes `%`, since X's keys hold
+   `%2F` and `%3D` and the shape stopped at the first one, and `%20` or `+`
+   as the space after `Bearer`, as a URL spells it. So a key is hidden even when the Kitchen
    cannot name it. The Kitchen hands the key only to X's API: no Box gets
    it, and a test asserts that the stored key's value is in no `sc` command
    line, no `box.sh secrets` input and no file sent to a Box. A person can

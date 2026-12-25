@@ -50,10 +50,10 @@ async fn put_key(app: &Application, admin: &TestResponse, key: &str) -> TestResp
         .await
 }
 
-/// X answers its usage endpoint with `status`, and the request carries `key`.
 /// What a request with an `/api/cli` token and no session gets from a web page.
 const CLI_REFUSED: u16 = 401;
 
+/// X answers its usage endpoint with `status`.
 fn x_answers(status: u16) -> client::HttpFake {
     client::fake().with(USAGE, status).prevent_stray_requests()
 }
