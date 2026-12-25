@@ -512,7 +512,7 @@ async fn a_link_box_is_on_no_workstations_list_whatever_a_row_says(app: Applicat
         .json(json!({ "scope": "everything_else", "workstation_id": workstation.id }))
         .await
         .assert_redirect_to("/settings");
-    app.put(&format!("/boxes/{}/link", record.machine))
+    app.put(format!("/boxes/{}/link", record.machine))
         .with_cookies_from(&browser)
         .json(json!({ "link_to": workstation.name }))
         .await
