@@ -5,6 +5,17 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-25: the Link preview of an X post (#613, step 2)
+
+- **ADR-0008 after three security reviews.** The reviews added what the issue did not say: a Link Box masks every writable shared volume (`/workspace`'s private mirrors, and `/.sc/local`, which every Machine sources at SSH login), has a proxy key of its own, is never a T3 hub nor linked into one, and the reader takes its URL on stdin. None changed a Decision of the issue. thieso2 accepted the cookie risk (a Box page may set cookies for the Kitchen's domain): the session cookie is not renamed.
+- **The prompt is the Kitchen's template, not the model's.** The issue said the model proposes the prompt; the review showed a post can then steer a prompt a person launches unread. The model writes the title and the summary, which only the page shows.
+- **The X key goes through `--env-file`**, as the model proxy key does, so `sc-adm kitchen deploy` needed no new flag. How thieso2 hands the key over is still open.
+- **The summary runs in `task::background`, not the queue.** The queue's one worker runs Launches of up to 27 minutes; a preview's summary must not wait behind them. The page polls while `summary_state` is `pending`.
+- **Repositories are checked with the person's own token**, not unauthenticated (60 an hour per address) and not the App's (installed only on some owners). A private repository the person can read is dropped too, so a Link Box can clone each one without a token.
+- **No shared cache of X answers yet.** A draft keeps what it read; pasting the link again reads X again (X bills a post once per UTC day). `kitchen-read` (step 3) adds the shared cache of ADR-0008 decision 14.
+- **An older thread** (over seven days) gets the post and the thread's first post only, and the page says so: full-archive search is step 1's to price.
+- **Invented X answers.** No X key exists yet, so `tests/links.rs` answers in X's documented shape; nothing was checked against the real API.
+
 ## 2026-12-25: the pull-refresh tick logs each launcher's pass (#554)
 
 - **One INFO line per launcher per pass**, after their asks end, plus one totals line per pass. The totals line is cheap (the launchers' summaries are already collected by the stream), so it is in. Both are left out when nothing was due, so an idle Kitchen adds no line every 10 seconds; a launcher picked but left with no Box (all gated) is left out too.
