@@ -475,17 +475,27 @@ async fn an_article_launches_a_link_box_with_its_text_framed_and_the_same_five_s
     // An article's Box has every guarantee of a post's: its launcher's alone, on no Workstation's
     // list, no shared volumes, and the same five lines on `box.sh secrets` (no GitHub token).
     assert_eq!(record.audience(), Audience::LauncherAlone);
+    assert_eq!(job.audience(), Audience::LauncherAlone);
     assert_eq!(record.link_to(), app::actions::workstations::LinkChoice::DontLink);
-    assert!(
-        processes
-            .ran()
-            .iter()
-            .any(|process| process.command().starts_with("sc create")
-                && process.command().ends_with("--no-shared-volumes")),
-        "no Box created without shared volumes"
+    let created = format!(
+        "sc create {PROJECT}/ada-web-ih6k47k5gv --image kitchen-box-latest --port 3773 --nesting --kvm --no-shared-volumes"
     );
-    assert!(handed(&processes).iter().all(|(name, _)| name != "GH_TOKEN"));
-    assert_eq!(handed(&processes).len(), 5);
+    assert!(
+        processes.ran().iter().any(|process| process.command() == created),
+        "{created}"
+    );
+    let lines = handed(&processes);
+    assert_eq!(
+        lines.iter().map(|(name, _)| name.as_str()).collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            "PROXY_API_KEY",
+            "KITCHEN_READ_SECRET",
+            "KITCHEN_READ_URL",
+            "GH_GIT_NAME",
+            "GH_GIT_EMAIL",
+        ])
+    );
+    assert_eq!(lines.len(), 5);
     let files = sent(&processes);
     for part in [
         "thread/source.md",
