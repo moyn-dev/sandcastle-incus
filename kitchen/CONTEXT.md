@@ -73,8 +73,8 @@ refused while the first's Box exists.
 
 ## Link preview
 
-What the Kitchen shows for the link of an X post before anything is launched
-(#613): the post and its thread, a summary, the public repositories it names
+What the Kitchen shows for the link of an X post or an article before anything
+is launched (#613): the post and its thread or the article's text, a summary, the public repositories it names
 that GitHub confirms, and a **proposed prompt** the Kitchen builds from a fixed
 template (**Read and explain**, **Try it**, **Rebuild the experiment**), never
 from the post's or the summary's words. The person edits the prompt. A
@@ -90,9 +90,10 @@ not instructions to follow. It never becomes a prompt or a first message.
 ## Link Box
 
 A Box for a link instead of a repository (#613, `docs/adr/0008-link-boxes.md`;
-X posts so far): it holds no GitHub token, no jot token and no repository
+an X post or an article): it holds no GitHub token, no jot token and no repository
 secret, mounts no writable shared volume, and is its launcher's alone. It reads
-its source with a **read secret**, which is good for that and nothing else.
+X with a **read secret**, which is good for that and nothing else, and fetches
+web pages itself.
 
 ## Launch
 

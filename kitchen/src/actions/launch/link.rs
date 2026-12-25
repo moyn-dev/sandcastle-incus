@@ -26,6 +26,7 @@ use crate::models::{BoxRecord, GivenFrom, Job, JobKind, LaunchOutcome, LinkDraft
 
 /// The title of the Box's first thread when the preview has none.
 const DEFAULT_TITLE: &str = "An X post";
+const DEFAULT_WEB_TITLE: &str = "An article";
 const TITLE_CHARS: usize = 80;
 /// Where a Box for a link asks for more of its source.
 const READ_PATH: &str = "/api/link/read";
@@ -86,9 +87,8 @@ pub async fn start(user: &User, draft: &LinkDraft) -> laravel::Result<Result<Job
         Start::Busy(job) => return Ok(Ok(job)),
     };
 
-    let thread = &draft.thread.0;
     let at = laravel::time::Timestamp::from(laravel::now()).to_string();
-    let source = material::frame(target.url().as_str(), &at, &material::of_thread(thread));
+    let source = material::frame(target.url().as_str(), &at, &material::of_content(&draft.thread.0));
     let queued = async {
         update!(BoxRecord::query().filter(BoxRecord::id.eq(record.id)) {
             title: Some(title.clone()),
@@ -132,10 +132,12 @@ fn title_of(draft: &LinkDraft) -> String {
         .take(TITLE_CHARS)
         .collect();
 
-    if title.is_empty() {
-        DEFAULT_TITLE.to_owned()
-    } else {
+    if !title.is_empty() {
         title
+    } else if draft.source == "web" {
+        DEFAULT_WEB_TITLE.to_owned()
+    } else {
+        DEFAULT_TITLE.to_owned()
     }
 }
 

@@ -12,6 +12,19 @@ decisions live in `docs/adr/`. Newest first.
 - **The list is left out when empty**, so `--env-file` may name the setting; its value is unioned with the deploy's, not refused like the deploy's other names.
 - **A deploy without `--fetch-deny` keeps the old list and adds to it; with it, the list is written anew.** Without the first, a routine redeploy would drop an operator's address; without the second, nothing could ever be removed. Alternative: a second setting for the operator's addresses (rejected: one more name to keep in step).
 - **`sc-adm update` adds the host's addresses too**, although it rewrote no setting before: a Kitchen deployed before the setting would otherwise fetch without the list once updated. It only adds.
+## 2026-12-25: the article preview (#613, step 4)
+
+- **The HTML tokenizer alone extracts text; no tree is built**, against ADR-0008's first wording (an arena tree with element and depth limits), which the ADR now records. Measured with `scraper` 0.29 in release mode: 100,000 nested `div`s took 25 s, and 18 KB of unclosed `<b id=..>` elements made 1,003,005 nodes. Alternatives: count tags before parsing (does not bound the node count), or a parse on a thread that cannot be stopped. The tokenizer is quadratic in one tag's attributes, so it is fed 8 KB at a time under a 5 s limit.
+- **A refused address and an unreachable one read the same** to the person, so a preview does not tell what a name resolves to inside. The log has the kind.
+- **A `KITCHEN_FETCH_DENY` that does not parse stops every page fetch** (an error in the log), instead of refusing less than the operator meant. Refusing to start would take the whole Kitchen down over one setting.
+- **The tenant DNS suffix is not a refused name**: the Kitchen does not know it. Its names resolve to private addresses, which the address rule refuses. Project Domains are learned from the kept `sc ls` (`<box>.<domain>`), so right after a start, before the first listing, only the address rule covers them.
+- **NAT64 is detected at each resolution** that has an IPv6 answer, by resolving `ipv4only.arpa` (RFC 7050), rather than configured.
+- **The person's own limit of 80 refuses the preview** with a sentence; the Kitchen-wide budget gives a draft with the link alone, as the ADR says. A failed read never replaces the text a draft holds.
+- **A body over 2 MB is cut, not refused**: the first 2 MB are read and the draft says it was cut.
+- **The client keeps no idle connection**, so every fetch resolves and checks anew.
+- **A charset is taken from the `Content-Type` header only**; a page that names it in a `meta` tag alone is read as UTF-8.
+- **The deny list is logged at boot**, which also runs for console commands, on stderr.
+- **Not tested: an HTTPS fetch.** The tests' local server speaks plain HTTP; TLS to the checked address with the name as SNI is reqwest's behavior.
 
 ## 2026-12-25: articles are fetched directly, not through a reader (#613, step 4 design)
 

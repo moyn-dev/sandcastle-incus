@@ -1,9 +1,10 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::actions::github::Repository;
-use crate::actions::links::source::{self, PostId};
+use crate::actions::links::source::{self, Link, PostId};
 
 /// What a Box is for: a repository, an issue of it, or a pull request of it. Parsed once, from a
 /// URL or from a Box's record, and then trusted.
@@ -124,10 +125,11 @@ pub struct LinkTarget {
     url: CanonicalUrl,
 }
 
-/// Where a link's text comes from. A web page joins in #613's step 4.
+/// Where a link's text comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkSource {
     X(PostId),
+    Web,
 }
 
 /// A link with no user part, query or fragment: one source, one URL. Only [`LinkTarget`] makes one.
@@ -156,7 +158,13 @@ impl LinkTarget {
 
     /// The link a Box's record keeps, which is canonical or an error.
     pub fn stored(url: &str) -> Option<Self> {
-        let target = Self::x(source::x_post(url).ok()?);
+        let target = match source::link(url).ok()? {
+            Link::X(id) => Self::x(id),
+            Link::Web(url) => Self {
+                source: LinkSource::Web,
+                url: CanonicalUrl(url.into()),
+            },
+        };
 
         (target.url.as_str() == url).then_some(target)
     }
@@ -291,10 +299,10 @@ impl BoxName {
         name.try_into()
     }
 
-    /// The name of `login`'s Box for a link: `<login>-x-<post id in base 36>`. It is not the
-    /// key: a person's Box for a link is found by its URL.
+    /// The name of `login`'s Box for a link: `<login>-x-<post id in base 36>` for an X post,
+    /// `<login>-web-<10 characters of base32(SHA-256(URL))>` for an article. It is not the key:
+    /// a person's Box for a link is found by its URL.
     pub fn of_link(login: &str, target: &LinkTarget) -> Result<Self, InvalidBoxName> {
-        let LinkSource::X(id) = target.source();
         let login: String = login
             .chars()
             .map(|c| match c.to_ascii_lowercase() {
@@ -303,7 +311,10 @@ impl BoxName {
             })
             .collect();
 
-        format!("{login}-x-{}", base36(id.number())).try_into()
+        match target.source() {
+            LinkSource::X(id) => format!("{login}-x-{}", base36(id.number())).try_into(),
+            LinkSource::Web => format!("{login}-web-{}", short_hash(target.url().as_str())).try_into(),
+        }
     }
 
     /// The name of the person's Box number `instance` for the same target (#547): this first
@@ -356,6 +367,20 @@ impl fmt::Display for BoxName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
+}
+
+/// The first 10 characters of the lower-case base32 (RFC 4648) of `text`'s SHA-256.
+fn short_hash(text: &str) -> String {
+    const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+    let digest = Sha256::digest(text);
+    let bits = digest
+        .iter()
+        .take(8)
+        .fold(0u64, |bits, byte| bits << 8 | u64::from(*byte));
+
+    (0..10)
+        .map(|n| char::from(ALPHABET[(bits >> (59 - 5 * n) & 31) as usize]))
+        .collect()
 }
 
 fn base36(mut number: u64) -> String {

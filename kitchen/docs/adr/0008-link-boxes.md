@@ -299,12 +299,14 @@ direct fetch (decisions 16 and 17). The decisions below say how.
     - **Extraction runs in the Kitchen's process.** The body, within decision
       17's limits, is turned into plain text by a Rust HTML parser (no
       scripts, no styles, no sub-resources, no network), and only the text is
-      kept. The parser's tree is an arena (`scraper` over `ego-tree`, for
-      example), so neither a walk nor a drop recurses. It runs in
-      `spawn_blocking` with a limit on elements and on
-      depth, walks the tree without recursion (a deep tree must not overflow
-      the stack and end the server), and has a test with a million nested
-      elements. A failure is a failed preview with the URL alone and the default
+      kept. **No tree is built** (changed while step 4 was built): the HTML
+      tokenizer alone reads the page, so nothing recurses at parse, walk or
+      drop, and there is no depth to limit. An arena tree (`scraper` over
+      `ego-tree`) was measured first: 100,000 nested `div`s took 25 seconds,
+      and an 18 KB page of unclosed formatting elements made a million nodes,
+      which no limit checked after parsing can stop. It runs in
+      `spawn_blocking` with a limit on elements and on time, and has a test
+      with a million nested elements. A failure is a failed preview with the URL alone and the default
       prompt, as a failed X read is.
 
 17. **The Kitchen's fetch reaches no private or internal address.** One

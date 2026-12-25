@@ -9,11 +9,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use app::actions::links::drafts::{self, Change};
+use app::actions::links::material::Content;
 use app::actions::links::prompt::Action;
 use app::actions::links::repositories;
 use app::actions::links::x::Thread;
 use app::models::{LinkDraft, LinkSummaryState};
-use app::models::{Repositories, StoredThread};
+use app::models::{Repositories, StoredContent};
 use laravel::auth::social::Token;
 use laravel::cache;
 use laravel::http::client::{self, Request};
@@ -108,6 +109,13 @@ fn x_answers_post(posts: &Arc<AtomicUsize>, request: &Request) -> Value {
     })
 }
 
+fn thread_of(draft: &LinkDraft) -> &Thread {
+    match &draft.thread.0 {
+        Content::Thread(thread) => thread,
+        other => panic!("not an X post: {other:?}"),
+    }
+}
+
 fn model_says(answer: Value) -> impl Fn(&Request) -> Value + Send + Sync + 'static {
     move |_: &Request| json!({ "content": [{ "type": "text", "text": answer.to_string() }], "stop_reason": "end_turn" })
 }
@@ -171,7 +179,7 @@ async fn a_post_link_previews_the_thread_and_proposes_a_prompt_without_a_strange
     pasted.assert_redirect_to(format!("/links/{}", draft.id));
 
     assert_eq!(draft.url, "https://x.com/i/status/1870000000000000020");
-    let thread = &draft.thread.0;
+    let thread = thread_of(&draft);
     assert_eq!(
         thread.posts.iter().map(|post| post.id.as_str()).collect::<Vec<_>>(),
         ["1870000000000000020", "1870000000000000021"]
@@ -220,7 +228,7 @@ async fn a_failed_summary_leaves_the_post_and_the_default_prompt(app: Applicatio
     assert_eq!(draft.summary_state, LinkSummaryState::None);
     assert_eq!(draft.summary_note.as_deref(), Some("The summary failed."));
     assert_eq!(draft.summary, None);
-    assert_eq!(draft.thread.0.posts.len(), 2);
+    assert_eq!(thread_of(&draft).posts.len(), 2);
     // The post's own link still counts once GitHub confirms it.
     assert_eq!(draft.repositories.0, vec!["acme/widgets"]);
 
@@ -313,7 +321,7 @@ async fn the_kitchens_daily_x_budget_stops_the_next_preview(app: Application) ->
     // The post took one of three; two cannot pay for a search, so the thread stops at the post.
     assert_eq!(reads.load(Ordering::SeqCst), 1, "no search");
     assert_eq!(
-        first.thread.0.cut.as_deref(),
+        thread_of(&first).cut.as_deref(),
         Some("Today's X budget leaves too little to read the rest of the thread.")
     );
     paste(&app, &ada, POST).await.assert_redirect();
@@ -335,12 +343,12 @@ async fn other_links_are_refused_before_x_is_asked(app: Application) -> laravel:
     let _http = client::fake().prevent_stray_requests();
     let ada = sign_in(&app, &ada()).await;
 
-    paste(&app, &ada, "https://example.com/article")
+    paste(&app, &ada, "not a link")
         .await
         .assert_redirect_to("/links")
         .assert_session_has(
             "status",
-            "Paste the link of an X post, such as https://x.com/someone/status/1234567890.",
+            "Paste the link of an X post or of an article, such as https://example.com/article.",
         );
     paste(&app, &ada, "https://x.com/i/article/1870000000000000020")
         .await
@@ -438,11 +446,11 @@ async fn a_person_keeps_fifty_drafts_and_the_oldest_goes(app: Application) -> la
             user_id: id,
             url: format!("https://x.com/i/status/{n}"),
             source: "x",
-            thread: StoredThread(Thread {
+            thread: StoredContent(Content::Thread(Thread {
                 pasted: n.to_string(),
                 posts: Vec::new(),
                 cut: None
-            }),
+            })),
             summary_state: LinkSummaryState::Done,
             summary_note: None::<String>,
             title: None::<String>,

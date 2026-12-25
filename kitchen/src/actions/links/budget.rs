@@ -34,6 +34,35 @@ impl Spent {
     }
 }
 
+/// The article previews one person may make in a UTC day, cached pages counted.
+pub const PERSON_DAILY_PAGES: i64 = 80;
+
+/// Counts a preview of a page against the person's day, or says that the day is used up.
+pub async fn charge_page(user_id: u64) -> laravel::Result<Result<(), &'static str>> {
+    let count = cache::store(STORE)?
+        .increment_or_add(&format!("links:pages:{}:user:{user_id}", day()), 1, 48.hours())
+        .await?;
+
+    Ok(if count > PERSON_DAILY_PAGES {
+        Err("You previewed as many articles today as one person may. Try again after midnight UTC.")
+    } else {
+        Ok(())
+    })
+}
+
+/// Counts a fetch against the Kitchen's day, or says that the day is spent.
+pub async fn spend_page_fetch(links: &Links) -> laravel::Result<Result<(), &'static str>> {
+    let count = cache::store(STORE)?
+        .increment_or_add(&format!("links:pages:{}", day()), 1, 48.hours())
+        .await?;
+
+    Ok(if count > i64::try_from(links.daily_page_fetches).unwrap_or(i64::MAX) {
+        Err("The Kitchen's page budget for today is spent. It can fetch this page again after midnight UTC.")
+    } else {
+        Ok(())
+    })
+}
+
 fn day() -> String {
     Timestamp::from(laravel::now()).to_string()[..10].to_owned()
 }

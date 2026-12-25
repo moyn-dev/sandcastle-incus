@@ -8,13 +8,14 @@ use laravel::task;
 use laravel::time::Timestamp;
 
 use super::budget::Caller;
-use super::material;
+use super::material::{self, Content, Unread};
 use super::prompt::{self, Action};
 use super::repositories;
-use super::source::{self, NotAnXPost};
+use super::source::{self, Link, NotALink};
 use super::summary;
+use super::web;
 use super::x::{self, XRefused};
-use crate::models::{LinkDraft, LinkSummaryState, Repositories, StoredThread, User};
+use crate::models::{LinkDraft, LinkSummaryState, Repositories, StoredContent, User};
 
 /// A person keeps at most this many drafts; a new one removes the oldest.
 pub const KEPT: usize = 50;
@@ -27,35 +28,53 @@ pub const MAX_PROMPT: usize = 20_000;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Refused {
     #[error(transparent)]
-    NotAnXPost(#[from] NotAnXPost),
+    NotALink(#[from] NotALink),
     #[error(transparent)]
     X(#[from] XRefused),
+    /// The person's own day of article previews is used up.
+    #[error("{0}")]
+    TooMany(&'static str),
 }
 
-/// The person's preview of the post `text` links to: X's post and thread now, the summary behind
-/// the page (`summary_state` is `pending` until it is written). A link the person previewed
-/// before keeps its draft, and the prompt they edited.
+/// The person's preview of the post or article `text` links to: X's post and thread or the page
+/// now, the summary behind the page (`summary_state` is `pending` until it is written). A link the
+/// person previewed before keeps its draft, and the prompt they edited. A page that could not be
+/// read leaves a draft with the link alone, and never replaces what a draft already holds.
 pub async fn preview(user: &User, token: Token, text: &str) -> laravel::Result<Result<LinkDraft, Refused>> {
-    let id = match source::x_post(text) {
-        Ok(id) => id,
+    let link = match source::link(text) {
+        Ok(link) => link,
         Err(not) => return Ok(Err(not.into())),
     };
-    let caller = Caller {
-        user_id: user.id,
-        box_id: None,
+    let (url, source, content) = match link {
+        Link::X(id) => {
+            let caller = Caller {
+                user_id: user.id,
+                box_id: None,
+            };
+            match x::thread(caller, id).await? {
+                Ok(thread) => (id.url(), "x", Content::Thread(thread)),
+                Err(refused) => return Ok(Err(refused.into())),
+            }
+        }
+        Link::Web(url) => match web::page(user.id, &url).await? {
+            Ok(content) => (url.to_string(), "web", content),
+            Err(over) => return Ok(Err(Refused::TooMany(over))),
+        },
     };
-    let thread = match x::thread(caller, id).await? {
-        Ok(thread) => thread,
-        Err(refused) => return Ok(Err(refused.into())),
+    let (state, note) = match &content {
+        Content::Unread(Unread { unread }) => (LinkSummaryState::None, Some(unread.clone())),
+        _ => (LinkSummaryState::Pending, None),
     };
-    let url = id.url();
 
     let draft = match find_by_url(user, &url).await? {
+        Some(draft) if state == LinkSummaryState::None && !matches!(draft.thread.0, Content::Unread(_)) => {
+            return Ok(Ok(draft));
+        }
         Some(draft) => {
             update!(LinkDraft::query().filter(LinkDraft::id.eq(draft.id)) {
-                thread: StoredThread(thread),
-                summary_state: LinkSummaryState::Pending,
-                summary_note: None::<String>,
+                thread: StoredContent(content),
+                summary_state: state,
+                summary_note: note,
             })
             .await?;
             find(user, draft.id)
@@ -67,10 +86,10 @@ pub async fn preview(user: &User, token: Token, text: &str) -> laravel::Result<R
             let created = create!(LinkDraft {
                 user_id: user.id,
                 url: &url,
-                source: "x",
-                thread: StoredThread(thread),
-                summary_state: LinkSummaryState::Pending,
-                summary_note: None::<String>,
+                source: source,
+                thread: StoredContent(content),
+                summary_state: state,
+                summary_note: note,
                 title: None::<String>,
                 summary: None::<String>,
                 repositories: Repositories::default(),
@@ -89,6 +108,9 @@ pub async fn preview(user: &User, token: Token, text: &str) -> laravel::Result<R
             }
         }
     };
+    if state != LinkSummaryState::Pending {
+        return Ok(Ok(draft));
+    }
 
     let (user_id, draft_id) = (user.id, draft.id);
     task::background(async move {
@@ -108,12 +130,16 @@ pub async fn summarize(user_id: u64, draft_id: u64, token: &Token) -> laravel::R
     let Some(draft) = LinkDraft::first_where(LinkDraft::id.eq(draft_id) & LinkDraft::user_id.eq(user_id)).await? else {
         return Ok(());
     };
-    let thread = &draft.thread.0;
+    let content = &draft.thread.0;
     let at = Timestamp::from(laravel::now()).to_string();
-    let framed = material::frame(&draft.url, &at, &material::of_thread(thread));
+    let framed = material::frame(&draft.url, &at, &material::of_content(content));
+    let kind = match content {
+        Content::Thread(_) => "an X post and its thread",
+        Content::Page(_) | Content::Unread(_) => "a web article",
+    };
 
-    let summary = summary::of(&framed).await;
-    let mut names = repositories::linked_in(thread);
+    let summary = summary::of(kind, &framed).await;
+    let mut names = repositories::linked_in(content);
     if let Ok(summary) = &summary {
         names.extend(summary.repositories.iter().cloned());
     }
