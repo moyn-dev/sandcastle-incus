@@ -408,7 +408,9 @@ sc-adm kitchen destroy --yes               # Machine + credential; Launch Projec
   secret flag wins over the environment variable.
 - `--github-url <url>` points the Kitchen at a GitHub Enterprise Server.
   `--env-file <file>` adds `KEY=value` settings the command has no flag for
-  (the model proxy: `KITCHEN_PROXY_URL`, `KITCHEN_PROXY_API_KEY`).
+  (the model proxy: `KITCHEN_PROXY_URL`, `KITCHEN_PROXY_API_KEY`). A later
+  deploy keeps them without the file; a new `--env-file` line replaces the
+  kept one of the same name, and `--unset-env KEY` (repeatable) removes one.
 - Brain summaries take the brain's token in `--brain-token-file` or
   `SANDCASTLE_KITCHEN_BRAIN_TOKEN` and the model's key in
   `--summary-model-key-file` or `SANDCASTLE_KITCHEN_SUMMARY_MODEL_KEY`. A

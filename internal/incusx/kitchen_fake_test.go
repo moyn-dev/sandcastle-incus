@@ -60,6 +60,8 @@ type fakeKitchenMachine struct {
 	opVaults map[string]string
 	// opTokens are the tokens `op vault list` got on stdin.
 	opTokens []string
+	// unreadableEnv makes the environment file there but unreadable.
+	unreadableEnv bool
 	// commands are the command lines of every exec.
 	commands []string
 }
@@ -189,7 +191,15 @@ func (m *fakeKitchenMachine) ExecInstance(_ string, post api.InstanceExecPost, a
 			out += "restart-pending\n"
 		}
 	case strings.HasPrefix(script, "cat "):
-		out = m.files[strings.Fields(script)[1]]
+		path := strings.Fields(script)[1]
+		if path == KitchenEnvPath && m.unreadableEnv {
+			// cat fails; a script that falls back to "|| true" still succeeds,
+			// with nothing read.
+			refused = !strings.HasSuffix(script, "|| true")
+			errOut = "cat: " + path + ": Permission denied"
+			break
+		}
+		out = m.files[path]
 	case script == "[ ! -e "+kitchenRestartPendingPath+" ] || echo restart-pending":
 		if _, pending := m.files[kitchenRestartPendingPath]; pending {
 			out = "restart-pending\n"

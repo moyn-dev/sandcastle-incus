@@ -10875,7 +10875,7 @@ The first live run of the Kitchen's e2e (`scripts/kitchen-e2e.sh`) needed three 
   setting. Rejected for now: each new setting would need a deploy change before it can be used. A name the
   deploy writes itself is refused, so a file cannot silently override `KITCHEN_ADMINS` or `APP_URL`. The file
   takes part in the sha256 comparison like every other line, so a second deploy with the same file changes
-  nothing.
+  nothing. (Since 2026-12-25, #622, a deploy without the file also keeps these lines; see that entry.)
 
 ## 2026-12-04 — a Box for a GitHub that is not github.com: `GH_HOST` (#255, #258, found by the e2e)
 
@@ -14676,7 +14676,8 @@ proves the same thing on the real path.
 
 **The setting is a systemd drop-in, not an `--env-file` line.** `sc-adm kitchen deploy` rewrites the env file and
 keeps only the settings it knows, so an extra line would vanish on the next deploy unless the operator passed the file
-again. A drop-in per Kitchen unit survives deploys and updates, and `unenroll` removes it.
+again. (No longer true since 2026-12-25, #622: a deploy keeps the extra lines. The drop-in stays, since `unenroll`
+removes it.) A drop-in per Kitchen unit survives deploys and updates, and `unenroll` removes it.
 
 **The tar is the request body, and the envelope travels in a header.** A JSON body would carry up to 80 MiB as base64
 in memory. The envelope (key, recipe path, commit, architecture, request ID) is at most 8 KiB, so it is checked before
@@ -16271,3 +16272,29 @@ A Launch job can run twice (`tries = 2`, or after an interruption), and both att
 - The file counts as the chooser only when the selected remote is still the file's own remote. The new in-memory field `config.Admin.DirectoryRemote` records the file's remote, because `SANDCASTLE_REMOTE` and commands that bind another remote (`sc ls /<install>` via `adminForRemote`) keep `DirectoryConfigPath` while changing `Remote`. A first version checked only `SANDCASTLE_REMOTE`, and review found it blamed the file for `sc ls /<other-install>`. Nothing is written to disk.
 - The login hint uses the remote's Auth Hostname when the config has one (`sc login <host>`), since `sc login` takes an auth host, not a remote name; otherwise `sc login <auth-host>`.
 - The share commands are disabled on v2 (#70), so the command-level test runs `sc route list`.
+
+## 2026-12-25: `sc-adm kitchen deploy` keeps the `--env-file` settings (#622)
+
+thieso2 decided that a redeploy keeps the extra settings the Kitchen already has. Before, every deploy rewrote
+`/etc/kitchen/env` from its flags, so a redeploy without `--env-file` dropped the model proxy.
+
+- **What is extra.** Every line of the current file whose name the deploy does not own: the same test
+  `ValidateKitchenExtraEnv` applies to `--env-file` (`kitchenExtraEnvRefusal`). The two names the deploy no longer
+  writes (`KITCHEN_GITHUB_CLIENT_ID`, `_SECRET`) and `KITCHEN_OP_BIN` stay owned, so an old file cannot carry them
+  forward. A hand-written line of an owned name is dropped, as before.
+- **Order and replace.** Kept lines stay in the file's order, a given line of the same name takes the kept one's place,
+  and new names follow. So a deploy with a subset of the earlier file writes the same bytes, changes nothing and does not
+  restart. Alternative: kept lines first, then the whole `--env-file`; rejected because it reorders the file and
+  restarts the units for no change. A name twice in a hand-edited file keeps its last value, as systemd reads it.
+- **Removing.** `--unset-env KEY`, repeatable. A name the Kitchen does not have is no error, so the same command run
+  again converges. An owned name and a name the same run also sets are refused before anything is deployed.
+- **The first deploy.** The file is read on every deploy, after the Machine exists. On a new Machine it is missing and
+  nothing is kept. The read used `cat … || true`, which made an unreadable file look empty; it is now
+  `cat … || [ ! -e … ]`, so a file that is there and cannot be read stops the deploy before it writes anything. This is
+  also stricter for the settings `keepKitchenSettings` keeps (sign-in, 1Password, ghcr.io, box token, admission) and
+  for `sc-adm kitchen status`, which now fail instead of falling back to defaults.
+- **Unquoted values.** The parser takes a value without quotes as written, because a hand-edited `KEY=value` line is
+  an extra setting systemd reads. Before, such a line was skipped.
+- **Names only.** `KitchenDeployResult.ExtraEnv` holds `kept`, `added` (every name this run's `--env-file` set, new
+  or replacing) and `removed` names, so neither the text nor the JSON output can carry a value. Errors name keys only.
+- **`sc-adm update`** already kept the file: `UpdateKitchen` never writes it. A test now pins that.

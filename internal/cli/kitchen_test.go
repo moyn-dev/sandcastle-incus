@@ -1099,3 +1099,47 @@ func TestKitchenDeployRefusesPublishAndNoPublishTogether(t *testing.T) {
 		t.Fatalf("err = %v, deploys = %d", err, len(manager.deploys))
 	}
 }
+
+// #622: --unset-env reaches the deploy, a deploy-owned name or one the same
+// run sets is refused before the deploy, and the output names the extra
+// settings without their values.
+func TestKitchenDeployUnsetsExtraSettingsByName(t *testing.T) {
+	t.Setenv(kitchenGitHubClientSecretEnv, "")
+	kitchen, sc, secret := kitchenTestFiles(t)
+	base := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret, "--no-publish")
+	manager := &fakeKitchenManager{}
+	if _, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager},
+		append(base, "--unset-env", "KITCHEN_PROXY_API_KEY", "--unset-env", "KITCHEN_DAILY_PAGE_FETCHES")...); err != nil {
+		t.Fatal(err)
+	}
+	if got := manager.deploys[0].Settings.UnsetExtra; !slices.Equal(got, []string{"KITCHEN_PROXY_API_KEY", "KITCHEN_DAILY_PAGE_FETCHES"}) {
+		t.Fatalf("UnsetExtra = %q", got)
+	}
+
+	envFile := filepath.Join(t.TempDir(), "kitchen.env")
+	if err := os.WriteFile(envFile, []byte("KITCHEN_PROXY_URL=http://p\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, args := range map[string][]string{
+		"a setting the deploy writes":   {"--unset-env", "KITCHEN_ADMINS"},
+		"a name the same run also sets": {"--env-file", envFile, "--unset-env", "KITCHEN_PROXY_URL"},
+	} {
+		refused := &fakeKitchenManager{}
+		if _, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: refused}, append(slices.Clone(base), args...)...); err == nil || len(refused.deploys) != 0 {
+			t.Errorf("%s: err = %v, deploys = %d", name, err, len(refused.deploys))
+		}
+	}
+
+	out := formatKitchenDeploy(incusx.KitchenDeployResult{ExtraEnv: incusx.KitchenExtraEnvChange{
+		Kept: []string{"KITCHEN_PROXY_URL"}, Added: []string{"KITCHEN_DAILY_PAGE_FETCHES"}, Removed: []string{"KITCHEN_PROXY_API_KEY"},
+	}}, reachedNothing)
+	for _, want := range []string{
+		"Extra settings kept: KITCHEN_PROXY_URL",
+		"Extra settings set by --env-file: KITCHEN_DAILY_PAGE_FETCHES",
+		"Extra settings removed by --unset-env: KITCHEN_PROXY_API_KEY",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
