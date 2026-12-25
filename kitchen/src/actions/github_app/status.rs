@@ -115,7 +115,12 @@ pub async fn status(source: GitHubSource<'_>, user: &User) -> laravel::Result<St
         ],
         None => Vec::new(),
     };
-    if app.is_some() && sign_in == "configured" {
+    // A client given at deploy that is the stored App's own is no other App: its grants are the
+    // ones listed above.
+    let other_sign_in_app = app.as_ref().is_some_and(|app| {
+        super::configured_client().is_some_and(|client| client.client_id.trim() != app.client_id.trim())
+    });
+    if other_sign_in_app {
         missing.push(sign_in_app_note());
     }
     let own: Vec<String> = BoxRecord::query()

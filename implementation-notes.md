@@ -58,6 +58,9 @@ decisions live in `docs/adr/`. Newest first.
   are neutral: what GitHub reports, and which source each permission covers
   (Checks: check runs, Commit statuses: statuses), no claim that the grant is
   the cause of `checks: none`, since one grant alone still reads its source.
+  The note shows only when the client ID given at deploy differs from the stored
+  App's: a deploy that gives the stored App's own client ID and secret names no
+  other App, and its grants are the ones the page lists.
   `GET /app` stays: it asks about the Kitchen's own App with its JWT, the App
   whose installation tokens the outcome refresh reads checks with (and whose
   user tokens sign people in when no client is given). URLs in `missing`

@@ -650,6 +650,31 @@ async fn the_page_stops_asking_github_after_its_first_error(app: Application) ->
     Ok(())
 }
 
+/// A deploy that gives the stored App's own client ID names no other App: once its installation
+/// grants both permissions, nothing is missing.
+#[laravel::test(app = kitchen_given_its_own_client)]
+async fn the_stored_apps_own_client_given_at_deploy_is_no_other_sign_in_app(app: Application) -> laravel::Result<()> {
+    let _http = github(json!([{
+        "id": 77,
+        "account": { "login": "moyn-dev" },
+        "repository_selection": "all",
+        "permissions": granted(),
+        "suspended_at": null,
+    }]));
+    stored_app().await?;
+    let alice = person("alice").await?;
+
+    app.get("/admin/github-app")
+        .acting_as(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("sign_in", "configured")
+        .equals("missing", json!([]));
+
+    Ok(())
+}
+
 /// The cards and the background refresh read a pull request with people's sign-in tokens, which
 /// read with the sign-in App's permissions. The Kitchen cannot see what that App is granted, so
 /// the page says what it needs, whatever the Kitchen's own App grants.

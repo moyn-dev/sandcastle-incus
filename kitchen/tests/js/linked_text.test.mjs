@@ -29,3 +29,11 @@ test('a sentence without a URL is one text piece', () => {
         { text: 'The App is not installed on o/r, which has a Box.' },
     ]);
 });
+
+test('an http GitHub given at deploy is a link too, and other schemes stay text', () => {
+    assert.deepEqual(pieces('Edit http://github.local/settings/apps/k and not javascript:alert(1)'), [
+        { text: 'Edit ' },
+        { url: 'http://github.local/settings/apps/k' },
+        { text: ' and not javascript:alert(1)' },
+    ]);
+});
