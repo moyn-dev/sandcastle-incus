@@ -1,3 +1,4 @@
+import { pieces } from '@/components/linkedText';
 import AppLayout from '@/layouts/AppLayout';
 import type { Installation, MakePublic, StoredApp } from '@/types/github-app';
 
@@ -176,7 +177,17 @@ export default function Show({
             ) : (
                 <ul>
                     {missing.map((sentence) => (
-                        <li key={sentence}>{sentence}</li>
+                        <li key={sentence}>
+                            {pieces(sentence).map((piece, index) =>
+                                'url' in piece ? (
+                                    <a key={index} href={piece.url}>
+                                        {piece.url}
+                                    </a>
+                                ) : (
+                                    piece.text
+                                ),
+                            )}
+                        </li>
                     ))}
                 </ul>
             )}

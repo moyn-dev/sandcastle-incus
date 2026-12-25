@@ -31,6 +31,39 @@ pub fn hand_registered_kitchen() -> Application {
         .create()
 }
 
+/// A Kitchen that simulates GitHub sign-in, deployed with a client ID and secret of another App.
+pub fn simulated_kitchen_with_another_client() -> Application {
+    app::testing::configure()
+        .with_envs([
+            ("KITCHEN_GITHUB_ORG", ORG),
+            ("KITCHEN_ADMINS", "alice"),
+            ("GITHUB_CLIENT_ID", "Iv23-by-hand"),
+            ("GITHUB_CLIENT_SECRET", "by-hand-secret"),
+            ("KITCHEN_SIMULATE_GITHUB_TOKEN", "simulate-me"),
+        ])
+        .create()
+}
+
+/// A Kitchen whose deploy gave the stored App's own client ID and secret (`Iv23-stored`).
+pub fn kitchen_given_its_own_client() -> Application {
+    app::testing::configure()
+        .with_envs([
+            ("KITCHEN_GITHUB_ORG", ORG),
+            ("KITCHEN_ADMINS", "alice"),
+            ("GITHUB_CLIENT_ID", "Iv23-stored"),
+            ("GITHUB_CLIENT_SECRET", "stored-secret"),
+        ])
+        .create()
+}
+
+/// A `network` Kitchen deployed without `--github-org`: nothing says whether the App's owner is
+/// an organization.
+pub fn network_kitchen_without_an_org() -> Application {
+    app::testing::configure()
+        .with_envs([("KITCHEN_ADMINS", "alice"), ("KITCHEN_ADMISSION", "network")])
+        .create()
+}
+
 /// An RSA key made for this test run. `openssl` makes it, so no private key is in the repository.
 pub fn private_key() -> &'static str {
     static KEY: OnceLock<String> = OnceLock::new();
@@ -47,12 +80,14 @@ pub fn private_key() -> &'static str {
 
 pub fn granted() -> Value {
     json!({
+        "checks": "read",
         "contents": "write",
         "issues": "write",
         "members": "read",
         "metadata": "read",
         "packages": "read",
         "pull_requests": "write",
+        "statuses": "read",
     })
 }
 

@@ -149,6 +149,85 @@ async fn the_tick_refreshes_a_running_box_and_the_warnings_count_shows_its_faili
     Ok(())
 }
 
+/// thieso2's choice on PR #611 (ADR-0007): the Kitchen fails closed beside a teammate's status.
+/// A teammate's open card keeps Ivy's failing status fresh, so neither her card nor the tick asks
+/// with her token, and her allow ages past `warnings::ALLOWED_FOR`: her dismissed warning is
+/// hidden, while the teammate's checks and the row's dismissal stay as they are. Once the status
+/// ages, the tick's full ask with her token allows her again, and the same dismissed row returns.
+#[laravel::test(app = simulated_app)]
+async fn beside_a_teammates_fresh_status_a_launchers_warning_is_hidden_until_their_own_ask(
+    app: Application,
+) -> laravel::Result<()> {
+    let ivy = simulated_sign_in(&app, "ivy-refresh", "moyn-dev/kitchen#12").await;
+    let record = boxed("ivy-refresh", "ivy-kitchen-12", "pull", 12, "simulated/12").await?;
+    let _processes = listed(&["ivy-kitchen-12"], &[]).await;
+    app.tick("pull-refresh").await?;
+    app.tick("warnings").await?;
+    let row = Warning::first_where(Warning::user_id.eq(record.user_id))
+        .await?
+        .expect("a warning");
+    app.post("/warnings/dismissals")
+        .with_cookies_from(&ivy)
+        .json(json!({ "warning": row.id }))
+        .await;
+    let dismissed_at = Warning::find(row.id).await?.expect("kept").dismissed_at;
+    assert!(dismissed_at.is_some());
+    let dismissed = |count: usize| {
+        let app = &app;
+        let ivy = &ivy;
+        async move {
+            app.get("/warnings")
+                .with_cookies_from(ivy)
+                .await
+                .assert_inertia()
+                .equals("dismissed", count)
+                .etc();
+        }
+    };
+    dismissed(1).await;
+
+    let key = format!("box-status:{}:{}", record.machine, record.target()?);
+    for _ in 0..12 {
+        app.travel(1.minutes());
+        let mut teammates = status_of("ivy-kitchen-12").await?.expect("kept");
+        teammates.checked_at = Some(Timestamp::from(laravel::now()));
+        cache::store("database")?.put(&key, &teammates, 7.days()).await?;
+        app.tick("pull-refresh").await?;
+        app.tick("warnings").await?;
+    }
+    dismissed(0).await;
+    let kept = status_of("ivy-kitchen-12").await?.expect("kept");
+    assert_eq!(
+        kept.pull.map(|pull| pull.checks),
+        Some(pull_status::Checks::Failing),
+        "the teammate's checks"
+    );
+    let rows = Warning::query()
+        .filter(Warning::user_id.eq(record.user_id))
+        .get()
+        .await?;
+    assert_eq!(rows.len(), 1, "one occurrence");
+    assert_eq!(rows[0].dismissed_at, dismissed_at, "the dismissal is untouched");
+
+    app.travel(3.minutes());
+    app.tick("pull-refresh").await?;
+    app.tick("warnings").await?;
+    dismissed(1).await;
+    assert_eq!(warnings_count(&app, &ivy).await, 0, "still dismissed");
+    let rows = Warning::query()
+        .filter(Warning::user_id.eq(record.user_id))
+        .get()
+        .await?;
+    assert_eq!(rows.len(), 1, "one occurrence");
+    assert_eq!(
+        (rows[0].id, rows[0].dismissed_at),
+        (row.id, dismissed_at),
+        "the same dismissed row"
+    );
+
+    Ok(())
+}
+
 #[laravel::test(app = switched_off_app)]
 async fn switched_off_the_tick_asks_github_nothing(app: Application) -> laravel::Result<()> {
     let http = github_with_pull_21();

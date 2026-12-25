@@ -219,3 +219,13 @@ pub async fn denied(user_id: u64, repository: &Repository) -> laravel::Result<bo
         .await?
         .is_some_and(|stored| stored.refuses()))
 }
+
+/// Whether GitHub's last answer for the person and repository allowed them to read it, and came
+/// no earlier than `since`. A missing answer, a refusal and an older allow are no. GitHub is not
+/// asked: a reader that cannot ask, such as the Warnings count, shows a launcher what GitHub said
+/// of their own Box only while such an allow stands (ADR-0007).
+pub async fn allowed_since(user_id: u64, repository: &Repository, since: Timestamp) -> laravel::Result<bool> {
+    Ok(stored(user_id, repository)
+        .await?
+        .is_some_and(|stored| !stored.refuses() && stored.at >= since))
+}

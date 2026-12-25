@@ -1,13 +1,20 @@
 use app::models::{BoxRecord, GitHubInstallation, Permissions, RepositoryNames, RepositorySelection};
 use laravel::http::client;
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use serde_json::Value;
 
 use crate::support::*;
 
 fn github(installations: Value) -> client::HttpFake {
+    github_with_app(json!({ "id": 9001, "permissions": granted() }), installations)
+}
+
+/// GitHub whose answer about the App (`GET /app`) is `app`: what the App asks for now, whatever it
+/// asked for at registration, or an error.
+fn github_with_app(app: impl Into<client::FakeHandler>, installations: Value) -> client::HttpFake {
     client::fake()
+        .with("api.github.com/app", app)
         .with("api.github.com/app/installations?*", installations)
         .with(
             "api.github.com/app/installations/77/access_tokens",
@@ -73,8 +80,181 @@ async fn an_admin_sees_the_app_where_it_is_installed_and_what_is_missing(app: Ap
             json!([
                 "The installation on moyn-dev has not granted the permission issues: write. A Box's GitHub token needs it, so a Launch that needs it fails until it is granted. An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
                 "The installation on moyn-dev has not granted the permission members: read. An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
+                "The installation on moyn-dev has not granted the permission checks: read. It covers check runs (Repository permissions: Checks). An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
+                "The installation on moyn-dev has not granted the permission statuses: read. It covers commit statuses (Repository permissions: Commit statuses). An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
                 "The installation on moyn-dev has not granted the permission packages: read. Without it a Box's token pulls no private container image of the owner, and a repository whose kitchen-setup.toml says packages = \"read\" does not launch. An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
                 "The App is not installed on moyn-dev/other, which has a Box.",
+            ]),
+        );
+
+    Ok(())
+}
+
+/// The permissions of an App registered before the manifest asked for the checks.
+fn without_checks() -> Value {
+    let mut before = granted();
+    before
+        .as_object_mut()
+        .unwrap()
+        .retain(|name, _| name != "checks" && name != "statuses");
+    before
+}
+
+/// An App registered before the manifest asked for the checks, installed on moyn-dev without them.
+async fn an_app_registered_before_the_checks(app: impl Into<client::FakeHandler>) -> laravel::Result<client::HttpFake> {
+    let http = github_with_app(
+        app,
+        json!([{
+            "id": 77,
+            "account": { "login": "moyn-dev" },
+            "repository_selection": "selected",
+            "permissions": without_checks(),
+            "suspended_at": null,
+        }]),
+    );
+    let mut stored = stored_app().await?;
+    update!(stored {
+        permissions: Permissions(serde_json::from_value(without_checks()).unwrap())
+    })
+    .await?;
+
+    Ok(http)
+}
+
+/// A Kitchen deployed without `--github-org` keeps its App of the moyn-dev organization, installed
+/// only on a person's account. GitHub says the App's owner is an organization, so the page sends
+/// the owner to the organization's App settings, not to a person's.
+#[laravel::test(app = network_kitchen_without_an_org)]
+async fn the_apps_settings_are_where_github_says_its_owner_is(app: Application) -> laravel::Result<()> {
+    let _http = github_with_app(
+        json!({ "id": 9001, "permissions": without_checks(), "owner": { "login": "moyn-dev", "type": "Organization" } }),
+        json!([{
+            "id": 78,
+            "account": { "login": "someone", "type": "User" },
+            "repository_selection": "all",
+            "permissions": without_checks(),
+            "suspended_at": null,
+        }]),
+    );
+    stored_app().await?;
+    let alice = person("alice").await?;
+
+    let page = app.get("/admin/github-app").acting_as(&alice).await;
+
+    let missing = page
+        .assert_inertia()
+        .prop("missing")
+        .expect("what is missing")
+        .to_string();
+    assert!(
+        missing.contains("https://github.com/organizations/moyn-dev/settings/apps/kitchen-moyn-dev/permissions"),
+        "the organization's App settings: {missing}"
+    );
+    assert!(
+        !missing.contains("https://github.com/settings/apps/"),
+        "not a person's: {missing}"
+    );
+
+    Ok(())
+}
+
+/// The App was transferred to the acme organization after the Kitchen stored it as moyn-dev's.
+/// Its settings are where GitHub says its owner is now.
+#[laravel::test(app = fresh_kitchen)]
+async fn a_transferred_apps_settings_are_under_its_new_owner(app: Application) -> laravel::Result<()> {
+    let _http = an_app_registered_before_the_checks(
+        json!({ "id": 9001, "permissions": without_checks(), "owner": { "login": "acme", "type": "Organization" } }),
+    )
+    .await?;
+    let alice = person("alice").await?;
+
+    let page = app.get("/admin/github-app").acting_as(&alice).await;
+
+    let missing = page
+        .assert_inertia()
+        .prop("missing")
+        .expect("what is missing")
+        .to_string();
+    assert!(
+        missing.contains("https://github.com/organizations/acme/settings/apps/kitchen-moyn-dev/permissions"),
+        "the new owner's App settings: {missing}"
+    );
+    assert!(
+        !missing.contains("/organizations/moyn-dev/settings/apps/"),
+        "not the former owner's: {missing}"
+    );
+
+    Ok(())
+}
+
+/// While the App itself does not ask for the checks, there is nothing an installation can accept:
+/// the page sends the App's owner to edit the App, and no installation owner to accept.
+#[laravel::test(app = fresh_kitchen)]
+async fn an_app_that_does_not_ask_for_the_checks_yet_is_edited_first(app: Application) -> laravel::Result<()> {
+    let _http = an_app_registered_before_the_checks(json!({ "id": 9001, "permissions": without_checks() })).await?;
+    let alice = person("alice").await?;
+    box_in(alice.id, "alice-kitchen", "kitchen").await?;
+
+    app.get("/admin/github-app")
+        .acting_as(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals(
+            "missing",
+            json!([
+                "GitHub reports that the App does not ask for the permission checks: read yet, so no installation can grant it. It covers check runs (Repository permissions: Checks). The App's owner adds it at https://github.com/organizations/moyn-dev/settings/apps/kitchen-moyn-dev/permissions (Repository permissions, Read-only), and then an owner of each account the App is installed on accepts it.",
+                "GitHub reports that the App does not ask for the permission statuses: read yet, so no installation can grant it. It covers commit statuses (Repository permissions: Commit statuses). The App's owner adds it at https://github.com/organizations/moyn-dev/settings/apps/kitchen-moyn-dev/permissions (Repository permissions, Read-only), and then an owner of each account the App is installed on accepts it.",
+            ]),
+        );
+
+    Ok(())
+}
+
+/// The stored permissions are GitHub's answer at registration. Once the owner added the checks on
+/// GitHub, the App asks for them and the page sends each installation's owner to accept them.
+#[laravel::test(app = fresh_kitchen)]
+async fn an_app_registered_before_the_checks_that_asks_for_them_now_is_accepted_by_its_installations(
+    app: Application,
+) -> laravel::Result<()> {
+    let _http = an_app_registered_before_the_checks(json!({ "id": 9001, "permissions": granted() })).await?;
+    let alice = person("alice").await?;
+    box_in(alice.id, "alice-kitchen", "kitchen").await?;
+
+    app.get("/admin/github-app")
+        .acting_as(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals(
+            "missing",
+            json!([
+                "The installation on moyn-dev has not granted the permission checks: read. It covers check runs (Repository permissions: Checks). An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
+                "The installation on moyn-dev has not granted the permission statuses: read. It covers commit statuses (Repository permissions: Commit statuses). An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
+            ]),
+        );
+
+    Ok(())
+}
+
+/// When GitHub does not say what the App asks for now, the stored permissions do not judge the
+/// checks, and each installation's line names both steps in order.
+#[laravel::test(app = fresh_kitchen)]
+async fn when_github_does_not_say_what_the_app_asks_for_both_steps_are_named(app: Application) -> laravel::Result<()> {
+    let _http = an_app_registered_before_the_checks(502).await?;
+    let alice = person("alice").await?;
+    box_in(alice.id, "alice-kitchen", "kitchen").await?;
+
+    app.get("/admin/github-app")
+        .acting_as(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals(
+            "missing",
+            json!([
+                "The installation on moyn-dev has not granted the permission checks: read. It covers check runs (Repository permissions: Checks). If the App does not ask for it yet, its owner first adds it at https://github.com/organizations/moyn-dev/settings/apps/kitchen-moyn-dev/permissions. Then an owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
+                "The installation on moyn-dev has not granted the permission statuses: read. It covers commit statuses (Repository permissions: Commit statuses). If the App does not ask for it yet, its owner first adds it at https://github.com/organizations/moyn-dev/settings/apps/kitchen-moyn-dev/permissions. Then an owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
             ]),
         );
 
@@ -231,14 +411,14 @@ async fn an_installation_without_a_token_keeps_its_list_and_a_person_is_not_aske
                     "id": 77,
                     "account": { "login": "moyn-dev" },
                     "repository_selection": "selected",
-                    "permissions": { "contents": "write", "metadata": "read", "members": "read", "packages": "read", "pull_requests": "write" },
+                    "permissions": { "checks": "read", "contents": "write", "metadata": "read", "members": "read", "packages": "read", "pull_requests": "write", "statuses": "read" },
                     "suspended_at": null,
                 },
                 {
                     "id": 78,
                     "account": { "login": "alice" },
                     "repository_selection": "all",
-                    "permissions": { "contents": "write", "issues": "write", "metadata": "read", "packages": "read", "pull_requests": "write" },
+                    "permissions": { "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "packages": "read", "pull_requests": "write", "statuses": "read" },
                     "suspended_at": null,
                 },
             ]),
@@ -532,6 +712,87 @@ async fn the_page_stops_asking_github_after_its_first_error(app: Application) ->
         .equals("installations.0.repositories", json!(["moyn-dev/r39"]))
         .equals("installations.0.repositories_not_named", 39)
         .etc();
+
+    Ok(())
+}
+
+/// A deploy that gives the stored App's own client ID names no other App: once its installation
+/// grants both permissions, nothing is missing.
+#[laravel::test(app = kitchen_given_its_own_client)]
+async fn the_stored_apps_own_client_given_at_deploy_is_no_other_sign_in_app(app: Application) -> laravel::Result<()> {
+    let _http = github(json!([{
+        "id": 77,
+        "account": { "login": "moyn-dev" },
+        "repository_selection": "all",
+        "permissions": granted(),
+        "suspended_at": null,
+    }]));
+    stored_app().await?;
+    let alice = person("alice").await?;
+
+    app.get("/admin/github-app")
+        .acting_as(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("sign_in", "configured")
+        .equals("missing", json!([]));
+
+    Ok(())
+}
+
+/// The cards and the background refresh read a pull request with people's sign-in tokens, which
+/// read with the sign-in App's permissions. The Kitchen cannot see what that App is granted, so
+/// the page says what it needs, whatever the Kitchen's own App grants.
+#[laravel::test(app = hand_registered_kitchen)]
+async fn a_sign_in_app_given_at_deploy_is_told_what_it_needs_for_the_checks(app: Application) -> laravel::Result<()> {
+    let _http = github(json!([{
+        "id": 77,
+        "account": { "login": "moyn-dev" },
+        "repository_selection": "all",
+        "permissions": granted(),
+        "suspended_at": null,
+    }]));
+    stored_app().await?;
+    let alice = person("alice").await?;
+
+    app.get("/admin/github-app")
+        .acting_as(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("sign_in", "configured")
+        .equals(
+            "missing",
+            json!([
+                "People sign in with the GitHub App given at deploy (client ID Iv23-by-hand), and the Box cards and the background refresh read a pull request's checks with their sign-in tokens. So that App needs checks: read (check runs) and statuses: read (commit statuses) too. The Kitchen cannot see what that App is granted: check it on GitHub. Its owner adds them in the App's settings (Permissions & events, Repository permissions: Checks and Commit statuses, Read-only), and then an owner of each account it is installed on accepts them: https://docs.github.com/en/apps/maintaining-github-apps/modifying-a-github-app-registration"
+            ]),
+        );
+
+    Ok(())
+}
+
+/// Simulated sign-in reads with simulated tokens, so a client ID given beside it names no App
+/// whose grants the cards need.
+#[laravel::test(app = simulated_kitchen_with_another_client)]
+async fn simulated_sign_in_gets_no_sign_in_app_note(app: Application) -> laravel::Result<()> {
+    let _http = github(json!([{
+        "id": 77,
+        "account": { "login": "moyn-dev" },
+        "repository_selection": "all",
+        "permissions": granted(),
+        "suspended_at": null,
+    }]));
+    stored_app().await?;
+    let alice = person("alice").await?;
+
+    app.get("/admin/github-app")
+        .acting_as(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("sign_in", "simulated")
+        .equals("missing", json!([]));
 
     Ok(())
 }
