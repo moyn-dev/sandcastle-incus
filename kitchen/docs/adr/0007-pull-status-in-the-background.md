@@ -204,6 +204,7 @@ starts each ask only with the launcher's own unexpired token (3).
   asks for or what its installations grant (an admin's token can be of an
   older sign-in App, and one person's token sees only some installations), so
   the App's page shows a note of what it needs and does not judge it. A `none` read just before the approval is cached under
-  `pull-checks:` for up to 10 minutes. No Box's token gets either permission
-  in `app` mode. The operator's steps are in
+  `pull-checks:` for up to 10 minutes. A Box's default App token gets neither
+  permission in `app` mode; a repository's reviewed `[[github.grants]]` can
+  ask for them, and a launcher token carries them (open decisions on PR #611). The operator's steps are in
   `docs/admin-developer-quickstart.html`, "3c. Deploy the Kitchen".

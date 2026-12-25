@@ -61,6 +61,13 @@ decisions live in `docs/adr/`. Newest first.
   The note shows only when the client ID given at deploy differs from the stored
   App's: a deploy that gives the stored App's own client ID and secret names no
   other App, and its grants are the ones the page lists.
+  `GET /app` is waited for 5 s at most: a GitHub that stalls on it would
+  otherwise cost the page its whole 30 s and its installations, where the live
+  page shows them. Its answer's owner `type` places the App's settings link
+  (permissions, Make public) under an organization or a person; without it the
+  page keeps its guess from the App's installation on its owner or
+  `KITCHEN_GITHUB_ORG`. The 5 s bound has no test: the HTTP fake answers at
+  once and cannot stall.
   `GET /app` stays: it asks about the Kitchen's own App with its JWT, the App
   whose installation tokens the outcome refresh reads checks with (and whose
   user tokens sign people in when no client is given). URLs in `missing`

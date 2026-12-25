@@ -215,24 +215,48 @@ pub(super) async fn forget(installation_id: u64) -> laravel::Result<()> {
     Ok(())
 }
 
-/// The permissions the App asks for now (`GET /app`). The stored App's are GitHub's answer at
+/// How long the status page waits for `GET /app` before it gives the instructions that need no
+/// answer: a GitHub that stalls on it never costs the page its installations.
+const ASKED_NOW_SECONDS: i64 = 5;
+
+/// What GitHub says of the App now (`GET /app`): the permissions it asks for, and whether its
+/// owner is an organization or a person. The stored App's permissions are GitHub's answer at
 /// registration, and an owner may change them on GitHub after it.
-pub(super) async fn asked_now(app: &GitHubApp) -> laravel::Result<Permissions> {
+pub(super) struct AskedNow {
+    pub permissions: Permissions,
+    pub owner: Option<AccountType>,
+}
+
+pub(super) async fn asked_now(app: &GitHubApp) -> laravel::Result<AskedNow> {
+    #[derive(Deserialize)]
+    struct Owner {
+        #[serde(rename = "type")]
+        kind: Option<String>,
+    }
     #[derive(Deserialize)]
     struct App {
         #[serde(default)]
         permissions: BTreeMap<String, String>,
+        owner: Option<Owner>,
     }
 
-    let response = api(app, "/app")?.await?;
+    let request = api(app, "/app")?;
+    let response = laravel::task::timeout(ASKED_NOW_SECONDS.seconds(), async {
+        Ok::<_, laravel::Error>(request.await?)
+    })
+    .await??;
     if !response.successful() {
         return Err(laravel::Error::msg(format!(
             "GitHub answered HTTP {} for the App",
             response.status().as_u16()
         )));
     }
+    let answer = response.json::<App>()?;
 
-    Ok(Permissions(response.json::<App>()?.permissions))
+    Ok(AskedNow {
+        permissions: Permissions(answer.permissions),
+        owner: AccountType::from_github(answer.owner.and_then(|owner| owner.kind).as_deref()),
+    })
 }
 
 /// Asks GitHub where the App is installed and makes the records match: webhooks keep them

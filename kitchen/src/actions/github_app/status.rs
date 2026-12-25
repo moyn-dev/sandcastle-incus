@@ -12,7 +12,7 @@ use crate::actions::visibility::Viewer;
 use crate::config::admission::Admission;
 use crate::config::box_token::BoxTokenMode;
 use crate::config::github::GitHub;
-use crate::models::{AccountType, BoxRecord, GitHubApp, GitHubInstallation, KitchenPolicy, User};
+use crate::models::{AccountType, BoxRecord, GitHubApp, GitHubInstallation, KitchenPolicy, Permissions, User};
 
 /// The props of `GitHubApp/Show`.
 #[derive(Debug, Serialize)]
@@ -103,10 +103,26 @@ pub async fn status(source: GitHubSource<'_>, user: &User) -> laravel::Result<St
         failed: false,
     };
     let web = config.social.github_url.trim_end_matches('/').to_owned();
+    // The stored App's permissions are GitHub's answer when it was registered. An owner adds the
+    // checks to an App registered before it asked for them on GitHub, so the page asks GitHub
+    // what the App asks for now, and whose it is. Without that answer it does not judge the
+    // checks by the stored permissions, which would stay wrong after the owner added them.
+    let asked_now = match &app {
+        Some(app) => match super::installations::asked_now(app).await {
+            Ok(asked_now) => Some(asked_now),
+            Err(error) => {
+                tracing::warn!("could not ask GitHub what the App asks for: {error}");
+                None
+            }
+        },
+        None => None,
+    };
+    let owner = asked_now.as_ref().and_then(|asked_now| asked_now.owner);
+    let asked_now = asked_now.map(|asked_now| asked_now.permissions);
     let mut missing = match &app {
         Some(app) => {
-            let settings = app_settings_url(app, &installations, org, &web);
-            missing(app, &installations, admitted_org, admission, &settings, &mut asking).await?
+            let settings = app_settings_url(app, owner, &installations, org, &web);
+            missing(app, asked_now.as_ref(), &installations, admitted_org, admission, &settings, &mut asking).await?
         }
         None if sign_in == "missing" => vec!["The Kitchen has no GitHub App, so nobody can sign in.".to_owned()],
         None if sign_in == "configured" => vec![
@@ -136,7 +152,7 @@ pub async fn status(source: GitHubSource<'_>, user: &User) -> laravel::Result<St
     }
 
     let make_public = match (&app, admission) {
-        (Some(app), Admission::Network) => Some(make_public(app_settings_url(app, &installations, org, &web))),
+        (Some(app), Admission::Network) => Some(make_public(app_settings_url(app, owner, &installations, org, &web))),
         _ => None,
     };
     Ok(Status {
@@ -155,15 +171,23 @@ pub async fn status(source: GitHubSource<'_>, user: &User) -> laravel::Result<St
 }
 
 /// The App's settings on GitHub: under the organization's settings for an App an organization
-/// owns, else under the person's own. Whether the owner is an organization is the type of its
-/// installation on itself, when it has one, else whether it is `KITCHEN_GITHUB_ORG`, where the
-/// Kitchen creates its App when one is set.
-fn app_settings_url(app: &GitHubApp, installations: &[GitHubInstallation], org: Option<&str>, web: &str) -> String {
+/// owns, else under the person's own. Whether the owner is an organization is what GitHub said of
+/// the App's owner (`GET /app`), else the type of its installation on itself, when it has one,
+/// else whether it is `KITCHEN_GITHUB_ORG`, where the Kitchen creates its App when one is set.
+fn app_settings_url(
+    app: &GitHubApp,
+    said: Option<AccountType>,
+    installations: &[GitHubInstallation],
+    org: Option<&str>,
+    web: &str,
+) -> String {
     let owner = app.owner.as_deref().unwrap_or_default();
-    let on_owner = installations
-        .iter()
-        .find(|installation| installation.account.eq_ignore_ascii_case(owner))
-        .and_then(|installation| installation.account_type);
+    let on_owner = said.or_else(|| {
+        installations
+            .iter()
+            .find(|installation| installation.account.eq_ignore_ascii_case(owner))
+            .and_then(|installation| installation.account_type)
+    });
     let organization = match on_owner {
         Some(kind) => kind == AccountType::Organization,
         None => org.is_some_and(|org| org.eq_ignore_ascii_case(owner)),
@@ -311,6 +335,7 @@ fn who_accepts(installation: &GitHubInstallation) -> String {
 /// Box there or whom GitHub lets read it, as a Box is on every list.
 async fn missing(
     app: &GitHubApp,
+    asked_now: Option<&Permissions>,
     installations: &[GitHubInstallation],
     admitted_org: Option<&str>,
     admission: Admission,
@@ -319,23 +344,12 @@ async fn missing(
 ) -> laravel::Result<Vec<String>> {
     let mut missing = Vec::new();
 
-    // The stored App's permissions are GitHub's answer when it was registered. An owner adds the
-    // checks to an App registered before it asked for them on GitHub, so the page asks GitHub
-    // what the App asks for now. Without that answer it does not judge the checks by the stored
-    // permissions, which would stay wrong after the owner added them.
-    let asked_now = match super::installations::asked_now(app).await {
-        Ok(permissions) => Some(permissions),
-        Err(error) => {
-            tracing::warn!("could not ask GitHub what the App asks for: {error}");
-            None
-        }
-    };
     let edit = format!("{settings}/permissions");
     let asked: Vec<_> = permissions()
         .into_iter()
         .filter(|permission| asked_now.is_some() || !PULL_STATUS_PERMISSIONS.contains(permission))
         .collect();
-    for permission in asked_now.as_ref().unwrap_or(&app.permissions).missing(&asked) {
+    for permission in asked_now.unwrap_or(&app.permissions).missing(&asked) {
         if is_pull_status(&permission) {
             missing.push(format!(
                 "GitHub reports that the App does not ask for the permission {permission} yet, so no installation can grant it.{} The App's owner adds it at {edit} (Repository permissions, Read-only), and then an owner of each account the App is installed on accepts it.",
@@ -374,7 +388,7 @@ async fn missing(
                 .any(|(name, _)| permission.starts_with(&format!("{name}:")));
             let packages = permission.starts_with(&format!("{}:", PACKAGES.0));
             let checks = is_pull_status(&permission);
-            let accept = match &asked_now {
+            let accept = match asked_now {
                 // The App does not ask for it: its own line says so, and there is nothing to accept.
                 Some(asked_now) if checks && !asked_now.missing(&[pair(&permission)]).is_empty() => continue,
                 None if checks => format!(

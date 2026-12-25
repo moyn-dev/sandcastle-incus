@@ -43,6 +43,14 @@ pub fn kitchen_given_its_own_client() -> Application {
         .create()
 }
 
+/// A `network` Kitchen deployed without `--github-org`: nothing says whether the App's owner is
+/// an organization.
+pub fn network_kitchen_without_an_org() -> Application {
+    app::testing::configure()
+        .with_envs([("KITCHEN_ADMINS", "alice"), ("KITCHEN_ADMISSION", "network")])
+        .create()
+}
+
 /// An RSA key made for this test run. `openssl` makes it, so no private key is in the repository.
 pub fn private_key() -> &'static str {
     static KEY: OnceLock<String> = OnceLock::new();

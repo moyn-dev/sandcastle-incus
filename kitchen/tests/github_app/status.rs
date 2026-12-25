@@ -121,6 +121,43 @@ async fn an_app_registered_before_the_checks(app: impl Into<client::FakeHandler>
     Ok(http)
 }
 
+/// A Kitchen deployed without `--github-org` keeps its App of the moyn-dev organization, installed
+/// only on a person's account. GitHub says the App's owner is an organization, so the page sends
+/// the owner to the organization's App settings, not to a person's.
+#[laravel::test(app = network_kitchen_without_an_org)]
+async fn the_apps_settings_are_where_github_says_its_owner_is(app: Application) -> laravel::Result<()> {
+    let _http = github_with_app(
+        json!({ "id": 9001, "permissions": without_checks(), "owner": { "login": "moyn-dev", "type": "Organization" } }),
+        json!([{
+            "id": 78,
+            "account": { "login": "someone", "type": "User" },
+            "repository_selection": "all",
+            "permissions": without_checks(),
+            "suspended_at": null,
+        }]),
+    );
+    stored_app().await?;
+    let alice = person("alice").await?;
+
+    let page = app.get("/admin/github-app").acting_as(&alice).await;
+
+    let missing = page
+        .assert_inertia()
+        .prop("missing")
+        .expect("what is missing")
+        .to_string();
+    assert!(
+        missing.contains("https://github.com/organizations/moyn-dev/settings/apps/kitchen-moyn-dev/permissions"),
+        "the organization's App settings: {missing}"
+    );
+    assert!(
+        !missing.contains("https://github.com/settings/apps/"),
+        "not a person's: {missing}"
+    );
+
+    Ok(())
+}
+
 /// While the App itself does not ask for the checks, there is nothing an installation can accept:
 /// the page sends the App's owner to edit the App, and no installation owner to accept.
 #[laravel::test(app = fresh_kitchen)]

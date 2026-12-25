@@ -32,7 +32,8 @@ pub const PACKAGES: (&str, &str) = ("packages", "read");
 pub const ORGANIZATION_PERMISSIONS: &[(&str, &str)] = &[("members", "read")];
 
 /// What the Kitchen reads to show a pull request's checks on its Box's card and in Warnings
-/// (ADR-0007). A Box's token never gets them. An installation that has not granted them still
+/// (ADR-0007). A Box's default App token never gets them; a repository's reviewed
+/// `[[github.grants]]` can ask for them, and a launcher token carries them (PR #611). An installation that has not granted them still
 /// serves every Box; its private repositories' pull requests show `checks: none`.
 pub const PULL_STATUS_PERMISSIONS: &[(&str, &str)] = &[("checks", "read"), ("statuses", "read")];
 
