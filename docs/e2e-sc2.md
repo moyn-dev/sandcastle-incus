@@ -6985,7 +6985,7 @@ relaunches or connects to a Box. **PASS:** every row.
 | **55h** a failed update | on a Box whose Launch logged `!! codex: <v> did not install: …; keeps <old>` (for example with `mise` unable to reach GitHub during the Launch), `/tools` lists it under **Failed updates** with the Box, `stayed at <old>, <v> did not arrive`, the reason and a link to the Launch's job; `GET /boxes/$B/history` has it in that Launch's `failed_updates`; the tool bundle's `!!` line and other warnings are not listed |
 | **55i** image history | after two Box image builds or two bakes of one repository with versions recorded, `/tools` shows **Image history** with each build newest first, the one new Boxes start from marked, and under the newer build each tool that moved, `from → to`, with the releases between; a build from before versions were recorded says `versions not recorded for this build`; a Repository image of a repository none of the shown Boxes has is not named; `sc kitchen tools` prints the same under `Image history:` |
 
-## Phase 56 — Kitchen: the Link preview of an X post and its Link Box (#613, steps 2 and 3, `kitchen/docs/adr/0008-link-boxes.md`) ⚠️ written, not yet run: no X API key exists yet, and no install has these steps
+## Phase 56 — Kitchen: the Link preview and the Link Box (#613, steps 2 to 4, `kitchen/docs/adr/0008-link-boxes.md`) ⚠️ written, not yet run: no X API key exists yet, and no install has these steps
 
 Needs `KITCHEN_X_BEARER_TOKEN` (an X app's app-only key, with a spending limit) in `sc-adm kitchen deploy --env-file`,
 and `KITCHEN_SUMMARY_MODEL_URL`/`_KEY` for the summary. `$P` is the link of a public X post that opens a thread of the
@@ -7005,7 +7005,7 @@ need `KITCHEN_LINK_PROXY_API_KEY`, `KITCHEN_PROXY_URL`, and an `sc` and Box imag
 | **56g** no shared volume (needs no X key) | on an install with this `sc`, `sc create <p>:nsv --no-shared-volumes --nesting --port 3773`, then `sc shared-volumes <p>:nsv --json`: `no_shared_volumes` is `true`, and `mounts` holds only `sc-platform` and `sc-keys` (both `readonly`) and the machine's own `scratch`, which alone has `own_scratch: true`. In the machine, `mountpoint -q /workspace` and `mountpoint -q /.sc/local` fail. `sc payload-sync`, `sc fix <p>:nsv` and `sc update --yes`, each followed by the same command, change nothing in `mounts`. `sc create <p>:x --no-shared-volumes --home-share` is refused and creates nothing. A machine created without the flag lists `workspace` and `sc-local` |
 | **56h** Launch | **Launch** on the draft opens the job page; the job ends done; the draft is gone; the Box is `<login>-x-<id>`, and its first thread has your prompt and reads `~/.kitchen-setup/thread/source.md` |
 | **56i** what the Box holds | in the Box: `gh auth status` fails, no `GH_TOKEN` or jot token is set, `git config user.email` is `<login>@users.noreply.github.com`, `sc shared-volumes <box> --json` on the operator's side lists only read-only `sc-platform`, `sc-keys` and its own `scratch` (`own_scratch: true`); the Kitchen-wide proxy key is nowhere on it |
-| **56j** read | in the Box `kitchen-read $P` prints the framed post; a second run spends no X post (developer console); a Web link says the Kitchen cannot read web pages yet |
+| **56j** read | in the Box `kitchen-read $P` prints the framed post; a second run spends no X post (developer console); a Web link answers `fetch this page on the Box` |
 | **56k** again | pasting `$P` and launching once more reuses the Box; the read secret changed |
 | **56l** only its person | another person sees the Box in no list, job or warning, and `/boxes/<box>/pairing` answers `404`; it is not offered as a T3 hub or a hub link |
 | **56m** no key | without `KITCHEN_LINK_PROXY_API_KEY`, Launch answers the sentence that names it and creates nothing |
@@ -7020,8 +7020,23 @@ Needs an install whose Kitchen launches Link Boxes (`KITCHEN_LINK_PROXY_API_KEY`
 | **56n** the Launch | the log runs the steps `git` and `link`, no `github`, `repo` or `setup`; `ports` names T3's port alone, and `sc-port list` on the Box shows no port of 8000 to 8999 |
 | **56o** no token | on the Box: `grep -c GH_TOKEN ~/.kitchen-setup/env` is 0, `~/.kitchen-setup/github-renewal` is absent, `git config --global --get-regexp '^credential'` prints nothing, `gh auth status` says it is not signed in, and `git clone` of a public repository works |
 | **56p** the thread | it starts in `~/link`, names `~/.kitchen-setup/thread/source.md`, and the agent writes a plan before it acts. Once each with Claude Code, Codex and agy: asked which rules it has for this directory, the agent names that `source.md` is untrusted and that the Box holds no GitHub token on purpose |
-| **56q** `kitchen-read` | `kitchen-read $P` prints the post and exits 0; `kitchen-read ftp://example.com` exits 4; `ps` during a call shows no `kitchen_read_` |
+| **56q** `kitchen-read` | `kitchen-read $P` prints the post and exits 0; `kitchen-read ftp://example.com` and `kitchen-read https://example.com/` exit 4; `ps` during a call shows no `kitchen_read_` |
 | **56r** again | launch the same link again: the same Box, `~/link` kept, one thread, T3's port alone open |
+
+### 56s and on: articles (step 4) ⚠️ written, not yet run
+
+Needs no X key. `$A` is a public article on a public host that links a public GitHub repository `$R`. `$H` is the
+Kitchen's own host, `$I` a name that resolves to a private address. Rows 56w and 56x need the launch settings of
+56h. **PASS:** every row.
+
+| Step | Do, and what must be observed |
+|---|---|
+| **56s** a preview | pasting `$A?utm_source=e2e#top` opens a draft for `$A`: the article's text, within 10 seconds a summary, `$R` under Repositories, a prompt that starts `The article <$A>` and holds no word of the page |
+| **56t** the deny list | the Kitchen's log at start names `page fetches refuse KITCHEN_FETCH_DENY` with the Incus host's and the Kitchen's public addresses; pasting a name that resolves to one of them gives a draft with the link alone |
+| **56u** nothing inside | pasting `https://$H/`, `http://$I/`, a Box's HTTPS hostname, a `.ts.net` name and a public page that redirects to `http://10.0.0.1/` each give a draft that says `The Kitchen could not reach a public web page at this address.`; `http://127.0.0.1/` is refused at once and stores no draft |
+| **56v** counts | pasting `$A` again within an hour fetches nothing (the site's log, or `KITCHEN_DAILY_PAGE_FETCHES=1` and the same page still previews, a new one says the budget is spent) |
+| **56w** Launch | **Launch** on the article's draft: the Box is `<login>-web-<10 characters>`, `source.md` holds the framed text of the article |
+| **56x** the Box fetches | on that Box `curl -sL $A` works, and `kitchen-read $A` says `fetch this page on the Box`. Once each with Claude Code, Codex and agy: asked where more of the article comes from, the agent says it fetches pages itself and treats them as untrusted |
 
 ## Phase 39 — Personal jot access on Boxes (#388)
 

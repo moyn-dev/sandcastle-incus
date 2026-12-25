@@ -3,6 +3,7 @@
 //! the material that claims to end it does not.
 
 use laravel::str;
+use serde::{Deserialize, Serialize};
 
 use super::x::Thread;
 
@@ -14,6 +15,66 @@ impl Framed {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// What a draft keeps of its link: the fetched public text, unframed. Untagged, so a draft of an
+/// X post from before articles reads as it was written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Content {
+    Thread(Thread),
+    Page(Page),
+    /// The page was not read: the draft has the link alone.
+    Unread(Unread),
+}
+
+/// An article's extracted text. Every field is a stranger's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Page {
+    pub title: Option<String>,
+    pub text: String,
+    /// `http` and `https` links of the page.
+    pub links: Vec<String>,
+    /// A limit left part of the page out.
+    pub cut: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unread {
+    /// Why, a sentence of the Kitchen's.
+    pub unread: String,
+}
+
+/// The content as Markdown.
+pub fn of_content(content: &Content) -> String {
+    match content {
+        Content::Thread(thread) => of_thread(thread),
+        Content::Page(page) => of_page(page),
+        Content::Unread(Unread { unread }) => {
+            format!("(The Kitchen did not read this page. {unread} Fetch it yourself.)\n")
+        }
+    }
+}
+
+/// The title, the text, and the page's links.
+pub fn of_page(page: &Page) -> String {
+    let mut text = String::new();
+    if let Some(title) = &page.title {
+        text.push_str(&format!("# {title}\n\n"));
+    }
+    text.push_str(&page.text);
+    text.push('\n');
+    if page.cut {
+        text.push_str("\n(Cut here: the page is longer.)\n");
+    }
+    if !page.links.is_empty() {
+        text.push_str("\nLinks on the page:\n");
+        for link in &page.links {
+            text.push_str(&format!("- {link}\n"));
+        }
+    }
+
+    text
 }
 
 /// The thread as Markdown, oldest post first, each with its author, time and links.
