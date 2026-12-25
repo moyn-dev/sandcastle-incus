@@ -60,6 +60,11 @@ type fakeKitchenMachine struct {
 	opVaults map[string]string
 	// opTokens are the tokens `op vault list` got on stdin.
 	opTokens []string
+	// unreadableEnv makes the environment file there but unreadable.
+	unreadableEnv bool
+	// beforeSum runs before the next checksum read, as another deploy that
+	// writes in between would; it runs once.
+	beforeSum func()
 	// commands are the command lines of every exec.
 	commands []string
 }
@@ -181,6 +186,10 @@ func (m *fakeKitchenMachine) ExecInstance(_ string, post api.InstanceExecPost, a
 		m.files[parts[3]] = m.files[parts[1]]
 		delete(m.files, parts[1])
 	case strings.HasPrefix(script, "sha256sum "):
+		if before := m.beforeSum; before != nil {
+			m.beforeSum = nil
+			before()
+		}
 		for _, path := range strings.Split(script, "'") {
 			if content, ok := m.files[path]; ok {
 				sum := sha256.Sum256([]byte(content))
@@ -191,7 +200,15 @@ func (m *fakeKitchenMachine) ExecInstance(_ string, post api.InstanceExecPost, a
 			out += "restart-pending\n"
 		}
 	case strings.HasPrefix(script, "cat "):
-		out = m.files[strings.Fields(script)[1]]
+		path := strings.Fields(script)[1]
+		if path == KitchenEnvPath && m.unreadableEnv {
+			// cat fails; a script that falls back to "|| true" still succeeds,
+			// with nothing read.
+			refused = !strings.HasSuffix(script, "|| true")
+			errOut = "cat: " + path + ": Permission denied"
+			break
+		}
+		out = m.files[path]
 	case script == "[ ! -e "+kitchenRestartPendingPath+" ] || echo restart-pending":
 		if _, pending := m.files[kitchenRestartPendingPath]; pending {
 			out = "restart-pending\n"

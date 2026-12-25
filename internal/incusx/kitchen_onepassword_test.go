@@ -225,7 +225,7 @@ func TestKitchenEnvironmentNamesOnePasswordOnlyWhenOn(t *testing.T) {
 		t.Fatalf("a Kitchen without 1Password names %q", lines)
 	}
 	for _, name := range []string{"KITCHEN_1PASSWORD_VAULT", "KITCHEN_1PASSWORD_TOKEN", "KITCHEN_OP_BIN"} {
-		err := ValidateKitchenExtraEnv([]KitchenEnvLine{{name, "x"}})
+		err := ValidateKitchenExtraEnv([]KitchenEnvLine{{Key: name, Value: "x"}})
 		if err == nil {
 			t.Errorf("--env-file sets %s, past the vault check and the op the deploy installs", name)
 		}

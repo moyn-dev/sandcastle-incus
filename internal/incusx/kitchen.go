@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/lxc/incus/v6/shared/api"
 	localtls "github.com/lxc/incus/v6/shared/tls"
@@ -164,12 +165,23 @@ type KitchenSettings struct {
 	GHCRPullToken string
 	NoGHCRPull    bool
 	// Extra are settings the Kitchen reads and the deploy has no flag for,
-	// such as the model proxy. They are written after the deploy's own.
+	// such as the model proxy. They are written after the deploy's own. A
+	// deploy keeps the extra settings the environment file already has; a
+	// line of Extra replaces the kept one of the same name.
 	Extra []KitchenEnvLine
+	// UnsetExtra names kept extra settings this deploy removes. Nothing else
+	// removes one.
+	UnsetExtra []string
 }
 
 // KitchenEnvLine is one assignment of the Kitchen's environment file.
-type KitchenEnvLine struct{ Key, Value string }
+type KitchenEnvLine struct {
+	Key, Value string
+	// raw is the line as the environment file on the Machine has it. A kept
+	// extra setting is written back as raw, byte for byte; a line this run
+	// gives has none and is written with kitchenEnvValue.
+	raw string
+}
 
 // The 1Password settings in the Kitchen's environment file. The deploy
 // writes the pair only while the Kitchen reads 1Password. KITCHEN_OP_BIN is
@@ -189,10 +201,45 @@ const (
 
 var kitchenEnvKey = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 
-// ValidateKitchenExtraEnv refuses a name the environment file cannot hold and
-// a name the deploy writes itself: the deploy's value would silently lose to
-// the later line.
-func ValidateKitchenExtraEnv(extra []KitchenEnvLine) error {
+// IsKitchenEnvName reports whether key is a name the Kitchen's environment
+// file holds: capital letters, digits and _.
+func IsKitchenEnvName(key string) bool { return kitchenEnvKey.MatchString(key) }
+
+// KitchenEnvMaxLine is the longest --env-file line the deploy takes. systemd
+// refuses, and logs with its value, an assignment longer than its limit
+// (near ARG_MAX); 64 KiB is far below it and above any real setting. A kept
+// line has no limit: the deploy copies it as it is, as main left it.
+const KitchenEnvMaxLine = 64 << 10
+
+// IsKitchenEnvText reports whether systemd reads s as text. systemd refuses,
+// and logs to the journal, a line with invalid UTF-8, a surrogate or a
+// noncharacter (U+FDD0 to U+FDEF, and U+xFFFE and U+xFFFF in every plane),
+// and refuses the whole file on a NUL, so such a line is refused before it
+// reaches the file.
+func IsKitchenEnvText(s string) bool {
+	if strings.ContainsRune(s, 0) || !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if (r >= 0xFDD0 && r <= 0xFDEF) || r&0xFFFE == 0xFFFE {
+			return false
+		}
+	}
+	return true
+}
+
+// IsKitchenEnvPadding reports whether a value is nothing but "=": a padded
+// Base32 or Base64 token pasted on a line of its own splits at its first
+// "=" into its body and its padding, and the body would pass for a setting
+// name in the output. A value such as "=literal" is a setting.
+func IsKitchenEnvPadding(value string) bool {
+	return value != "" && strings.Trim(value, "=") == ""
+}
+
+// kitchenExtraEnvRefusal says why a name cannot be an extra setting: the
+// environment file cannot hold it, or the deploy writes it itself and its
+// value would silently lose to the later line. nil means it can.
+func kitchenExtraEnvRefusal(key string) error {
 	// The two KITCHEN_ names are what keepKitchenSettings reads first on an
 	// upgrade. The 1Password pair is written only with its check (ADR-0002
 	// decision 3) and the op it needs.
@@ -203,25 +250,104 @@ func ValidateKitchenExtraEnv(extra []KitchenEnvLine) error {
 		kitchenGHCRPullUserEnv: true, kitchenGHCRPullTokenEnv: true,
 	}
 	for _, line := range strings.Split(kitchenEnv(kitchenPlan{}, KitchenSettings{}), "\n") {
-		if key, _, ok := strings.Cut(line, "="); ok {
-			own[key] = true
+		if name, _, ok := strings.Cut(line, "="); ok {
+			own[name] = true
 		}
 	}
+	switch {
+	case !kitchenEnvKey.MatchString(key):
+		return fmt.Errorf("%q is not a setting name: capital letters, digits and _", key)
+	case own[key]:
+		return fmt.Errorf("%s is written by the deploy itself; use its flag", key)
+	case key == kitchenOPBinEnv:
+		return fmt.Errorf("%s cannot be set: the Kitchen runs the op that the deploy installs and checks", key)
+	}
+	return nil
+}
+
+// ValidateKitchenExtraEnv refuses a name the environment file cannot hold, a
+// name the deploy writes itself, and a name given twice.
+func ValidateKitchenExtraEnv(extra []KitchenEnvLine) error {
 	seen := map[string]bool{}
 	for _, line := range extra {
-		switch {
-		case !kitchenEnvKey.MatchString(line.Key):
-			return fmt.Errorf("%q is not a setting name: capital letters, digits and _", line.Key)
-		case own[line.Key]:
-			return fmt.Errorf("%s is written by the deploy itself; use its flag", line.Key)
-		case line.Key == kitchenOPBinEnv:
-			return fmt.Errorf("%s cannot be set: the Kitchen runs the op that the deploy installs and checks", line.Key)
-		case seen[line.Key]:
+		if err := kitchenExtraEnvRefusal(line.Key); err != nil {
+			return err
+		}
+		if seen[line.Key] {
 			return fmt.Errorf("%s is set twice", line.Key)
 		}
 		seen[line.Key] = true
 	}
 	return nil
+}
+
+// ValidateKitchenUnsetEnv refuses an --unset-env name that is no extra
+// setting, such as one the deploy writes itself, and one the same run also
+// sets. A name the Kitchen does not have is not refused: removing it again
+// changes nothing.
+func ValidateKitchenUnsetEnv(unset []string, extra []KitchenEnvLine) error {
+	for i, key := range unset {
+		// An argument that is no name is never quoted: a pasted KEY=value
+		// would put the value in the error.
+		if !kitchenEnvKey.MatchString(key) {
+			return fmt.Errorf("--unset-env number %d is not a setting name (capital letters, digits and _)", i+1)
+		}
+		if err := kitchenExtraEnvRefusal(key); err != nil {
+			return fmt.Errorf("--unset-env %w", err)
+		}
+		for _, line := range extra {
+			if line.Key == key {
+				return fmt.Errorf("%s is both set by --env-file and removed by --unset-env", key)
+			}
+		}
+	}
+	return nil
+}
+
+// KitchenExtraEnvChange names, never with values, what a deploy did to the
+// extra settings: kept from the environment file, given by this run (new or
+// replacing a kept one), and removed by --unset-env.
+type KitchenExtraEnvChange struct {
+	Kept    []string `json:"kept,omitempty"`
+	Added   []string `json:"added,omitempty"`
+	Removed []string `json:"removed,omitempty"`
+}
+
+// mergeKitchenExtraEnv is the extra settings a deploy writes: every extra
+// line of the current environment file in its place, with the value given
+// for its name if any, less the names unset, and then the names given that
+// the file did not have. A line of a name the deploy owns is not extra.
+func mergeKitchenExtraEnv(current, given []KitchenEnvLine, unset []string) ([]KitchenEnvLine, KitchenExtraEnvChange) {
+	var merged []KitchenEnvLine
+	var change KitchenExtraEnvChange
+	last, placed := map[string]KitchenEnvLine{}, map[string]bool{}
+	for _, line := range current {
+		last[line.Key] = line
+	}
+	for _, line := range current {
+		if kitchenExtraEnvRefusal(line.Key) != nil || placed[line.Key] {
+			continue
+		}
+		placed[line.Key] = true
+		line = last[line.Key]
+		if slices.Contains(unset, line.Key) {
+			change.Removed = append(change.Removed, line.Key)
+			continue
+		}
+		if i := slices.IndexFunc(given, func(g KitchenEnvLine) bool { return g.Key == line.Key }); i >= 0 {
+			line = given[i]
+		} else {
+			change.Kept = append(change.Kept, line.Key)
+		}
+		merged = append(merged, line)
+	}
+	for _, line := range given {
+		change.Added = append(change.Added, line.Key)
+		if !placed[line.Key] {
+			merged = append(merged, line)
+		}
+	}
+	return merged, change
 }
 
 // namesSignIn reports whether the operator said how people sign in.
@@ -371,6 +497,8 @@ type KitchenDeployResult struct {
 	// Admission is "network" when the Kitchen lets in everyone who reaches
 	// it after this deploy; empty for an organization Kitchen.
 	Admission string `json:"admission,omitempty"`
+	// ExtraEnv names the extra settings this deploy kept, added and removed.
+	ExtraEnv KitchenExtraEnvChange `json:"extraEnv"`
 }
 
 // kitchenPlan is everything a deploy derives before it touches the Machine.
@@ -506,7 +634,109 @@ func kitchenArchiveDays(days int) int {
 	return days
 }
 
-// kitchenEnvValues reads an environment file as kitchenEnv writes it.
+// parseKitchenEnv reads the entries of an environment file in order. It
+// knows only lines whose meaning to systemd is plain: a comment, a blank
+// line, and NAME=value with the value in double quotes as kitchenEnv writes
+// it, in single quotes, or bare without quotes or backslashes. Any other line,
+// such as a quoted value over several lines or a line continuation, is an
+// error that names its number and never its content: read as single lines,
+// part of a value would pass for a setting. The entries before it are
+// returned with the error.
+//
+// An extra setting whose value is nothing but "=" is refused too, unless
+// settled says this run removes or replaces it: its name may be the body of
+// a token pasted on a line of its own, and the output would print it.
+func parseKitchenEnv(env string, settled func(key string) bool) ([]KitchenEnvLine, error) {
+	var entries []KitchenEnvLine
+	for i, raw := range strings.Split(strings.TrimSuffix(env, "\n"), "\n") {
+		key, value, ok := parseKitchenEnvLine(raw)
+		if !ok {
+			return entries, fmt.Errorf("line %d of %s is not a single-line NAME=value the deploy can read safely (a quoted value over several lines, a line continuation or an escape); edit it on the Kitchen's Machine and deploy again", i+1, KitchenEnvPath)
+		}
+		if key != "" && kitchenExtraEnvRefusal(key) == nil && IsKitchenEnvPadding(value) && !settled(key) {
+			return entries, fmt.Errorf("line %d of %s has a value of nothing but \"=\", as a padded token pasted on a line of its own has; remove it with --unset-env and its name, or edit it on the Kitchen's Machine, and deploy again", i+1, KitchenEnvPath)
+		}
+		if key != "" {
+			entries = append(entries, KitchenEnvLine{Key: key, Value: value, raw: raw})
+		}
+	}
+	return entries, nil
+}
+
+// kitchenEnvSpace is the whitespace systemd trims around a name and a value;
+// \r and \n never reach parseKitchenEnvLine.
+const kitchenEnvSpace = " \t"
+
+// parseKitchenEnvLine reads one line; an empty key with ok is a blank line
+// or a comment.
+func parseKitchenEnvLine(raw string) (key, value string, ok bool) {
+	// A carriage return or invalid UTF-8 is refused: systemd logs a value it
+	// cannot read as UTF-8 to the journal.
+	if strings.ContainsRune(raw, '\r') || !IsKitchenEnvText(raw) {
+		return "", "", false
+	}
+	// systemd trims ASCII whitespace only; a non-breaking space stays part
+	// of the name and then fails kitchenEnvKey.
+	line := strings.Trim(raw, kitchenEnvSpace)
+	switch {
+	case line == "":
+		return "", "", true
+	case line[0] == '#' || line[0] == ';':
+		// systemd continues a comment that ends in a backslash.
+		return "", "", !strings.HasSuffix(line, `\`)
+	}
+	key, value, found := strings.Cut(line, "=")
+	if key = strings.Trim(key, kitchenEnvSpace); !found || !kitchenEnvKey.MatchString(key) {
+		return "", "", false
+	}
+	value = strings.Trim(value, kitchenEnvSpace)
+	switch {
+	case value == "":
+		return key, "", true
+	case value[0] == '"':
+		var b strings.Builder
+		for i := 1; i < len(value); i++ {
+			switch c := value[i]; {
+			case c == '"':
+				return key, b.String(), i == len(value)-1
+			case c == '\\':
+				if i+1 >= len(value) || !strings.ContainsRune("\"\\$`", rune(value[i+1])) {
+					return "", "", false
+				}
+				i++
+				b.WriteByte(value[i])
+			default:
+				b.WriteByte(c)
+			}
+		}
+		return "", "", false
+	case value[0] == '\'':
+		inner := value[1:]
+		end := strings.IndexByte(inner, '\'')
+		if inner == "" || end != len(inner)-1 || strings.ContainsRune(inner, '\\') {
+			return "", "", false
+		}
+		return key, inner[:end], true
+	case strings.ContainsAny(value, "\\\"'"):
+		return "", "", false
+	}
+	return key, value, true
+}
+
+// kitchenEnvMap is the value of each name; the last line of a name wins, as
+// it does for systemd.
+func kitchenEnvMap(lines []KitchenEnvLine) map[string]string {
+	values := map[string]string{}
+	for _, line := range lines {
+		values[line.Key] = line.Value
+	}
+	return values
+}
+
+// kitchenEnvValues reads the double-quoted values of an environment file as
+// kitchenEnv writes them, skipping every other line, for status and
+// admission. It is the reader they have always used, kept as it was: it
+// trims a CRLF line as systemd does, where parseKitchenEnv refuses it.
 func kitchenEnvValues(env string) map[string]string {
 	values := map[string]string{}
 	for _, line := range strings.Split(env, "\n") {
@@ -520,13 +750,15 @@ func kitchenEnvValues(env string) map[string]string {
 }
 
 // kitchenEnvOnMachine reads the environment file on the Kitchen's running
-// Machine; a Machine without one answers no values.
-func kitchenEnvOnMachine(server applianceExecServer, instance string) (map[string]string, error) {
-	env, err := execSidecarCapture(server, instance, "cat "+KitchenEnvPath+" 2>/dev/null || true")
+// Machine for a deploy; a Machine without one answers "". A file that is
+// there and cannot be read is an error, never an empty file: a deploy would
+// then drop what it holds.
+func kitchenEnvOnMachine(server applianceExecServer, instance string) (string, error) {
+	env, err := execSidecarCapture(server, instance, "cat "+KitchenEnvPath+" 2>/dev/null || [ ! -e "+KitchenEnvPath+" ]")
 	if err != nil {
-		return nil, fmt.Errorf("read the Kitchen's environment: %w", err)
+		return "", fmt.Errorf("read the Kitchen's environment %s: %w", KitchenEnvPath, err)
 	}
-	return kitchenEnvValues(env), nil
+	return env, nil
 }
 
 // keepKitchenSettings fills in, from the Kitchen's environment file, what the
@@ -535,11 +767,7 @@ func kitchenEnvOnMachine(server applianceExecServer, instance string) (map[strin
 // upgrade must not end sign-in, nor stop the Launches whose required names
 // live in 1Password alone. The client is read under both names it has been
 // written with.
-func keepKitchenSettings(server applianceExecServer, instance string, settings KitchenSettings) (KitchenSettings, error) {
-	values, err := kitchenEnvOnMachine(server, instance)
-	if err != nil {
-		return settings, err
-	}
+func keepKitchenSettings(values map[string]string, settings KitchenSettings) KitchenSettings {
 	first := func(keys ...string) string {
 		for _, key := range keys {
 			if values[key] != "" {
@@ -567,7 +795,7 @@ func keepKitchenSettings(server applianceExecServer, instance string, settings K
 	if !settings.namesAdmission() {
 		settings.Admission = values[kitchenAdmissionEnv]
 	}
-	return settings, nil
+	return settings
 }
 
 // kitchenWait renders one of Cleanup's waits for the environment file.
@@ -644,12 +872,16 @@ func kitchenEnv(plan kitchenPlan, settings KitchenSettings) string {
 			struct{ key, value string }{kitchenGHCRPullUserEnv, strings.TrimSpace(settings.GHCRPullUser)},
 			struct{ key, value string }{kitchenGHCRPullTokenEnv, token})
 	}
-	for _, extra := range settings.Extra {
-		lines = append(lines, struct{ key, value string }{extra.Key, extra.Value})
-	}
 	var b strings.Builder
 	for _, line := range lines {
 		b.WriteString(line.key + "=" + kitchenEnvValue(line.value) + "\n")
+	}
+	for _, extra := range settings.Extra {
+		if extra.raw != "" {
+			b.WriteString(extra.raw + "\n")
+		} else {
+			b.WriteString(extra.Key + "=" + kitchenEnvValue(extra.Value) + "\n")
+		}
 	}
 	return b.String()
 }
@@ -969,13 +1201,16 @@ func kitchenFiles(plan kitchenPlan, settings KitchenSettings, binaries KitchenBi
 // returns their paths. One exec reads every checksum and whether an earlier
 // deploy left a restart pending. Before it changes the first file the units
 // have loaded, it marks the restart pending on the Machine.
-func syncKitchenFiles(server applianceFileServer, instance string, files []kitchenFile) (changed []string, restart bool, err error) {
-	return syncApplianceFiles(server, instance, kitchenRestartPendingPath, files)
+func syncKitchenFiles(server applianceFileServer, instance string, files []kitchenFile, unchanged map[string]string) (changed []string, restart bool, err error) {
+	return syncApplianceFiles(server, instance, kitchenRestartPendingPath, files, unchanged)
 }
 
 // syncApplianceFiles is syncKitchenFiles for any appliance Machine: pending is
-// the file that marks its restart pending.
-func syncApplianceFiles(server applianceFileServer, instance, pending string, files []kitchenFile) (changed []string, restart bool, err error) {
+// the file that marks its restart pending. unchanged holds files as the
+// caller read them, "" for one that was not there: when one of them differs
+// now, someone else changed it meanwhile, such as an overlapping deploy, and
+// nothing is written.
+func syncApplianceFiles(server applianceFileServer, instance, pending string, files []kitchenFile, unchanged map[string]string) (changed []string, restart bool, err error) {
 	paths := make([]string, 0, len(files))
 	for _, f := range files {
 		paths = append(paths, "'"+f.path+"'")
@@ -992,6 +1227,12 @@ func syncApplianceFiles(server applianceFileServer, instance, pending string, fi
 			have[strings.TrimPrefix(fields[1], "*")] = fields[0]
 		case len(fields) == 1 && fields[0] == "restart-pending":
 			restart = true
+		}
+	}
+	for path, content := range unchanged {
+		read := sha256.Sum256([]byte(content))
+		if have[path] != hex.EncodeToString(read[:]) && !(have[path] == "" && content == "") {
+			return nil, false, fmt.Errorf("%s on %s changed during this deploy, perhaps by another deploy, and was left as it is: run the deploy again", path, instance)
 		}
 	}
 	for _, f := range files {
@@ -1197,13 +1438,25 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 	save := func(render bool) error {
 		return c.storeKitchenRecord(server, plan.Prefix, plan.Tenant, &record, render)
 	}
-	// The record is written before the Machine is made, so a deploy that
-	// fails later finds its own Machine again on the next run.
-	if plan.Existing == nil || *plan.Existing != record {
+	saveRecord := func() error {
+		if plan.Existing != nil && *plan.Existing == record {
+			return nil
+		}
 		if err := save(false); err != nil {
-			return result, err
+			return err
 		}
 		changed("Kitchen record")
+		return nil
+	}
+	// A new Kitchen's record is written before the Machine is made, so a
+	// deploy that fails later finds its own Machine again on the next run. An
+	// existing Kitchen's record, which may name a new hostname, waits until
+	// the environment file is read, every refusal is past and the files are
+	// written, so a refusal for a file changed meanwhile leaves it too.
+	if plan.Existing == nil {
+		if err := saveRecord(); err != nil {
+			return result, err
+		}
 	}
 
 	ensured, err := c.EnsureMachineV2(ctx, CreateMachineV2Request{
@@ -1235,18 +1488,23 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 		return result, fmt.Errorf("the Kitchen binary and the sc binary are both required")
 	}
 
-	c.log("prepare the service user on " + plan.Machine)
-	if err := execSidecar(psrv, plan.Machine, kitchenSetupScript(plan.Machine)); err != nil {
-		return result, fmt.Errorf("prepare the Kitchen's machine: %w", err)
-	}
-
 	givenOnePassword := settings.readsOnePassword()
 	givenGHCRPull := settings.namesGHCRPull()
-	if plan.Existing != nil && !(settings.namesSignIn() && settings.namesOnePassword() && settings.namesGHCRPull() && settings.namesBoxToken() && settings.namesAdmission()) {
-		if settings, err = keepKitchenSettings(psrv, plan.Machine, settings); err != nil {
-			return result, err
-		}
+	env, err := kitchenEnvOnMachine(psrv, plan.Machine)
+	if err != nil {
+		return result, err
 	}
+	current, err := parseKitchenEnv(env, func(key string) bool {
+		return slices.Contains(settings.UnsetExtra, key) ||
+			slices.ContainsFunc(settings.Extra, func(line KitchenEnvLine) bool { return line.Key == key })
+	})
+	if err != nil {
+		return result, err
+	}
+	if plan.Existing != nil {
+		settings = keepKitchenSettings(kitchenEnvMap(current), settings)
+	}
+	settings.Extra, result.ExtraEnv = mergeKitchenExtraEnv(current, settings.Extra, settings.UnsetExtra)
 	// A kept network admission is known only now, still before the
 	// environment file and any Machine Tunnel.
 	if err := refuseNetworkOnInternet(psrv, plan, settings, req.Publish); err != nil {
@@ -1254,6 +1512,11 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 	}
 	if settings.admitsByNetwork() {
 		result.Admission = "network"
+	}
+
+	c.log("prepare the service user on " + plan.Machine)
+	if err := execSidecar(psrv, plan.Machine, kitchenSetupScript(plan.Machine)); err != nil {
+		return result, fmt.Errorf("prepare the Kitchen's machine: %w", err)
 	}
 	// op and the check come before the environment file: a refused token
 	// leaves the file, and with it what the Kitchen reads, as it was.
@@ -1278,8 +1541,11 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 		result.GHCRPullKept = !givenGHCRPull
 	}
 	c.log("install the Kitchen, sc, the environment and the units")
-	written, restart, err := syncKitchenFiles(psrv, plan.Machine, kitchenFiles(plan, settings, binaries))
+	written, restart, err := syncKitchenFiles(psrv, plan.Machine, kitchenFiles(plan, settings, binaries), map[string]string{KitchenEnvPath: env})
 	if err != nil {
+		return result, err
+	}
+	if err := saveRecord(); err != nil {
 		return result, err
 	}
 	result.Changed = append(result.Changed, written...)
@@ -1596,11 +1862,13 @@ func (c TenantCreator) KitchenStatus(ctx context.Context, installPrefix, tenantN
 	if status.Health, err = kitchenHealth(psrv, record.Machine, status.Hostname, 3); err != nil {
 		status.HealthError = err.Error()
 	}
-	values, err := kitchenEnvOnMachine(psrv, record.Machine)
+	// Status reads what it can: a file it cannot read, or a line it does not
+	// know, falls back to the default admission instead of failing.
+	env, err := execSidecarCapture(psrv, record.Machine, "cat "+KitchenEnvPath+" 2>/dev/null || true")
 	if err != nil {
-		return status, err
+		return status, fmt.Errorf("read the Kitchen's environment: %w", err)
 	}
-	status.Admission = orDefaultStr(values[kitchenAdmissionEnv], KitchenDefaultAdmission)
+	status.Admission = orDefaultStr(kitchenEnvValues(env)[kitchenAdmissionEnv], KitchenDefaultAdmission)
 	return status, nil
 }
 

@@ -652,7 +652,7 @@ func (c TenantCreator) DeployImageBuild(ctx context.Context, req ImageBuildDeplo
 	if serverCert != "" {
 		files = append(files, kitchenFile{applianceFile{imageBuildIncusDir + "/servercerts/" + imageBuildRemote + ".crt", []byte(serverCert), 0o644}, true})
 	}
-	written, restart, err := syncApplianceFiles(psrv, machine, imageBuildRestartPending, files)
+	written, restart, err := syncApplianceFiles(psrv, machine, imageBuildRestartPending, files, nil)
 	if err != nil {
 		return result, err
 	}

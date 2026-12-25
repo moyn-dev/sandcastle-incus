@@ -84,6 +84,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 		admins, simulateGitHubToken, boxImage                         string
 		kitchenBinaryPath, scBinaryPath, incusAddress, authHostnameIn string
 		githubURL, envFile                                            string
+		unsetEnv                                                      []string
 		publish, noPublish                                            bool
 		archiveDays                                                   int
 		herdrLinks                                                    bool
@@ -149,6 +150,10 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 			"Kitchen's Machine records a Machine Tunnel; the refusal names the `sc tunnel unpublish` command. A " +
 			"later run that names no --admission keeps it; --admission organization goes back to the members of " +
 			"--github-org.\n\n" +
+			"--env-file adds settings this command has no flag for, such as the model proxy. A later run keeps " +
+			"them without the file; a line of a new --env-file replaces the kept one of the same name, and " +
+			"--unset-env KEY (repeatable) removes one. The command prints the names of the extra settings it kept, " +
+			"set and removed, never their values.\n\n" +
 			"Every Tenant Member of the Shared Tenant can reach the Kitchen's Machine as root, and with it " +
 			"everything the Kitchen holds. See the Kitchen section of docs/usage.html.",
 		Args: cobra.NoArgs,
@@ -165,6 +170,9 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 			}
 			extra, err := kitchenExtraEnv(envFile)
 			if err != nil {
+				return err
+			}
+			if err := incusx.ValidateKitchenUnsetEnv(unsetEnv, extra); err != nil {
 				return err
 			}
 			if githubURL = strings.TrimSpace(githubURL); githubURL != "" {
@@ -316,6 +324,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 					GHCRPullToken:       ghcrPullToken,
 					NoGHCRPull:          noGHCRPull,
 					Extra:               extra,
+					UnsetExtra:          unsetEnv,
 				},
 				Binaries:       kitchenBinarySource(ctx, config, kitchenBinaryPath, scBinaryPath),
 				OnePasswordCLI: kitchenOnePasswordCLISource(ctx, config),
@@ -383,7 +392,8 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 	flags.StringVar(&incusAddress, "incus-address", "", "where sc on the Kitchen's Machine reaches the host's Incus API (default: https://<tenant gateway>:<host port>)")
 	flags.StringVar(&authHostnameIn, "auth-hostname", "", "the install's Auth Hostname (default: the one this CLI is logged in to)")
 	flags.StringVar(&githubURL, "github-url", "", "GitHub's web address when it is not github.com: a GitHub Enterprise Server (written as GITHUB_URL)")
-	flags.StringVar(&envFile, "env-file", "", "file of KEY=value lines for Kitchen settings this command has no flag for, such as KITCHEN_PROXY_URL; added to the environment file")
+	flags.StringVar(&envFile, "env-file", "", "file of KEY=value lines for Kitchen settings this command has no flag for, such as KITCHEN_PROXY_URL; added to the environment file, replacing a kept line of the same name (a later run without it keeps them)")
+	flags.StringArrayVar(&unsetEnv, "unset-env", nil, "remove this extra setting, kept from an earlier --env-file, from the environment file; repeatable")
 	flags.BoolVar(&publish, "publish", false, "publish the Kitchen's hostname on the public internet through a Machine Tunnel (default: reachable on the tailnet only)")
 	flags.BoolVar(&noPublish, "no-publish", false, "leave the Kitchen's hostname alone: neither the tailnet name nor a Machine Tunnel")
 	flags.BoolVar(&herdrLinks, "herdr-links", false, "show a link on each running Box that adds it to herdr, and serve the herdr-add handler")
@@ -393,7 +403,9 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 }
 
 // kitchenExtraEnv reads --env-file: KEY=value lines for settings the deploy
-// has no flag for. A value is taken as written, to the end of the line.
+// has no flag for. A value is taken as written, to the end of the line. A
+// line it refuses is named by its number, never its content: a token pasted
+// on a line of its own would otherwise reach the output.
 func kitchenExtraEnv(path string) ([]incusx.KitchenEnvLine, error) {
 	if path = strings.TrimSpace(path); path == "" {
 		return nil, nil
@@ -408,11 +420,18 @@ func kitchenExtraEnv(path string) ([]incusx.KitchenEnvLine, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		key, value, ok := strings.Cut(line, "=")
-		if !ok {
-			return nil, fmt.Errorf("%s line %d is not KEY=value", path, number+1)
+		// systemd logs a value that is not UTF-8 to the journal.
+		if len(line) > incusx.KitchenEnvMaxLine || !incusx.IsKitchenEnvText(line) {
+			return nil, fmt.Errorf("%s line %d is not text systemd reads (invalid UTF-8, a noncharacter, a NUL, or longer than 64 KiB)", path, number+1)
 		}
-		extra = append(extra, incusx.KitchenEnvLine{Key: strings.TrimSpace(key), Value: strings.TrimSpace(value)})
+		key, value, ok := strings.Cut(line, "=")
+		if key = strings.TrimSpace(key); !ok || !incusx.IsKitchenEnvName(key) {
+			return nil, fmt.Errorf("%s line %d is not KEY=value with a setting name of capital letters, digits and _", path, number+1)
+		}
+		if value = strings.TrimSpace(value); incusx.IsKitchenEnvPadding(value) {
+			return nil, fmt.Errorf("%s line %d has a value of nothing but \"=\", as a padded token pasted on a line of its own has", path, number+1)
+		}
+		extra = append(extra, incusx.KitchenEnvLine{Key: key, Value: value})
 	}
 	if err := incusx.ValidateKitchenExtraEnv(extra); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
@@ -649,6 +668,20 @@ func formatKitchenDeploy(result incusx.KitchenDeployResult, reached kitchenReach
 		"Health: " + result.Health,
 	}
 	lines = append(lines, formatKitchenReach(result, reached))
+	for _, names := range []struct {
+		what  string
+		names []string
+	}{
+		{"kept", result.ExtraEnv.Kept},
+		{"set by --env-file", result.ExtraEnv.Added},
+		{"removed by --unset-env", result.ExtraEnv.Removed},
+	} {
+		if len(names.names) > 0 {
+			lines = append(lines, "Extra settings "+names.what+": "+strings.Join(names.names, ", "))
+		}
+	}
+	// The extra settings come first, so a run that changes nothing still
+	// ends with "Nothing changed.".
 	if len(result.Changed) == 0 {
 		lines = append(lines, "Nothing changed.")
 	} else {
