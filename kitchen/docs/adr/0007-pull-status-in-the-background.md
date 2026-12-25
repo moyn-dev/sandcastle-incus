@@ -196,6 +196,14 @@ repositories' checks:
      tick judging by the launcher's own read, were built and dropped: each
      review round found a new way for them to overwrite or hold back a
      teammate's shared result.
+   - **Each Warnings action is one transaction.** "Dismiss", "Dismiss all"
+     and "Show them again" read the person's open rows, judge which are
+     hidden, and write, all in one `db::transaction_with_attempts`. SQLite
+     cancels and retries one whose rows another write changed in between, so
+     neither the writer nor another action interleaves into a state main
+     cannot reach, and a hidden row keeps its dismissal. Id bounds and
+     re-checks at the write were tried first and each opened a new
+     interleaving.
    - **Access answers are stored as on main.** `visibility::store` writes
      every answer over the one before, dated when it is stored. Ordering
      answers by when their request started was built and dropped: a request's

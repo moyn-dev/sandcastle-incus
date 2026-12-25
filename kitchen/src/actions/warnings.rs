@@ -278,77 +278,69 @@ pub async fn shown(viewer: &mut Viewer<'_>) -> laravel::Result<Shown> {
 }
 
 /// Dismisses one of the person's open warnings, or all those counted now. Another person's row,
-/// or a closed one, is a `404`.
+/// or a closed one, is a `404`. Each runs in one transaction, so what it judged visible is what it
+/// writes: neither the writer nor another action changes the rows in between (ADR-0007).
 pub async fn dismiss(user: &User, which: Dismiss) -> laravel::Result<()> {
     let now = Timestamp::from(laravel::now());
-    match which {
+    db::transaction_with_attempts(ATTEMPTS, async |_tx| match which {
         Dismiss::One(id) => {
             let rows = Warning::query()
                 .filter(Warning::id.eq(id) & Warning::user_id.eq(user.id) & Warning::closed_at.is_null())
                 .get()
                 .await?;
             // A row the person may not see now is one they cannot dismiss, as "Dismiss all" skips it.
-            let allowed = Allowed::of(user.id, &rows, now).await?;
-            if allowed.shown(rows).is_empty() {
+            if Allowed::of(user.id, &rows, now).await?.shown(rows).is_empty() {
                 return Err(laravel::abort(404));
             }
-            // Main's filter again at the write: a row closed since it was read is a `404`.
-            let changed = update!(Warning::query().filter(
-                Warning::id.eq(id) & Warning::user_id.eq(user.id) & Warning::closed_at.is_null()
-            ) {
+            update!(Warning::query().filter(Warning::id.eq(id)) {
                 dismissed_at: Some(now),
             })
             .await?;
-            if changed == 0 {
-                return Err(laravel::abort(404));
-            }
+            Ok(())
         }
         Dismiss::All => {
             // Only what the count counts: a hidden pull request's row keeps its dismissal as it is.
-            // One update, as on main, leaving out only the hidden rows, so it never interleaves
-            // with "Show them again" into a state neither leaves.
-            let (hidden, last) = hidden_of(user, now).await?;
-            update!(shown_query(user, now).filter(
-                Warning::dismissed_at.is_null() & Warning::id.is_not_in(hidden) & Warning::id.le(last)
-            ) {
+            let hidden = hidden_of(user, now).await?;
+            update!(shown_query(user, now).filter(Warning::dismissed_at.is_null() & Warning::id.is_not_in(hidden)) {
                 dismissed_at: Some(now),
             })
             .await?;
+            Ok(())
         }
-    }
-
-    Ok(())
+    })
+    .await
 }
 
 /// Shows the person's dismissed warnings again: those still open that they may see now. A hidden
-/// pull request's row keeps its dismissal, as "Dismiss all" leaves it undismissed (ADR-0007).
-/// Unlike "Dismiss all" it takes rows newer than those it judged too: the writer adds every row
-/// undismissed, so such a row was dismissed only by a "Dismiss all" that judged it, and clearing
-/// it keeps the two actions in an order main could reach.
+/// pull request's row keeps its dismissal, as "Dismiss all" leaves it undismissed (ADR-0007). It
+/// runs in one transaction, as `dismiss` does.
 pub async fn restore(user: &User) -> laravel::Result<()> {
     let now = Timestamp::from(laravel::now());
-    let (hidden, _) = hidden_of(user, now).await?;
-    update!(Warning::query().filter(
-        Warning::user_id.eq(user.id) & Warning::closed_at.is_null() & Warning::id.is_not_in(hidden)
-    ) {
-        dismissed_at: None::<Timestamp>,
+    db::transaction_with_attempts(ATTEMPTS, async |_tx| {
+        let hidden = hidden_of(user, now).await?;
+        update!(Warning::query().filter(
+            Warning::user_id.eq(user.id) & Warning::closed_at.is_null() & Warning::id.is_not_in(hidden)
+        ) {
+            dismissed_at: None::<Timestamp>,
+        })
+        .await?;
+        Ok(())
     })
-    .await?;
-
-    Ok(())
+    .await
 }
 
+/// How often a person's action on their warnings is tried when SQLite cancels it for a write that
+/// came between its read and its update.
+const ATTEMPTS: u32 = 3;
+
 /// The person's open rows they may not see now (ADR-0007), which "Dismiss all" and "Show them
-/// again" leave as they are, and the newest row id judged: "Dismiss all" leaves a row the writer
-/// adds after it as it is, since it was not judged.
-async fn hidden_of(user: &User, now: Timestamp) -> laravel::Result<(Vec<u64>, u64)> {
+/// again" leave as they are.
+async fn hidden_of(user: &User, now: Timestamp) -> laravel::Result<Vec<u64>> {
     let rows = Warning::query()
         .filter(Warning::user_id.eq(user.id) & Warning::closed_at.is_null())
         .get()
         .await?;
-    let last = rows.iter().map(|row| row.id).max().unwrap_or(0);
-    let hidden = Allowed::of(user.id, &rows, now).await?.hidden.into_iter().collect();
-    Ok((hidden, last))
+    Ok(Allowed::of(user.id, &rows, now).await?.hidden.into_iter().collect())
 }
 
 /// The background tick `warnings`.

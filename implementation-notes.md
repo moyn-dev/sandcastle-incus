@@ -5,6 +5,22 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-25: Each Warnings action is one transaction (#554)
+
+- **What.** `warnings::dismiss` (one and all) and `warnings::restore` run their read, the
+  visibility judgment (`Allowed::of`, which reads the cache, not the warnings table) and their
+  update in one `db::transaction_with_attempts(3, …)`. The `id <= last` bound and the re-check at
+  the write are gone.
+- **Why.** Three review rounds (3752f93d, a2a964f0, 85fc06bc) each found an interleaving of the
+  writer and the actions that reached a state main cannot: a closed row dismissed, a newer row left
+  visible or a hidden dismissal cleared. Each guard closed one and opened another, because the
+  premise, that a read and a later update can be patched into acting as one, was false. A
+  transaction makes them one: SQLite cancels an attempt whose snapshot another write overtook
+  (`SQLITE_BUSY`/`BUSY_SNAPSHOT`, which the framework retries).
+- **Tests.** No test holds a write open across an action; the transaction's isolation is
+  SQLite's. The Warnings tests (hidden rows keep their dismissals, a hidden or closed row is a
+  `404`) pass inside it.
+
 ## 2026-12-25: Access answers are stored as on main; bulk Warnings actions are one update (#554)
 
 - **What.** `visibility::store` is main's again: every answer replaces the one before, dated when
