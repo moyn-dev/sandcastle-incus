@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use app::actions::{github, pull_status, visibility};
 use app::models::{BoxRecord, User, Warning};
+use laravel::auth::social::Token;
 use laravel::cache;
 use laravel::http::client::{self, Request};
 use laravel::model::create;
@@ -47,6 +48,14 @@ const LIVE: [(&str, &str); 7] = [
 
 fn live_app() -> Application {
     app::testing::configure().with_envs(LIVE).create()
+}
+
+/// The same in launcher mode: a launcher's token is their grant's.
+fn launcher_app() -> Application {
+    app::testing::configure()
+        .with_envs(LIVE)
+        .with_env("KITCHEN_BOX_TOKEN", "launcher")
+        .create()
 }
 
 fn switched_off_app() -> Application {
@@ -740,6 +749,211 @@ async fn a_box_that_keeps_failing_starves_no_other(app: Application) -> laravel:
     app.tick("pull-refresh").await?;
 
     assert!(status_of("alice-kitchen-21").await?.is_some());
+
+    Ok(())
+}
+
+// Where an open card of the launcher would not ask, the tick does not ask either.
+
+/// Alice's card asked 29 seconds ago, and GitHub refused her the repository. Her card would not
+/// ask again for 30 seconds, so neither does the tick; once they are over it asks.
+#[laravel::test(app = live_app)]
+async fn the_tick_keeps_the_cards_refusal_cooldown(app: Application) -> laravel::Result<()> {
+    let http = client::fake()
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen",
+            plenty(client::response().status(404)).json(json!({ "message": "Not Found" })),
+        )
+        .with_github();
+    let alice = alice_through_github(&app).await;
+    let record = boxed("alice", "alice-kitchen-7", "issues", 7, "issues/7").await?;
+    let _processes = listed(&["alice-kitchen-7"], &[]).await;
+    support::answered(&app, &alice, "/boxes/alice-kitchen-7/status").await;
+    assert!(visibility::denied(record.user_id, &record.target()?.repository).await?);
+    let by_the_card = sent_to_repos(&http);
+
+    app.travel(29.seconds());
+    app.tick("pull-refresh").await?;
+    assert_eq!(sent_to_repos(&http), by_the_card, "within the card's 30 seconds");
+
+    app.travel(2.seconds());
+    app.tick("pull-refresh").await?;
+    assert_eq!(sent_to_repos(&http), by_the_card + 1, "after them");
+
+    Ok(())
+}
+
+/// Alice's card asked ten seconds ago and GitHub failed. Her card would not ask again for 30
+/// seconds, so neither does the tick.
+#[laravel::test(app = live_app)]
+async fn the_tick_keeps_the_cards_wait_after_a_failure(app: Application) -> laravel::Result<()> {
+    let http = client::fake()
+        .with("api.github.com/repos/*", plenty(client::response().status(502)))
+        .with_github();
+    let alice = alice_through_github(&app).await;
+    boxed("alice", "alice-kitchen-7", "issues", 7, "issues/7").await?;
+    let _processes = listed(&["alice-kitchen-7"], &[]).await;
+    let status = support::answered(&app, &alice, "/boxes/alice-kitchen-7/status").await;
+    assert_eq!(status.json()["stale"], true, "the card's ask failed");
+    let by_the_card = sent_to_repos(&http);
+
+    app.travel(10.seconds());
+    app.tick("pull-refresh").await?;
+    assert_eq!(sent_to_repos(&http), by_the_card, "within the card's 30 seconds");
+
+    app.travel(21.seconds());
+    app.tick("pull-refresh").await?;
+    assert_eq!(sent_to_repos(&http), by_the_card + 1, "after them");
+
+    Ok(())
+}
+
+// The token, as it is when each Box is asked about.
+
+/// Alice's token has two seconds left when the pass begins, and her first Box takes three. Her
+/// second Box is not asked about with the token that has run out since, as her card would not ask
+/// with it.
+#[laravel::test(app = live_app)]
+async fn a_token_that_runs_out_during_the_pass_asks_about_no_further_box(app: Application) -> laravel::Result<()> {
+    let slow = app.clone();
+    let http = client::fake()
+        .with("api.github.com/repos/moyn-dev/kitchen", move |_: &Request| {
+            slow.travel(3.seconds());
+            answer(json!({ "permissions": { "pull": true } }))
+        })
+        .with_github();
+    alice_through_github(&app).await;
+    boxed("alice", "alice-kitchen-a", "pull", 21, "issues/7").await?;
+    boxed("alice", "alice-kitchen-b", "pull", 21, "issues/7").await?;
+    let _processes = listed(&["alice-kitchen-a", "alice-kitchen-b"], &[]).await;
+
+    app.travel((8 * 3600 - 2).seconds());
+    app.tick("pull-refresh").await?;
+
+    assert!(status_of("alice-kitchen-a").await?.is_some());
+    assert!(status_of("alice-kitchen-b").await?.is_none(), "the token ran out");
+    let to_repository = http
+        .sent()
+        .iter()
+        .filter(|request| request.url().ends_with("/repos/moyn-dev/kitchen"))
+        .count();
+    assert_eq!(to_repository, 1, "only the first Box's");
+
+    Ok(())
+}
+
+/// GitHub answers the tick's ask for Alice with a `401`, which holds her back a minute. She signs
+/// in again: with the new token her card would ask at once, and so does the tick.
+#[laravel::test(app = live_app)]
+async fn a_new_sign_in_ends_the_wait(app: Application) -> laravel::Result<()> {
+    let signed_in = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let refused = Arc::new(AtomicBool::new(true));
+    let (count, unauthorized) = (signed_in.clone(), refused.clone());
+    let http = client::fake()
+        .with("github.com/login/oauth/access_token", move |_: &Request| {
+            let n = count.fetch_add(1, Ordering::SeqCst);
+            client::response().json(json!({
+                "access_token": format!("ghu_alice_{n}"),
+                "refresh_token": "ghr_alice",
+                "expires_in": 28800,
+            }))
+        })
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen",
+            move |_: &Request| match unauthorized.load(Ordering::SeqCst) {
+                true => plenty(client::response().status(401)).json(json!({ "message": "Bad credentials" })),
+                false => answer(json!({ "permissions": { "pull": true } })),
+            },
+        )
+        .with_github();
+    alice_through_github(&app).await;
+    boxed("alice", "alice-kitchen-7", "issues", 7, "issues/7").await?;
+    let _processes = listed(&["alice-kitchen-7"], &[]).await;
+
+    app.tick("pull-refresh").await?;
+    assert_eq!(sent_to_repos(&http), 1, "refused");
+    assert!(status_of("alice-kitchen-7").await?.is_none());
+
+    refused.store(false, Ordering::SeqCst);
+    app.travel(5.seconds());
+    alice_through_github(&app).await;
+    app.tick("pull-refresh").await?;
+
+    assert!(status_of("alice-kitchen-7").await?.is_some(), "asked at once");
+
+    Ok(())
+}
+
+// A card asking while the tick holds the Box.
+
+/// The tick asks about Alice's Box first and stops at her reserve, keeping nothing. A card of
+/// hers that asked while the tick held the Box asked nothing then; the tick left nothing that
+/// holds it back, so its next poll, three seconds on, asks at once and gets her status.
+#[laravel::test(app = live_app)]
+async fn a_tick_stopped_at_the_reserve_leaves_the_card_its_next_poll(app: Application) -> laravel::Result<()> {
+    let _http = client::fake()
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/commits/abc123/status?*",
+            client::response()
+                .header("x-ratelimit-limit", "5000")
+                .header("x-ratelimit-remaining", "999")
+                .json(json!({ "statuses": [] })),
+        )
+        .with_github();
+    let alice = alice_through_github(&app).await;
+    boxed("alice", "alice-kitchen-7", "issues", 7, "issues/7").await?;
+    let _processes = listed(&["alice-kitchen-7"], &[]).await;
+
+    app.tick("pull-refresh").await?;
+    assert!(status_of("alice-kitchen-7").await?.is_none(), "stopped at the reserve");
+
+    app.travel(3.seconds());
+    let status = support::answered(&app, &alice, "/boxes/alice-kitchen-7/status").await;
+    assert_eq!(status.json()["stale"], false);
+    let pull = status_of("alice-kitchen-7").await?.expect("kept").pull.expect("21");
+    assert_eq!(pull.checks, pull_status::Checks::Failing);
+
+    Ok(())
+}
+
+// One launcher's trouble.
+
+/// Bo's grant was written with another `APP_KEY` and cannot be read. Only Bo is skipped: Alice's
+/// Box is asked about all the same, in this pass and the next.
+#[laravel::test(app = launcher_app)]
+async fn an_unreadable_grant_skips_only_its_launcher(app: Application) -> laravel::Result<()> {
+    // A grant keeps only a token shaped as GitHub's.
+    let _http = client::fake()
+        .with(
+            "github.com/login/oauth/access_token",
+            json!({ "access_token": "ghu_alice0123456789abcdefghij", "refresh_token": "ghr_alice", "expires_in": 28800 }),
+        )
+        .with_github();
+    let bo = create!(User::factory() {
+        github_id: 990_777_u64,
+        login: "bo-unreadable",
+    })
+    .await?;
+    let token = Token {
+        access: "ghu_bo0123456789abcdefghijklm".to_owned(),
+        refresh: Some("ghr_bo".to_owned()),
+        expires_at: Some(Timestamp::from(laravel::now()) + 8.hours()),
+        scopes: Vec::new(),
+    };
+    app::actions::github_grant::keep(&bo, &token).await?;
+    assert!(github::own_token_now(&bo).await?.is_some(), "a grant");
+    laravel::db::query!("UPDATE github_grants SET access_token = 'written-with-another-key'")
+        .statement()
+        .await?;
+    boxed("bo-unreadable", "bo-kitchen-7", "issues", 7, "issues/7").await?;
+    alice_through_github(&app).await;
+    boxed("alice", "alice-kitchen-7", "issues", 7, "issues/7").await?;
+    let _processes = listed(&["bo-kitchen-7", "alice-kitchen-7"], &[]).await;
+
+    app.tick("pull-refresh").await?;
+
+    assert!(status_of("alice-kitchen-7").await?.is_some());
+    assert!(status_of("bo-kitchen-7").await?.is_none());
 
     Ok(())
 }

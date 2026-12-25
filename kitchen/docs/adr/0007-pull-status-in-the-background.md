@@ -38,6 +38,11 @@ those guarantees re-derived.
    stale and unasked, where v0.96.0's card asks at once. The tick's failures
    wait in its own backoff (5). The tick writes no status and has no publish
    path.
+   It also passes the card's own gates for the launcher first
+   (`pull_status::Gates`, which `of` uses too): no ask while their answer is
+   younger than 20 s, within 30 s of a stored refusal, or within 30 s of a
+   card's `<key>:failed`. Where the card would not ask, the tick asks nothing
+   (`Asked::Skipped`) and notes no try, so it asks once the gate ends.
 2. **Which Boxes are due.** Running Boxes of the kept listing (`sc::kept()`,
    never a new `sc ls`), whose status is older than 2 minutes and that the tick
    did not ask about within as long, the longest unread or untried first, so a
@@ -46,9 +51,13 @@ those guarantees re-derived.
    old. Ticks never overlap (`Ticks::every`).
 3. **Only the launcher's own token as it is now** (`github::own_token_now`):
    the newest sign-in's in this process (app mode) or the grant's while it
-   lasts another minute (launcher mode). It is never renewed by the tick and
-   is never the App's or another person's. Without one, the launcher is
-   skipped and their statuses age.
+   lasts another minute (launcher mode), read again before each Box, so a
+   token that ran out while the Box before was asked about is not sent. It is
+   never renewed by the tick and is never the App's or another person's.
+   Without one, the launcher's remaining Boxes are skipped and their statuses
+   age. A token that cannot be read (a grant written with another `APP_KEY`)
+   skips only that launcher, logged once until it reads again; the pass goes
+   on for the others.
 4. **A budget around each ask, not a second read path.** The ask runs inside
    `github::within_reserve(left, ask)`, a task-local guard. `github::hidden`,
    which every live answer passes through, notes each answer in it. After an
@@ -68,7 +77,11 @@ those guarantees re-derived.
    failure after an answer at the reserve waits for that answer's reset too,
    when it is later than the backoff. A rate limit's own wait does not
    shorten it either: a secondary limit's `Retry-After` of 60 s in an answer
-   at the reserve waits for the reserve's reset.
+   at the reserve waits for the reserve's reset. A wait, and a Box's last try
+   (`pull-refresh:tried:<id>`), count only with the token they were learned
+   with (a SHA-256 digest, never the token): after a new sign-in or grant the
+   person's card would ask at once, and so does the tick. The hour's budget of
+   600 stays.
 6. **Readers are as in v0.96.0.** The Warnings writer, count (one
    `COUNT(*)`) and page, the session page and the session judge read the
    cached status exactly as on main. The tick adds no reader filter and no
@@ -114,7 +127,14 @@ failure holds back no card (1), the tick never spends the launcher's reserve
 - The status, its key and its `checked_at` are as in v0.96.0, and so is every
   reader (6). No migration, no new key, no legacy fallback.
 - A tick and a card asking at once are two cards: whoever takes the lock asks,
-  the other asks nothing.
+  the other asks nothing. When the tick holds the lock and stops at the
+  reserve, the card's attempt in that moment asks nothing, as a second card's
+  does. The tick leaves no gate (no `<key>:failed`, no refusal it did not get
+  from GitHub), so the card's next poll, 3 s later within its follow-up run
+  of 63 s, asks at once: the tick's hold of the lock is bounded by the 60 s
+  deadline, so the card always asks within its run. A card does not wait for
+  a tick's lock: that would change the writer for every card that meets
+  another ask, for a delay of one poll.
 - The busiest Box (its own pull request and ten follow-ups, 48 requests) has
   the card's 60 s for its whole read. If GitHub is slow enough to miss it, the
   ask fails and keeps nothing, as a card's does today; the tick asks again 2
@@ -133,8 +153,12 @@ failure holds back no card (1), the tick never spends the launcher's reserve
   starts after a pass is 8 s old. With eight such Boxes ahead, a failing check
   reaches the status about 2 + 2.4 + 1 minutes after it is pushed (due, two
   slow passes, its own ask), and the Warnings tick (every 15 s, up to 3 s
-  jitter) adds up to 18 s: about 6 minutes at worst. Without slow Boxes ahead
-  it is about 2.5 minutes.
+  jitter) adds up to 18 s: about 6 minutes for that documented queue, an
+  estimate. About 2.5 minutes is for a healthy Box with no queue ahead of it.
+  Neither bounds the launcher's own backoff (up to 30 minutes after repeated
+  failures) or a wait for the reset after the reserve or a rate limit (up to
+  an hour), and a launcher whose hour's budget is spent waits for the next
+  hour.
 - **Another `404` at the reserve**: only the repository's answer is kept at the
   reserve (4). A `404` or `403` of a later request at the reserve still ends
   the ask with `Reserved`.

@@ -43,9 +43,29 @@ decisions live in `docs/adr/`. Newest first.
 - **A failure after an answer at the reserve waits for that answer's reset** when it is later than the
   backoff or a rate limit's own wait: neither may shorten an observed reset. A secondary limit's
   `Retry-After: 60` in an answer at the reserve used to wait only 60 s.
-- **A `401` backs off like a server error** (a minute, doubling to 30), not a permanent rejection with a token
-  fingerprint: the card asks again with the same token 30 s later, so this is no worse than an open card, and a
-  new sign-in replaces the token anyway.
+- **A `401` backs off like a server error** (a minute, doubling to 30), not a permanent rejection. The wait is
+  the token's: a new sign-in or grant ends it (below).
+- **Round 9: where the tick still did what an open card would not.**
+  - *The card's gates.* `of`'s gates (fresh answer, refusal within 30 s, a card's `<key>:failed` within 30 s) are
+    now `pull_status::Gates`, which `of` and `refresh_now` both read, so the tick skips (`Asked::Skipped`) where
+    the card would. Copying the conditions into the tick was rejected: they would drift. A skip notes no try, so
+    the Box is asked once the gate ends rather than 2 minutes later.
+  - *The token per Box.* The tick read the token once per launcher and pass, so a token with 2 s left could be
+    sent for a second Box after it ran out. It is read again before each Box. A wait and a Box's last try carry a
+    SHA-256 digest of the token they were learned with (never the token), and a new token (a sign-in, a renewed
+    grant) clears them, since the card would ask at once with it. The hourly budget is kept across tokens: it
+    bounds the person's rate limit, which GitHub counts per person, and clearing it would let token churn
+    bypass it.
+  - *A card meeting a tick's lock.* Of the options (a card waits for a tick's lock; the tick leaves no gate so the
+    card's next poll asks), the second was chosen: it already held, and it is pinned by
+    `a_tick_stopped_at_the_reserve_leaves_the_card_its_next_poll`, which fails if the tick notes `<key>:failed`.
+    The card's lost attempt is retried 3 s later within its 63 s follow-up run, and the tick holds the lock for at
+    most the 60 s deadline. Waiting would need a marker of the lock's holder and change the writer for cards, and
+    a test of it on the single-threaded test runtime could not order the tick's hold before the card's attempt
+    deterministically.
+  - *An unreadable grant.* A token that cannot be read (a grant of another `APP_KEY`) aborted `picked`, so every
+    pass failed. Now it skips only that launcher, warned once per launcher until it reads again (a process-wide
+    set: a warning every 10 s would flood the log).
 - **600 requests an hour per launcher stays** (from #554's "budget it"), counted from the guard's answered
   requests. The 5-minute cap and the admission counts are gone: the reserve and the hour bound the use, and the
   card's 60 s deadline bounds a read.
