@@ -1793,9 +1793,11 @@ sc create tod0s:web --hostname web12.tc42.uk --fqdn shop.tc42.uk</code></pre>
     <div class="note"><strong>Tailscale admin console step:</strong> The advertised route must be approved in your Tailscale admin console — or zero-touch via an ACL <code>autoApprovers</code> rule on <code>tag:sandcastle</code> (see <code>docs/e2e-sc2.md</code>).</div>
   </div>
 
+  <div class="note"><strong>Who can run <code>sandcastle tailscale</code>:</strong> an operator with admin Incus credentials (the <code>sc-adm</code> remote, or <code>sc --remote &lt;admin-remote&gt;</code>). The commands exec in the instance <code>sidecar</code> of the tenant's infra project (<code>&lt;prefix&gt;-&lt;tenant&gt;</code>), which a tenant's restricted certificate cannot read; with one, they fail and say that operator access is needed.</div>
+
   <div class="step">
     <h3>Re-attach Tailscale on a tenant (interactive)</h3>
-    <p>Tenant creation already attaches the sidecar; use this to re-attach or repair a detached one. Starts <code>tailscaled</code> inside the sidecar and runs <code>tailscale up --timeout=60s --advertise-routes=&lt;tenant-cidr&gt;</code>. Without an auth key, Tailscale may print a browser auth URL; the command is still bounded by the timeout so unattended flows fail cleanly.</p>
+    <p>Tenant creation already attaches the sidecar; use this to re-attach or repair a detached one. Starts <code>tailscaled</code> inside the sidecar and runs <code>tailscale up</code> with the settings the tenant converge uses: <code>--timeout=60s --advertise-routes=&lt;tenant-cidr&gt; --accept-dns=false --accept-routes=&lt;tailnet egress on/off&gt; --advertise-tags=tag:sandcastle --hostname=&lt;current&gt;</code>. The hostname is the sidecar's current tailnet hostname, else the infra project name; Tailscale refuses an <code>up</code> that drops a setting the sidecar already has. Without an auth key, Tailscale may print a browser auth URL; the command is still bounded by the timeout so unattended flows fail cleanly.</p>
     <pre><code><span class="cmd">sandcastle tailscale up</span>
 <span class="cmd">sandcastle tailscale up</span> <span class="arg">acme</span>  <span class="comment"># explicit tenant</span></code></pre>
   </div>

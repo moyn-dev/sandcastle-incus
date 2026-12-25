@@ -63,7 +63,7 @@ func (m TailscaleManager) RunUp(ctx context.Context, plan tailscale.UpPlan, sess
 		DataDone: dataDone,
 	})
 	if err != nil {
-		return fmt.Errorf("run tailscale up in %s: %w", plan.InstanceName, err)
+		return sidecarExecError("run tailscale up", plan.InstanceName, err)
 	}
 	if err := op.Wait(); err != nil {
 		return fmt.Errorf("wait for tailscale up in %s: %w", plan.InstanceName, err)
@@ -106,7 +106,7 @@ func runTailscaleStatus(ctx context.Context, server TailscaleServer, plan tailsc
 		DataDone: dataDone,
 	})
 	if err != nil {
-		return tailscale.StatusResult{}, fmt.Errorf("run tailscale status in %s: %w", plan.InstanceName, err)
+		return tailscale.StatusResult{}, sidecarExecError("run tailscale status", plan.InstanceName, err)
 	}
 	if err := op.Wait(); err != nil {
 		return tailscale.StatusResult{}, fmt.Errorf("wait for tailscale status in %s: %w", plan.InstanceName, err)
@@ -139,6 +139,16 @@ func isRestrictedCertificateError(err error) bool {
 	return strings.Contains(err.Error(), "Certificate is restricted")
 }
 
+// sidecarExecError names the access sc tailscale needs when Incus refuses the
+// exec: the sidecar lives in the infra project, which a tenant certificate
+// cannot reach.
+func sidecarExecError(action, instance string, err error) error {
+	if isRestrictedCertificateError(err) {
+		return fmt.Errorf("%s in %s: the sidecar is in the infra project, so this needs operator (admin Incus) access: %w", action, instance, err)
+	}
+	return fmt.Errorf("%s in %s: %w", action, instance, err)
+}
+
 func (m TailscaleManager) RunDown(ctx context.Context, plan tailscale.DownPlan, session tailscale.RunSession) error {
 	server, err := m.server()
 	if err != nil {
@@ -156,7 +166,7 @@ func (m TailscaleManager) RunDown(ctx context.Context, plan tailscale.DownPlan, 
 		DataDone: dataDone,
 	})
 	if err != nil {
-		return fmt.Errorf("run tailscale down in %s: %w", plan.InstanceName, err)
+		return sidecarExecError("run tailscale down", plan.InstanceName, err)
 	}
 	if err := op.Wait(); err != nil {
 		return fmt.Errorf("wait for tailscale down in %s: %w", plan.InstanceName, err)

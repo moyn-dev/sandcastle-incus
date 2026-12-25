@@ -438,7 +438,11 @@ tenant name.
 Tailnet membership is the default state, not an opt-in: every sandcastle is on
 its Tenant Tailnet — tenant creation attaches the sidecar, and all access (CLI,
 SSH, DNS, the Incus remote itself) rides it. `sc tailscale up` re-attaches or
-repairs a detached sidecar; it does not enable an optional feature.
+repairs a detached sidecar; it does not enable an optional feature. The `sc tailscale`
+commands need operator (admin Incus) access: they exec in the `sidecar` instance
+of the tenant's infra project, which a tenant certificate cannot reach. `up`
+re-applies the converge's settings (accept-dns off, accept-routes from tailnet
+egress, `tag:sandcastle`, the sidecar's current hostname).
 
 The tenant's sidecar runs CoreDNS for the tenant zone at the tenant CIDR's `.3`
 address, reachable over the tailnet subnet route.

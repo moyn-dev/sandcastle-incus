@@ -9,6 +9,7 @@ import (
 
 	"github.com/moyn-dev/sandcastle-incus/internal/config"
 	"github.com/moyn-dev/sandcastle-incus/internal/meta"
+	"github.com/moyn-dev/sandcastle-incus/internal/naming"
 	tenant "github.com/moyn-dev/sandcastle-incus/internal/tenant"
 )
 
@@ -48,7 +49,7 @@ func PlanStatus(ctx context.Context, admin config.Admin, store tenant.IncusTenan
 	return StatusPlan{
 		Reference:    reference,
 		Tenant:       summary,
-		InstanceName: tenant.TailscaleInstanceName(summary.IncusName),
+		InstanceName: naming.V2SidecarInstanceName,
 		Command:      []string{"tailscale", "status", "--json"},
 	}, nil
 }
@@ -61,7 +62,7 @@ func PlanDown(ctx context.Context, admin config.Admin, store tenant.IncusTenantS
 	return DownPlan{
 		Reference:    reference,
 		Tenant:       summary,
-		InstanceName: tenant.TailscaleInstanceName(summary.IncusName),
+		InstanceName: naming.V2SidecarInstanceName,
 		Command:      []string{"tailscale", "down"},
 	}, nil
 }

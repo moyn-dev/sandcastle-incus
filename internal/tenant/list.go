@@ -49,6 +49,11 @@ type Summary struct {
 	// meta.KeyV2Kitchen on the infra project. Empty without a published
 	// Kitchen, and for a restricted certificate, which cannot see the record.
 	KitchenHostname string `json:"kitchenHostname,omitempty"`
+
+	// TailnetEgress is the tenant's tailnet-egress toggle
+	// (meta.KeyV2TailnetEgress on the infra project); it decides the
+	// sidecar's accept-routes setting (ADR-0033).
+	TailnetEgress bool `json:"tailnetEgress,omitempty"`
 }
 
 func List(ctx context.Context, store IncusTenantStore) ([]Summary, error) {
@@ -97,6 +102,7 @@ func v2Summaries(projects []IncusProject, installPrefix string) []Summary {
 	defaultProjectByInfra := map[string]string{}
 	membersByInfra := map[string][]string{}
 	kitchenByInfra := map[string]string{}
+	egressByInfra := map[string]bool{}
 	for _, incusProject := range projects {
 		if meta.IsManaged(incusProject.Config) && incusProject.Config[meta.KeyKind] == meta.KindInfra {
 			cidrByInfra[incusProject.Name] = strings.TrimSpace(incusProject.Config[meta.KeyV2CIDR])
@@ -105,6 +111,7 @@ func v2Summaries(projects []IncusProject, installPrefix string) []Summary {
 			defaultProjectByInfra[incusProject.Name] = strings.TrimSpace(incusProject.Config[meta.KeyV2DefaultProject])
 			membersByInfra[incusProject.Name] = meta.ParseMembers(incusProject.Config[meta.KeyV2Members])
 			kitchenByInfra[incusProject.Name] = meta.KitchenHostname(incusProject.Config[meta.KeyV2Kitchen])
+			egressByInfra[incusProject.Name] = incusProject.Config[meta.KeyV2TailnetEgress] == "true"
 		}
 	}
 	byInfra := map[string]*Summary{}
@@ -157,6 +164,7 @@ func v2Summaries(projects []IncusProject, installPrefix string) []Summary {
 				Status:         "managed",
 			}
 			summary.KitchenHostname = kitchenByInfra[infraName]
+			summary.TailnetEgress = egressByInfra[infraName]
 			byInfra[infraName] = summary
 			order = append(order, infraName)
 		}
