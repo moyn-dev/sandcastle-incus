@@ -113,8 +113,15 @@ fn own_volumes(machine: &str) -> Value {
     json!({ "no_shared_volumes": true, "mounts": [
         mount("sc-keys", "sc-keys", true),
         mount("sc-platform", "sc-platform", true),
-        mount("scratch", &format!("{machine}-scratch"), false),
+        scratch(&format!("{machine}-scratch"), true),
     ]})
+}
+
+/// The `scratch` device, which Sandcastle marks when its volume is the Machine's own.
+fn scratch(source: &str, own: bool) -> Value {
+    let mut mounted = mount("scratch", source, false);
+    mounted["own_scratch"] = json!(own);
+    mounted
 }
 
 fn word_after<'a>(command: &'a str, word: &str) -> &'a str {
@@ -364,9 +371,11 @@ async fn a_box_that_mounts_what_another_box_reaches_gets_nothing(app: Applicatio
         (true, vec![mount("sc-keys", "sc-keys", false)], "another Box can reach"),
         (
             true,
-            vec![mount("scratch", "ada-other-1-scratch", false)],
+            vec![scratch("ada-other-1-scratch", false)],
             "another Box can reach",
         ),
+        // An `sc` that does not say whose volume it is.
+        (true, vec![mount("scratch", &own, false)], "another Box can reach"),
         (true, vec![mount("data", &own, false)], "another Box can reach"),
         (false, vec![], "not created without the shared volumes"),
     ];
@@ -387,6 +396,25 @@ async fn a_box_that_mounts_what_another_box_reaches_gets_nothing(app: Applicatio
             "nothing but the wait for the Machine reached it"
         );
     }
+
+    Ok(())
+}
+
+/// A long Box name gets a hashed scratch volume name (`sc`'s to compute).
+#[laravel::test(app = link_app)]
+async fn a_scratch_volume_sandcastle_calls_the_boxs_own_is_accepted_under_any_name(
+    app: Application,
+) -> laravel::Result<()> {
+    let project = Project::default();
+    let _processes = sc(&project);
+    *project.volumes.lock().unwrap() = Some(json!({
+        "no_shared_volumes": true,
+        "mounts": [scratch("a-long-box-name-cut-0123abcd-scratch", true)],
+    }));
+
+    launched(&app).await?;
+
+    assert_eq!(newest_job().await?.state, JobState::Done, "{}", log().await?);
 
     Ok(())
 }
@@ -527,6 +555,120 @@ fn counter(suffix: &str) -> String {
 
 async fn counted(suffix: &str) -> laravel::Result<i64> {
     Ok(cache::store("database")?.get(&counter(suffix)).await?.unwrap_or(0))
+}
+
+async fn set_count(suffix: &str, count: i64) -> laravel::Result<()> {
+    cache::store("database")?
+        .put(&counter(suffix), &count, 1.hour())
+        .await?;
+
+    Ok(())
+}
+
+/// X with the pasted post as a reply: the conversation's first post, the pasted one, and twenty
+/// later ones of the author.
+fn x_long_thread() -> HttpFake {
+    let recent = || (Timestamp::from(laravel::now()) - 48.hours()).to_string();
+    let post = move |id: u64, text: String| {
+        json!({
+            "id": id.to_string(), "author_id": "7", "conversation_id": "1870000000000000001",
+            "created_at": recent(), "text": text,
+        })
+    };
+    let includes = || json!({ "users": [{ "id": "7", "name": "Ada Builds", "username": "ada_builds" }] });
+    let (found, first) = (post, post);
+
+    client::fake()
+        .with("api.x.com/2/tweets/search/recent*", move |_: &Request| {
+            let data: Vec<Value> = (21..41)
+                .map(|n| found(1_870_000_000_000_000_000 + n, format!("Reply {n}.")))
+                .collect();
+            json!({ "data": data, "includes": includes(), "meta": { "result_count": 20 } })
+        })
+        .with("api.x.com/2/tweets/1870000000000000020*", move |_: &Request| {
+            json!({ "data": post(1_870_000_000_000_000_020, "The pasted post.".to_owned()), "includes": includes() })
+        })
+        .with("api.x.com/2/tweets/1870000000000000001*", move |_: &Request| {
+            json!({ "data": first(1_870_000_000_000_000_001, "The first post.".to_owned()), "includes": includes() })
+        })
+        .prevent_stray_requests()
+}
+
+/// ada's Box reads the long thread once, so that the day's cache holds it, 23 posts billed.
+async fn read_long_thread(app: &Application) -> laravel::Result<(HttpFake, String, BoxRecord)> {
+    let processes = sc(&Project::default());
+    let (_, record) = launched(app).await?;
+    let secret = read_secret(&processes);
+    let http = x_long_thread();
+    read(app, &secret, URL).await.assert_ok().assert_see("Reply 40.");
+    assert_eq!(counted("").await?, 23);
+
+    Ok((http, secret, record))
+}
+
+async fn reads_what_fits_of_a_cached_thread(
+    app: &Application,
+    http: &HttpFake,
+    secret: &str,
+    counter_of_caller: &str,
+    limit: i64,
+) -> laravel::Result<()> {
+    let asked = http.sent().len();
+    set_count(counter_of_caller, limit - 5).await?;
+
+    read(app, secret, URL)
+        .await
+        .assert_ok()
+        .assert_see("The first post.")
+        .assert_see("The pasted post.")
+        .assert_see("Reply 23.")
+        .assert_dont_see("Reply 24.")
+        .assert_see("left part of the thread unread");
+
+    assert_eq!(counted(counter_of_caller).await?, limit, "charged what was returned");
+    assert_eq!(http.sent().len(), asked, "the day's cache answered");
+    read(app, secret, URL).await.assert_status(429);
+
+    Ok(())
+}
+
+#[laravel::test(app = link_app)]
+async fn a_box_near_its_daily_limit_gets_what_fits_of_a_cached_thread(app: Application) -> laravel::Result<()> {
+    let (http, secret, record) = read_long_thread(&app).await?;
+
+    reads_what_fits_of_a_cached_thread(&app, &http, &secret, &format!(":box:{}", record.id), 200).await
+}
+
+#[laravel::test(app = link_app)]
+async fn a_person_near_their_daily_limit_gets_what_fits_of_a_cached_thread(app: Application) -> laravel::Result<()> {
+    let (http, secret, _) = read_long_thread(&app).await?;
+    let of_person = format!(":user:{}", user("ada").await?.id);
+
+    reads_what_fits_of_a_cached_thread(&app, &http, &secret, &of_person, 400).await
+}
+
+#[laravel::test(app = link_app)]
+async fn a_box_with_room_for_one_post_reads_the_pasted_one_and_asks_x_for_no_other(
+    app: Application,
+) -> laravel::Result<()> {
+    let processes = sc(&Project::default());
+    let (_, record) = launched(&app).await?;
+    let secret = read_secret(&processes);
+    let http = x_long_thread();
+    let of_box = format!(":box:{}", record.id);
+    set_count(&of_box, 199).await?;
+
+    read(&app, &secret, URL)
+        .await
+        .assert_ok()
+        .assert_see("The pasted post.")
+        .assert_dont_see("The first post.")
+        .assert_see("The rest of the thread was not read");
+
+    assert_eq!(http.sent().len(), 1);
+    assert_eq!(counted(&of_box).await?, 200);
+
+    Ok(())
 }
 
 #[laravel::test(app = link_app)]
@@ -689,6 +831,21 @@ async fn a_launcher_who_left_the_organization_reads_nothing(app: Application) ->
         .assert_see("no longer admitted");
 
     assert!(http.sent().iter().all(|request| !request.url().contains("api.x.com")));
+
+    Ok(())
+}
+
+#[laravel::test(app = link_app)]
+async fn a_link_box_lost_outside_the_kitchen_reads_nothing_more(app: Application) -> laravel::Result<()> {
+    let processes = sc(&Project::default());
+    let (_, record) = launched(&app).await?;
+    let secret = read_secret(&processes);
+    let _http = client::fake().prevent_stray_requests();
+
+    app::actions::archives::end_lifetime(&record).await?;
+
+    assert_eq!(link_box().await?.read_secret_hash, None);
+    read(&app, &secret, URL).await.assert_forbidden();
 
     Ok(())
 }
