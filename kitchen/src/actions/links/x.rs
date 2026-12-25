@@ -87,11 +87,13 @@ pub async fn thread(caller: Caller, id: PostId) -> laravel::Result<Result<Thread
     };
     let store = cache::store("database")?;
     if let Some(kept) = store.get::<Kept>(&cache_key(id)).await? {
-        if let Err(over) = budget::room_for_caller(caller).await? {
-            return Ok(Err(XRefused::OverBudget(over)));
-        }
-        budget::charge(caller, Spent::posts(kept.billed)).await?;
-        return Ok(Ok(kept.thread));
+        let room = match budget::room_for_caller(caller).await? {
+            Ok(room) => room,
+            Err(over) => return Ok(Err(XRefused::OverBudget(over))),
+        };
+        let (thread, charged) = served(kept, room);
+        budget::charge(caller, Spent::posts(charged)).await?;
+        return Ok(Ok(thread));
     }
     if let Err(over) = budget::room_for_posts(caller, links).await? {
         return Ok(Err(XRefused::OverBudget(over)));
@@ -119,16 +121,22 @@ pub async fn thread(caller: Caller, id: PostId) -> laravel::Result<Result<Thread
     let mut cut = None;
 
     if conversation != pasted.id {
-        match get(key, &format!("{api}/2/tweets/{conversation}"), &[]).await {
-            Ok(root) => match post_of(&root["data"], &root["includes"]) {
-                Some(first) => {
-                    budget::spend(caller, Spent::posts(1)).await?;
-                    billed += 1;
-                    posts.push(first);
-                }
-                None => cut = Some("The thread's first post is not public.".to_owned()),
+        match budget::room_for_posts(caller, links).await? {
+            Err(over) => {
+                whole = false;
+                cut = Some(format!("{over} The rest of the thread was not read."));
+            }
+            Ok(_) => match get(key, &format!("{api}/2/tweets/{conversation}"), &[]).await {
+                Ok(root) => match post_of(&root["data"], &root["includes"]) {
+                    Some(first) => {
+                        budget::spend(caller, Spent::posts(1)).await?;
+                        billed += 1;
+                        posts.push(first);
+                    }
+                    None => cut = Some("The thread's first post is not public.".to_owned()),
+                },
+                Err(refused) => return Ok(Err(refused)),
             },
-            Err(refused) => return Ok(Err(refused)),
         }
     }
 
@@ -176,7 +184,7 @@ pub async fn thread(caller: Caller, id: PostId) -> laravel::Result<Result<Thread
                 }
             }
         }
-    } else {
+    } else if whole {
         cut = Some(
             "The thread is older than seven days, and the Kitchen reads only the post and its first post for now."
                 .to_owned(),
@@ -185,7 +193,7 @@ pub async fn thread(caller: Caller, id: PostId) -> laravel::Result<Result<Thread
 
     posts.sort_by_key(|post| (post.id.len(), post.id.clone()));
     posts.dedup_by(|a, b| a.id == b.id);
-    let (posts, trimmed) = kept_of(posts, &conversation, &pasted.id);
+    let (posts, trimmed) = kept_of(posts, &conversation, &pasted.id, THREAD_LIMIT);
     if trimmed {
         cut = Some(format!("Only {THREAD_LIMIT} posts of the thread were read."));
     }
@@ -204,14 +212,34 @@ pub async fn thread(caller: Caller, id: PostId) -> laravel::Result<Result<Thread
     Ok(Ok(thread))
 }
 
-/// At most [`THREAD_LIMIT`] posts, oldest first: the thread's first post and the pasted one
-/// always, the others in order until the limit. `true` when some were left out.
-fn kept_of(posts: Vec<Post>, first: &str, pasted: &str) -> (Vec<Post>, bool) {
-    if posts.len() <= THREAD_LIMIT {
+/// A cached thread for a caller who may read `room` more posts, at least one, and what to charge
+/// them: the whole thread and all X billed for it when that fits, else the posts that fit.
+fn served(kept: Kept, room: u64) -> (Thread, u64) {
+    let Kept { mut thread, billed } = kept;
+    if room >= billed {
+        return (thread, billed);
+    }
+    // The oldest post is the conversation's first, when X showed it.
+    let first = thread.posts.first().map_or_else(String::new, |post| post.id.clone());
+    let most = usize::try_from(room).unwrap_or(usize::MAX);
+    let (posts, trimmed) = kept_of(thread.posts, &first, &thread.pasted, most);
+    thread.posts = posts;
+    if trimmed {
+        thread.cut = Some("Today's X budget left part of the thread unread.".to_owned());
+    }
+    let charged = thread.posts.len() as u64;
+
+    (thread, charged)
+}
+
+/// At most `most` posts (one or more), oldest first: the pasted one always, the thread's first
+/// post when there is room for both, the others in order. `true` when some were left out.
+fn kept_of(posts: Vec<Post>, first: &str, pasted: &str, most: usize) -> (Vec<Post>, bool) {
+    if posts.len() <= most {
         return (posts, false);
     }
-    let must = |post: &Post| post.id == first || post.id == pasted;
-    let mut room = THREAD_LIMIT - posts.iter().filter(|post| must(post)).count();
+    let must = |post: &Post| post.id == pasted || (most > 1 && post.id == first);
+    let mut room = most.saturating_sub(posts.iter().filter(|post| must(post)).count());
     let kept = posts
         .into_iter()
         .filter(|post| {
@@ -338,7 +366,7 @@ mod tests {
                 links: Vec::new(),
             })
             .collect();
-        let (kept, trimmed) = kept_of(posts, "1", "60");
+        let (kept, trimmed) = kept_of(posts, "1", "60", THREAD_LIMIT);
         assert!(trimmed);
         assert_eq!(kept.len(), THREAD_LIMIT);
         assert_eq!(kept.first().unwrap().id, "1");
