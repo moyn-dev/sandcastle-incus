@@ -5,6 +5,22 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-25: A refusal always stands; only an allow is ordered (#554)
+
+- **What.** `visibility::store` writes a refusal unconditionally, as main does, and orders only
+  allows: an allow is written when no answer asked later is stored and its `:writing` lease still
+  holds, else dropped. The review of 3f3f0ed7 showed why ordering refusals is wrong: a request
+  delayed before GitHub judged it starts earlier but answers later, so its refusal is the newer
+  fact, and dropping it kept a revoked launcher's allow. A refusal over a newer allow only hides
+  until the next ask, so it fails closed.
+- **Removed.** `writes()` and its unit test, and `box_status::a_refusal_asked_after_a_slow_renewal_stands`,
+  whose probe of the Box's lock depended on task scheduling. With refusals unordered, a slow
+  renewal can no longer drop one, so that test proved nothing the new one does not. Test:
+  `box_status::a_refusal_stands_over_an_allow_asked_later`, which fails when refusals are ordered.
+- **Alternative.** Order refusals by when GitHub answered (the store time). Rejected, because the
+  store time of two answers says nothing more of GitHub's order, and an unordered refusal is
+  main's behaviour.
+
 ## 2026-12-25: Review of choice A: hidden title, answers dated when stored (#554)
 
 - **A hidden card hides the recorded title and issue state.** Beside a fresh shared status, a

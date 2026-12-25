@@ -2,8 +2,6 @@
 
 mod support;
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use app::actions::{github, github_grant, visibility};
@@ -758,102 +756,34 @@ async fn a_status_waits_for_no_renewal_of_a_grant(app: Application) -> laravel::
     Ok(())
 }
 
-/// Alice's card asks with her grant, which must be renewed first, and the renewal waits. Her
-/// other Box meanwhile stores an allow, and then GitHub takes the repository from her. The card's
-/// refusal, asked after the renewal, is newer than that allow and stands (ADR-0007).
-#[laravel::test(app = launcher_app)]
-async fn a_refusal_asked_after_a_slow_renewal_stands(app: Application) -> laravel::Result<()> {
-    let _processes = sc_listing();
-    let refused = Arc::new(AtomicBool::new(false));
-    let refusing = refused.clone();
-    let http = client::fake()
-        .with(
-            "github.com/login/oauth/access_token",
-            json!({ "access_token": "ghu_alice0123456789abcdefghij", "refresh_token": "ghr_alice", "expires_in": 28800 }),
-        )
-        .with(
-            "api.github.com/user/memberships/orgs/moyn-dev",
-            json!({ "state": "active" }),
-        )
-        .with("api.github.com/user/emails", 404)
-        .with("api.github.com/user", json!({ "id": 4242, "login": "alice" }))
-        .with("api.github.com/repos/moyn-dev/kitchen", move |_: &client::Request| {
-            match refusing.load(Ordering::SeqCst) {
-                true => client::response().status(404).json(json!({ "message": "Not Found" })),
-                false => client::response().json(json!({ "permissions": { "pull": true } })),
-            }
-        })
-        .prevent_stray_requests();
-    let alice = alice_through_github(&app).await;
-    let machine = boxed("alice", "issues", 7, "issues/7").await?;
+/// A refusal stands over an allow that was asked for later (ADR-0007): when an ask started says
+/// nothing of when GitHub judged it, and a refusal over a newer allow only hides. An allow asked
+/// for before a stored refusal never undoes it.
+#[laravel::test(app = simulated_app)]
+async fn a_refusal_stands_over_an_allow_asked_later(app: Application) -> laravel::Result<()> {
+    sign_in(&app, "bob").await;
+    let machine = boxed("bob", "pull", 12, "simulated/12").await?;
     let record = BoxRecord::first_where(BoxRecord::machine.eq(&machine))
         .await?
         .expect("a Box");
     let repository = record.target()?.repository.clone();
-    let user = User::first_where(User::login.eq("alice")).await?.expect("signed in");
-    let ends = Token {
-        access: "ghu_AliceGrant1234567890abcdefghijklmnop".to_owned(),
-        refresh: Some("ghr_AliceRefresh1234567890abcdefghijklmnopqrstuvwxyz".to_owned()),
-        expires_at: Some(Timestamp::from(laravel::now()) + 70.minutes()),
-        scopes: Vec::new(),
-    };
-    github_grant::keep(&user, &ends).await?;
-    app.travel(61.minutes());
-    let renewal = cache::store("database")?.lock(&format!("github-grant:refresh:{}", user.id), 1.minute());
-    assert!(renewal.acquire().await?);
-
-    let path = format!("/boxes/{machine}/status");
-    app.get(&path)
-        .with_cookies_from(&alice)
-        .await
-        .assert_json(json!({ "refreshing": true }));
-    let card = cache::store("database")?.lock(
-        &format!("box-status:{}:{}:refreshing", record.machine, record.target()?),
-        2.minutes(),
-    );
-    // The card's ask runs in the background: wait until it holds the Box's lock, however long a
-    // loaded machine takes, then give it time to reach the renewal it waits for. A probe that took
-    // the lock first may have turned that ask away, so the card is opened again for a new one.
-    let mut waiting = false;
-    for _ in 0..1000 {
-        if !card.acquire().await? {
-            waiting = true;
-            break;
-        }
-        card.release().await?;
-        laravel::task::sleep(10.milliseconds()).await;
-        app.get(&path).with_cookies_from(&alice).await.assert_ok();
-    }
-    assert!(waiting, "the card's ask waits for the renewal");
-    laravel::task::sleep(200.milliseconds()).await;
-
+    let first = Timestamp::from(laravel::now());
     app.travel(3.seconds());
-    visibility::store(
-        user.id,
-        &repository,
-        github::RepositoryAccess::Read,
-        Timestamp::from(laravel::now()),
-    )
-    .await?;
-    app.travel(2.seconds());
-    refused.store(true, Ordering::SeqCst);
-    renewal.release().await?;
-    let asked = || {
-        http.sent()
-            .iter()
-            .filter(|request| request.url().ends_with("/repos/moyn-dev/kitchen"))
-            .count()
-    };
-    for _ in 0..1000 {
-        if asked() > 0 && card.acquire().await? {
-            break;
-        }
-        laravel::task::sleep(10.milliseconds()).await;
-    }
-    assert_eq!(asked(), 1, "the card asked GitHub once");
+    let later = Timestamp::from(laravel::now());
 
-    let kept = visibility::stored(user.id, &repository).await?.expect("an answer");
-    assert!(kept.refuses(), "the refusal asked after the renewal stands");
+    visibility::store(record.user_id, &repository, github::RepositoryAccess::Read, later).await?;
+    visibility::store(record.user_id, &repository, github::RepositoryAccess::None, first).await?;
+    let kept = visibility::stored(record.user_id, &repository)
+        .await?
+        .expect("an answer");
+    assert!(kept.refuses(), "the refusal stands");
+
+    let before = first - 1.seconds();
+    visibility::store(record.user_id, &repository, github::RepositoryAccess::Read, before).await?;
+    let kept = visibility::stored(record.user_id, &repository)
+        .await?
+        .expect("an answer");
+    assert!(kept.refuses(), "an allow asked for before the refusal does not undo it");
 
     Ok(())
 }

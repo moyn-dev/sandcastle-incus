@@ -196,20 +196,19 @@ repositories' checks:
      tick judging by the launcher's own read, were built and dropped: each
      review round found a new way for them to overwrite or hold back a
      teammate's shared result.
-   - **Stored answers are ordered by when they were asked.** An answer keeps
-     when its request to GitHub started (`asked`), taken once the token is in
-     hand, so a grant's renewal before it never makes the answer look older
-     than it is. `visibility::store` keeps it only when
-     no answer asked later is stored (compared and written under the lock
-     `repository-access:<person>:<repo>:writing`). A slow allow never undoes a
-     newer refusal, whichever ask or page made either. A write that outlived
-     the lock's 10 s lease fails closed: its allow is dropped and its refusal
-     kept, since a refusal over a newer allow only hides. The cache has no
-     conditional write, so a writer stalled after that check, or a request
+   - **A refusal always stands; an allow is ordered.** A refusal is stored
+     over whatever answer was there, as on main: when a request started says
+     nothing of when GitHub judged it, and a refusal over a newer allow only
+     hides. An allow keeps when its request to GitHub started (`asked`, taken
+     once the token is in hand), and `visibility::store` writes it only when
+     no answer asked later is stored and it still holds the lock
+     `repository-access:<person>:<repo>:writing`; otherwise it is dropped and
+     fails closed. So a slow allow never undoes a newer refusal. The cache has
+     no conditional write, so an allow stalled after that check, or a request
      that read an allow just before a refusal, can still show data once; main
-     has the same races, unordered. The answer is still
-     dated (`at`) when it is stored, as on main, so a refusal's 30 s retry and
-     an allow's age count from GitHub's answer.
+     has the same races, unordered. The answer is dated (`at`) when it is
+     stored, as on main, so a refusal's 30 s retry and an allow's age count
+     from GitHub's answer.
    - **A hidden card hides the recorded title and issue state too.** Beside a
      fresh shared status without the launcher's own allow under 80 s, the card
      leaves out the title and issue state a webhook recorded, as well as

@@ -192,10 +192,11 @@ fn stored_key(user_id: u64, repository: &Repository) -> String {
 }
 
 /// Keeps GitHub's answer to what the person may do with the repository, which a live ask with
-/// their token, started at `asked_at`, just gave. It replaces the answer stored before, a refusal
-/// among them, unless that one was asked for later: a slow allow never undoes a newer refusal
-/// (ADR-0007). The answer is dated when it is stored, as before, so a refusal's retry waits from
-/// GitHub's answer, not from the start of a slow ask.
+/// their token, started at `asked_at`, just gave. A refusal always replaces the answer stored
+/// before, as on main: when an ask started says nothing of when GitHub judged it. An allow replaces
+/// it unless that one was asked for later, so a slow allow never undoes a newer refusal, and an
+/// allow that cannot be ordered is dropped: it fails closed (ADR-0007). The answer is dated when it
+/// is stored, as before, so a refusal's retry waits from GitHub's answer.
 pub async fn store(
     user_id: u64,
     repository: &Repository,
@@ -204,34 +205,28 @@ pub async fn store(
 ) -> laravel::Result<()> {
     let store = cache::store(STORE)?;
     let key = stored_key(user_id, repository);
+    let answer = Stored {
+        access,
+        at: Timestamp::from(laravel::now()),
+        asked: Some(asked_at),
+    };
+    if answer.refuses() {
+        return store.put(&key, &answer, STORED_DAYS.days()).await;
+    }
     // Compared and written under one lock, so a slower ask never writes between the two.
     let lock = store.lock(&format!("{key}:writing"), WRITING_SECONDS.seconds());
     lock.block(WRITING_SECONDS.seconds())
         .get(|| async {
-            if stored(user_id, repository)
+            let newer = stored(user_id, repository)
                 .await?
-                .is_some_and(|stored| stored.asked.unwrap_or(stored.at) > asked_at)
-            {
+                .is_some_and(|stored| stored.asked.unwrap_or(stored.at) > asked_at);
+            // An allow whose write outlived the lock may race a newer refusal: it is dropped.
+            if newer || !lock.refresh().await? {
                 return Ok(());
             }
-            let stored = Stored {
-                access,
-                at: Timestamp::from(laravel::now()),
-                asked: Some(asked_at),
-            };
-            if !writes(lock.refresh().await?, &stored) {
-                return Ok(());
-            }
-            store.put(&key, &stored, STORED_DAYS.days()).await
+            store.put(&key, &answer, STORED_DAYS.days()).await
         })
         .await
-}
-
-/// Whether an answer compared under the `:writing` lock is written. One whose write outlived the
-/// lock may race a newer answer, so it fails closed: an allow is dropped, and a refusal is kept,
-/// since a refusal over a newer allow only hides.
-fn writes(still_locked: bool, answer: &Stored) -> bool {
-    still_locked || answer.refuses()
 }
 
 /// GitHub's last answer for the person and repository, of any age. GitHub is not asked.
@@ -258,28 +253,4 @@ pub async fn allowed_since(user_id: u64, repository: &Repository, since: Timesta
     Ok(stored(user_id, repository)
         .await?
         .is_some_and(|stored| !stored.refuses() && stored.at >= since))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn answer(access: RepositoryAccess) -> Stored {
-        Stored {
-            access,
-            at: Timestamp::UNIX_EPOCH,
-            asked: None,
-        }
-    }
-
-    #[test]
-    fn a_write_that_outlived_its_lock_fails_closed() {
-        assert!(writes(true, &answer(RepositoryAccess::Read)));
-        assert!(writes(true, &answer(RepositoryAccess::None)));
-        assert!(
-            !writes(false, &answer(RepositoryAccess::Read)),
-            "a late allow is dropped"
-        );
-        assert!(writes(false, &answer(RepositoryAccess::None)), "a late refusal is kept");
-    }
 }
