@@ -15970,3 +15970,10 @@ A Launch job can run twice (`tries = 2`, or after an interruption), and both att
 - **up flags.** `up` passes what `v2TailscaleUp` passes: `--accept-dns=false`, `--accept-routes=<egress>` (new `Summary.TailnetEgress`, read from the infra project's `v2.tailnet-egress`), the advertise tags (default `tag:sandcastle`) and a hostname. Tailscale refuses an `up` that omits a non-default setting, so leaving any of them out fails on a joined sidecar.
 - **Hostname.** The converge names the sidecar `<remote>-<tenant>` or the infra project, and `sc tailscale` does not know which. The exec script reads the current hostname from `tailscale debug prefs` and falls back to the infra project name. Alternatives: store the hostname in project metadata (a stored-state change, out of scope) or pass `--reset` (would reset the hostname to the container's own).
 - **Access.** No new `sc-adm` command. A restricted certificate cannot read the infra project, so `findTenant` and the exec now say operator (admin Incus) access is needed instead of "has no private CIDR" or a bare 403.
+
+## 2026-12-25: the missing-token error names the selection file (#299)
+
+- One function, `authTokenRequiredError`, builds the error for `tenantClient`, `routeClient` and `shareClient`. `sc-adm public-dns-zone` keeps its own text, which addresses a Sandcastle Admin.
+- The file counts as the chooser only when the selected remote is still the file's own remote. The new in-memory field `config.Admin.DirectoryRemote` records the file's remote, because `SANDCASTLE_REMOTE` and commands that bind another remote (`sc ls /<install>` via `adminForRemote`) keep `DirectoryConfigPath` while changing `Remote`. A first version checked only `SANDCASTLE_REMOTE`, and review found it blamed the file for `sc ls /<other-install>`. Nothing is written to disk.
+- The login hint uses the remote's Auth Hostname when the config has one (`sc login <host>`), since `sc login` takes an auth host, not a remote name; otherwise `sc login <auth-host>`.
+- The share commands are disabled on v2 (#70), so the command-level test runs `sc route list`.
