@@ -841,7 +841,7 @@ func TestKitchenDeployTakesAGitHubAddressAndExtraSettings(t *testing.T) {
 	t.Setenv(kitchenGitHubClientSecretEnv, "")
 	kitchen, sc, secret := kitchenTestFiles(t)
 	envFile := filepath.Join(t.TempDir(), "kitchen.env")
-	if err := os.WriteFile(envFile, []byte("# the model proxy\nKITCHEN_PROXY_URL=http://proxy.example.com\n\nKITCHEN_PROXY_API_KEY = k=1 \n"), 0o600); err != nil {
+	if err := os.WriteFile(envFile, []byte("# the model proxy\nKITCHEN_PROXY_URL=http://proxy.example.com\n\nKITCHEN_PROXY_API_KEY = k=1 \nKITCHEN_NOTE==literal\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	manager := &fakeKitchenManager{}
@@ -854,7 +854,7 @@ func TestKitchenDeployTakesAGitHubAddressAndExtraSettings(t *testing.T) {
 	if got.GitHubURL != "https://github.example.com" {
 		t.Fatalf("GitHub address = %q", got.GitHubURL)
 	}
-	want := []incusx.KitchenEnvLine{{Key: "KITCHEN_PROXY_URL", Value: "http://proxy.example.com"}, {Key: "KITCHEN_PROXY_API_KEY", Value: "k=1"}}
+	want := []incusx.KitchenEnvLine{{Key: "KITCHEN_PROXY_URL", Value: "http://proxy.example.com"}, {Key: "KITCHEN_PROXY_API_KEY", Value: "k=1"}, {Key: "KITCHEN_NOTE", Value: "=literal"}}
 	if !slices.Equal(got.Extra, want) {
 		t.Fatalf("extra settings = %+v", got.Extra)
 	}
@@ -880,6 +880,8 @@ func TestKitchenDeployTakesAGitHubAddressAndExtraSettings(t *testing.T) {
 		"a lowercase name":               "# proxy\nkitchen_proxy=s3cret\n",
 		"a padded Base32 token":          "# proxy\nJBSWY3DPEHPK3PXP====\n",
 		"a value with a noncharacter":    "# proxy\nKITCHEN_PROXY_API_KEY=s3cret\uFDD0\n",
+		"a value with a NUL":             "# proxy\nKITCHEN_PROXY_API_KEY=s3cret\x00\n",
+		"a value over 64 KiB":            "# proxy\nKITCHEN_PROXY_API_KEY=s3cret" + strings.Repeat("x", 64<<10) + "\n",
 	} {
 		if err := os.WriteFile(envFile, []byte(content), 0o600); err != nil {
 			t.Fatal(err)

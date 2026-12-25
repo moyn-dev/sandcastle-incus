@@ -16382,6 +16382,15 @@ thieso2 decided that a redeploy keeps the extra settings the Kitchen already has
   A value that starts with `=` is now refused by line number in `--env-file` and in the kept file. Alternatives:
   only names with a known prefix (rejected: an extra setting may be any name the deploy does not own), or a
   heuristic on the name's shape (rejected: guesses). A real value starting with `=` is rare enough to refuse.
+- **Round 4 review: the padding guard narrowed.** Refusing every value that starts with `=` broke what main
+  takes: `KITCHEN_NOTE==literal` in `--env-file`, and an owned value such as a simulated token `=test-token` in the
+  kept file. The guard now refuses only a value of nothing but `=` (the padding a token on its own line leaves), and
+  in the kept file only for extra settings, the ones reported by name. Alternative: no guard; rejected because the
+  token's body would be printed.
+- **Round 4 review: size and NUL.** systemd logs an assignment over its size limit (near `ARG_MAX`) with the value,
+  and refuses a whole file with a NUL. `IsKitchenEnvText` refuses a line over 64 KiB (the Kitchen's secret limit,
+  far below systemd's) and a NUL. Alternative: systemd's exact limit; rejected because it depends on the Machine's
+  `ARG_MAX`.
 - **Round 3 review: docs.** A new `--launch-project` is created before the env file is read; the docs now say so
   rather than moving the project step.
 

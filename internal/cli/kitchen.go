@@ -422,14 +422,14 @@ func kitchenExtraEnv(path string) ([]incusx.KitchenEnvLine, error) {
 		}
 		// systemd logs a value that is not UTF-8 to the journal.
 		if !incusx.IsKitchenEnvText(line) {
-			return nil, fmt.Errorf("%s line %d is not text systemd reads (invalid UTF-8 or a noncharacter)", path, number+1)
+			return nil, fmt.Errorf("%s line %d is not text systemd reads (invalid UTF-8, a noncharacter, a NUL, or longer than 64 KiB)", path, number+1)
 		}
 		key, value, ok := strings.Cut(line, "=")
 		if key = strings.TrimSpace(key); !ok || !incusx.IsKitchenEnvName(key) {
 			return nil, fmt.Errorf("%s line %d is not KEY=value with a setting name of capital letters, digits and _", path, number+1)
 		}
 		if value = strings.TrimSpace(value); incusx.IsKitchenEnvPadding(value) {
-			return nil, fmt.Errorf("%s line %d has a value that starts with \"=\", as a padded token pasted on a line of its own does; a value may not start with \"=\"", path, number+1)
+			return nil, fmt.Errorf("%s line %d has a value of nothing but \"=\", as a padded token pasted on a line of its own has", path, number+1)
 		}
 		extra = append(extra, incusx.KitchenEnvLine{Key: key, Value: value})
 	}

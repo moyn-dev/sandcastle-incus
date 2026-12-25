@@ -299,6 +299,8 @@ func TestDeployKitchenRefusesNonASCIISpaceAndInvalidUTF8(t *testing.T) {
 		"a value with a noncharacter":        "KITCHEN_PROXY_API_KEY=\"leaked\uFDD0\"\n",
 		"a value with a plane noncharacter":  "KITCHEN_PROXY_API_KEY=\"leaked\U0010FFFF\"\n",
 		"a padded token on its own line":     "LEAKEDTOKENBODY======\n",
+		"a value with a NUL":                 "KITCHEN_PROXY_API_KEY=\"leaked\x00\"\n",
+		"a value over 64 KiB":                "KITCHEN_PROXY_API_KEY=\"leaked" + strings.Repeat("x", 64<<10) + "\"\n",
 	} {
 		host.machine.files[KitchenEnvPath] = kept0 + entry
 		host.machine.writes = nil
@@ -345,5 +347,19 @@ func TestDeployKitchenConcurrentChangeKeepsTheRecord(t *testing.T) {
 	}
 	if *host.record(t) != recorded {
 		t.Fatalf("a refused rename changed the record to %+v", *host.record(t))
+	}
+}
+
+// A value that starts with "=" is a setting, and the padding guard looks at
+// extra settings only: main took both, so a redeploy must too.
+func TestDeployKitchenKeepsValuesThatStartWithEquals(t *testing.T) {
+	host, _ := deployKitchenWithProxy(t)
+	creator := TenantCreator{Server: host}
+	host.machine.files[KitchenEnvPath] += "KITCHEN_NOTE=\"=literal\"\nKITCHEN_GITHUB_CLIENT_ID=\"===\"\n"
+	if _, err := creator.DeployKitchen(context.Background(), kitchenTestRequest("s3cret")); err != nil {
+		t.Fatalf("deploy refused a value that starts with = or an owned value of =: %v", err)
+	}
+	if !strings.Contains(host.machine.files[KitchenEnvPath], "KITCHEN_NOTE=\"=literal\"\n") {
+		t.Fatalf("KITCHEN_NOTE was not kept:\n%s", host.machine.files[KitchenEnvPath])
 	}
 }

@@ -205,12 +205,18 @@ var kitchenEnvKey = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 // file holds: capital letters, digits and _.
 func IsKitchenEnvName(key string) bool { return kitchenEnvKey.MatchString(key) }
 
-// IsKitchenEnvText reports whether systemd reads s as UTF-8. systemd refuses,
-// and logs to the journal, a line with invalid UTF-8, a surrogate or a
-// noncharacter (U+FDD0 to U+FDEF, and U+xFFFE and U+xFFFF in every plane),
-// so such a line is refused before it reaches the environment file.
+// kitchenEnvMaxLine is the longest line the deploy takes. systemd refuses,
+// and logs with its value, an assignment longer than its limit (near
+// ARG_MAX); 64 KiB is far below it and above any real setting.
+const kitchenEnvMaxLine = 64 << 10
+
+// IsKitchenEnvText reports whether systemd reads s as an assignment it takes.
+// systemd refuses, and logs to the journal, a line with invalid UTF-8, a
+// surrogate, a noncharacter (U+FDD0 to U+FDEF, and U+xFFFE and U+xFFFF in
+// every plane) or an assignment over its size limit, and refuses the whole
+// file on a NUL, so such a line is refused before it reaches the file.
 func IsKitchenEnvText(s string) bool {
-	if !utf8.ValidString(s) {
+	if len(s) > kitchenEnvMaxLine || strings.ContainsRune(s, 0) || !utf8.ValidString(s) {
 		return false
 	}
 	for _, r := range s {
@@ -221,10 +227,13 @@ func IsKitchenEnvText(s string) bool {
 	return true
 }
 
-// IsKitchenEnvPadding reports whether a value starts with "=": a padded
+// IsKitchenEnvPadding reports whether a value is nothing but "=": a padded
 // Base32 or Base64 token pasted on a line of its own splits at its first
-// "=", and its body would pass for a setting name in the output.
-func IsKitchenEnvPadding(value string) bool { return strings.HasPrefix(value, "=") }
+// "=" into its body and its padding, and the body would pass for a setting
+// name in the output. A value such as "=literal" is a setting.
+func IsKitchenEnvPadding(value string) bool {
+	return value != "" && strings.Trim(value, "=") == ""
+}
 
 // kitchenExtraEnvRefusal says why a name cannot be an extra setting: the
 // environment file cannot hold it, or the deploy writes it itself and its
@@ -639,8 +648,10 @@ func parseKitchenEnv(env string) ([]KitchenEnvLine, error) {
 		if !ok {
 			return entries, fmt.Errorf("line %d of %s is not a single-line NAME=value the deploy can read safely (a quoted value over several lines, a line continuation or an escape); edit it on the Kitchen's Machine and deploy again", i+1, KitchenEnvPath)
 		}
-		if ok && IsKitchenEnvPadding(value) {
-			return entries, fmt.Errorf("line %d of %s has a value that starts with \"=\", as a padded token pasted on a line of its own does; edit it on the Kitchen's Machine and deploy again", i+1, KitchenEnvPath)
+		// Only an extra setting is reported by name; a value the deploy
+		// owns is its own.
+		if ok && key != "" && kitchenExtraEnvRefusal(key) == nil && IsKitchenEnvPadding(value) {
+			return entries, fmt.Errorf("line %d of %s has a value of nothing but \"=\", as a padded token pasted on a line of its own has; edit it on the Kitchen's Machine and deploy again", i+1, KitchenEnvPath)
 		}
 		if key != "" {
 			entries = append(entries, KitchenEnvLine{Key: key, Value: value, raw: raw})
