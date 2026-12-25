@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 
@@ -126,7 +127,8 @@ func (c TenantCreator) kitchenHostAddresses(ctx context.Context, server TenantCr
 // addKitchenFetchDeny adds the Incus host's addresses to the environment file
 // of a Kitchen that `sc-adm update` gives a new binary, so a Kitchen deployed
 // before the setting existed refuses them too. It only adds, and UpdateKitchen
-// restarts the units afterwards.
+// restarts the units afterwards. Host addresses it cannot find out are a
+// warning, and the list stays as it is.
 func (c TenantCreator) addKitchenFetchDeny(server TenantCreateServer, psrv applianceFileServer, instance string) error {
 	env, err := execSidecarCapture(psrv, instance, "cat "+KitchenEnvPath+" 2>/dev/null || true")
 	if err != nil {
@@ -137,10 +139,11 @@ func (c TenantCreator) addKitchenFetchDeny(server TenantCreateServer, psrv appli
 	}
 	host, err := c.kitchenHostAddresses(context.Background(), server)
 	if err != nil {
-		return err
+		c.warn(fmt.Sprintf("%v; %s keeps the addresses it has", err, kitchenFetchDenyEnv))
 	}
 	before := kitchenEnvValues(env)[kitchenFetchDenyEnv]
 	after := strings.Join(mergeKitchenFetchDeny([]string{before}, host), ",")
+	c.reportKitchenFetchDeny(after)
 	if after == "" || after == before {
 		return nil
 	}
@@ -149,4 +152,30 @@ func (c TenantCreator) addKitchenFetchDeny(server TenantCreateServer, psrv appli
 		return fmt.Errorf("write the Kitchen's environment: %w", err)
 	}
 	return nil
+}
+
+var carrierGradeNAT = netip.MustParsePrefix("100.64.0.0/10")
+
+// reportKitchenFetchDeny shows the operator the list the Kitchen gets, and
+// warns when no address in it is one of the public internet: the host's public
+// address is then not known, for example when Incus listens on the tailnet
+// only.
+func (c TenantCreator) reportKitchenFetchDeny(list string) {
+	w := c.Warnings
+	if w == nil {
+		w = os.Stderr
+	}
+	shown := list
+	if shown == "" {
+		shown = "none"
+	}
+	fmt.Fprintf(w, "%s: %s\n", kitchenFetchDenyEnv, shown)
+	public := slices.ContainsFunc(strings.Split(list, ","), func(entry string) bool {
+		address, err := netip.ParseAddr(entry)
+		return err == nil && address.IsGlobalUnicast() && !address.IsPrivate() && !carrierGradeNAT.Contains(address)
+	})
+	if !public {
+		c.warn(kitchenFetchDenyEnv + " holds no globally routable address, so the Kitchen's web fetch can reach the Incus host's public one. " +
+			"Name it with `sc-adm kitchen deploy --fetch-deny <ip>`.")
+	}
 }

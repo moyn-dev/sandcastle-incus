@@ -1290,6 +1290,7 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 		return result, err
 	}
 	settings.FetchDeny = mergeKitchenFetchDeny(settings.FetchDeny, host)
+	c.reportKitchenFetchDeny(kitchenEnvValues(kitchenEnv(plan, settings))[kitchenFetchDenyEnv])
 	// op and the check come before the environment file: a refused token
 	// leaves the file, and with it what the Kitchen reads, as it was.
 	if settings.readsOnePassword() {
@@ -1504,6 +1505,11 @@ func (c TenantCreator) UpdateKitchen(project, instance string, binaries KitchenB
 	if _, _, err := psrv.GetInstance(instance); err != nil {
 		return nil, fmt.Errorf("kitchen %s/%s: %w", project, instance, err)
 	}
+	// Before anything is pushed: a failure here must not leave a new binary,
+	// which the next restart would run, on a database nothing migrated.
+	if err := c.addKitchenFetchDeny(server, psrv, instance); err != nil {
+		return nil, fmt.Errorf("kitchen %s/%s: %w", project, instance, err)
+	}
 	c.log("push the Kitchen and sc into " + project + "/" + instance)
 	for _, f := range []applianceFile{
 		{KitchenBinaryPath, binaries.Kitchen, 0o755},
@@ -1515,9 +1521,6 @@ func (c TenantCreator) UpdateKitchen(project, instance string, binaries KitchenB
 		if err := writeApplianceFile(psrv, instance, f); err != nil {
 			return nil, fmt.Errorf("push %s into %s/%s: %w", f.path, project, instance, err)
 		}
-	}
-	if err := c.addKitchenFetchDeny(server, psrv, instance); err != nil {
-		return nil, fmt.Errorf("kitchen %s/%s: %w", project, instance, err)
 	}
 	c.log("migrate the Kitchen's database")
 	if err := execSidecar(psrv, instance, kitchenMigrateScript()); err != nil {

@@ -2,6 +2,7 @@ package incusx
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"slices"
 	"strings"
@@ -97,5 +98,66 @@ func TestUpdateKitchenAddsTheHostsAddressesToTheFetchDenyList(t *testing.T) {
 	want := "APP_NAME=\"Kitchen\"\nKITCHEN_FETCH_DENY=\"192.0.2.1,203.0.113.9\"\n"
 	if got := host.machine.files[KitchenEnvPath]; got != want {
 		t.Fatalf("env:\n%s", got)
+	}
+}
+
+func TestUpdateKitchenWithAFailingLookupStillMigratesAndRestarts(t *testing.T) {
+	host := newFakeKitchenHost()
+	env := "APP_NAME=\"Kitchen\"\nKITCHEN_FETCH_DENY=\"8.8.8.8\"\n"
+	host.machine.files[KitchenEnvPath] = env
+	host.remoteURL = "https://incus.example.com:8443"
+	var warnings strings.Builder
+	creator := TenantCreator{Server: host, Warnings: &warnings, LookupIP: func(context.Context, string) ([]netip.Addr, error) {
+		return nil, errors.New("no such host")
+	}}
+	if _, err := creator.UpdateKitchen("sc2-acme-services", "kitchen",
+		KitchenBinaries{Kitchen: []byte("k"), SC: []byte("s")}); err != nil {
+		t.Fatal(err)
+	}
+	if got := host.machine.files[KitchenEnvPath]; got != env {
+		t.Fatalf("env:\n%s", got)
+	}
+	scripts := host.machine.scripts
+	if !slices.Contains(scripts, "migrate") || !slices.Contains(scripts, "restart") {
+		t.Fatalf("ran %v", scripts)
+	}
+	if got := warnings.String(); !strings.Contains(got, "no such host") || strings.Contains(got, "--fetch-deny") {
+		t.Fatalf("warnings:\n%s", got)
+	}
+}
+
+func TestKitchenFetchDenyWithoutAPublicAddressIsWarnedAbout(t *testing.T) {
+	for name, test := range map[string]struct {
+		listens []string
+		flag    []string
+		warned  bool
+	}{
+		"tailnet only":  {listens: []string{"100.101.102.103:8443", "[fd7a:115c:a1e0::1]:8443", "10.0.0.1:8443"}, warned: true},
+		"nothing":       {warned: true},
+		"public":        {listens: []string{"8.8.8.8:8443"}},
+		"named by flag": {listens: []string{"10.0.0.1:8443"}, flag: []string{"2606:4700::1111"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			check := func(what, got string) {
+				t.Helper()
+				if !strings.Contains(got, "KITCHEN_FETCH_DENY: ") || strings.Contains(got, "--fetch-deny") != test.warned {
+					t.Errorf("%s:\n%s", what, got)
+				}
+			}
+			host := newFakeKitchenHost()
+			host.addresses = test.listens
+			var deployed, updated strings.Builder
+			req := kitchenTestRequest("s3cret")
+			req.Settings.FetchDeny = test.flag
+			if _, err := (TenantCreator{Server: host, Warnings: &deployed}).DeployKitchen(context.Background(), req); err != nil {
+				t.Fatal(err)
+			}
+			check("deploy", deployed.String())
+			if _, err := (TenantCreator{Server: host, Warnings: &updated}).UpdateKitchen("sc2-acme-services", "kitchen",
+				KitchenBinaries{Kitchen: []byte("k"), SC: []byte("s")}); err != nil {
+				t.Fatal(err)
+			}
+			check("update", updated.String())
+		})
 	}
 }
