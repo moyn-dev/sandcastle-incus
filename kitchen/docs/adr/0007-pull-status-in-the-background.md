@@ -103,10 +103,12 @@ those guarantees re-derived.
 7. **Switch** `KITCHEN_PULL_REFRESH`, default on, read by the tick's `when`
    and by each pass. Nothing of the tick runs at boot.
 
-## Open decision: what the background refresh may show
+## Decision: what the background refresh may show
 
-Awaiting the operator's confirmation. The baseline the tick is measured
-against: **every reader is in the state v0.96.0 would be in if the launcher's
+Decided by thieso2 on 2026-12-25: the background refresh may show and store
+what an open card of the launcher would, including the known limits below and
+pull request details it read before a later refusal. The baseline the tick is
+measured against: **every reader is in the state v0.96.0 would be in if the launcher's
 card had been open and asked at the tick's times.** Data the launcher was
 allowed to fetch, shown to the readers v0.96.0 shows a card's status to, is
 not a leak. Rounds 5 to 7 of PR #600 measured the tick against v0.96.0 with
@@ -175,5 +177,6 @@ starts each ask only with the launcher's own unexpired token (3).
   hour.
 - **Checks on private repositories**: the stock App grants neither `checks`
   nor `statuses`, so a pull request of a private repository has `checks: none`
-  after the tick, as on the card. Adding those permissions to the manifest is
-  an operator decision.
+  after the tick, as on the card. thieso2 decided on 2026-12-25 that the
+  Kitchen's GitHub App may ask for `checks: read` and `statuses: read`
+  (read-only); the manifest change is a pull request of its own after #600.

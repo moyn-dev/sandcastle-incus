@@ -26,8 +26,8 @@ decisions live in `docs/adr/`. Newest first.
   stale and unasked, where v0.96.0's card asks at once. The tick's failures wait only in its own `Hold`. A flag
   on `refresh` was chosen over a second copy of its body; the card passes `Asker::Card` and its behaviour is
   byte-identical.
-- **The tick is measured against a card that was open, not against no card** (ADR-0007, open decision,
-  awaiting the operator): every reader must be as v0.96.0 would be if the launcher's card had asked at the
+- **The tick is measured against a card that was open, not against no card** (ADR-0007, decided by
+  thieso2 on 2026-12-25): every reader must be as v0.96.0 would be if the launcher's card had asked at the
   tick's times. Rounds 5 to 7 measured it against no card ever open, and added reader filters (refusal
   filters in the Warnings count and page, the session page and the judge's input) and a `pull-checks-tick:`
   key. Each brought new blockers (dismissals, a renamed repository, a refused stopped Box hiding another
