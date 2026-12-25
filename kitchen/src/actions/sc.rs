@@ -406,6 +406,10 @@ pub struct Mount {
     pub source: String,
     pub path: String,
     pub readonly: bool,
+    /// The Machine's own scratch volume, as Sandcastle names it. An `sc` that does not say is
+    /// taken as no.
+    #[serde(default)]
+    pub own_scratch: bool,
 }
 
 /// Asks Sandcastle, never the Box, what the Box's Machine mounts.

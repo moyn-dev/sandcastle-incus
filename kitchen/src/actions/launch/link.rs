@@ -339,10 +339,9 @@ async fn check_volumes(name: &BoxName, log: &mut JobLog) -> Result<(), Failure> 
             return stop(format!("{}, so nothing was handed to the Box.", failed.what));
         }
     };
-    let scratch = format!("{name}-scratch");
     let own = |mount: &sc::Mount| {
         (matches!(mount.source.as_str(), "sc-platform" | "sc-keys") && mount.readonly)
-            || (mount.device == "scratch" && mount.source == scratch)
+            || (mount.device == "scratch" && mount.own_scratch)
     };
     let shared: Vec<String> = volumes
         .mounts

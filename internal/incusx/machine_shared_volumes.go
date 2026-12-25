@@ -28,6 +28,9 @@ type SharedVolumeMount struct {
 	Pool     string `json:"pool"`
 	Path     string `json:"path"`
 	ReadOnly bool   `json:"readonly"`
+	// OwnScratch is true for the Machine's own scratch volume. Its name is
+	// not always "<machine>-scratch" (tenant.MachineScratch.VolumeName).
+	OwnScratch bool `json:"own_scratch"`
 }
 
 // MachineSharedVolumes is the answer of `sc shared-volumes`.
@@ -173,9 +176,14 @@ func (c TenantCreator) MachineSharedVolumesV2(_ context.Context, incusProject st
 		}
 		return MachineSharedVolumes{}, fmt.Errorf("get machine %s: %w", name, err)
 	}
+	mounts := customVolumeMounts(instance.ExpandedDevices)
+	scratch := tenant.MachineScratch{Machine: name}.VolumeName()
+	for i := range mounts {
+		mounts[i].OwnScratch = mounts[i].Source == scratch
+	}
 	return MachineSharedVolumes{
 		Machine:         name,
 		NoSharedVolumes: strings.TrimSpace(instance.Config[meta.KeyV2NoSharedVolumes]) == "true",
-		Mounts:          customVolumeMounts(instance.ExpandedDevices),
+		Mounts:          mounts,
 	}, nil
 }
