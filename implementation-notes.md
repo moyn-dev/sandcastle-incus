@@ -15830,6 +15830,6 @@ A Launch job can run twice (`tries = 2`, or after an interruption), and both att
 ## 2026-12-25: the missing-token error names the selection file (#299)
 
 - One function, `authTokenRequiredError`, builds the error for `tenantClient`, `routeClient` and `shareClient`. `sc-adm public-dns-zone` keeps its own text, which addresses a Sandcastle Admin.
-- The file counts as the chooser only when `DirectoryConfigPath` is set and `SANDCASTLE_REMOTE` is not: the environment overrides the file's remote, and then naming the file would mislead. Alternative considered: compare the file's remote with the selected one, which needs a second read of the file for the same answer.
+- The file counts as the chooser only when the selected remote is still the file's own remote. The new in-memory field `config.Admin.DirectoryRemote` records the file's remote, because `SANDCASTLE_REMOTE` and commands that bind another remote (`sc ls /<install>` via `adminForRemote`) keep `DirectoryConfigPath` while changing `Remote`. A first version checked only `SANDCASTLE_REMOTE`, and review found it blamed the file for `sc ls /<other-install>`. Nothing is written to disk.
 - The login hint uses the remote's Auth Hostname when the config has one (`sc login <host>`), since `sc login` takes an auth host, not a remote name; otherwise `sc login <auth-host>`.
 - The share commands are disabled on v2 (#70), so the command-level test runs `sc route list`.

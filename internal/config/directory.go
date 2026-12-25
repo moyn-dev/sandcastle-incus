@@ -277,6 +277,9 @@ func LoadUserWithError() (Admin, error) {
 	admin := adminFromConfigAndEnv(cfg, env)
 	admin.DirectoryConfigPath = path
 	if path != "" {
+		admin.DirectoryRemote = strings.TrimSpace(local.Remote)
+	}
+	if path != "" {
 		// A position above the project level leaves the project unset, so
 		// commands see "not in a project" rather than a silent default. An
 		// explicit SANDCASTLE_PROJECT still wins, as everywhere else.

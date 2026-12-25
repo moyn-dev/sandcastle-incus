@@ -3,7 +3,6 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	scconfig "github.com/moyn-dev/sandcastle-incus/internal/config"
@@ -45,9 +44,9 @@ func selectionSource(config commandConfig) string {
 func authTokenRequiredError(config commandConfig) error {
 	path := config.adminConfig.DirectoryConfigPath
 	remote := strings.TrimSpace(config.adminConfig.Remote)
-	// SANDCASTLE_REMOTE overrides the file's remote, so then the file did not
-	// choose it.
-	if path == "" || remote == "" || strings.TrimSpace(os.Getenv("SANDCASTLE_REMOTE")) != "" {
+	// The file chose the remote only if it still is the file's remote:
+	// SANDCASTLE_REMOTE or a path such as `sc ls /<install>` can pick another.
+	if path == "" || remote == "" || remote != config.adminConfig.DirectoryRemote {
 		return errors.New("CLI Auth Token is required; run sc login")
 	}
 	login := "sc login <auth-host>"

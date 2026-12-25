@@ -87,3 +87,23 @@ func TestMissingAuthTokenWithRemoteFromEnvironmentKeepsTodaysText(t *testing.T) 
 		t.Fatalf("error = %v", err)
 	}
 }
+
+// A command that switches remote itself (`sc ls /<install>` binds another
+// remote) keeps the file's path in its config; the file did not choose that
+// remote, so the error must not blame it.
+func TestMissingAuthTokenOnAnotherRemoteThanTheFilesKeepsTodaysText(t *testing.T) {
+	root := authTokenErrorSetup(t)
+	writeSelectionFile(t, root, scconfig.DirectoryConfigFile, "alpha")
+	t.Chdir(root)
+	cfg, err := scconfig.LoadUserWithError()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tenantClient(commandConfig{adminConfig: cfg}); err != nil {
+		t.Fatalf("alpha has a token: %v", err)
+	}
+	_, err = tenantClient(commandConfig{adminConfig: adminForRemote(cfg, "beta")})
+	if err == nil || err.Error() != "CLI Auth Token is required; run sc login" {
+		t.Fatalf("error = %v", err)
+	}
+}

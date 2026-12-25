@@ -456,7 +456,8 @@ Login still collapses per-project remotes for the same install.
     With a `.sandcastle.yml` (or an old `.sandcastle` file) that selects a remote
     with no stored CLI Auth Token, `sc tenant list` **PASS:** fails naming that
     remote and the file's path, and says to log in to it, `sc remote switch`, or
-    remove the file; with no selection file, or with `SANDCASTLE_REMOTE` set, it
+    remove the file; with no selection file, with `SANDCASTLE_REMOTE` set, or for
+    `sc ls /<install>` of another remote, it
     says `CLI Auth Token is required; run sc login` as before (#299,
     `TestMissingAuthToken*`).
     Regression coverage: `TestDirectorySwitchesAreIsolatedAndRememberProjects`,
