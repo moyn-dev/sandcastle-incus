@@ -21,16 +21,21 @@ WS_BOX=alice-widgets
 WS_REPO=acme/widgets
 
 # --- The Kitchen's Settings for Workstations (slice R3). These are the only places that name R3's routes.
-# Each prints the browser's `<code> <redirect>` and fails the step on anything but a success or a redirect.
+# Each prints the browser's `<code> <redirect>` and fails the step on anything but a success or a redirect
+# (for a rule, a redirect anywhere but to GitHub).
 
 # ws_rule <jar> <scope> <subject> <W-n|none>: make or change a rule.
 ws_rule() {
   # R3's route (kitchen/src/http/handlers/workstation_rules.rs): POST /settings/workstation-rules with scope
   # (repository|owner|everything_else), subject and workstation_id (the number of W-<n>, empty for Don't link).
   # Saving a subject that has a rule changes its target.
+  # A repository rule asks GitHub for the repository's id with the session's token, and a Launch takes that token
+  # out of the session, so sign in again first; a redirect to GitHub means the rule was not saved.
   local id=${4#W-}; [ "$4" = none ] && id=''
+  github_signin "$1" "$1" >/dev/null
   rc_of browser "post $1 /settings/workstation-rules -d scope=$2 -d subject=$3 -d workstation_id=$id"
   matches "$out" '^(200|204|30[23]) ' "the rule $2 $3 -> $4"
+  case "$out" in *'/auth/github/'*) fail "the rule $2 $3 -> $4 was sent through GitHub: $out" ;; esac
 }
 
 # ws_rule_delete <jar> <scope> <subject>: delete a rule by its id, which the Settings page's props carry
@@ -101,21 +106,33 @@ ws_make() {
   same "$rc" 0 "sc create $WS from the Box image"
   vmsh "incus file push -q --create-dirs --mode 0755 /usr/local/bin/sandcastle $WS/opt/ws-e2e/bin/sc --project $KT_BOXES"
   # T3 and node are found with the Machine's own HOME, before the scratch HOME hides mise's configuration.
+  # A plain `sc connect` shell has neither mise nor its shims on PATH; box.sh adds them the same way.
   box "$WS" "set -e
-    t3=\$(mise which t3 2>/dev/null || command -v t3); node=\$(mise which node 2>/dev/null || command -v node)
+    export PATH=\$HOME/.local/bin:\$HOME/.local/share/mise/shims:\$PATH
+    t3=\$(mise which t3 2>/dev/null || command -v t3) || { echo 'no t3 on the Machine' >&2; exit 1; }
+    node=\$(mise which node 2>/dev/null || command -v node) || { echo 'no node on the Machine' >&2; exit 1; }
     rm -rf $WS_DIR && mkdir -p $WS_DIR/t3
     { echo 'export HOME=$WS_DIR T3CODE_HOME=$WS_DIR/t3'
       echo \"export PATH=/opt/ws-e2e/bin:\${t3%/*}:\${node%/*}:/usr/local/bin:/usr/bin:/bin\"
       echo 'unset XDG_CONFIG_HOME XDG_DATA_HOME; cd \"\$HOME\"'; } >$WS_DIR/env.sh" >&9
   rc_of ws "sc workstation --help >/dev/null && t3 --version"
   same "$rc" 0 "sc workstation and t3 under the scratch HOME"
-  ws "setsid nohup t3 serve --base-dir \$T3CODE_HOME --host 127.0.0.1 --port 3799 --no-browser >$WS_DIR/t3.log 2>&1 </dev/null & echo \$! >$WS_DIR/t3.pid" >&9
+  ws_spawn ws-e2e-t3 "t3 serve --base-dir \$T3CODE_HOME --host 127.0.0.1 --port 3799 --no-browser >$WS_DIR/t3.log 2>&1"
   ws_wait 60 "the scratch T3 answers on 127.0.0.1:3799" ws "curl -s -o /dev/null http://127.0.0.1:3799/"
+}
+
+# ws_spawn <unit> <command>: run a command of the Workstation's in the background, as a transient unit under the
+# Machine's user. A process the connect's shell starts in the background kept `sc connect` open in the e2e run, so
+# nothing of it may outlive the connect: systemd starts the command, with the scratch HOME, T3CODE_HOME and PATH.
+ws_spawn() {
+  ws "sudo -n systemd-run --quiet --collect --unit=$1 --uid=\$(id -u) --gid=\$(id -g) -p WorkingDirectory=$WS_DIR \
+    --setenv=HOME=\$HOME --setenv=T3CODE_HOME=\$T3CODE_HOME --setenv=PATH=\$PATH sh -c '$2'" >&9
 }
 
 # ws_service_start: `sc workstation run` in the background; its exit code lands in service.rc.
 ws_service_start() {
-  ws "rm -f $WS_DIR/service.rc; setsid sh -c 'sc workstation run >>$WS_DIR/service.log 2>&1; echo \$? >$WS_DIR/service.rc' </dev/null >/dev/null 2>&1 &" >&9
+  ws "rm -f $WS_DIR/service.rc" >&9
+  ws_spawn ws-e2e-service "sc workstation run >>$WS_DIR/service.log 2>&1; echo \$? >$WS_DIR/service.rc"
 }
 
 # ws_launch [curl arguments…]: launch $WS_BOX from the launch page, as alice, and wait for its job.
