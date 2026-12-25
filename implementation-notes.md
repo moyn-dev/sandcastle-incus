@@ -5,6 +5,13 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-25: articles are fetched directly, not through a reader (#613, step 4 design)
+
+- **thieso2 dropped the reader Machine and the proxy** (relayed on #613). ADR-0008 decisions 16 and 17 now say where the fetch runs, which the decision left to me: **the Kitchen fetches only for the preview**, which comes before any Box exists, behind a guard that resolves the host, accepts only globally reachable unicast addresses and connects to the address it checked; **a Link Box fetches pages itself**, and `kitchen-read` stays X-only. Alternatives: the Kitchen also fetches for the Box (rejected: a stranger-driven agent would choose URLs fetched from the Kitchen's network position, for no gain, since the Box already reaches the internet), or only the Box fetches (rejected: an article's preview would have no text, summary or repositories).
+- **Given up with the reader:** parsing outside the Kitchen's process, and hiding the Kitchen's address from the sites it reads. Both are in the ADR's Consequences.
+- **The fetch needs an HTTP client of its own**, a second named exception beside the terminal, because the framework's client cannot connect to a checked address. To be confirmed against the installed laravel-rust docs when step 4 is built.
+- **Step 3's reserved Machine name `kitchen-reader` is removed** (`InvalidBoxName::Reserved` with it): there is no reader Machine to protect.
+
 ## 2026-12-25: Link Box review fixes (#613, step 3)
 
 - **`sc shared-volumes` says which mount is the Machine's own scratch (`own_scratch`)** instead of the Kitchen rebuilding the volume name: a long name is hashed, and only Sandcastle's code should know how. An `sc` without the field makes the Kitchen refuse the scratch.

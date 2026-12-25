@@ -43,7 +43,7 @@ pub use self::start::{
     AppMissing, Checked, Found, InvalidWhich, Outcome, Picked, Refusal, Started, Which, box_name, check, start,
 };
 pub use self::target::{
-    BoxName, CanonicalUrl, InvalidBoxName, InvalidTarget, LINK_KIND, LaunchTarget, LinkSource, LinkTarget,
-    READER_MACHINE, Target, TargetKind, stored_repository,
+    BoxName, CanonicalUrl, InvalidBoxName, InvalidTarget, LINK_KIND, LaunchTarget, LinkSource, LinkTarget, Target,
+    TargetKind, stored_repository,
 };
 pub use self::tool_bundle::{Bundle, Holds, LinuxArch, Manifest, Refused, Store, Tool, ToolBundles, receive_command};

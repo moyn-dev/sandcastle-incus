@@ -124,7 +124,7 @@ pub struct LinkTarget {
     url: CanonicalUrl,
 }
 
-/// Where a link's text comes from. A web page joins with the reader (#613, step 4).
+/// Where a link's text comes from. A web page joins in #613's step 4.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkSource {
     X(PostId),
@@ -233,9 +233,6 @@ pub fn stored_repository(owner: &str, repo: &str) -> laravel::Result<Option<Repo
 /// The word of a Box for a link in `boxes.kind`.
 pub const LINK_KIND: &str = "link";
 
-/// The Machine name of the reader (#613, step 4): no Box may have it.
-pub const READER_MACHINE: &str = "kitchen-reader";
-
 impl fmt::Display for Target {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -264,8 +261,6 @@ pub enum InvalidBoxName {
     Length { name: String, length: usize },
     #[error("{0:?} is not a Box name: lower case letters, digits and dashes, not ending in a dash")]
     Characters(String),
-    #[error("The name {0} is the Kitchen's own, so no Box has it.")]
-    Reserved(String),
 }
 
 impl BoxName {
@@ -337,10 +332,6 @@ impl TryFrom<String> for BoxName {
         if name.len() > 63 {
             let length = name.len();
             return Err(InvalidBoxName::Length { name, length });
-        }
-
-        if name == READER_MACHINE {
-            return Err(InvalidBoxName::Reserved(name));
         }
 
         Ok(Self(name))
