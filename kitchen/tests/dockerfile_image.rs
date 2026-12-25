@@ -434,7 +434,6 @@ fn launch_box(job: &Job) -> laravel::Result<LaunchBox> {
         job: job.clone(),
         token: encrypted_token()?,
         thread: None,
-        link_to_hub: None,
         update_t3: None,
     })
 }
@@ -476,7 +475,6 @@ async fn drain(app: &Application, queue: &queue::QueueFake) -> laravel::Result<(
                 job: poll.job.clone(),
                 token: poll.token.clone(),
                 thread: poll.thread.clone(),
-                link_to_hub: poll.link_to_hub,
                 waiting: poll.waiting.clone(),
             })
             .await
@@ -816,7 +814,6 @@ async fn two_launches_that_miss_wait_for_one_build_without_holding_a_worker(app:
         job: first.clone(),
         token: encrypted_token()?,
         thread: None,
-        link_to_hub: None,
         waiting: poll,
     })
     .await
@@ -1006,7 +1003,6 @@ async fn a_wait_past_its_limit_or_without_polls_ends_the_launch(app: Application
         job: job.clone(),
         token: encrypted_token()?,
         thread: None,
-        link_to_hub: None,
         waiting,
     })
     .await

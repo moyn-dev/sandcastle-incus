@@ -1,16 +1,16 @@
 use laravel::http::middleware::{PreventRequestForgery, Throttle, Timeout};
 use laravel::prelude::*;
 
-use crate::http::handlers::cli_approval;
 use crate::http::handlers::{
     archive_downloads, archive_sessions, archives, box_changes, box_launch_history, box_list, box_logs, box_pairings,
     box_sessions, box_stats, box_statuses, box_stops, box_t3, box_t3_opens, boxes, cleanup, cleanup_box_runs,
     cleanup_mode, cleanup_runs, dashboard_streams, fallback, github_app, github_app_setup, github_sign_in, go,
     herdr_add, home, image_rebuilds, job_list, job_states, jobs, jot, launch, launches, links, pull_launch,
     repository_launch, repository_secrets, sc_connect, settings, sign_out, simulated_sign_in, stats,
-    stats_session_evaluations, stats_session_exports, stats_session_ratings, stats_sessions, t3_hub_all_links,
-    t3_hub_links, t3_hubs, tools, warning_counts, warning_dismissals, warnings,
+    stats_session_evaluations, stats_session_exports, stats_session_ratings, stats_sessions, tools, warning_counts,
+    warning_dismissals, warnings,
 };
+use crate::http::handlers::{box_links, cli_approval, workstation_approval, workstation_rules, workstations};
 use crate::http::handlers::{terminal, terminal_socket};
 
 pub fn routes(route: &mut Router) {
@@ -29,6 +29,15 @@ pub fn routes(route: &mut Router) {
         .post("/cli", cli_approval::store)
         .middleware(Throttle::per_minute(10).bucket("cli-approvals"));
 
+    route.get("/settings/workstations/approve", workstation_approval::show);
+    route.post("/settings/workstations/approve", workstation_approval::store);
+    // A person's Workstations and rules (ADR-0009), on the Settings page.
+    route.put("/settings/workstations/{workstation}", workstations::update);
+    route.delete("/settings/workstations/{workstation}", workstations::destroy);
+    route.post("/settings/workstation-rules", workstation_rules::store);
+    route.put("/settings/workstation-rules/{rule}", workstation_rules::update);
+    route.delete("/settings/workstation-rules/{rule}", workstation_rules::destroy);
+
     route.get("/jobs/{job}", jobs::show);
 
     route.get("/boxes/{machine}/terminal", terminal::show);
@@ -39,6 +48,7 @@ pub fn routes(route: &mut Router) {
 
     route.delete("/boxes/{machine}", boxes::destroy);
     route.post("/boxes/{machine}/stop", box_stops::store);
+    route.put("/boxes/{machine}/link", box_links::update);
     route.get("/archives/{archive}", archives::show);
     route.get("/archives/{archive}/download", archive_downloads::show);
     route.get("/archives/{archive}/sessions/{session}", archive_sessions::show);
@@ -97,19 +107,6 @@ pub fn routes(route: &mut Router) {
     route.delete("/warnings/dismissals", warning_dismissals::destroy);
     route.get("/settings", settings::show);
 
-    // The T3 hub (#445). Every action answers at once and links in the background (#447).
-    route.get("/t3-hub", t3_hubs::show);
-    route.put("/t3-hub", t3_hubs::update);
-    route.delete("/t3-hub", t3_hubs::destroy);
-    route
-        .post("/t3-hub/links", t3_hub_all_links::store)
-        .middleware(Throttle::per_minute(5));
-    route
-        .post("/t3-hub/links/{machine}", t3_hub_links::store)
-        .middleware(Throttle::per_minute(20));
-    route
-        .delete("/t3-hub/links/{machine}", t3_hub_links::destroy)
-        .middleware(Throttle::per_minute(20));
     route.get("/jobs/{job}/state", job_states::show);
     route.get("/herdr-add", herdr_add::show);
     route.get("/sc-connect", sc_connect::show);

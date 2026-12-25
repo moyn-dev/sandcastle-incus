@@ -50,7 +50,6 @@ pub struct Waiting {
 pub(super) struct Carried<'a> {
     pub token: &'a Token,
     pub thread: Option<FirstThread>,
-    pub link_to_hub: Option<bool>,
     /// Not carried past a wait for an image: only a Launch without a Machine waits, and its T3 is new.
     pub update_t3: bool,
 }
@@ -90,7 +89,6 @@ async fn poll_later(job: &Job, waiting: Waiting, carried: Carried<'_>) -> larave
         job: job.clone(),
         token: crypt::encrypt(carried.token.clone())?,
         thread: carried.thread,
-        link_to_hub: carried.link_to_hub,
         waiting,
     }
     .dispatch()
@@ -101,13 +99,7 @@ async fn poll_later(job: &Job, waiting: Waiting, carried: Carried<'_>) -> larave
 }
 
 /// One poll of the build a Launch waits for.
-pub async fn poll(
-    job: Job,
-    token: Token,
-    thread: Option<FirstThread>,
-    link_to_hub: Option<bool>,
-    waiting: Waiting,
-) -> laravel::Result<()> {
+pub async fn poll(job: Job, token: Token, thread: Option<FirstThread>, waiting: Waiting) -> laravel::Result<()> {
     // The claim, as every attempt's: it refuses a Launch that has ended, and notes the time from
     // which the Launch counts as lost, so a Launch that polls is never lost.
     if jobs::begin(&job).await?.is_none() {
@@ -126,7 +118,6 @@ pub async fn poll(
     let carried = Carried {
         token: &token,
         thread,
-        link_to_hub,
         update_t3: false,
     };
 

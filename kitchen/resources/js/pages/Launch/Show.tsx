@@ -2,8 +2,10 @@ import { Form, Link } from '@inertiajs/react';
 import { useState } from 'react';
 
 import JobStateTag from '@/components/JobStateTag';
+import LinkToSelect from '@/components/LinkToSelect';
 import AppLayout from '@/layouts/AppLayout';
 import type { JobSummary, Target } from '@/types/boxes';
+import type { LinkChoiceWord, NamedWorkstation } from '@/types/workstations';
 
 interface Props {
     target: Target;
@@ -17,25 +19,40 @@ interface Props {
     boxes: { machine: string; branch: string; job: JobSummary | null }[];
     /** The key of this page's "Launch another": a second submit finds the Box the first made. */
     request_id: string | null;
-    /** The person's T3 hub (#445), unless this Box is it. */
-    hub: { machine: string; auto_link: boolean } | null;
+    /**
+     * Link to: the first Box's own choice (`auto` before it exists), and the Workstation the
+     * person's rules give this target, `null` for Don't link. `null` on a refusal.
+     */
+    link_to: { choice: LinkChoiceWord; automatic: string | null; workstations: NamedWorkstation[] } | null;
 }
 
-/** "Link into my T3 hub": the hub's setting unless the person changes it for this Launch. */
-function HubChoice({ hub }: { hub: { machine: string; auto_link: boolean } }) {
-    const [link, setLink] = useState(hub.auto_link);
+function LinkToField({
+    link,
+    setLink,
+    automatic,
+}: {
+    link: LinkChoiceWord;
+    setLink: (value: LinkChoiceWord) => void;
+    automatic: string | null;
+}) {
     return (
-        <label className="flex items-center gap-2">
-            <input type="checkbox" checked={link} onChange={(event) => setLink(event.target.checked)} />
-            <input type="hidden" name="link_to_hub" value={link ? 'true' : 'false'} />
-            <span>
-                Link into my T3 hub <code>{hub.machine}</code>
-            </span>
+        <label className="flex flex-wrap items-center gap-2">
+            Link to
+            <LinkToSelect
+                name="link_to"
+                value={link}
+                onChange={setLink}
+                automatic={automatic}
+                className="mt-0 w-auto"
+            />
+            <span className="text-sm text-muted">which of your Workstations links the Box; it keeps the choice</span>
         </label>
     );
 }
 
-export default function Show({ target, title, branch, refusal, box, boxes, request_id, hub }: Props) {
+export default function Show({ target, title, branch, refusal, box, boxes, request_id, link_to }: Props) {
+    const [link, setLink] = useState<LinkChoiceWord>(link_to?.choice ?? 'auto');
+    const [another, setAnother] = useState<LinkChoiceWord>('auto');
     const busy = box?.job && (box.job.state === 'queued' || box.job.state === 'running');
 
     return (
@@ -106,7 +123,9 @@ export default function Show({ target, title, branch, refusal, box, boxes, reque
                                             </label>
                                         </details>
                                     )}
-                                    {hub && <HubChoice hub={hub} />}
+                                    {link_to && (
+                                        <LinkToField link={link} setLink={setLink} automatic={link_to.automatic} />
+                                    )}
                                     <button type="submit" disabled={processing} className="primary">
                                         {box ? 'Launch again' : 'Launch'}
                                     </button>
@@ -126,6 +145,9 @@ export default function Show({ target, title, branch, refusal, box, boxes, reque
                             </p>
                             <input type="hidden" name="another" value="true" />
                             {request_id && <input type="hidden" name="request_id" value={request_id} />}
+                            {link_to && (
+                                <LinkToField link={another} setLink={setAnother} automatic={link_to.automatic} />
+                            )}
                             <button type="submit" disabled={processing}>
                                 Launch another
                             </button>

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/spf13/cobra"
 )
@@ -12,6 +13,7 @@ import (
 func newBoxLaunchCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	var detach, another bool
 	var thread kitchenFirstThread
+	var linkTo string
 	command := &cobra.Command{
 		Use:   "launch <target>",
 		Short: "Launch the Box for a Launch Target and follow the launch",
@@ -25,9 +27,10 @@ func newBoxLaunchCommand(config commandConfig, opts *rootOptions) *cobra.Command
 			"Unlike `sc connect <target>`, it needs no Tenant Access and opens no shell. " +
 			"With --message the Box's first thread is yours, in place of the one that asks the agent to read " +
 			"the issue or pull request; a repository's Box starts it too. The Kitchen refuses a message for a " +
-			"Box that is ready or launching already.",
+			"Box that is ready or launching already. --link-to says which of your Workstations links the Box " +
+			"(auto: your rules decide; none: no Workstation); the Box keeps the choice at a relaunch.",
 		Example: "  sc box launch moyn-dev/widgets#3\n  sc box launch 3 --detach --json\n  sc box launch moyn-dev/widgets#3 --new\n" +
-			"  sc box launch moyn-dev/widgets#3 --message 'Fix the flaky test' --title 'Flaky test'",
+			"  sc box launch moyn-dev/widgets#3 --message 'Fix the flaky test' --title 'Flaky test'\n  sc box launch moyn-dev/widgets#3 --link-to laptop",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -47,6 +50,12 @@ func newBoxLaunchCommand(config commandConfig, opts *rootOptions) *cobra.Command
 				return errors.New("--title and --model go with --message")
 			}
 			body := kitchenLaunchBody(target, thread)
+			if cmd.Flags().Changed("link-to") {
+				if linkTo = strings.TrimSpace(linkTo); linkTo == "" {
+					return errors.New("--link-to takes auto, none or the name of one of your Workstations")
+				}
+				body["link_to"] = linkTo
+			}
 			if another {
 				// One key for this run: the retries of launchWith send it again, and the
 				// Kitchen answers them with the Box the first one made.
@@ -88,6 +97,7 @@ func newBoxLaunchCommand(config commandConfig, opts *rootOptions) *cobra.Command
 	command.Flags().BoolVar(&another, "new", false, "launch another Box for the target, beside the ones you have")
 	command.Flags().StringVar(&thread.Message, "message", "", "start the Box's first thread with this message, in place of the default one")
 	command.Flags().StringVar(&thread.Title, "title", "", "the title of that thread (default #<n>, PR #<n>, or the repository's name)")
+	command.Flags().StringVar(&linkTo, "link-to", "", "which Workstation links the Box: auto (your rules), none, or the name of one of your Workstations; without it sc sends none and the Kitchen decides (Automatic for a new Box)")
 	command.Flags().StringVar(&thread.Model, "model", "", "the model of that thread: claude-opus-5-5 (default), gpt-…, or provider/model")
 	return command
 }

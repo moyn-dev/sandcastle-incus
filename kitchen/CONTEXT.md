@@ -407,27 +407,55 @@ The HTTPS name a Box answers on, `<box>.<Project Domain>`, which it has when its
 Launch Project has a Project Domain. It reaches only the tenant's network. A Box
 without one is reached at its private address.
 
-## T3 hub
+## Workstation
 
-One Box of a person's own that only they reach (a personal jot, for example),
-chosen on the page `/t3-hub`, whose T3 links to their other Boxes, so the hub's
-agents can work on all of them. A person has at most one. Only their own Boxes
-link into it. The Kitchen keeps only the choice: which Box, whether a Launch links
-its Box by default, and what the hub's agents may do on a linked Box (T3's
-access: read only, approval required, auto-accept edits, full access).
-Whoever controls the hub controls every Box linked into it.
+A machine with T3 that a person registers with the Kitchen, such as their
+laptop. A small service on it asks the Kitchen which of the person's Boxes
+belong to it, and links them itself. The Kitchen never connects to a
+Workstation. A person may have several, one for business and one for private
+Boxes. ADR-0009 (`docs/adr/0009-workstations-replace-the-t3-hub.md`) records
+the design. It replaces the T3 hub.
 
-## Hub link
+## Link to
 
-A link from a T3 hub's T3 to one Box (`t3 environment link`), made with a
-short pairing code minted on that Box. On the Box it is a T3 session labelled
-`T3 Code · <hub hostname>`. The link is the hub's T3's own state, never the
-Kitchen's: the Kitchen reads it from the hub each time (`t3 environment list`)
-and derives where a Box stands: not linked, linked, waiting (the Box did not
-answer, usually because it is stopped) or broken (revoked on the Box; linking
-again replaces it). A Launch makes one, a delete ends it, and the sweep ends it
-when the Box's Machine is gone or the hub's owner left the organization. Moving
-or clearing the hub ends the old hub's links to the owner's Boxes.
+Which Workstation a Box belongs to: Automatic, Don't link, or one Workstation.
+It is the Box's own choice and stays at a relaunch. Automatic follows the
+person's rules: a repository rule, then an owner rule, then everything else.
+With no rule, a Box is not linked. A Launch only stores the choice. It never
+links. The person chooses it beside the header's launch field, on the launch
+page (where Automatic names the Workstation the rules give, or says Don't
+link), on the Box's card (its launcher alone), with `sc box launch --link-to`
+and with `launch_box`'s `link_to`: `auto`, `none` or the name of one of the
+person's own Workstations. Without one, a new Box is Automatic and a relaunched
+Box keeps its choice. The rules are kept in Settings. ADR-0009, decisions 5 to
+8, 14 and 21.
+
+## Workstation sign-up
+
+How a machine becomes a Workstation. The service asks for a sign-up and shows
+its code. The person types the code on the Kitchen's approval page, signed in,
+names the Workstation and chooses its access. The service then collects a
+Workstation key, once. A sign-up not approved within 10 minutes, or not
+collected within 2 minutes of its approval, ends without a key. ADR-0009,
+decision 3.
+
+## Workstation key
+
+The secret a Workstation calls the Kitchen with (`scws_…`). It opens the
+Workstation API and nothing else, and it stops when the Workstation is
+removed, when its person leaves the organization, or after 90 days unused. The
+Kitchen keeps only its hash. ADR-0009, decision 1.
+
+## Link
+
+A Workstation's session on a Box's T3. The Kitchen makes a short-lived pairing
+code on the Box at the Workstation's access and hands it to the Workstation,
+which redeems it. The Kitchen keeps a row per code, and reads which sessions the
+code became once its window closed. When the Box no longer belongs to that
+Workstation, the access was lowered, the Workstation was removed or its person
+left, the Kitchen revokes those sessions on the Box (the reconcile). Revoking
+them does not undo what a Workstation with `operate` did on the Box. ADR-0009,
+decisions 9 to 12, 15 and 16.
 
 ## Box token
 

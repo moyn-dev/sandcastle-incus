@@ -276,7 +276,7 @@ var kitchenCommandTree = map[string][]string{
 	"box list":             {"others", "deleted"},
 	"box show":             {},
 	"box log":              {"follow"},
-	"box launch":           {"detach", "message", "title", "model", "new"},
+	"box launch":           {"detach", "message", "title", "model", "new", "link-to"},
 	"box stop":             {"detach"},
 	"box delete":           {"yes", "detach"},
 	"box pair":             {"qr"},
