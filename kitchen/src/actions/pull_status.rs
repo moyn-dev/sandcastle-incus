@@ -278,14 +278,16 @@ pub enum Asked {
 /// token exactly as a card of theirs would at this moment. It passes the card's gates for the
 /// launcher, and asks under the same lock, deadline and keys. Nothing is asked where their card
 /// would not ask, nor while another ask of the Box holds its lock. A failure is not noted for the
-/// cards: the tick gets the ask's own error, which it logged, and backs off on its own.
-pub async fn refresh_now(token: Token, person: User, record: BoxRecord) -> laravel::Result<Asked> {
+/// cards: the tick gets the ask's own error, which it logged, and backs off on its own. The token
+/// is the launcher's own as it is once the lock is held ([`github::own_token_now`]), as a card
+/// resolves its token under the lock: one that ran out while the lock was awaited is never sent.
+pub async fn refresh_now(person: User, record: BoxRecord) -> laravel::Result<Asked> {
     if !card_would_ask(&record).await? {
         return Ok(Asked::Skipped);
     }
     let key = key(&record)?;
 
-    Ok(match refresh(Some(token), person, record, key, Asker::Tick).await? {
+    Ok(match refresh(None, person, record, key, Asker::Tick).await? {
         None => Asked::Skipped,
         Some(None) => Asked::Answered,
         Some(Some(error)) => Asked::Failed(error),
@@ -305,9 +307,10 @@ async fn refresh(
     let lock = store.lock(&format!("{key}:refreshing"), REFRESH_LEASE_SECONDS.seconds());
     lock.get(|| async {
         let asked = task::timeout(REFRESH_DEADLINE_SECONDS.seconds(), async {
-            let token = match token {
-                Some(token) => token,
-                None => GitHubSource::Mcp.token(&person).await?,
+            let token = match (token, asker) {
+                (Some(token), _) => token,
+                (None, Asker::Card) => GitHubSource::Mcp.token(&person).await?,
+                (None, Asker::Tick) => github::own_token_now(&person).await?.ok_or(GitHubTokenNeeded)?,
             };
             let repository = &record.target()?.repository;
             let access = github::repository_access(&token, repository).await?;

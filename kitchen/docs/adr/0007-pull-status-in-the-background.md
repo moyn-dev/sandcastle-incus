@@ -26,8 +26,8 @@ those guarantees re-derived.
 
 ## Decisions
 
-1. **The tick runs the card's ask.** `pull_status::refresh_now(token,
-   launcher, record)` is the body of the card's `refresh_behind`, awaited
+1. **The tick runs the card's ask.** `pull_status::refresh_now(launcher,
+   record)` is the body of the card's `refresh_behind`, awaited
    instead of spawned. It takes the same `<key>:refreshing` lock, has the same
    60 s deadline, asks the repository first and stores the answer
    (`visibility::store`) and keeps the status under the same key only while it
@@ -56,7 +56,10 @@ those guarantees re-derived.
 3. **Only the launcher's own token as it is now** (`github::own_token_now`):
    the newest sign-in's in this process (app mode) or the grant's while it
    lasts another minute (launcher mode), read again before each Box, so a
-   token that ran out while the Box before was asked about is not sent. It is
+   token that ran out while the Box before was asked about is not sent. The
+   ask itself reads it once more after it holds the Box's lock, where a card
+   reads its own, so a token that ran out while the lock was awaited is never
+   sent either: the ask fails without a request. It is
    never renewed by the tick and is never the App's or another person's.
    Without one, the launcher's remaining Boxes are skipped and their statuses
    age. A token that cannot be read (a grant written with another `APP_KEY`)
@@ -66,8 +69,9 @@ those guarantees re-derived.
    `github::counted(ask)`, a task-local counter that `github::hidden`, which
    every live answer passes through, updates with the answer's rate limit
    headers. It limits nothing: an ask once started runs to its end exactly as a
-   card's, and only GitHub's own answers (a rate-limited `403`/`429`, a `401`)
-   or the 60 s deadline end it, as they end a card's. So the tick never holds a
+   card's, and only what ends a card's ask ends it: GitHub's own answers (a
+   rate-limited `403`/`429`, a `401`, a server error or an answer that cannot
+   be read), a transport error, or the 60 s deadline. So the tick never holds a
    Box's lock without keeping what it asked, except where a card would fail too.
    The next ask of the launcher starts only when the last answer of the ask
    before said what is left of the token's rate limit and that it is more than
@@ -155,7 +159,8 @@ starts each ask only with the launcher's own unexpired token (3).
   reserve themselves; it runs to its end (at most 48 requests) and its last
   answer stops the tick.
 - **A token that runs out during an ask** is used to the ask's end, as a
-  card's is: the tick reads the token again only before the next ask (3).
+  card's is: the tick reads the token again under the lock, then only before
+  the next ask (3).
 - **Timing**: a Box is due 2 minutes after its last answer. Ahead of it, each
   four Boxes of other launchers whose GitHub takes the 60 s deadline cost a
   pass of about 59 s plus the gap to the next tick (up to 12 s), since no Box

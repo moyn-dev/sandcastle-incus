@@ -91,6 +91,13 @@ decisions live in `docs/adr/`. Newest first.
     token read before the next ask counts.
   - *A launcher whose record or budget cannot be read* is warned once until it reads again, as an unreadable
     grant is (`Trouble::Setup`), not on every pass.
+- **Round 11: the token is read under the lock.** `refresh_now` took the token the tick read before the ask, so
+  one with seconds left could run out while the ask waited for the Box's lock and still be sent, where a card
+  reads its token after it holds the lock. `refresh_now(launcher, record)` now takes no token: under the lock,
+  `Asker::Tick` reads `github::own_token_now` and fails without a request when there is none
+  (`a_token_that_runs_out_before_the_lock_is_held_is_never_sent`). The tick still reads the token before each Box,
+  to skip a launcher without one and to tell a new token from the one its waits were learned with. The test calls
+  `refresh_now` directly: nothing between the tick's read and the lock moves the test clock.
 
 ## 2026-12-24: The Kitchen patches laravel-rust-database 0.2.0 (#336)
 

@@ -213,8 +213,7 @@ impl Launcher {
             if self.hold.waits(now()) {
                 break;
             }
-            let (asked, spent) =
-                github::counted(pull_status::refresh_now(token, self.user.clone(), record.clone())).await;
+            let (asked, spent) = github::counted(pull_status::refresh_now(self.user.clone(), record.clone())).await;
             self.hold.spend(spent.requests, now());
             if !matches!(asked, Ok(Asked::Skipped))
                 && let Err(error) = tried(&record, &self.hold).await

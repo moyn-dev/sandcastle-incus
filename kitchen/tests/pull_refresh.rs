@@ -486,6 +486,33 @@ async fn an_expired_token_asks_nothing(app: Application) -> laravel::Result<()> 
     Ok(())
 }
 
+/// The tick's ask takes the launcher's token as it is once the Box's lock is held, as a card's
+/// does. Alice's token has two seconds left when the tick reads it for her Box, and runs out
+/// while the ask waits for the lock: the ask sends nothing with it.
+#[laravel::test(app = live_app)]
+async fn a_token_that_runs_out_before_the_lock_is_held_is_never_sent(app: Application) -> laravel::Result<()> {
+    let http = github_with_pull_21();
+    alice_through_github(&app).await;
+    let record = boxed("alice", "alice-kitchen-7", "issues", 7, "issues/7").await?;
+    let alice = User::first_where(User::login.eq("alice")).await?.expect("alice");
+
+    app.travel((8 * 3600 - 2).seconds());
+    assert!(
+        github::own_token_now(&alice).await?.is_some(),
+        "two seconds left when read"
+    );
+    app.travel(3.seconds());
+    let asked = pull_status::refresh_now(alice, record).await?;
+
+    assert!(
+        matches!(asked, pull_status::Asked::Failed(_)),
+        "no token once the lock is held"
+    );
+    assert_eq!(sent_to_repos(&http), 0, "the token that ran out is never sent");
+
+    Ok(())
+}
+
 /// A card's ask of Alice's Box holds its lock: the tick's ask of the Box, the same ask, waits its
 /// turn as a second card would, and sends nothing.
 #[laravel::test(app = live_app)]
