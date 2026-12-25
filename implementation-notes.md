@@ -5,6 +5,43 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-25: pull request status in the background, review 2 of PR #600: whole reads only (#554)
+
+- **The premise changed: the tick publishes a status only when it is one whole read, as the card reads it.** Two
+  reviews in a row found blockers that came from partial reads: sources carried forward with their old read times
+  and four pull requests a pass in rotation made a status mean "several reads of several ages", and every Warnings
+  rule that compares statuses of several Boxes broke in a new way each round (an older Box deciding after a newer
+  read, rotation starving a pull request, a refused source dated by a read that was not). Now a status always means
+  one read at its `checked_at`, whoever wrote it, so Warnings' open and close rules are back to those of before #554
+  (subtracted: `CheckSources`, `SourceRead`, `carried`, `with_sources`, `checks_read_at`, `DETAILS`,
+  `ChecksUnreadable`, the `Option` sources of `CheckAnswer`, and the refusal check in the warnings writer). The
+  review-1 entries below on sources, busy Boxes in parts and the undone write are superseded.
+- **A busy Box gets 25 s instead of being skipped.** An issue's Box with ten open pull requests is 44 requests one
+  after another; 10 s was too short. Skipping such Boxes would leave out exactly the ones most likely to fail. Ticks
+  never overlap, so a pass can run about 33 s; launchers stay 4 at once, one request each in flight.
+- **A Box starts only with 44 requests left in its launcher's budget, and the five-minute cap is 100.** A read cut
+  short by the budget publishes nothing, so starting one that cannot finish would waste its requests and could
+  starve the Box. 100 in any five minutes (twice a busy Box) keeps room for a second Box; the hourly 600 is
+  unchanged.
+- **The tick reads checks through the card's `pull-checks:` cache.** Finding 3: the card reused a pass for ten
+  minutes and stamped it as new, closing a failure the tick had read meanwhile. Either a per-pull-request read time
+  (a new field and a Warnings change) or one shared cache fixes it; the shared cache is the card's own read, so the
+  tick's read has the card's meaning, and the newest read of a pull request is what both reuse. Cost: a check rerun
+  on the same commit that fails shows within ten minutes, as on the card before.
+- **The two check requests are two `Asks` calls** (`pulls::statuses`, `pulls::check_runs`), so the reserve and the
+  rate limit are checked before each request. An answer without `x-ratelimit-remaining` stops the launcher for the
+  pass (simulated GitHub sends none and is exempt), and no wait shortens a longer one already known.
+- **The fence comes first, under the card's lock, and nothing is undone.** The repository answer and the status are
+  written only after the fence holds. A relaunch after the check leaves the status under the old Launch's key, which
+  is never read for the new one, and a refusal stored after it hides the status wherever it is read (card, Warnings
+  details, session page), so a rollback, and its missing ownership check, are not needed.
+- **The session page and the evaluation apply the launcher's stored refusal**, as the card does: the launcher sees no
+  pull request while it stands, another viewer still does (the card shows them theirs). The evaluation has no viewer
+  and its result is the launcher's to read, so it hides too.
+- **The old-key fallback needs `checked_at` at least 60 s after `launched_at`.** The bound is the card's ask-behind
+  deadline (`REFRESH_DEADLINE_SECONDS`, a `task::timeout` around the ask and its write; it runs in a background task,
+  so the 30 s request timeout does not bound it). A status checked within a minute of its Launch is asked again.
+
 ## 2026-12-24: pull request status in the background, review 1 of PR #600 (#554)
 
 - **A stored repository answer carries the time it was asked, not the time it was written.** `visibility::store`

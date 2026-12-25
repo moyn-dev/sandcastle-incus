@@ -22,9 +22,8 @@
 //!   no Box of its repository is left ([`PullsSeen::observes`]). A status lists ten pull requests
 //!   at most, so one that lists it not is no observation: the row is not seen and leaves the count.
 //!   The statuses are the ones the `pull-refresh` tick asks for with the launcher's own token
-//!   (#554), or a Box card with the person's (`pull_status::of`), whichever is newer. A pull
-//!   request whose checks no source could be read of counts as not listed, and one whose checks
-//!   rest on a source read earlier (`PullStatus::checks_read_at`) counts as seen then.
+//!   (#554), or a Box card with the person's (`pull_status::of`), whichever is newer: each is one
+//!   whole read of the Box's pull requests.
 //! - A row not seen for [`SHOWN_FOR`] is neither counted nor listed, without being closed: a Box
 //!   that answers again brings it back with its dismissal.
 
@@ -140,7 +139,7 @@ pub async fn shown(viewer: &mut Viewer<'_>) -> laravel::Result<Shown> {
         for (record, access) in &seen {
             // While the launcher's newest answer for the repository is a refusal, nothing GitHub
             // said of their Box is shown, as on its card (#554).
-            if refused(record).await? {
+            if visibility::denied(record.user_id, &record.target()?.repository).await? {
                 continue;
             }
             let Some(status) = pull_status::cached(record).await? else {
@@ -663,15 +662,6 @@ impl PullsSeen {
     }
 }
 
-/// Whether the launcher's newest answer for the Box's repository refuses them it
-/// (`visibility::stored`).
-async fn refused(record: &BoxRecord) -> laravel::Result<bool> {
-    match record.target() {
-        Ok(target) => visibility::denied(record.user_id, &target.repository).await,
-        Err(_) => Ok(false),
-    }
-}
-
 /// `owner/name` of a pull request's url, lower-case: `…/owner/name/pull/5`.
 fn repository_of(url: &str) -> Option<String> {
     let mut parts = url.trim_end_matches('/').rsplit('/');
@@ -688,11 +678,6 @@ async fn observe_pulls(records: &[&BoxRecord]) -> laravel::Result<PullsSeen> {
     for record in records {
         let repository = format!("{}/{}", record.owner, record.repo).to_ascii_lowercase();
         seen.repositories.insert(repository);
-        // A status of a launcher GitHub refused the repository says nothing: no row is seen or
-        // closed from it while the refusal stands (#554).
-        if refused(record).await? {
-            continue;
-        }
         let Some((status, at)) = pull_status::cached(record)
             .await?
             .and_then(|status| status.checked_at.filter(|_| !status.stale).map(|at| (status, at)))
@@ -700,13 +685,6 @@ async fn observe_pulls(records: &[&BoxRecord]) -> laravel::Result<PullsSeen> {
             continue;
         };
         for pull in status.pulls {
-            // Checks that may fail unseen, a source with no known read, say nothing of an open
-            // pull request (#554): it is as if this status did not list it. A merged or closed
-            // one is over whatever its checks.
-            let over = !matches!(pull.state, PullState::Open | PullState::Draft);
-            let Some(at) = pull.checks_read_at(at).or(over.then_some(at)) else {
-                continue;
-            };
             let url = pull.url.to_ascii_lowercase();
             if freshest.get(&url).is_none_or(|(known, _)| *known < at) {
                 freshest.insert(url, (at, pull));

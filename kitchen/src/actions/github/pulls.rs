@@ -49,14 +49,12 @@ pub struct CheckRun {
     pub conclusion: Option<String>,
 }
 
-/// What GitHub says of the checks on a commit, from two sources: each commit status's state
-/// (`error`, `failure`, `pending`, `success`) and the check runs. A source is `None` when GitHub
-/// refused it (`403` or `404`), as it does a GitHub App's user token without the `statuses` or
-/// `checks` permission: it was not read, which is not the same as no check (#554).
+/// What GitHub says of the checks on a commit: each commit status's state (`error`, `failure`,
+/// `pending`, `success`) and the check runs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CheckAnswer {
-    pub statuses: Option<Vec<String>>,
-    pub runs: Option<Vec<CheckRun>>,
+    pub statuses: Vec<String>,
+    pub runs: Vec<CheckRun>,
 }
 
 /// One submitted review, oldest first as GitHub lists them.
@@ -129,7 +127,7 @@ struct Runs {
     check_runs: Vec<CheckRun>,
 }
 
-fn statuses(response: &Response) -> laravel::Result<Vec<String>> {
+fn states(response: &Response) -> laravel::Result<Vec<String>> {
     #[derive(Deserialize)]
     struct Status {
         state: String,
@@ -148,33 +146,45 @@ fn statuses(response: &Response) -> laravel::Result<Vec<String>> {
         .collect())
 }
 
-/// The commit statuses and check runs on a commit. A source the token may not read (a GitHub
-/// App's user token without `checks` or `statuses`) is `None`, not an error.
-pub async fn checks(token: &Token, repository: &Repository, sha: &str) -> laravel::Result<CheckAnswer> {
+/// The state of each commit status on a commit, one request: none when the token may not read
+/// them.
+pub async fn statuses(token: &Token, repository: &Repository, sha: &str) -> laravel::Result<Vec<String>> {
     let api = match Source::of(token).await? {
         Source::Simulated(person) => {
             simulated::troubled(repository).await?;
-            return Ok(person.checks(repository, sha));
+            return Ok(person.checks(repository, sha).statuses);
         }
         Source::Live(api) => api,
     };
-
     let sha = path_encoded(sha);
-    let mut answer = CheckAnswer::default();
     let response = get(&api, token, &format!("/repos/{repository}/commits/{sha}/status"))
         .query([("per_page", "100")])
         .await?;
-    if !hidden(&response)? {
-        answer.statuses = Some(statuses(&response)?);
+    if hidden(&response)? {
+        return Ok(Vec::new());
     }
+
+    states(&response)
+}
+
+/// The check runs on a commit, one request: none when the token may not read them.
+pub async fn check_runs(token: &Token, repository: &Repository, sha: &str) -> laravel::Result<Vec<CheckRun>> {
+    let api = match Source::of(token).await? {
+        Source::Simulated(person) => {
+            simulated::troubled(repository).await?;
+            return Ok(person.checks(repository, sha).runs);
+        }
+        Source::Live(api) => api,
+    };
+    let sha = path_encoded(sha);
     let response = get(&api, token, &format!("/repos/{repository}/commits/{sha}/check-runs"))
         .query([("per_page", "100")])
         .await?;
-    if !hidden(&response)? {
-        answer.runs = Some(response.json::<Runs>()?.check_runs);
+    if hidden(&response)? {
+        return Ok(Vec::new());
     }
 
-    Ok(answer)
+    Ok(response.json::<Runs>()?.check_runs)
 }
 
 /// The reviews submitted on a pull request, oldest first.
@@ -312,8 +322,8 @@ impl<'a> AppReader<'a> {
         }
 
         Ok(Some(CheckAnswer {
-            statuses: Some(statuses(&response)?),
-            runs: Some(runs),
+            statuses: states(&response)?,
+            runs,
         }))
     }
 

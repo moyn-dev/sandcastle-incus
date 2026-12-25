@@ -402,10 +402,7 @@ impl SimulatedPerson {
     /// The checks on the head commit of the pull request whose number the commit's name gives.
     pub(super) fn checks(&self, repository: &Repository, sha: &str) -> CheckAnswer {
         let Some(number) = u64::from_str_radix(sha, 16).ok() else {
-            return CheckAnswer {
-                statuses: Some(Vec::new()),
-                runs: Some(Vec::new()),
-            };
+            return CheckAnswer::default();
         };
         let key = (repository.clone(), number);
         let (status, conclusion) = if self.failing.contains(&key) {
@@ -417,11 +414,11 @@ impl SimulatedPerson {
         };
 
         CheckAnswer {
-            statuses: Some(Vec::new()),
-            runs: Some(vec![CheckRun {
+            statuses: Vec::new(),
+            runs: vec![CheckRun {
                 status: status.to_owned(),
                 conclusion: conclusion.map(str::to_owned),
-            }]),
+            }],
         }
     }
 
