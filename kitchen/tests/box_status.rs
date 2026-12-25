@@ -806,12 +806,23 @@ async fn a_refusal_asked_after_a_slow_renewal_stands(app: Application) -> larave
         .with_cookies_from(&alice)
         .await
         .assert_json(json!({ "refreshing": true }));
-    laravel::task::sleep(200.milliseconds()).await;
     let card = cache::store("database")?.lock(
         &format!("box-status:{}:{}:refreshing", record.machine, record.target()?),
         2.minutes(),
     );
-    assert!(!card.acquire().await?, "the card's ask waits for the renewal");
+    // The card's ask runs in the background: wait until it holds the Box's lock, however long a
+    // loaded machine takes, then give it time to reach the renewal it waits for.
+    let mut waiting = false;
+    for _ in 0..1000 {
+        if !card.acquire().await? {
+            waiting = true;
+            break;
+        }
+        card.release().await?;
+        laravel::task::sleep(10.milliseconds()).await;
+    }
+    assert!(waiting, "the card's ask waits for the renewal");
+    laravel::task::sleep(200.milliseconds()).await;
 
     app.travel(3.seconds());
     visibility::store(

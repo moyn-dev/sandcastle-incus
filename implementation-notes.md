@@ -21,7 +21,14 @@ decisions live in `docs/adr/`. Newest first.
 - **An ask is dated after its token.** `asked` is taken right before the request to GitHub, not
   before the token: a grant's renewal can wait under its lock, and a refusal asked after it was
   dropped beside an allow another Box stored meanwhile. Same in `visibility`. Test:
-  `box_status::a_refusal_asked_after_a_slow_renewal_stands`.
+  `box_status::a_refusal_asked_after_a_slow_renewal_stands`. That test now waits for the card's ask
+  to hold the Box's lock, however long it takes, instead of a fixed 200 ms.
+- **A write that outlived its lock fails closed.** `visibility::store` compared and wrote under a
+  10 s lease, so a write stalled past it could put an allow over a newer refusal. Before writing it
+  checks the lease (`lock.refresh()`): when lost, an allow is dropped and a refusal kept.
+  Alternative: retry the compare until the lease holds. Rejected, because dropping a late allow only
+  hides until the next ask. Test: the unit `visibility::a_write_that_outlived_its_lock_fails_closed`
+  pins the rule; the lease loss itself cannot be stalled in the fakes.
 
 ## 2026-12-25: thieso2 chose A: decision 2 fails closed beside a teammate's status (#554)
 

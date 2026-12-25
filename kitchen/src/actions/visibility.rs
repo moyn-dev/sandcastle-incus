@@ -205,9 +205,8 @@ pub async fn store(
     let store = cache::store(STORE)?;
     let key = stored_key(user_id, repository);
     // Compared and written under one lock, so a slower ask never writes between the two.
-    store
-        .lock(&format!("{key}:writing"), WRITING_SECONDS.seconds())
-        .block(WRITING_SECONDS.seconds())
+    let lock = store.lock(&format!("{key}:writing"), WRITING_SECONDS.seconds());
+    lock.block(WRITING_SECONDS.seconds())
         .get(|| async {
             if stored(user_id, repository)
                 .await?
@@ -220,9 +219,19 @@ pub async fn store(
                 at: Timestamp::from(laravel::now()),
                 asked: Some(asked_at),
             };
+            if !writes(lock.refresh().await?, &stored) {
+                return Ok(());
+            }
             store.put(&key, &stored, STORED_DAYS.days()).await
         })
         .await
+}
+
+/// Whether an answer compared under the `:writing` lock is written. One whose write outlived the
+/// lock may race a newer answer, so it fails closed: an allow is dropped, and a refusal is kept,
+/// since a refusal over a newer allow only hides.
+fn writes(still_locked: bool, answer: &Stored) -> bool {
+    still_locked || answer.refuses()
 }
 
 /// GitHub's last answer for the person and repository, of any age. GitHub is not asked.
@@ -249,4 +258,28 @@ pub async fn allowed_since(user_id: u64, repository: &Repository, since: Timesta
     Ok(stored(user_id, repository)
         .await?
         .is_some_and(|stored| !stored.refuses() && stored.at >= since))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answer(access: RepositoryAccess) -> Stored {
+        Stored {
+            access,
+            at: Timestamp::UNIX_EPOCH,
+            asked: None,
+        }
+    }
+
+    #[test]
+    fn a_write_that_outlived_its_lock_fails_closed() {
+        assert!(writes(true, &answer(RepositoryAccess::Read)));
+        assert!(writes(true, &answer(RepositoryAccess::None)));
+        assert!(
+            !writes(false, &answer(RepositoryAccess::Read)),
+            "a late allow is dropped"
+        );
+        assert!(writes(false, &answer(RepositoryAccess::None)), "a late refusal is kept");
+    }
 }
