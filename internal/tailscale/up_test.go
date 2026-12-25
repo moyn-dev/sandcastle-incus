@@ -3,6 +3,7 @@ package tailscale
 import (
 	"context"
 	"encoding/json"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +22,7 @@ func TestPlanUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan.InstanceName != "sc2-acme-default" {
+	if plan.InstanceName != "sidecar" || plan.Tenant.InfraProject != "sc2-acme" {
 		t.Fatalf("InstanceName = %q", plan.InstanceName)
 	}
 	if len(plan.AdvertiseRoutes) != 1 || plan.AdvertiseRoutes[0] != "10.248.0.0/24" {
@@ -91,7 +92,7 @@ func TestPlanStatusAndParseStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan.InstanceName != "sc2-acme-default" {
+	if plan.InstanceName != "sidecar" || plan.Tenant.InfraProject != "sc2-acme" {
 		t.Fatalf("InstanceName = %q", plan.InstanceName)
 	}
 	result, err := ParseStatus("acme", plan.Tenant, []byte(`{
@@ -186,6 +187,70 @@ func TestPlanDown(t *testing.T) {
 	}
 }
 
+func TestPlansTargetTheSidecarInTheInfraProject(t *testing.T) {
+	ctx := context.Background()
+	admin := config.LoadAdminFromEnv()
+	store := tenantStoreForTest(t)
+	up, err := PlanUp(ctx, admin, store, UpRequest{Reference: "acme"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := PlanStatus(ctx, admin, store, StatusRequest{Reference: "acme"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	down, err := PlanDown(ctx, admin, store, DownRequest{Reference: "acme"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string][2]string{
+		"up":     {up.InstanceName, up.Tenant.InfraProject},
+		"status": {status.InstanceName, status.Tenant.InfraProject},
+		"down":   {down.InstanceName, down.Tenant.InfraProject},
+	} {
+		if target != [2]string{"sidecar", "sc2-acme"} {
+			t.Errorf("%s targets instance %q in project %q, want sidecar in sc2-acme", name, target[0], target[1])
+		}
+	}
+}
+
+func TestPlanUpPassesTheConvergeSettings(t *testing.T) {
+	for _, egress := range []bool{true, false} {
+		projects := v2TenantProjectsForTest("acme", "10.248.0.0/24")
+		if egress {
+			projects[0].Config[meta.KeyV2TailnetEgress] = "true"
+		}
+		plan, err := PlanUp(context.Background(), config.LoadAdminFromEnv(), tenant.MemoryStore{Projects: projects}, UpRequest{
+			Reference:     "acme",
+			AdvertiseTags: []string{DefaultAdvertiseTag},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec := strings.Join(ExecCommand(plan), " ")
+		acceptRoutes := "'--accept-routes=false'"
+		if egress {
+			acceptRoutes = "'--accept-routes=true'"
+		}
+		for _, want := range []string{
+			"'--advertise-routes=10.248.0.0/24'",
+			"'--accept-dns=false'",
+			acceptRoutes,
+			"'--advertise-tags=tag:sandcastle'",
+			"tailscale debug prefs",
+			"hn='sc2-acme'",
+			`"--hostname=$hn"`,
+		} {
+			if !strings.Contains(exec, want) {
+				t.Errorf("egress=%v: exec command lacks %s: %s", egress, want, exec)
+			}
+		}
+		if display := strings.Join(plan.Command, " "); !strings.Contains(display, acceptRoutes[1:len(acceptRoutes)-1]) || !strings.Contains(display, "--hostname=<current, else sc2-acme>") {
+			t.Errorf("egress=%v: displayed command = %s", egress, display)
+		}
+	}
+}
+
 func tenantStoreForTest(t *testing.T) tenant.MemoryStore {
 	t.Helper()
 	return tenant.MemoryStore{Projects: v2TenantProjectsForTest("acme", "10.248.0.0/24")}
@@ -205,5 +270,26 @@ func v2TenantProjectsForTest(name, cidr string) []tenant.IncusProject {
 	return []tenant.IncusProject{
 		{Name: "sc2-" + name, Config: config(meta.KindInfra)},
 		{Name: "sc2-" + name + "-default", Config: config(meta.KindV2Project)},
+	}
+}
+
+// TestUpHostnameReadback runs the exec script's hostname step in sh: the
+// sidecar's current hostname from its (tab-indented) prefs, else the infra
+// project name.
+func TestUpHostnameReadback(t *testing.T) {
+	script := ExecCommand(UpPlan{AdvertiseRoutes: []string{"10.248.0.0/24"}, DefaultHostname: "sc2-acme"})[2]
+	step := script[strings.Index(script, "hn=$("):strings.Index(script, "; exec ")]
+	for prefs, want := range map[string]string{
+		`printf '{\n\t"ControlURL": "x",\n\t"Hostname": "big-acme",\n\t"WantRunning": true\n}\n'`: "big-acme",
+		"false": "sc2-acme",
+	} {
+		run := strings.Replace(step, "tailscale debug prefs", prefs, 1) + `; printf %s "$hn"`
+		out, err := exec.Command("sh", "-c", run).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(out) != want {
+			t.Errorf("hostname = %q, want %q", out, want)
+		}
 	}
 }
