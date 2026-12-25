@@ -16588,9 +16588,13 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
 ## 2026-12-25: where a Workstation's task waits for approval (#626)
 
 - **Cause, measured on two scratch T3 0.1.17 servers on loopback.** A task a Workstation sends to a linked Box runs
-  at the sending thread's mode, capped by the access; `delegate_task` without `runtimeMode` inherits it and a broader
-  one is refused. T3 does not relay the remote child's approval (the parent sees `pendingApproval: null`). The Box's
-  settings play no part. The table is in the issue's comment.
+  at a mode never broader than the sending thread's or the access: without `runtimeMode` the parent's mode is the
+  ceiling, and a broader named mode is refused. The parent's `delegate_task` result carries no pending approval
+  (`pendingApproval: null`). The Box's settings played no part in the measured cases (T3 also lets a Box's project
+  default or provider narrow the mode). The table is in the issue's comment.
+- **The copy stays short and claims only the ceiling**, not T3's full choice of mode (project default, provider
+  capabilities), and only that the sending thread does not get approvals, not where else T3 shows them: four
+  reviews found each more detailed rule incomplete against T3's source.
 - **Kitchen side is text only**, as the coordinator decided: Settings, `docs/usage.html`, `kitchen/AGENTS.md` and a
   dated correction in ADR-0009's facts. Alternatives: have the Launch set a Box default mode (rejected: the child's
   mode comes from the parent, not from a Box default), or a Kitchen-side relay of approvals (rejected: it would
