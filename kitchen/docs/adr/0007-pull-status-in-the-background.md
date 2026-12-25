@@ -160,15 +160,22 @@ repositories' checks:
    Nothing stored, a refusal or an older allow hides. The filter is in the
    readers only: no row is closed and no dismissal changes, so a warning comes
    back as it was, dismissed or not, once an allow does.
-   - **Warnings** (`warnings::count`, `shown`, "Dismiss all"): a failing pull
+   - **Warnings** (`warnings::count`, `shown`, "Dismiss all", "Show them
+     again"): a failing pull
      request row is shown when a status of some Box of the launcher lists it
      and that Box's repository has an allow younger than 10 minutes
      (`warnings::ALLOWED_FOR`). Another readable Box of the launcher keeps a
      row shown that a refused one also lists, and a renamed repository is
-     judged by the Box's stored name, not the pull request's URL. Dismiss all
-     dismisses only what is shown. The window outlasts the tick's cadence
-     (a running Box is asked every 2 minutes, about 6 in the documented
-     queue), so an active launcher's warnings do not flicker; a launcher
+     judged by the Box's stored name, not the pull request's URL. "Dismiss
+     all" dismisses and "Show them again" undismisses only what is shown, so
+     a hidden row keeps its dismissal either way. The window outlasts the
+     tick's cadence (a running Box is asked every 2 minutes, about 6 in the
+     documented queue), so an active launcher's warnings do not flicker. The
+     tick judges a Box by the launcher's own read
+     (`pull_status::launcher_read_at`: the status, no later than their allow),
+     not by the status's age: a teammate's open card keeps the shared status
+     fresh, and the tick still asks with the launcher's token every 2 minutes,
+     as for a Box nobody views, so their allow is renewed. A launcher
      without a token (signed out, app mode after a restart) or in a long
      backoff loses the warning until their next ask.
    - **The card** (`pull_status::of`): a fresh status (under 20 s) is given to
@@ -255,7 +262,9 @@ repositories' checks:
   private repository's checks, and the card and the tick show `checks: none`
   as before. The card does not tell "not granted" from "no checks"; the
   App's page (`/admin/github-app`, `sc kitchen github-app`) does: it asks
-  GitHub what the App asks for now (`GET /app`) and, once the App asks,
+  GitHub what the App asks for now (`GET /app`, waited for 5 s at most,
+  beside the installation sync and every repository the page asks about, so
+  it adds no time to them) and, once the App asks,
   names each installation that has not granted them. The card and the tick
   read with people's sign-in tokens, so on a Kitchen deployed with a
   separate sign-in App (`--github-client-id`) that App needs both

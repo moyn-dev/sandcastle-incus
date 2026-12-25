@@ -149,6 +149,36 @@ async fn the_tick_refreshes_a_running_box_and_the_warnings_count_shows_its_faili
     Ok(())
 }
 
+/// A teammate's open card asks for the shared status every 45 seconds, so it is never stale. The
+/// tick still asks with the launcher's token as their allow ages, so their warning stays past
+/// `warnings::ALLOWED_FOR` for as long as the teammate keeps the card open (ADR-0007).
+#[laravel::test(app = simulated_app)]
+async fn a_teammates_card_keeps_no_launchers_allow_from_being_renewed(app: Application) -> laravel::Result<()> {
+    let ivy = simulated_sign_in(&app, "ivy-refresh", "moyn-dev/kitchen#12").await;
+    let record = boxed("ivy-refresh", "ivy-kitchen-12", "pull", 12, "simulated/12").await?;
+    let _processes = listed(&["ivy-kitchen-12"], &[]).await;
+    app.tick("pull-refresh").await?;
+    app.tick("warnings").await?;
+    assert_eq!(warnings_count(&app, &ivy).await, 1);
+
+    let key = format!("box-status:{}:{}", record.machine, record.target()?);
+    for _ in 0..12 {
+        app.travel(1.minutes());
+        let mut teammates = status_of("ivy-kitchen-12").await?.expect("kept");
+        teammates.checked_at = Some(Timestamp::from(laravel::now()));
+        cache::store("database")?.put(&key, &teammates, 7.days()).await?;
+        app.tick("pull-refresh").await?;
+        app.tick("warnings").await?;
+    }
+    assert_eq!(
+        warnings_count(&app, &ivy).await,
+        1,
+        "12 minutes on, her allow is renewed"
+    );
+
+    Ok(())
+}
+
 #[laravel::test(app = switched_off_app)]
 async fn switched_off_the_tick_asks_github_nothing(app: Application) -> laravel::Result<()> {
     let http = github_with_pull_21();

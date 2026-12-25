@@ -235,6 +235,21 @@ fn allows_fresh(answer: Option<visibility::Stored>) -> bool {
     answer.is_some_and(|answer| !answer.refuses() && now().duration_since(answer.at).as_secs() < OWN_ALLOW_SECONDS)
 }
 
+/// When the launcher last read the Box's status with their own token (ADR-0007): its last check,
+/// but no later than their newest allow of the repository, since another viewer's ask may have
+/// written it since. No status, nothing stored or a refusal is never. The `pull-refresh` tick
+/// asks again once this ages, so a teammate's open card, which keeps the status fresh, never
+/// keeps the launcher's allow from being renewed.
+pub async fn launcher_read_at(record: &BoxRecord) -> laravel::Result<Option<Timestamp>> {
+    let allowed_at = visibility::stored(record.user_id, &record.target()?.repository)
+        .await?
+        .filter(|answer| !answer.refuses())
+        .map(|answer| answer.at);
+    let checked_at = cached(record).await?.and_then(|status| status.checked_at);
+
+    Ok(checked_at.min(allowed_at))
+}
+
 /// The status as `withheld` leaves it, marked `github_hidden`, and without the title and issue
 /// state the Kitchen recorded for a launcher GitHub refused the repository.
 fn hidden_if(denied: bool, withheld: bool, status: BoxStatus) -> BoxStatus {

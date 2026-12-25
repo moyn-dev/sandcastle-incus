@@ -1003,6 +1003,33 @@ async fn a_refused_launcher_sees_no_failing_pull_request_and_its_dismissal_survi
     Ok(())
 }
 
+/// "Show them again" shows only what the person may see now: a failing pull request hidden by a
+/// refusal keeps its dismissal, so it is still dismissed once GitHub allows her again.
+#[laravel::test(app = simulated_app)]
+async fn show_them_again_keeps_a_hidden_dismissal(app: Application) -> laravel::Result<()> {
+    let ada = sign_in(&app, &ada_with_pull(true)).await;
+    let (record, _) = launched_box("ada", "demo", 1).await?;
+    let answer: Answer = Arc::new(Mutex::new(t3(json!([]))));
+    let _processes = sandcastle_of(&fleet(&["ada-demo-1"]), &answer);
+    card(&app, &ada, &record).await;
+    app.tick("warnings").await?;
+    let failing = ids(&app, &ada).await;
+    dismiss(&app, &ada, failing[0]).await.assert_redirect_to("/warnings");
+
+    ada_may(&record, "moyn-dev/demo", RepositoryAccess::None).await?;
+    assert_eq!(dismissed(&app, &ada).await, 0);
+    app.delete("/warnings/dismissals")
+        .with_cookies_from(&ada)
+        .await
+        .assert_redirect_to("/warnings");
+
+    ada_may(&record, "moyn-dev/demo", RepositoryAccess::Write).await?;
+    assert_eq!(count(&app, &ada).await, 0, "still dismissed");
+    assert_eq!(dismissed(&app, &ada).await, 1);
+
+    Ok(())
+}
+
 /// The count cannot ask GitHub, so a failing pull request counts only on an allow of the
 /// launcher's from the last 10 minutes (`warnings::ALLOWED_FOR`): with none, or nothing stored,
 /// it is hidden until a card or the background refresh asks again with her token.

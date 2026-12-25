@@ -7,7 +7,8 @@
 //! was open: the same lock, deadline, repository check, keys and failure handling. It adds only:
 //!
 //! - **Which Boxes.** Running Boxes of the kept listing (`sc::kept`, never a new `sc ls`) whose
-//!   status is older than [`STALE_SECONDS`] and that it did not ask about within as long, the
+//!   launcher's own read ([`pull_status::launcher_read_at`]: the status, no later than their
+//!   allow) is older than [`STALE_SECONDS`] and that it did not ask about within as long, the
 //!   longest unread or untried first: at most [`PER_PASS`] a pass, [`PER_LAUNCHER`] of one launcher, [`IN_FLIGHT`]
 //!   launchers at once. No Box is started once the pass is [`PASS_SECONDS`] old.
 //! - **When.** Only where the launcher's card would ask now ([`pull_status::card_would_ask`]: no
@@ -49,7 +50,7 @@ use crate::config::pull_refresh::PullRefresh;
 use crate::models::{BoxRecord, User};
 
 const STORE: &str = "database";
-/// A status younger than this is not asked for again, nor a Box asked about within as long.
+/// A launcher's read younger than this is not asked for again, nor a Box asked about within as long.
 pub const STALE_SECONDS: i64 = 120;
 /// Boxes asked about in one pass.
 pub const PER_PASS: usize = 8;
@@ -118,13 +119,15 @@ async fn picked(now: Timestamp) -> laravel::Result<Vec<Launcher>> {
         if !running.contains(&record.machine) || record.target().is_err() {
             continue;
         }
-        let checked_at = pull_status::cached(&record).await?.and_then(|status| status.checked_at);
-        if checked_at.is_some_and(|at| younger(at, now)) {
+        // The launcher's own read, not the status's age: a teammate's card keeps the status fresh
+        // while the launcher's allow, which shows them its warnings, ages (ADR-0007).
+        let read_at = pull_status::launcher_read_at(&record).await?;
+        if read_at.is_some_and(|at| younger(at, now)) {
             continue;
         }
         let tried: Option<Tried> = store.get(&tried_key(&record)).await.unwrap_or(None);
         // By the last read or try, so a Box whose ask keeps failing waits behind the others.
-        due.push((checked_at.max(tried.as_ref().map(|tried| tried.at)), tried, record));
+        due.push((read_at.max(tried.as_ref().map(|tried| tried.at)), tried, record));
     }
     due.sort_by_key(|(last, _, record)| (*last, record.id));
 

@@ -109,6 +109,38 @@ decisions live in `docs/adr/`. Newest first.
   emailed and must approve, and until then the installation "will continue to
   use the old permissions" ("Choosing permissions for a GitHub App",
   "Approving updated permissions for a GitHub App").
+- **Review round 2: the tick judges the launcher's read, not the status's
+  age.** A teammate's open card refreshes the shared status every 45 s, and
+  the tick skipped any status under 2 minutes old, so a readable launcher's
+  allow aged past `ALLOWED_FOR` and their warning vanished. The tick now uses
+  `pull_status::launcher_read_at` (the status's check time, no later than the
+  launcher's allow; a refusal or nothing stored is never) for the skip and
+  the queue order. The tried key still limits each Box to one ask per 2
+  minutes, so a teammate's card adds no GitHub calls beyond what a Box nobody
+  views costs. A refused launcher whose teammate keeps the status fresh is
+  now asked about every 2 minutes too, which lifts the refusal once access
+  returns. Alternatives: renewing the allow from a teammate's ask (another
+  person's answer) or a separate allow-only ask (a second write path, the
+  premise ADR-0007 removed). `card_would_ask` keeps its own 20 s/80 s rule:
+  one timestamp for both would make the launcher's own card re-ask up to
+  60 s early.
+- **"Show them again" changes only rows shown.** It cleared every open
+  dismissal, hidden ones too, so a warning hidden by lost access came back
+  undismissed with the access. It now applies the same `Allowed` filter as
+  "Dismiss all".
+- **`GET /app` overlaps the whole page, not only the sync.** Joined with the
+  sync alone, a 5 s stall delayed the repository asks that follow the sync.
+  `status` now runs the sync, the uncovered-repository asks and the
+  installations' repository asks in one future joined with `GET /app`;
+  `missing` is split into the sentences that need `GET /app` (no GitHub) and
+  `uncovered` (asks). The ask order, and so which 25 repositories are asked,
+  is unchanged. The HTTP fake answers synchronously and cannot stall, so this
+  is verified by construction, not by a timing test.
+- **Funnel left as it is.** The cumulative funnel counts every merged task
+  under "Checks green", readable or not. It shows no check result beyond the
+  merge the admin already sees, and changing it would make the funnel
+  non-cumulative.
+
 ## 2026-12-25: the pull-refresh tick logs each launcher's pass (#554)
 
 - **One INFO line per launcher per pass**, after their asks end, plus one totals line per pass. The totals line is cheap (the launchers' summaries are already collected by the stream), so it is in. Both are left out when nothing was due, so an idle Kitchen adds no line every 10 seconds; a launcher picked but left with no Box (all gated) is left out too.

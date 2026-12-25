@@ -311,9 +311,17 @@ pub async fn dismiss(user: &User, which: Dismiss) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Shows the person's dismissed warnings again: those still open.
+/// Shows the person's dismissed warnings again: those still open that they may see now. A hidden
+/// pull request's row keeps its dismissal, as "Dismiss all" leaves it undismissed (ADR-0007).
 pub async fn restore(user: &User) -> laravel::Result<()> {
-    update!(Warning::query().filter(Warning::user_id.eq(user.id) & Warning::closed_at.is_null()) {
+    let now = Timestamp::from(laravel::now());
+    let rows = Warning::query()
+        .filter(Warning::user_id.eq(user.id) & Warning::closed_at.is_null() & Warning::dismissed_at.is_not_null())
+        .get()
+        .await?;
+    let allowed = Allowed::of(user.id, &rows, now).await?;
+    let ids: Vec<u64> = allowed.shown(rows).iter().map(|row| row.id).collect();
+    update!(Warning::query().filter(Warning::id.is_in(ids)) {
         dismissed_at: None::<Timestamp>,
     })
     .await?;
