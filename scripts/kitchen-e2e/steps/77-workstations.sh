@@ -25,22 +25,23 @@ WS_REPO=acme/widgets
 
 # ws_rule <jar> <scope> <subject> <W-n|none>: make or change a rule.
 ws_rule() {
-  # TODO(#612 R3): the route and fields are a guess at R3's: POST /settings/workstations/rules with scope
-  # (repository|owner|everything_else), subject (owner/repo, owner, or empty) and workstation (W-<n>, or none for
-  # Don't link). Fix them here once R3 lands.
-  rc_of browser "post $1 /settings/workstations/rules -d scope=$2 -d subject=$3 -d workstation=$4"
+  # R3's route (kitchen/src/http/handlers/workstation_rules.rs): POST /settings/workstation-rules with scope
+  # (repository|owner|everything_else), subject and workstation_id (the number of W-<n>, empty for Don't link).
+  # Saving a subject that has a rule changes its target.
+  local id=${4#W-}; [ "$4" = none ] && id=''
+  rc_of browser "post $1 /settings/workstation-rules -d scope=$2 -d subject=$3 -d workstation_id=$id"
   matches "$out" '^(200|204|30[23]) ' "the rule $2 $3 -> $4"
 }
 
 # ws_rule_delete <jar> <scope> <subject>: remove a rule. Used by the cleanup, so it never fails.
 ws_rule_delete() {
-  # TODO(#612 R3): a guess at R3's route: DELETE /settings/workstations/rules with scope and subject.
-  browser "post $1 /settings/workstations/rules -X DELETE -d scope=$2 -d subject=$3" || true
+  # Rules are deleted by id; the cleanup sets the subject to Don't link instead, which links nothing.
+  browser "post $1 /settings/workstation-rules -d scope=$2 -d subject=$3 -d workstation_id=" || true
 }
 
 # ws_remove <jar> <W-n>: remove a Workstation in Settings.
 ws_remove() {
-  # TODO(#612 R3): a guess at R3's route: DELETE /settings/workstations/{W-n}.
+  # R3's route: DELETE /settings/workstations/{W-n} (kitchen/src/http/handlers/workstations.rs).
   rc_of browser "post $1 /settings/workstations/$2 -X DELETE"
   matches "$out" '^(200|204|30[23]) ' "removing $2"
 }
