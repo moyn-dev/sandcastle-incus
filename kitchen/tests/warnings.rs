@@ -7,7 +7,8 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
-use app::actions::{pull_status, warnings};
+use app::actions::github::RepositoryAccess;
+use app::actions::{pull_status, visibility, warnings};
 use app::models::{BoxActivitySample, BoxRecord, Warning};
 use laravel::cache;
 use laravel::model::row;
@@ -933,6 +934,177 @@ async fn a_failure_older_than_the_pass_that_closed_it_opens_nothing(app: Applica
     let ada = sign_in(&app, &ada_with_pull(true)).await;
     next_round(&app, &ada, &[&second]).await?;
     assert_eq!(count(&app, &ada).await, 1);
+
+    Ok(())
+}
+
+/// What GitHub last said of Ada and `repository`, as a live ask with her token stores it.
+async fn ada_may(record: &BoxRecord, repository: &str, access: RepositoryAccess) -> laravel::Result<()> {
+    visibility::store(record.user_id, &repository.parse()?, access).await
+}
+
+/// The number of Ada's warnings the page says are dismissed.
+async fn dismissed(app: &Application, person: &TestResponse) -> Value {
+    app.get("/warnings")
+        .with_cookies_from(person)
+        .await
+        .assert_inertia()
+        .prop("dismissed")
+        .cloned()
+        .unwrap()
+}
+
+/// thieso2's decision on PR #611 (ADR-0007): a launcher whose last answer for the repository is a
+/// refusal sees no failing pull request warning of it, counted, listed or dismissed by "all". The
+/// row and its dismissal stay: once GitHub allows her again, the warning is back as it was.
+#[laravel::test(app = simulated_app)]
+async fn a_refused_launcher_sees_no_failing_pull_request_and_its_dismissal_survives(
+    app: Application,
+) -> laravel::Result<()> {
+    let ada = sign_in(&app, &ada_with_pull(true)).await;
+    let (record, _) = launched_box("ada", "demo", 1).await?;
+    let answer: Answer = Arc::new(Mutex::new(t3(json!([]))));
+    let _processes = sandcastle_of(&fleet(&["ada-demo-1"]), &answer);
+    card(&app, &ada, &record).await;
+    app.tick("warnings").await?;
+    let failing = ids(&app, &ada).await;
+    assert_eq!(failing.len(), 1);
+
+    ada_may(&record, "moyn-dev/demo", RepositoryAccess::None).await?;
+    app.tick("warnings").await?;
+    assert_eq!(count(&app, &ada).await, 0);
+    assert!(listed(&app, &ada).await.is_empty());
+    app.get("/warnings")
+        .with_cookies_from(&ada)
+        .await
+        .assert_dont_see("demo/pull/5");
+    app.post("/warnings/dismissals")
+        .with_cookies_from(&ada)
+        .json(json!({ "all": true }))
+        .await;
+    assert!(
+        Warning::find(failing[0]).await?.unwrap().dismissed_at.is_none(),
+        "not dismissed unseen"
+    );
+    assert!(
+        Warning::find(failing[0]).await?.unwrap().closed_at.is_none(),
+        "the row stays open"
+    );
+
+    ada_may(&record, "moyn-dev/demo", RepositoryAccess::Write).await?;
+    assert_eq!(ids(&app, &ada).await, failing, "back as it was");
+    dismiss(&app, &ada, failing[0]).await.assert_redirect_to("/warnings");
+    ada_may(&record, "moyn-dev/demo", RepositoryAccess::None).await?;
+    assert_eq!(dismissed(&app, &ada).await, 0);
+    ada_may(&record, "moyn-dev/demo", RepositoryAccess::Write).await?;
+    assert_eq!(count(&app, &ada).await, 0, "still dismissed");
+    assert_eq!(dismissed(&app, &ada).await, 1);
+
+    Ok(())
+}
+
+/// The count cannot ask GitHub, so a failing pull request counts only on an allow of the
+/// launcher's from the last 10 minutes (`warnings::ALLOWED_FOR`): with none, or nothing stored,
+/// it is hidden until a card or the background refresh asks again with her token.
+#[laravel::test(app = simulated_app)]
+async fn a_failing_pull_request_counts_only_on_a_recent_allow_of_the_launcher(app: Application) -> laravel::Result<()> {
+    let ada = sign_in(&app, &ada_with_pull(true)).await;
+    let (record, _) = launched_box("ada", "demo", 1).await?;
+    let answer: Answer = Arc::new(Mutex::new(t3(json!([]))));
+    let _processes = sandcastle_of(&fleet(&["ada-demo-1"]), &answer);
+    card(&app, &ada, &record).await;
+    app.tick("warnings").await?;
+    assert_eq!(count(&app, &ada).await, 1);
+
+    app.travel(9.minutes());
+    app.tick("warnings").await?;
+    assert_eq!(count(&app, &ada).await, 1, "an allow 9 minutes old");
+    app.travel(2.minutes());
+    app.tick("warnings").await?;
+    assert_eq!(count(&app, &ada).await, 0, "an allow 11 minutes old");
+
+    let ada = sign_in(&app, &ada_with_pull(true)).await;
+    card(&app, &ada, &record).await;
+    assert_eq!(count(&app, &ada).await, 1, "her card asked again");
+    cache::store("database")?
+        .forget(&format!("repository-access:{}:moyn-dev/demo", record.user_id))
+        .await?;
+    assert_eq!(count(&app, &ada).await, 0, "nothing stored");
+
+    Ok(())
+}
+
+/// The answer is the one stored under the Box's own repository, as the card's ask stores it:
+/// after a rename, the pull request's url names the new name, and the Box's allow of the old one
+/// shows it, while a refusal of the old one hides it.
+#[laravel::test(app = simulated_app)]
+async fn a_renamed_repository_is_judged_by_the_boxs_own_repository(app: Application) -> laravel::Result<()> {
+    let ada = sign_in(&app, &ada_with_pull(true)).await;
+    let (record, _) = launched_box("ada", "demo", 1).await?;
+    let answer: Answer = Arc::new(Mutex::new(t3(json!([]))));
+    let _processes = sandcastle_of(&fleet(&["ada-demo-1"]), &answer);
+    card(&app, &ada, &record).await;
+    let mut status = pull_status::cached(&record).await?.expect("cached");
+    status.pulls[0].url = status.pulls[0].url.replace("/demo/", "/renamed/");
+    cache::store("database")?
+        .put(
+            &format!("box-status:{}:{}", record.machine, record.target()?),
+            &status,
+            7.days(),
+        )
+        .await?;
+    ada_may(&record, "moyn-dev/renamed", RepositoryAccess::None).await?;
+    app.tick("warnings").await?;
+    assert_eq!(count(&app, &ada).await, 1, "the Box's allow of moyn-dev/demo");
+    assert_eq!(
+        open_rows().await?[0].subject,
+        "https://github.com/moyn-dev/renamed/pull/5"
+    );
+
+    ada_may(&record, "moyn-dev/demo", RepositoryAccess::None).await?;
+    assert_eq!(count(&app, &ada).await, 0, "the Box's refusal of moyn-dev/demo");
+
+    Ok(())
+}
+
+/// A refused Box of the launcher hides nothing that another Box of hers, whose repository GitHub
+/// allows her, lists: a stopped Box still on the repository's old name, refused, beside a running
+/// one on its new name.
+#[laravel::test(app = simulated_app)]
+async fn another_readable_box_of_the_launcher_shows_what_a_refused_one_lists(app: Application) -> laravel::Result<()> {
+    let ada = sign_in(&app, &ada_with_pull(true)).await;
+    let (first, second) = two_boxes_on_one_branch().await?;
+    let machines = fleet(&["ada-demo-1", "ada-demo-2"]);
+    let answer: Answer = Arc::new(Mutex::new(t3(json!([]))));
+    let _processes = sandcastle_of(&machines, &answer);
+    next_round(&app, &ada, &[&first, &second]).await?;
+    assert_eq!(count(&app, &ada).await, 1);
+
+    machines.lock().unwrap()[0].1 = "stopped";
+    let status = pull_status::cached(&first).await?.expect("cached");
+    laravel::db::query!("UPDATE boxes SET repo = 'old-demo' WHERE id = {first.id}")
+        .update()
+        .await?;
+    let first = BoxRecord::find(first.id).await?.expect("a Box");
+    cache::store("database")?
+        .put(
+            &format!("box-status:{}:{}", first.machine, first.target()?),
+            &status,
+            7.days(),
+        )
+        .await?;
+    ada_may(&first, "moyn-dev/old-demo", RepositoryAccess::None).await?;
+    app.tick("warnings").await?;
+    assert_eq!(count(&app, &ada).await, 1, "Box 2 is allowed and lists it");
+    app.get("/warnings")
+        .with_cookies_from(&ada)
+        .await
+        .assert_inertia()
+        .equals("warnings.0.machine", second.machine.as_str())
+        .etc();
+
+    ada_may(&second, "moyn-dev/demo", RepositoryAccess::None).await?;
+    assert_eq!(count(&app, &ada).await, 0, "no allowed Box lists it");
 
     Ok(())
 }

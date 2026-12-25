@@ -40,12 +40,17 @@ use crate::actions::dashboard;
 use crate::actions::health::Health;
 use crate::actions::live::Live;
 use crate::actions::pull_status::{self, Checks, PullState, PullStatus};
-use crate::actions::visibility::Viewer;
+use crate::actions::visibility::{self, Viewer};
 use crate::models::{BoxId, BoxRecord, User, Warning, WarningKind};
 
 /// A row the tick has not seen for this long is not counted or listed: its Box stopped
 /// answering, or no status lists its pull request failing any more.
 pub const SHOWN_FOR: SignedDuration = SignedDuration::from_mins(2);
+
+/// How old the launcher's last allow of a Box's repository may be for the Box's failing pull
+/// requests to count (ADR-0007). The `pull-refresh` tick asks a running Box's repository with
+/// their token about every 2 minutes, so this outlasts its queue.
+pub const ALLOWED_FOR: SignedDuration = SignedDuration::from_mins(10);
 
 /// What the Warnings page shows of one occurrence: the row, with what the caches say of it now.
 /// Every detail is `None` when the caches no longer say it, and the row is listed all the same,
@@ -102,14 +107,65 @@ fn shown_query(user: &User, now: Timestamp) -> db::Builder<Warning> {
         .filter(Warning::user_id.eq(user.id) & Warning::closed_at.is_null() & Warning::last_seen_at.ge(now - SHOWN_FOR))
 }
 
-/// The number of warnings not dismissed, for the navigation: one count of rows.
+/// The number of warnings not dismissed, for the navigation. GitHub is not asked.
 pub async fn count(user: &User) -> laravel::Result<u64> {
     let now = Timestamp::from(laravel::now());
-
-    shown_query(user, now)
+    let rows = shown_query(user, now)
         .filter(Warning::dismissed_at.is_null())
-        .count()
-        .await
+        .get()
+        .await?;
+
+    Ok(Allowed::of(user.id, &rows, now).await?.shown(rows).len() as u64)
+}
+
+/// The failing pull requests the person may see now (ADR-0007): those that a status of a Box of
+/// theirs lists, whose repository, as the Box stores it, GitHub allowed them by a live ask with
+/// their token within [`ALLOWED_FOR`]. Nothing stored, a refusal or an older allow hides a Box's.
+/// Rows and dismissals stay as they are: a hidden warning shows again, dismissed or not, once an
+/// allow does.
+struct Allowed {
+    /// The Boxes whose statuses may say how a pull request stands.
+    boxes: HashSet<u64>,
+    /// The failing pull request rows among those given that no such status lists.
+    hidden: HashSet<u64>,
+}
+
+impl Allowed {
+    /// Reads nothing when no row is a failing pull request.
+    async fn of(user_id: u64, rows: &[Warning], now: Timestamp) -> laravel::Result<Self> {
+        let mut allowed = Self {
+            boxes: HashSet::new(),
+            hidden: HashSet::new(),
+        };
+        if !rows.iter().any(|row| row.kind == WarningKind::FailingPull) {
+            return Ok(allowed);
+        }
+        let mut listed = HashSet::new();
+        for record in BoxRecord::query().filter(BoxRecord::user_id.eq(user_id)).get().await? {
+            let Ok(target) = record.target() else {
+                continue;
+            };
+            if !visibility::allowed_since(user_id, &target.repository, now - ALLOWED_FOR).await? {
+                continue;
+            }
+            if let Some(status) = pull_status::cached(&record).await? {
+                listed.extend(status.pulls.iter().map(|pull| pull.url.to_ascii_lowercase()));
+            }
+            allowed.boxes.insert(record.id);
+        }
+        allowed.hidden = rows
+            .iter()
+            .filter(|row| row.kind == WarningKind::FailingPull && !listed.contains(&row.subject))
+            .map(|row| row.id)
+            .collect();
+
+        Ok(allowed)
+    }
+
+    /// The rows the person may see.
+    fn shown(&self, rows: Vec<Warning>) -> Vec<Warning> {
+        rows.into_iter().filter(|row| !self.hidden.contains(&row.id)).collect()
+    }
 }
 
 /// The warnings the count counts, each with what the caches say of it now, and the number
@@ -118,9 +174,10 @@ pub async fn count(user: &User) -> laravel::Result<u64> {
 /// Boxes, so visibility and redaction are the Dashboard's.
 pub async fn shown(viewer: &mut Viewer<'_>) -> laravel::Result<Shown> {
     let now = Timestamp::from(laravel::now());
-    let (dismissed, rows): (Vec<Warning>, Vec<Warning>) = shown_query(viewer.user, now)
-        .get()
-        .await?
+    let rows = shown_query(viewer.user, now).get().await?;
+    let allowed = Allowed::of(viewer.user.id, &rows, now).await?;
+    let (dismissed, rows): (Vec<Warning>, Vec<Warning>) = allowed
+        .shown(rows)
         .into_iter()
         .partition(|row| row.dismissed_at.is_some());
     let seen = box_list::seen(viewer, View::Mine).await?;
@@ -135,7 +192,7 @@ pub async fn shown(viewer: &mut Viewer<'_>) -> laravel::Result<Shown> {
     }
     let mut pulls: BTreeMap<String, (Timestamp, PullStatus, &BoxRecord, bool)> = BTreeMap::new();
     if rows.iter().any(|row| row.kind == WarningKind::FailingPull) {
-        for (record, access) in &seen {
+        for (record, access) in seen.iter().filter(|(record, _)| allowed.boxes.contains(&record.id)) {
             let Some(status) = pull_status::cached(record).await? else {
                 continue;
             };
@@ -237,7 +294,14 @@ pub async fn dismiss(user: &User, which: Dismiss) -> laravel::Result<()> {
             }
         }
         Dismiss::All => {
-            update!(shown_query(user, now).filter(Warning::dismissed_at.is_null()) {
+            // Only what the count counts: a hidden pull request's row keeps its dismissal as it is.
+            let rows = shown_query(user, now)
+                .filter(Warning::dismissed_at.is_null())
+                .get()
+                .await?;
+            let allowed = Allowed::of(user.id, &rows, now).await?;
+            let ids: Vec<u64> = allowed.shown(rows).iter().map(|row| row.id).collect();
+            update!(Warning::query().filter(Warning::id.is_in(ids)) {
                 dismissed_at: Some(now),
             })
             .await?;

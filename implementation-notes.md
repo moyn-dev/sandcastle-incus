@@ -7,6 +7,33 @@ decisions live in `docs/adr/`. Newest first.
 
 ## 2026-12-25: The Kitchen's App asks for `checks: read` and `statuses: read` (#554)
 
+- **thieso2's decisions (2026-12-25) on what the checks expose.** (1) Agents in
+  Boxes may read check results through a launcher token or a repository's
+  reviewed grant: no code change. (2) A launcher who lost a repository must
+  not see its failing-check warning or a fresh shared status on their card.
+  Readers cannot ask GitHub (the count streams every second), so they read the
+  launcher's stored answer for the Box's own repository and require an allow
+  within a window: 10 minutes for Warnings (`warnings::ALLOWED_FOR`, longer
+  than the tick's ~2-minute cadence so an active launcher's warnings do not
+  flicker), 80 s for the card (20 s freshness plus the 60 s ask deadline, so
+  the launcher's own asks always qualify). Alternatives: "no stored refusal"
+  (rejected: a teammate's status shows to a launcher never asked about) and
+  "the newest answer is an allow, any age" (rejected: with no token the
+  launcher is never asked again, so the window is unbounded). Following PR
+  #600's lessons, the filter is in readers only (rows and dismissals stay),
+  keyed by the Box's stored target (a rename is judged by the Box's name), per
+  Box (another allowed Box keeps a row shown), and for the launcher alone
+  (teammates, the session page and the judge are as before). "Dismiss all"
+  skips hidden rows, so access coming back restores them undismissed. The
+  count now reads its rows and, only when one is a failing pull request, the
+  launcher's Boxes' stored answers and statuses: cache reads, no GitHub
+  request. (3) Admin Statistics drop `checks_green` of outcomes outside the
+  page's `readable` set before counting; that set already comes from
+  `Visible::of` and the admin's own live asks, so no new GitHub request.
+- **Review follow-up: no sign-in App note in simulated sign-in.** Simulated
+  tokens read nothing with a sign-in App, so a client ID given beside
+  `KITCHEN_SIMULATE_GITHUB_TOKEN` shows no note (`sign_in == "configured"`).
+
 - **What**: `github_app::PULL_STATUS_PERMISSIONS` joins `permissions()`, so the
   manifest asks for both, and the App page's per-installation check names them
   while an installation has not granted them. The App's own read token

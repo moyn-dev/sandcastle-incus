@@ -38,6 +38,11 @@ const REFRESH_LEASE_SECONDS: i64 = 120;
 const RETRY_SECONDS: i64 = 30;
 /// How long a person's Boxes of one repository share one list of its newest pull requests.
 const RECENT_SECONDS: i64 = 40;
+/// How old the launcher's own allow may be for their card to show a fresh status without asking
+/// (ADR-0007): an ask stores the allow before it reads the pull requests, up to its deadline, and
+/// its status is fresh for [`FRESH_SECONDS`] after, so their own asks always qualify, and another
+/// viewer's fresh status is not shown on an allow older than this.
+const OWN_ALLOW_SECONDS: i64 = FRESH_SECONDS + REFRESH_DEADLINE_SECONDS;
 /// A status names this many pull requests at most: each open one costs four requests to GitHub.
 const PULLS: usize = 10;
 
@@ -136,7 +141,10 @@ pub struct BoxStatus {
 /// 30 seconds later. While the launcher's newest answer ([`visibility::stored`]) is a refusal, of
 /// any age, no status is shown however fresh, since another viewer may have just asked for it, and
 /// neither the title nor the issue state the Kitchen recorded, which a webhook keeps current. Only
-/// a newer allow, from an ask behind with the launcher's token, lifts it. A status that leaves
+/// a newer allow, from an ask behind with the launcher's token, lifts it. A fresh status is shown to
+/// the launcher without asking only while their newest answer is an allow younger than
+/// [`OWN_ALLOW_SECONDS`] (ADR-0007): another viewer's ask may have written it after the launcher
+/// lost the repository, and nothing stored is no allow. A status that leaves
 /// GitHub's fields out says so (`github_hidden`), and one that leaves them out for a refusal says
 /// that too (`github_refused`).
 pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<BoxStatus> {
@@ -149,7 +157,7 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
     let denied = answer.is_some_and(|answer| answer.refuses());
     // An answer of another shape, from before a deploy, is no answer...
     let last: Option<BoxStatus> = store.get(&key).await.unwrap_or(None);
-    if !denied
+    if (record.user_id != viewer.user.id || allows_fresh(answer))
         && let Some(last) = &last
         && last
             .checked_at
@@ -195,7 +203,8 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
 
 /// Whether the launcher's card would ask behind the Box's status now (#554): [`of`]'s conditions,
 /// read for the launcher. Their newest answer is not a refusal younger than [`RETRY_SECONDS`],
-/// the last status is not younger than [`FRESH_SECONDS`] while no refusal withholds it, and no
+/// the last status is not younger than [`FRESH_SECONDS`] while their allow younger than
+/// [`OWN_ALLOW_SECONDS`] shows it, and no
 /// card's ask failed within [`RETRY_SECONDS`]. The `pull-refresh` tick picks only such a Box. It
 /// reads them on its own so that [`of`], which a card waits for, stays as it is.
 pub async fn card_would_ask(record: &BoxRecord) -> laravel::Result<bool> {
@@ -207,7 +216,7 @@ pub async fn card_would_ask(record: &BoxRecord) -> laravel::Result<bool> {
         return Ok(false);
     }
     let last: Option<BoxStatus> = store.get(&key).await.unwrap_or(None);
-    if !denied
+    if allows_fresh(answer)
         && last
             .and_then(|last| last.checked_at)
             .is_some_and(|at| now().duration_since(at).as_secs() < FRESH_SECONDS)
@@ -217,6 +226,13 @@ pub async fn card_would_ask(record: &BoxRecord) -> laravel::Result<bool> {
     let failed_at: Option<Timestamp> = store.get(&failed_key(&key)).await.unwrap_or(None);
 
     Ok(failed_at.is_none_or(|at| now().duration_since(at).as_secs() >= RETRY_SECONDS))
+}
+
+/// Whether the launcher's newest answer is an allow younger than [`OWN_ALLOW_SECONDS`]: only then
+/// does their card show a fresh status without asking, since another viewer may have written it
+/// after the launcher lost the repository (ADR-0007). A refusal or no answer is no.
+fn allows_fresh(answer: Option<visibility::Stored>) -> bool {
+    answer.is_some_and(|answer| !answer.refuses() && now().duration_since(answer.at).as_secs() < OWN_ALLOW_SECONDS)
 }
 
 /// The status as `withheld` leaves it, marked `github_hidden`, and without the title and issue
