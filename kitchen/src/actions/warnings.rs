@@ -284,6 +284,7 @@ pub async fn dismiss(user: &User, which: Dismiss) -> laravel::Result<()> {
     let now = Timestamp::from(laravel::now());
     db::transaction_with_attempts(ATTEMPTS, async |_tx| match which {
         Dismiss::One(id) => {
+            write_first(user).await?;
             let rows = Warning::query()
                 .filter(Warning::id.eq(id) & Warning::user_id.eq(user.id) & Warning::closed_at.is_null())
                 .get()
@@ -299,6 +300,7 @@ pub async fn dismiss(user: &User, which: Dismiss) -> laravel::Result<()> {
             Ok(())
         }
         Dismiss::All => {
+            write_first(user).await?;
             // Only what the count counts: a hidden pull request's row keeps its dismissal as it is.
             let hidden = hidden_of(user, now).await?;
             update!(shown_query(user, now).filter(Warning::dismissed_at.is_null() & Warning::id.is_not_in(hidden)) {
@@ -317,6 +319,7 @@ pub async fn dismiss(user: &User, which: Dismiss) -> laravel::Result<()> {
 pub async fn restore(user: &User) -> laravel::Result<()> {
     let now = Timestamp::from(laravel::now());
     db::transaction_with_attempts(ATTEMPTS, async |_tx| {
+        write_first(user).await?;
         let hidden = hidden_of(user, now).await?;
         update!(Warning::query().filter(
             Warning::user_id.eq(user.id) & Warning::closed_at.is_null() & Warning::id.is_not_in(hidden)
@@ -327,6 +330,17 @@ pub async fn restore(user: &User) -> laravel::Result<()> {
         Ok(())
     })
     .await
+}
+
+/// Starts an action's transaction with a write to the person's rows, so SQLite takes its write lock
+/// first and waits out the busy timeout for it, as main's one `UPDATE` does. A transaction that read
+/// first fails at once when it upgrades to write beside another writer (#336).
+async fn write_first(user: &User) -> laravel::Result<()> {
+    let id = user.id;
+    db::query!("UPDATE warnings SET user_id = user_id WHERE user_id = {id}")
+        .update()
+        .await?;
+    Ok(())
 }
 
 /// How often a person's action on their warnings is tried when SQLite cancels it for a write that

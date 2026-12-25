@@ -201,7 +201,11 @@ repositories' checks:
      hidden, and write, all in one `db::transaction_with_attempts`. SQLite
      cancels and retries one whose rows another write changed in between, so
      neither the writer nor another action interleaves into a state main
-     cannot reach, and a hidden row keeps its dismissal. Id bounds and
+     cannot reach, and a hidden row keeps its dismissal. Each transaction
+     starts with a write to the person's rows (`write_first`), so SQLite takes
+     the write lock first and waits out the busy timeout for it, as main's one
+     `UPDATE` does; one that read first would fail at once beside another
+     writer (#336). Id bounds and
      re-checks at the write were tried first and each opened a new
      interleaving.
    - **Access answers are stored as on main.** `visibility::store` writes

@@ -20,6 +20,13 @@ decisions live in `docs/adr/`. Newest first.
 - **Tests.** No test holds a write open across an action; the transaction's isolation is
   SQLite's. The Warnings tests (hidden rows keep their dismissals, a hidden or closed row is a
   `404`) pass inside it.
+- **Review of 9ced7280: write first.** A deferred transaction that reads first fails at once when
+  it upgrades to write beside another writer, the #336 problem, so under brief contention all three
+  attempts failed where main's one `UPDATE` waited. Each action now starts with
+  `UPDATE warnings SET user_id = user_id WHERE user_id = ?` (`write_first`), the same remedy as the
+  #336 patch. Test: `tests/warnings_lock.rs`, where a second connection holds the write lock for
+  500 ms in rollback-journal mode; without `write_first` "Dismiss all" fails with "database is
+  locked".
 
 ## 2026-12-25: Access answers are stored as on main; bulk Warnings actions are one update (#554)
 
