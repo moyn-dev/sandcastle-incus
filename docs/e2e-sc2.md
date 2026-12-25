@@ -6998,7 +6998,7 @@ author's, at most seven days old, and links a public GitHub repository `$R`. Not
 | **56b** a preview | with the key, pasting `$P` opens `/links/<n>`: the post first, then the thread's other posts of the author, a link to the post on X, within 10 seconds a summary, `$R` under Repositories, and a prompt that names `<https://x.com/i/status/<id>>` and `` `$R` `` and no word of the post or the summary |
 | **56c** an edit is kept | edit the prompt, close the tab, open `/links` and the draft: the edited prompt is there. Paste `$P` again: the same draft, the edited prompt kept. Pick **Try it**: the page asks first, then shows that action's prompt |
 | **56d** only its person | another person opening `/links/<n>` gets `404`, and their `/links` lists nothing of yours |
-| **56e** the key stays in the Kitchen | `grep -r "$KITCHEN_X_BEARER_TOKEN" /var/log/kitchen* storage/logs` on the Kitchen's Machine finds nothing; no page prop holds it |
+| **56e** the key stays in the Kitchen | `grep -rF -f <(printenv KITCHEN_X_BEARER_TOKEN) /var/log/kitchen* storage/logs` on the Kitchen's Machine (the key never on a command line) finds nothing; no page prop holds it |
 | **56f** what it cost | the X developer console shows the posts this phase read; it matches one read for the post, one for the thread's first post, and the search's posts |
 
 ## Phase 39 — Personal jot access on Boxes (#388)

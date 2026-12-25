@@ -19,11 +19,14 @@ export default function Show({ draft, actions, max_prompt }: Props) {
     const [prompt, setPrompt] = useState(draft.prompt);
     const [saved, setSaved] = useState(true);
     const timer = useRef<number | undefined>(undefined);
+    /** What the field holds now: a save counts only when it saved this. */
+    const latest = useRef(draft.prompt);
 
     // A prompt the Kitchen wrote again (a summary or an action) replaces the field, unless the
     // person is typing.
     useEffect(() => {
         if (saved) {
+            latest.current = draft.prompt;
             setPrompt(draft.prompt);
         }
     }, [draft.prompt, saved]);
@@ -35,11 +38,12 @@ export default function Show({ draft, actions, max_prompt }: Props) {
         router.put(
             `/links/${draft.id}`,
             { prompt: text },
-            { preserveState: true, preserveScroll: true, onSuccess: () => setSaved(true) },
+            { preserveState: true, preserveScroll: true, onSuccess: () => setSaved(latest.current === text) },
         );
     };
 
     const edit = (text: string) => {
+        latest.current = text;
         setPrompt(text);
         setSaved(false);
         window.clearTimeout(timer.current);

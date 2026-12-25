@@ -8,9 +8,16 @@ mod support;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use app::actions::links::drafts;
+use app::actions::links::drafts::{self, Change};
+use app::actions::links::prompt::Action;
+use app::actions::links::repositories;
+use app::actions::links::x::Thread;
 use app::models::{LinkDraft, LinkSummaryState};
+use app::models::{Repositories, StoredThread};
+use laravel::auth::social::Token;
+use laravel::cache;
 use laravel::http::client::{self, Request};
+use laravel::model::create;
 use laravel::model::update;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -345,6 +352,147 @@ async fn drafts_go_after_seven_days_and_at_a_cut_off(app: Application) -> larave
     settled().await?;
     app::actions::membership::cut_off(&user("ada").await?).await?;
     app.assert_database_count("link_drafts", 0).await;
+
+    Ok(())
+}
+
+fn live_app() -> Application {
+    app::testing::configure()
+        .with_envs([("APP_URL", KITCHEN), ("KITCHEN_GITHUB_ORG", ORG)])
+        .create()
+}
+
+#[laravel::test(app = live_app)]
+async fn only_public_repositories_github_knows_are_offered(_app: Application) -> laravel::Result<()> {
+    let _http = client::fake()
+        .with(
+            "api.github.com/repos/acme/widgets",
+            json!({ "full_name": "acme/Widgets", "private": false }),
+        )
+        .with(
+            "api.github.com/repos/acme/secret",
+            json!({ "full_name": "acme/secret", "private": true }),
+        )
+        .with("api.github.com/repos/acme/missing", 404)
+        .prevent_stray_requests();
+    let token = Token {
+        access: "ghu_PersonsOwnToken1234567890abcdefghij".to_owned(),
+        refresh: None,
+        expires_at: None,
+        scopes: Vec::new(),
+    };
+    let names = ["acme/widgets", "acme/secret", "acme/missing"].map(str::to_owned);
+
+    assert_eq!(repositories::confirmed(&token, &names).await?, vec!["acme/Widgets"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = x_app)]
+async fn a_person_who_read_their_days_posts_is_refused(app: Application) -> laravel::Result<()> {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let _http = x_answers(&reads);
+    let ada = sign_in(&app, &ada()).await;
+    let id = user("ada").await?.id;
+    let day = Timestamp::from(laravel::now()).to_string()[..10].to_owned();
+    cache::store("database")?
+        .put(&format!("links:x-posts:{day}:user:{id}"), 400, 1.hours())
+        .await?;
+
+    paste(&app, &ada, POST).await.assert_session_has(
+        "status",
+        "You read as many X posts today as one person may. Try again after midnight UTC.",
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+
+    Ok(())
+}
+
+#[laravel::test(app = x_app)]
+async fn a_person_keeps_fifty_drafts_and_the_oldest_goes(app: Application) -> laravel::Result<()> {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let _http = x_answers(&reads).with("model.example.dev/v1/messages", 500);
+    let ada = sign_in(&app, &ada()).await;
+    let id = user("ada").await?.id;
+    for n in 0..50 {
+        create!(LinkDraft {
+            user_id: id,
+            url: format!("https://x.com/i/status/{n}"),
+            source: "x",
+            thread: StoredThread(Thread {
+                pasted: n.to_string(),
+                posts: Vec::new(),
+                cut: None
+            }),
+            summary_state: LinkSummaryState::Done,
+            summary_note: None::<String>,
+            title: None::<String>,
+            summary: None::<String>,
+            repositories: Repositories::default(),
+            action: Action::Explain,
+            prompt: "p",
+            edited: false,
+            updated_at: Timestamp::from(laravel::now()) - (100 - n).hours(),
+        })
+        .await?;
+    }
+
+    paste(&app, &ada, POST).await.assert_redirect();
+    app.assert_database_count("link_drafts", 50).await;
+    assert!(
+        LinkDraft::first_where(LinkDraft::url.eq("https://x.com/i/status/0"))
+            .await?
+            .is_none()
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = x_app)]
+async fn an_action_picked_while_the_summary_runs_keeps_its_prompt(app: Application) -> laravel::Result<()> {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let _http = x_answers(&reads).with("model.example.dev/v1/messages", 500);
+    let ada = sign_in(&app, &ada()).await;
+    paste(&app, &ada, POST).await.assert_redirect();
+    let draft = settled().await?;
+    let person = user("ada").await?;
+
+    // The person picks Try it; a summary that read the draft before then finishes after.
+    drafts::change(&person, draft.id, Change::Action(Action::TryIt)).await?;
+    let token = Token {
+        access: "simulated".to_owned(),
+        refresh: None,
+        expires_at: None,
+        scopes: Vec::new(),
+    };
+    let _ = drafts::summarize(person.id, draft.id, &token).await;
+
+    let now = LinkDraft::find(draft.id).await?.unwrap();
+    assert_eq!(now.action, Action::TryIt);
+    assert!(now.prompt.contains("clone the named repositories"), "{}", now.prompt);
+
+    Ok(())
+}
+
+#[laravel::test(app = x_app)]
+async fn a_summary_cut_off_by_a_restart_is_given_up(app: Application) -> laravel::Result<()> {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let _http = x_answers(&reads).with("model.example.dev/v1/messages", 500);
+    let ada = sign_in(&app, &ada()).await;
+    paste(&app, &ada, POST).await.assert_redirect();
+    let draft = settled().await?;
+    update!(LinkDraft::query().filter(LinkDraft::id.eq(draft.id)) {
+        summary_state: LinkSummaryState::Pending,
+        updated_at: Timestamp::from(laravel::now()) - 3.minutes(),
+    })
+    .await?;
+
+    app.get(format!("/links/{}", draft.id))
+        .with_cookies_from(&ada)
+        .await
+        .assert_inertia()
+        .equals("draft.summary_state", "none")
+        .etc();
 
     Ok(())
 }

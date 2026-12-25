@@ -35,23 +35,25 @@ fn person_key(user: &User) -> String {
     format!("links:x-posts:{}:user:{}", day(), user.id)
 }
 
-/// Whether one more read fits today, or the sentence that says it does not.
-pub async fn room_for_posts(user: &User, links: &Links) -> laravel::Result<Result<(), &'static str>> {
+/// How many more posts fit today, at least one, or the sentence that says none does.
+pub async fn room_for_posts(user: &User, links: &Links) -> laravel::Result<Result<u64, &'static str>> {
     let store = cache::store(STORE)?;
     let kitchen: i64 = store.get(&kitchen_key()).await?.unwrap_or(0);
-    if kitchen >= i64::try_from(links.daily_post_reads).unwrap_or(i64::MAX) {
+    let kitchen_left = i64::try_from(links.daily_post_reads).unwrap_or(i64::MAX) - kitchen;
+    if kitchen_left <= 0 {
         return Ok(Err(
             "The Kitchen's X budget for today is spent. Try again after midnight UTC.",
         ));
     }
     let person: i64 = store.get(&person_key(user)).await?.unwrap_or(0);
-    if person >= PERSON_DAILY_POSTS {
+    let person_left = PERSON_DAILY_POSTS - person;
+    if person_left <= 0 {
         return Ok(Err(
             "You read as many X posts today as one person may. Try again after midnight UTC.",
         ));
     }
 
-    Ok(Ok(()))
+    Ok(Ok(u64::try_from(kitchen_left.min(person_left)).unwrap_or(0)))
 }
 
 /// Counts what X returned against today's budgets.

@@ -80,8 +80,8 @@ pub async fn thread(user: &User, id: PostId) -> laravel::Result<Result<Thread, X
 
     let conversation = answer["data"]["conversation_id"]
         .as_str()
-        .unwrap_or(&pasted.id)
-        .to_owned();
+        .and_then(|id| id.parse::<PostId>().ok())
+        .map_or_else(|| pasted.id.clone(), |id| id.to_string());
     let mut posts = vec![pasted.clone()];
     let mut cut = None;
 
@@ -99,29 +99,32 @@ pub async fn thread(user: &User, id: PostId) -> laravel::Result<Result<Thread, X
     }
 
     if is_recent(posts.iter().filter_map(|post| post.created_at.as_deref()).min()) {
-        if let Err(over) = budget::room_for_posts(user, links).await? {
-            cut = Some(format!("{over} The rest of the thread was not read."));
-        } else {
-            let query = format!("conversation_id:{conversation} from:{}", pasted.author_username);
-            let search = get(
-                key,
-                &format!("{api}/2/tweets/search/recent"),
-                &[("query", query.as_str()), ("max_results", "50")],
-            )
-            .await;
-            match search {
-                Ok(found) => {
-                    let replies: Vec<Post> = found["data"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|data| post_of(data, &found["includes"]))
-                        .collect();
-                    budget::spend(user, Spent::posts(replies.len() as u64 + 1)).await?;
-                    posts.extend(replies);
+        match budget::room_for_posts(user, links).await? {
+            Err(over) => cut = Some(format!("{over} The rest of the thread was not read.")),
+            Ok(room) => {
+                // X takes 10 to 100; the room keeps a person near their day's posts.
+                let most = room.clamp(10, THREAD_LIMIT as u64).to_string();
+                let query = format!("conversation_id:{conversation} from:{}", pasted.author_username);
+                let search = get(
+                    key,
+                    &format!("{api}/2/tweets/search/recent"),
+                    &[("query", query.as_str()), ("max_results", most.as_str())],
+                )
+                .await;
+                match search {
+                    Ok(found) => {
+                        let data = found["data"].as_array().cloned().unwrap_or_default();
+                        // X bills every post it returns, also one the Kitchen cannot read.
+                        let returned = found["meta"]["result_count"].as_u64().unwrap_or(data.len() as u64);
+                        let replies = data.iter().filter_map(|data| post_of(data, &found["includes"]));
+                        posts.extend(replies);
+                        budget::spend(user, Spent::posts(returned + 1)).await?;
+                    }
+                    Err(XRefused::Failed(why)) => {
+                        cut = Some(format!("The rest of the thread was not read: X said {why}."));
+                    }
+                    Err(other) => return Ok(Err(other)),
                 }
-                Err(XRefused::Failed(why)) => cut = Some(format!("The rest of the thread was not read: X said {why}.")),
-                Err(other) => return Ok(Err(other)),
             }
         }
     } else {
@@ -133,9 +136,9 @@ pub async fn thread(user: &User, id: PostId) -> laravel::Result<Result<Thread, X
 
     posts.sort_by_key(|post| (post.id.len(), post.id.clone()));
     posts.dedup_by(|a, b| a.id == b.id);
-    if posts.len() > THREAD_LIMIT {
-        posts.truncate(THREAD_LIMIT);
-        cut = Some(format!("Only the first {THREAD_LIMIT} posts of the thread were read."));
+    let (posts, trimmed) = kept_of(posts, &conversation, &pasted.id);
+    if trimmed {
+        cut = Some(format!("Only {THREAD_LIMIT} posts of the thread were read."));
     }
 
     Ok(Ok(Thread {
@@ -143,6 +146,29 @@ pub async fn thread(user: &User, id: PostId) -> laravel::Result<Result<Thread, X
         posts,
         cut,
     }))
+}
+
+/// At most [`THREAD_LIMIT`] posts, oldest first: the thread's first post and the pasted one
+/// always, the others in order until the limit. `true` when some were left out.
+fn kept_of(posts: Vec<Post>, first: &str, pasted: &str) -> (Vec<Post>, bool) {
+    if posts.len() <= THREAD_LIMIT {
+        return (posts, false);
+    }
+    let must = |post: &Post| post.id == first || post.id == pasted;
+    let mut room = THREAD_LIMIT - posts.iter().filter(|post| must(post)).count();
+    let kept = posts
+        .into_iter()
+        .filter(|post| {
+            if must(post) {
+                return true;
+            }
+            let fits = room > 0;
+            room = room.saturating_sub(1);
+            fits
+        })
+        .collect();
+
+    (kept, true)
 }
 
 async fn get(key: &str, url: &str, query: &[(&str, &str)]) -> Result<Value, XRefused> {
@@ -242,6 +268,25 @@ mod tests {
         assert_eq!(post.text, "the whole long text");
         assert_eq!(post.author_username, "ada");
         assert_eq!(post.links, vec!["https://github.com/acme/widgets"]);
+    }
+
+    #[test]
+    fn a_long_thread_keeps_its_first_post_and_the_pasted_one() {
+        let posts: Vec<Post> = (1..=60)
+            .map(|n| Post {
+                id: n.to_string(),
+                author_name: String::new(),
+                author_username: String::new(),
+                created_at: None,
+                text: String::new(),
+                links: Vec::new(),
+            })
+            .collect();
+        let (kept, trimmed) = kept_of(posts, "1", "60");
+        assert!(trimmed);
+        assert_eq!(kept.len(), THREAD_LIMIT);
+        assert_eq!(kept.first().unwrap().id, "1");
+        assert_eq!(kept.last().unwrap().id, "60");
     }
 
     #[test]

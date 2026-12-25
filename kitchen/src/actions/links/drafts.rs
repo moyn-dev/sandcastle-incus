@@ -59,7 +59,7 @@ pub async fn preview(user: &User, token: Token, text: &str) -> laravel::Result<R
         }
         None => {
             let action = Action::default();
-            let draft = create!(LinkDraft {
+            let created = create!(LinkDraft {
                 user_id: user.id,
                 url: &url,
                 source: "x",
@@ -73,14 +73,26 @@ pub async fn preview(user: &User, token: Token, text: &str) -> laravel::Result<R
                 prompt: prompt::proposed(action, &url, &[]),
                 edited: false,
             })
-            .await?;
-            keep_newest(user).await?;
-            draft
+            .await;
+            match created {
+                Ok(draft) => {
+                    keep_newest(user).await?;
+                    draft
+                }
+                // A second request for the same link (a double click) made it first.
+                Err(error) => find_by_url(user, &url).await?.ok_or(error)?,
+            }
         }
     };
 
     let (user_id, draft_id) = (user.id, draft.id);
-    task::background(async move { summarize(user_id, draft_id, &token).await })?;
+    task::background(async move {
+        if let Err(error) = summarize(user_id, draft_id, &token).await {
+            tracing::warn!(%error, draft = draft_id, "a link preview's summary failed");
+            give_up(draft_id).await?;
+        }
+        Ok(())
+    })?;
 
     Ok(Ok(draft))
 }
@@ -107,21 +119,45 @@ pub async fn summarize(user_id: u64, draft_id: u64, token: &Token) -> laravel::R
         Err(none) => (LinkSummaryState::None, Some(none.to_string()), None, None),
     };
     update!(LinkDraft::query().filter(LinkDraft::id.eq(draft.id)) {
-        summary_state: state,
         summary_note: note,
         title: title,
         summary: text,
         repositories: Repositories(confirmed.clone()),
     })
     .await?;
-    // The person's own words win: only a prompt the Kitchen wrote is written again.
-    update!(LinkDraft::query().filter(LinkDraft::id.eq(draft.id) & LinkDraft::edited.eq(false)) {
-        prompt: prompt::proposed(draft.action, &draft.url, &confirmed),
+    // The person's own words win: only a prompt the Kitchen wrote is written again, for the action
+    // the draft has now (the person may have picked another while the summary ran). An action
+    // picked after this read takes the repositories just written.
+    if let Some(now) = LinkDraft::first_where(LinkDraft::id.eq(draft.id)).await? {
+        update!(LinkDraft::query().filter(
+            LinkDraft::id.eq(draft.id) & LinkDraft::edited.eq(false) & LinkDraft::action.eq(now.action)
+        ) {
+            prompt: prompt::proposed(now.action, &now.url, &confirmed),
+        })
+        .await?;
+    }
+    // Last, so a page that stops polling at this state already has the prompt.
+    update!(LinkDraft::query().filter(LinkDraft::id.eq(draft.id)) { summary_state: state }).await?;
+
+    Ok(())
+}
+
+/// A summary that failed or was cut off by a restart: the page stops waiting and keeps the post
+/// and the prompt.
+pub async fn give_up(draft_id: u64) -> laravel::Result<()> {
+    update!(LinkDraft::query().filter(LinkDraft::id.eq(draft_id) & LinkDraft::summary_state.eq(LinkSummaryState::Pending)) {
+        summary_state: LinkSummaryState::None,
+        summary_note: Some(GAVE_UP.to_owned()),
     })
     .await?;
 
     Ok(())
 }
+
+const GAVE_UP: &str = "The summary failed.";
+
+/// A draft whose summary has been pending this long was cut off (a restart) and is given up.
+pub const PENDING_FOR_MINUTES: i64 = 2;
 
 /// What the person changes on the page.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,9 +195,20 @@ pub async fn change(user: &User, id: u64, change: Change) -> laravel::Result<Opt
     find(user, id).await
 }
 
-/// The person's draft, or `None` for any other's.
+/// The person's draft, or `None` for any other's. A summary pending for longer than
+/// [`PENDING_FOR_MINUTES`] is given up first.
 pub async fn find(user: &User, id: u64) -> laravel::Result<Option<LinkDraft>> {
-    LinkDraft::first_where(LinkDraft::id.eq(id) & LinkDraft::user_id.eq(user.id)).await
+    let draft = LinkDraft::first_where(LinkDraft::id.eq(id) & LinkDraft::user_id.eq(user.id)).await?;
+    match draft {
+        Some(draft)
+            if draft.summary_state == LinkSummaryState::Pending
+                && draft.updated_at < Timestamp::from(laravel::now()) - PENDING_FOR_MINUTES.minutes() =>
+        {
+            give_up(draft.id).await?;
+            LinkDraft::first_where(LinkDraft::id.eq(id)).await
+        }
+        other => Ok(other),
+    }
 }
 
 async fn find_by_url(user: &User, url: &str) -> laravel::Result<Option<LinkDraft>> {

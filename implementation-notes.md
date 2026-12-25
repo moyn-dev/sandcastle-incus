@@ -14,6 +14,9 @@ decisions live in `docs/adr/`. Newest first.
 - **Repositories are checked with the person's own token**, not unauthenticated (60 an hour per address) and not the App's (installed only on some owners). A private repository the person can read is dropped too, so a Link Box can clone each one without a token.
 - **No shared cache of X answers yet.** A draft keeps what it read; pasting the link again reads X again (X bills a post once per UTC day). `kitchen-read` (step 3) adds the shared cache of ADR-0008 decision 14.
 - **An older thread** (over seven days) gets the post and the thread's first post only, and the page says so: full-archive search is step 1's to price.
+- **A draft keeps the thread, not the framed material** (ADR-0008 decision 18 said `material`): the page needs the posts as data, and the material is framed again with a new marker each time it is handed on.
+- **The review of PR #614** found races between the background summary and the page: the summary now writes the prompt for the action the draft has when it writes, and sets `summary_state` last, so a page that stops polling has the prompt; a summary pending for two minutes (a restart) is given up when the draft is read. The pasted post and the thread's first post always stay when a thread is cut at 50. The search asks X for no more posts than the person's and the Kitchen's day still allow, and counts what X says it returned.
+- **`article` is asked for, `note_post` only read.** The schema names `note_post` but the field list is not documented; asking for an unknown field may be refused, so the Kitchen asks for `note_tweet` and `article` and reads either long text. Step 1 settles it.
 - **Invented X answers.** No X key exists yet, so `tests/links.rs` answers in X's documented shape; nothing was checked against the real API.
 
 ## 2026-12-25: the pull-refresh tick logs each launcher's pass (#554)
