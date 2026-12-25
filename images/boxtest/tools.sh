@@ -45,6 +45,10 @@ TOML
 kp() { python3 images/box/kitchen.py "$@"; }
 check "the features of kitchen-setup.toml" "nesting required" kp features "$kt/kitchen-setup.toml"
 check "the secrets of kitchen-setup.toml, a line each" "$(printf 'CLOUDFLARE_TOKEN\toptional\tDNS:Edit on the test zone')" kp secrets "$kt/kitchen-setup.toml"
+for n in KITCHEN_READ_SECRET KITCHEN_READ_URL; do
+  printf '[secrets.%s]\ndescription = "x"\n' "$n" > "$kt/reserved.toml"
+  check "a repository may not ask for $n" "[secrets] $n is the Kitchen's own" kp box "$kt/reserved.toml"
+done
 check "what box.sh reads of kitchen-setup.toml" "packages=incus" kp box "$kt/kitchen-setup.toml"
 check "a missing kitchen-setup.toml is an empty one" "packages=''" kp box "$kt/nope.toml"
 check "this repository's own kitchen-setup.toml is read" "nesting=required" kp box kitchen-setup.toml
@@ -659,6 +663,60 @@ fi
 rm "$state/kitchen-setup.toml"
 check "a repo without kitchen-setup.toml gets nothing" "the repo has no kitchen-setup.toml" kitchen
 
+
+# kitchen-read (README.md, "A Link Box") with the real curl, against a stand-in for the Kitchen's POST
+# /api/link/read: it notes the form it got and answers the status and the body that $kr/answer holds.
+kr=$(mktemp -d)
+mkdir -p "$kr/.kitchen-setup" "$kr/stub"
+cat > "$kr/kitchen.py" <<'PY'
+import http.server, sys, urllib.parse
+d = sys.argv[1]
+class Kitchen(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        form = urllib.parse.parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        with open(d + "/form", "w") as f:
+            f.write(" ".join(f"{k}={v[0]}" for k, v in sorted(form.items())))
+        status, body = open(d + "/answer").read().split(" ", 1)
+        self.send_response(int(status))
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Location", "http://127.0.0.1:1/elsewhere")
+        self.end_headers()
+        self.wfile.write(body.encode())
+    def log_message(self, *a):
+        pass
+server = http.server.HTTPServer(("127.0.0.1", 0), Kitchen)
+with open(d + "/port", "w") as f:
+    f.write(str(server.server_port))
+server.serve_forever()
+PY
+python3 -I "$kr/kitchen.py" "$kr" &
+kr_server=$!
+for _ in $(seq 100); do [ -s "$kr/port" ] && break; sleep 0.1; done
+# shellcheck disable=SC2016 # the stub expands them when it runs
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" >> "$HOME/argv"\nexec /usr/bin/curl "$@"\n' > "$kr/stub/curl"
+chmod +x "$kr/stub/curl"
+printf 'KITCHEN_READ_SECRET=kitchen_read_0123456789012345678901234567890123456789\nKITCHEN_READ_URL=http://127.0.0.1:%s/api/link/read\n' \
+  "$(cat "$kr/port")" > "$kr/.kitchen-setup/env"
+# shellcheck disable=SC2329 # check calls it
+kread() { env -i HOME="$kr" PATH="$kr/stub:/usr/bin:/bin" bash images/box/bin/kitchen-read "$@"; echo " rc=$?"; }
+printf '200 the post' > "$kr/answer"
+# shellcheck disable=SC2016 # the url is sent as written
+url='https://x.com/a/status/1?s=20&t=$(id)'
+exact "kitchen-read prints the Kitchen's text" "thepostrc=0" kread "$url"
+exact "and sends the secret and the url as form fields, as given" "secret=kitchen_read_0123456789012345678901234567890123456789url=$url" cat "$kr/form"
+exact "the secret is in no command line" "0" grep -c kitchen_read_ "$kr/argv"
+for answer in "403 3" "422 4" "429 5" "500 1" "302 1"; do
+  printf '%s why not' "${answer% *}" > "$kr/answer"
+  check "kitchen-read exits ${answer#* } on ${answer% *}, with the reason" "$(printf 'why not\nkitchen-read: the Kitchen answered %s\n rc=%s' "${answer% *}" "${answer#* }")" kread "$url"
+done
+exact "and prints nothing on stdout then" "" sh -c "env -i HOME='$kr' PATH=/usr/bin:/bin bash images/box/bin/kitchen-read https://x.com/a/status/1 2>/dev/null"
+check "kitchen-read takes one url" "usage: kitchen-read <url>" kread
+kill "$kr_server"
+wait "$kr_server" 2>/dev/null
+check "a Kitchen that does not answer is exit 1" "$(printf 'the Kitchen did not answer\n rc=1')" kread "$url"
+: > "$kr/.kitchen-setup/env"
+check "a Box without a read secret says so" "$(printf 'only a Link Box does\n rc=2')" kread "$url"
+rm -rf "$kr"
 
 # A whole Launch as the Kitchen runs it (images/box/README.md): box.sh secrets, the main form, box.sh pair, in a
 # home made for the test. Every program the Box would run that changes the machine or reaches the network is a
@@ -2663,5 +2721,4 @@ mv "$lb/mise.saved" "$lb/.local/bin/mise"
 rm "$lb/.kitchen-setup/env" 2>/dev/null
 paired=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" pair 2>&1; echo "rc=$?")
 exact "the pairing needs the secrets of a Launch before it" "rc=1" tail -1 <<<"$paired"
-
 exit $bad
