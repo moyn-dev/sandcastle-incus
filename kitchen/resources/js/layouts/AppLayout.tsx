@@ -10,7 +10,6 @@ const PAGES = [
     { href: '/warnings', label: 'Warnings' },
     { href: '/tools', label: 'Tools' },
     { href: '/stats', label: 'Statistics' },
-    { href: '/t3-hub', label: 'T3 hub' },
     { href: '/jobs', label: 'Jobs' },
     { href: '/settings', label: 'Settings' },
 ] as const;
@@ -23,7 +22,6 @@ function section(url: string): string {
     if (path === '/warnings') return '/warnings';
     if (path.startsWith('/tools')) return '/tools';
     if (path.startsWith('/stats')) return '/stats';
-    if (path.startsWith('/t3-hub')) return '/t3-hub';
     if (path.startsWith('/jobs')) return '/jobs';
     if (path.startsWith('/settings')) return '/settings';
     return '/';

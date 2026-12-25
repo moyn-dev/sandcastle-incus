@@ -12,6 +12,7 @@ use crate::actions::boxes::{self, Audience};
 use crate::actions::github::{self, Repository};
 use crate::actions::launch::{BoxName, LaunchTarget, Packages, RequestKey, Siblings};
 use crate::actions::reach::{self, TokenFrom};
+use crate::actions::workstations::{BoxFacts, LinkChoice, StoredLinkChoice};
 use crate::models::User;
 
 /// The Kitchen's record of a Box: the Machine it launched for one Launch Target. The type is not
@@ -92,6 +93,13 @@ pub struct BoxRecord {
     /// The key the request for another Box carried, unique per person, so a retry finds this Box.
     #[serde(skip)]
     pub launch_request: Option<String>,
+    /// The Box's Link to (ADR-0009, decision 5), with the Workstation it names. Read both with
+    /// [`BoxRecord::link_to`].
+    #[default]
+    #[serde(skip)]
+    pub link_choice: StoredLinkChoice,
+    #[serde(skip)]
+    pub link_workstation_id: Option<u64>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -232,6 +240,22 @@ impl BoxRecord {
     /// without them.
     pub fn audience(&self) -> Audience {
         Audience::alone(self.personal_jot || self.github_siblings.is_some() || self.launcher_token)
+    }
+
+    /// The Box's own Link to.
+    pub fn link_to(&self) -> LinkChoice {
+        LinkChoice::of(self.link_choice, self.link_workstation_id)
+    }
+
+    /// What resolving the Box's Workstation needs of it (`workstations::resolve`).
+    pub fn link_facts(&self) -> BoxFacts<'_> {
+        BoxFacts {
+            user_id: self.user_id,
+            owner: &self.owner,
+            repo: &self.repo,
+            repository_id: self.github_repository_id,
+            choice: self.link_to(),
+        }
     }
 
     /// The Box's visible ID. A relaunch keeps it; a launch after a delete gets a new one.
