@@ -28,9 +28,12 @@ decisions live in `docs/adr/`. Newest first.
   blocker in the machinery that re-asked the launcher's access beside a
   teammate's fresh status (overwritten checks, reopened dismissals, held-back
   cards, delayed status asks).
-- **Dropped.** Options B and C, put to thieso2 beside A, which kept a way to
-  renew the launcher's allow beside a teammate's fresh status, and with it the
-  machinery each review round found a new blocker in.
+- **Dropped.** B: one more fix round on the re-ask (recheck freshness under
+  the lock, a cooldown for refused re-asks), falling back to A if the next
+  review found another race; rejected because each of the last four rounds
+  found a new race in that machinery. C: ship without failing-check warnings
+  for private repositories and design access renewal in a follow-up; rejected
+  because it hides a useful signal from everyone.
 
 ## 2026-12-25: The Kitchen's App asks for `checks: read` and `statuses: read` (#554)
 
