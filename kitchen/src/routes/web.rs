@@ -1,7 +1,6 @@
 use laravel::http::middleware::{PreventRequestForgery, Throttle, Timeout};
 use laravel::prelude::*;
 
-use crate::http::handlers::cli_approval;
 use crate::http::handlers::{
     archive_downloads, archive_sessions, archives, box_changes, box_launch_history, box_list, box_logs, box_pairings,
     box_sessions, box_stats, box_statuses, box_stops, box_t3, box_t3_opens, boxes, cleanup, cleanup_box_runs,
@@ -10,6 +9,7 @@ use crate::http::handlers::{
     repository_secrets, sc_connect, settings, sign_out, simulated_sign_in, stats, stats_session_evaluations,
     stats_session_exports, stats_session_ratings, stats_sessions, tools, warning_counts, warning_dismissals, warnings,
 };
+use crate::http::handlers::{cli_approval, workstation_approval};
 use crate::http::handlers::{terminal, terminal_socket};
 
 pub fn routes(route: &mut Router) {
@@ -27,6 +27,9 @@ pub fn routes(route: &mut Router) {
     route
         .post("/cli", cli_approval::store)
         .middleware(Throttle::per_minute(10).bucket("cli-approvals"));
+
+    route.get("/settings/workstations/approve", workstation_approval::show);
+    route.post("/settings/workstations/approve", workstation_approval::store);
 
     route.get("/jobs/{job}", jobs::show);
 

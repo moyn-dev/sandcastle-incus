@@ -1,5 +1,6 @@
-//! Workstations (ADR-0008): which Box a person's Workstation links. Pure: no I/O. The rows are
-//! read elsewhere and handed in, so every request computes the answer again from what is stored.
+//! Workstations (ADR-0008): which Box a person's Workstation links. [`resolve`] is pure: the
+//! rows are read elsewhere and handed in, so every request computes the answer again from what
+//! is stored. [`remove`] is the one way a Workstation goes.
 
 use std::fmt;
 
@@ -210,6 +211,20 @@ pub fn resolve(facts: &BoxFacts, rules: &[Rule], workstations: &[Registered]) ->
         .iter()
         .any(|workstation| workstation.id == chosen && workstation.user_id == facts.user_id)
         .then_some(chosen)
+}
+
+/// Removes a Workstation: its row goes, so its key fails at the next request, and its rules,
+/// the Box choices that named it and its link rows fall to `NULL` through the foreign keys
+/// (decision 8). The reconcile then ends its link sessions on every running Box; one that cannot
+/// run now is left to the sweep.
+pub async fn remove(workstation: &crate::models::Workstation) -> laravel::Result<()> {
+    crate::models::Workstation::query()
+        .filter(crate::models::Workstation::id.eq(workstation.id))
+        .delete()
+        .await?;
+    crate::actions::workstation_links::reconcile_removed(workstation.id).await;
+
+    Ok(())
 }
 
 #[cfg(test)]

@@ -661,7 +661,7 @@ fn read_key(token: &CliToken) -> String {
     format!("cli-grant:read:{}", token.token_hash)
 }
 
-fn hash(secret: &str) -> String {
+pub(crate) fn hash(secret: &str) -> String {
     Sha256::digest(secret)
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -670,7 +670,7 @@ fn hash(secret: &str) -> String {
 
 /// Eight letters as `BCDF-GHJK`. `str::random` draws letters and digits evenly, so the upper case
 /// of the letters it draws is even over `CODE_LETTERS`.
-fn user_code() -> String {
+pub(crate) fn user_code() -> String {
     let mut letters = String::new();
     while letters.len() < 8 {
         let missing = 8 - letters.len();

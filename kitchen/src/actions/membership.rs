@@ -32,10 +32,10 @@ use laravel::model::update;
 use laravel::time::{Timestamp, ToSpan};
 
 use crate::actions::github::{self, GitHubTokenNeeded};
-use crate::actions::{cli, github_app, github_grant};
+use crate::actions::{cli, github_app, github_grant, workstation_sign_ups, workstations};
 use crate::config::admission::Admission;
 use crate::config::github::GitHub;
-use crate::models::{CliSignIn, CliToken, User};
+use crate::models::{CliSignIn, CliToken, User, Workstation};
 
 /// The bound: how long a positive answer is trusted before GitHub is asked again. A person who
 /// left the organization loses `sc` within this time.
@@ -313,6 +313,16 @@ pub async fn cut_off(user: &User) -> laravel::Result<CutOff> {
     let tokens = CliToken::query().filter(CliToken::user_id.eq(user.id)).get().await?;
     for token in &tokens {
         cli::revoke(token).await?;
+    }
+    // A Workstation's sign-ups go first, in one write, then the Workstations: a poll that
+    // committed before that write made a Workstation the next query finds (ADR-0008, decision 3).
+    workstation_sign_ups::withdraw_all_of(user).await?;
+    for workstation in Workstation::query()
+        .filter(Workstation::user_id.eq(user.id))
+        .get()
+        .await?
+    {
+        workstations::remove(&workstation).await?;
     }
     // The table is there with every session driver, and holds the sessions of the `database`
     // driver, which a deployed Kitchen runs.

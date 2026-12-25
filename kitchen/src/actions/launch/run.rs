@@ -31,6 +31,7 @@ use crate::actions::redact::{self, Redactor};
 use crate::actions::repository_image::{self, Choice};
 use crate::actions::repository_secrets::{self, Found, Missing};
 use crate::actions::sc::{self, ImageAlias, MachineState, ScFailed};
+use crate::actions::workstation_links;
 use crate::config::box_token::BoxTokenMode;
 use crate::config::launch::Launch;
 use crate::models::{BoxRecord, GivenFrom, Job, JobState, LaunchOutcome, LaunchResult, PhaseOutcome, User};
@@ -329,6 +330,13 @@ async fn launch(
         Chosen::Legacy => images(&for_box, &target.repository, state, log).await?,
     };
     machine(&name, state, &kitchen_setup.1, &from, log).await?;
+    if state != Some(MachineState::Running) {
+        // The Box runs now: a Workstation's stale link ends before anything else talks to it
+        // (ADR-0008, decision 15). It never fails the Launch; the sweep comes back to it.
+        if let Err(error) = workstation_links::reconcile_started(&record).await {
+            tracing::warn!(r#box = %record.machine, %error, "a started Box's Workstation links were not reconciled");
+        }
+    }
     // A new Machine notes its Dockerfile image, and one from another image notes none: the image
     // of an earlier Machine of the Box is no longer what the Box runs.
     if state.is_none() {

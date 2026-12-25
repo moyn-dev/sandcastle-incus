@@ -59,4 +59,8 @@ pub mod threads;
 pub mod transcript;
 pub mod visibility;
 pub mod warnings;
+pub mod workstation_boxes;
+pub mod workstation_keys;
+pub mod workstation_links;
+pub mod workstation_sign_ups;
 pub mod workstations;

@@ -400,6 +400,33 @@ person's rules: a repository rule, then an owner rule, then everything else.
 With no rule, a Box is not linked. A Launch only stores the choice. It never
 links. ADR-0008, decisions 5 to 8 and 14.
 
+## Workstation sign-up
+
+How a machine becomes a Workstation. The service asks for a sign-up and shows
+its code. The person types the code on the Kitchen's approval page, signed in,
+names the Workstation and chooses its access. The service then collects a
+Workstation key, once. A sign-up not approved within 10 minutes, or not
+collected within 2 minutes of its approval, ends without a key. ADR-0008,
+decision 3.
+
+## Workstation key
+
+The secret a Workstation calls the Kitchen with (`scws_…`). It opens the
+Workstation API and nothing else, and it stops when the Workstation is
+removed, when its person leaves the organization, or after 90 days unused. The
+Kitchen keeps only its hash. ADR-0008, decision 1.
+
+## Link
+
+A Workstation's session on a Box's T3. The Kitchen makes a short-lived pairing
+code on the Box at the Workstation's access and hands it to the Workstation,
+which redeems it. The Kitchen keeps a row per code, and reads which sessions the
+code became once its window closed. When the Box no longer belongs to that
+Workstation, the access was lowered, the Workstation was removed or its person
+left, the Kitchen revokes those sessions on the Box (the reconcile). Revoking
+them does not undo what a Workstation with `operate` did on the Box. ADR-0008,
+decisions 9 to 12, 15 and 16.
+
 ## Box token
 
 The token a Box acts on GitHub with. A Kitchen hands one of two kinds, as its
