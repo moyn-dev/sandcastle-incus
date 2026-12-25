@@ -5,6 +5,14 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-25: Link Box review fixes (#613, step 3)
+
+- **`sc shared-volumes` says which mount is the Machine's own scratch (`own_scratch`)** instead of the Kitchen rebuilding the volume name: a long name is hashed, and only Sandcastle's code should know how. An `sc` without the field makes the Kitchen refuse the scratch.
+- **A cached X thread that fits the caller's room post for post is served whole even when X billed more** (a search counts as one more): the caller is charged the posts returned. Refusing or cutting it would claim posts were left out when none were.
+- **The budget check and the count are still two steps**, so concurrent reads of one Box can pass the same check. Left as it was.
+- **A Link Box's read secret ends with the Box's lifetime (`archives::end_set_aside`).** A Box lost outside the Kitchen before its first capture is not noticed by the Kitchen at all, so its secret lasts until the next Launch or the delete.
+- **The profile-write repair stays fail-closed.** `maskMarkedMachines` lists the project's machines on every profile write, and a failed listing aborts `sc fix`, `sc payload-sync` and `sc update` even in a project with no marked Machine. Skipping it on failure could leave a marked Machine unmasked, which is worse than a command that must be run again.
+
 ## 2026-12-25: a Machine without shared volumes (#613, step 3, ADR-0008 decision 3a)
 
 - **A shared volume is a disk device with a `pool` and a `source`.** A source without a pool is a host path or a generated config drive. A layer is exempt only when the device is read-only and its volume is a read-only `/.sc` layer (`tenant.V2SCVolumes`); a writable device of `sc-keys` is masked.
