@@ -84,17 +84,30 @@ pub async fn status(source: GitHubSource<'_>, user: &User) -> laravel::Result<St
         "missing"
     };
 
-    let (installations, github_error) = match &app {
-        Some(app) => match super::sync(app).await {
-            Ok(installations) => (installations, None),
-            Err(error) => {
-                tracing::warn!("could not ask GitHub where the App is installed: {error}");
-                (
-                    GitHubInstallation::all().await?,
-                    Some("GitHub did not answer, so this is what its webhooks last said.".to_owned()),
-                )
-            }
-        },
+    // The stored App's permissions are GitHub's answer when it was registered. An owner adds the
+    // checks to an App registered before it asked for them on GitHub, so the page asks GitHub
+    // what the App asks for now, and whose it is, beside the installations: it adds no wait to
+    // theirs. Without that answer it does not judge the checks by the stored permissions, which
+    // would stay wrong after the owner added them.
+    let (synced, asked_now) = match &app {
+        Some(app) => {
+            let (synced, asked_now) = tokio::join!(super::sync(app), super::installations::asked_now(app));
+            let asked_now = asked_now
+                .inspect_err(|error| tracing::warn!("could not ask GitHub what the App asks for: {error}"))
+                .ok();
+            (Some(synced), asked_now)
+        }
+        None => (None, None),
+    };
+    let (installations, github_error) = match synced {
+        Some(Ok(installations)) => (installations, None),
+        Some(Err(error)) => {
+            tracing::warn!("could not ask GitHub where the App is installed: {error}");
+            (
+                GitHubInstallation::all().await?,
+                Some("GitHub did not answer, so this is what its webhooks last said.".to_owned()),
+            )
+        }
         None => (Vec::new(), None),
     };
     let mut asking = Asking {
@@ -103,25 +116,13 @@ pub async fn status(source: GitHubSource<'_>, user: &User) -> laravel::Result<St
         failed: false,
     };
     let web = config.social.github_url.trim_end_matches('/').to_owned();
-    // The stored App's permissions are GitHub's answer when it was registered. An owner adds the
-    // checks to an App registered before it asked for them on GitHub, so the page asks GitHub
-    // what the App asks for now, and whose it is. Without that answer it does not judge the
-    // checks by the stored permissions, which would stay wrong after the owner added them.
-    let asked_now = match &app {
-        Some(app) => match super::installations::asked_now(app).await {
-            Ok(asked_now) => Some(asked_now),
-            Err(error) => {
-                tracing::warn!("could not ask GitHub what the App asks for: {error}");
-                None
-            }
-        },
-        None => None,
-    };
-    let owner = asked_now.as_ref().and_then(|asked_now| asked_now.owner);
+    let owner = asked_now
+        .as_ref()
+        .map(|asked_now| (asked_now.owner.clone(), asked_now.owner_type));
     let asked_now = asked_now.map(|asked_now| asked_now.permissions);
     let mut missing = match &app {
         Some(app) => {
-            let settings = app_settings_url(app, owner, &installations, org, &web);
+            let settings = app_settings_url(app, owner.as_ref(), &installations, org, &web);
             missing(app, asked_now.as_ref(), &installations, admitted_org, admission, &settings, &mut asking).await?
         }
         None if sign_in == "missing" => vec!["The Kitchen has no GitHub App, so nobody can sign in.".to_owned()],
@@ -152,7 +153,13 @@ pub async fn status(source: GitHubSource<'_>, user: &User) -> laravel::Result<St
     }
 
     let make_public = match (&app, admission) {
-        (Some(app), Admission::Network) => Some(make_public(app_settings_url(app, owner, &installations, org, &web))),
+        (Some(app), Admission::Network) => Some(make_public(app_settings_url(
+            app,
+            owner.as_ref(),
+            &installations,
+            org,
+            &web,
+        ))),
         _ => None,
     };
     Ok(Status {
@@ -171,18 +178,21 @@ pub async fn status(source: GitHubSource<'_>, user: &User) -> laravel::Result<St
 }
 
 /// The App's settings on GitHub: under the organization's settings for an App an organization
-/// owns, else under the person's own. Whether the owner is an organization is what GitHub said of
-/// the App's owner (`GET /app`), else the type of its installation on itself, when it has one,
-/// else whether it is `KITCHEN_GITHUB_ORG`, where the Kitchen creates its App when one is set.
+/// owns, else under the person's own. The owner and whether it is an organization are what GitHub
+/// said of the App (`GET /app`), since an App can be transferred after the Kitchen stored it;
+/// without that answer the stored owner, and the type of the App's installation on it, when it
+/// has one, else whether it is `KITCHEN_GITHUB_ORG`, where the Kitchen creates its App when one is set.
 fn app_settings_url(
     app: &GitHubApp,
-    said: Option<AccountType>,
+    said: Option<&(Option<String>, Option<AccountType>)>,
     installations: &[GitHubInstallation],
     org: Option<&str>,
     web: &str,
 ) -> String {
-    let owner = app.owner.as_deref().unwrap_or_default();
-    let on_owner = said.or_else(|| {
+    let said_owner = said.and_then(|(login, _)| login.as_deref());
+    let owner = said_owner.or(app.owner.as_deref()).unwrap_or_default();
+    let said_type = said.and_then(|(login, kind)| login.as_ref().and(*kind));
+    let on_owner = said_type.or_else(|| {
         installations
             .iter()
             .find(|installation| installation.account.eq_ignore_ascii_case(owner))

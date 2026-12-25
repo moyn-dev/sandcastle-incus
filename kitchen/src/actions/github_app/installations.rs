@@ -224,12 +224,15 @@ const ASKED_NOW_SECONDS: i64 = 5;
 /// registration, and an owner may change them on GitHub after it.
 pub(super) struct AskedNow {
     pub permissions: Permissions,
-    pub owner: Option<AccountType>,
+    /// The App's owner now: an App can be transferred after the Kitchen stored it.
+    pub owner: Option<String>,
+    pub owner_type: Option<AccountType>,
 }
 
 pub(super) async fn asked_now(app: &GitHubApp) -> laravel::Result<AskedNow> {
     #[derive(Deserialize)]
     struct Owner {
+        login: Option<String>,
         #[serde(rename = "type")]
         kind: Option<String>,
     }
@@ -252,10 +255,12 @@ pub(super) async fn asked_now(app: &GitHubApp) -> laravel::Result<AskedNow> {
         )));
     }
     let answer = response.json::<App>()?;
+    let (owner, kind) = answer.owner.map_or((None, None), |owner| (owner.login, owner.kind));
 
     Ok(AskedNow {
         permissions: Permissions(answer.permissions),
-        owner: AccountType::from_github(answer.owner.and_then(|owner| owner.kind).as_deref()),
+        owner: owner.filter(|login| !login.is_empty()),
+        owner_type: AccountType::from_github(kind.as_deref()),
     })
 }
 

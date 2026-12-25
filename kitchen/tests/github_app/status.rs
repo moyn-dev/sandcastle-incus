@@ -158,6 +158,35 @@ async fn the_apps_settings_are_where_github_says_its_owner_is(app: Application) 
     Ok(())
 }
 
+/// The App was transferred to the acme organization after the Kitchen stored it as moyn-dev's.
+/// Its settings are where GitHub says its owner is now.
+#[laravel::test(app = fresh_kitchen)]
+async fn a_transferred_apps_settings_are_under_its_new_owner(app: Application) -> laravel::Result<()> {
+    let _http = an_app_registered_before_the_checks(
+        json!({ "id": 9001, "permissions": without_checks(), "owner": { "login": "acme", "type": "Organization" } }),
+    )
+    .await?;
+    let alice = person("alice").await?;
+
+    let page = app.get("/admin/github-app").acting_as(&alice).await;
+
+    let missing = page
+        .assert_inertia()
+        .prop("missing")
+        .expect("what is missing")
+        .to_string();
+    assert!(
+        missing.contains("https://github.com/organizations/acme/settings/apps/kitchen-moyn-dev/permissions"),
+        "the new owner's App settings: {missing}"
+    );
+    assert!(
+        !missing.contains("/organizations/moyn-dev/settings/apps/"),
+        "not the former owner's: {missing}"
+    );
+
+    Ok(())
+}
+
 /// While the App itself does not ask for the checks, there is nothing an installation can accept:
 /// the page sends the App's owner to edit the App, and no installation owner to accept.
 #[laravel::test(app = fresh_kitchen)]

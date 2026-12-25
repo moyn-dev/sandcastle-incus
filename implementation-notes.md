@@ -67,7 +67,11 @@ decisions live in `docs/adr/`. Newest first.
   (permissions, Make public) under an organization or a person; without it the
   page keeps its guess from the App's installation on its owner or
   `KITCHEN_GITHUB_ORG`. The 5 s bound has no test: the HTTP fake answers at
-  once and cannot stall.
+  once and cannot stall. It runs beside `sync` (`tokio::join!`), since
+  awaited after it, a slow installation listing plus 5 s could still pass the
+  page's 30 s where main's page answered. The settings link takes the owner's
+  `login` from `GET /app` too: an App transferred after the Kitchen stored it
+  has its settings under its new owner.
   `GET /app` stays: it asks about the Kitchen's own App with its JWT, the App
   whose installation tokens the outcome refresh reads checks with (and whose
   user tokens sign people in when no client is given). URLs in `missing`
