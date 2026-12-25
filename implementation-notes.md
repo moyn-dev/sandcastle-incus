@@ -27,6 +27,12 @@ decisions live in `docs/adr/`. Newest first.
   closed. The bulk updates also take only rows up to the newest id `hidden_of` judged
   (`id <= last`): a row the writer added afterwards was never judged, so it is left as it is. No
   test interleaves a request with the writer; the Warnings tests pass.
+- **Review of a2a964f0: "Show them again" takes no id bound.** With the bound, a restore paused
+  after its read, then a new row and a "Dismiss all", ended with the old row shown and the new one
+  dismissed, which main cannot reach. The writer adds every row undismissed (`dismissed_at` is set
+  by a person alone), so a newer row restore did not judge was dismissed only by a "Dismiss all"
+  that judged it visible; restore clears it as main's restore would. A barrier test would need a
+  hook inside `restore`, so none was added.
 
 ## 2026-12-25: A refusal always stands; only an allow is ordered (#554)
 

@@ -322,14 +322,14 @@ pub async fn dismiss(user: &User, which: Dismiss) -> laravel::Result<()> {
 
 /// Shows the person's dismissed warnings again: those still open that they may see now. A hidden
 /// pull request's row keeps its dismissal, as "Dismiss all" leaves it undismissed (ADR-0007).
+/// Unlike "Dismiss all" it takes rows newer than those it judged too: the writer adds every row
+/// undismissed, so such a row was dismissed only by a "Dismiss all" that judged it, and clearing
+/// it keeps the two actions in an order main could reach.
 pub async fn restore(user: &User) -> laravel::Result<()> {
     let now = Timestamp::from(laravel::now());
-    let (hidden, last) = hidden_of(user, now).await?;
+    let (hidden, _) = hidden_of(user, now).await?;
     update!(Warning::query().filter(
-        Warning::user_id.eq(user.id)
-            & Warning::closed_at.is_null()
-            & Warning::id.is_not_in(hidden)
-            & Warning::id.le(last)
+        Warning::user_id.eq(user.id) & Warning::closed_at.is_null() & Warning::id.is_not_in(hidden)
     ) {
         dismissed_at: None::<Timestamp>,
     })
@@ -339,8 +339,8 @@ pub async fn restore(user: &User) -> laravel::Result<()> {
 }
 
 /// The person's open rows they may not see now (ADR-0007), which "Dismiss all" and "Show them
-/// again" leave as they are, and the newest row id judged: a row the writer adds after it was not
-/// judged, so the update leaves it as it is too.
+/// again" leave as they are, and the newest row id judged: "Dismiss all" leaves a row the writer
+/// adds after it as it is, since it was not judged.
 async fn hidden_of(user: &User, now: Timestamp) -> laravel::Result<(Vec<u64>, u64)> {
     let rows = Warning::query()
         .filter(Warning::user_id.eq(user.id) & Warning::closed_at.is_null())
