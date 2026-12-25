@@ -5,6 +5,11 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-25: opening a Box's SQLite database (#613, step 3, ADR-0008 decision 20)
+
+- **`libsqlite3-sys` is a direct dependency and `box_database` has the crate's one `unsafe` block.** sqlx does not expose `sqlite3_db_config`, and defensive mode has no pragma. The alternative, rusqlite, would be a second SQLite binding in the tree. `trusted_schema` is set with the same call rather than a pragma, so SQLite answers the new state and the open fails if it did not take.
+- **The `sqlite3` reads on a Box are unchanged** (`agy::DUMP`, `activity.py`, `box_tar::PACK`). They run on the Box, on its own files, not in the Kitchen.
+
 ## 2026-12-25: the Link preview of an X post (#613, step 2)
 
 - **ADR-0008 after three security reviews.** The reviews added what the issue did not say: a Link Box masks every writable shared volume (`/workspace`'s private mirrors, and `/.sc/local`, which every Machine sources at SSH login), has a proxy key of its own, is never a T3 hub nor linked into one, and the reader takes its URL on stdin. None changed a Decision of the issue. thieso2 accepted the cookie risk (a Box page may set cookies for the Kitchen's domain): the session cookie is not renamed.
