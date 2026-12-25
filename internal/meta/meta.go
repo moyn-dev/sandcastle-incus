@@ -85,7 +85,7 @@ const (
 	// KeyV2NoSharedVolumes marks a Machine created with `sc create
 	// --no-shared-volumes` ("true"). Commands that add shared disks to a
 	// profile mask them on every marked Machine.
-	KeyV2NoSharedVolumes = Prefix + "no-shared-volumes"
+	KeyV2NoSharedVolumes = Prefix + "v2.no-shared-volumes"
 	// KeyV2DefaultPort is an INSTANCE's default port (ADR-0037): where the
 	// tenant sidecar routes the Machine's derived name, and every explicit
 	// name claimed without a port, once its Project uses sidecar routing.

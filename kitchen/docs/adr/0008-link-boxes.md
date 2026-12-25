@@ -79,7 +79,7 @@ articles through a reader. The decisions below say how.
    only, with no write path from a Box. The masks are computed at create, so
    a disk that a later `sc fix`, `sc payload-sync` or `sc update` adds to a
    profile would be mounted at the next start: the flag also sets
-   `user.sandcastle.no-shared-volumes=true` on the instance, and those
+   `user.sandcastle.v2.no-shared-volumes=true` on the instance, and those
    commands add the mask for each new shared disk to every instance with the
    marker. A Link Launch always passes the flag (the test of decision 3
    asserts it on the `sc create` line), and **every** Launch of a Link Box
