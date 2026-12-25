@@ -679,11 +679,12 @@ impl Quota {
         })
     }
 
-    /// Whether what is left is the person's own: less than a fifth of the limit (1,000 of a
-    /// person's 5,000 an hour). A fifth, not a fixed number, so a larger limit keeps as large a
-    /// share, and their own pages have most of an hour's asks left when a background asker stops.
+    /// Whether what is left is the person's own: a fifth of the limit or less (1,000 of a
+    /// person's 5,000 an hour), so a background asker that stops here never sends one of those.
+    /// A fifth, not a fixed number, so a larger limit keeps as large a share, and their own pages
+    /// have most of an hour's asks left when a background asker stops.
     pub fn kept(&self) -> bool {
-        self.remaining < self.limit / 5
+        self.remaining <= self.limit / 5
     }
 }
 

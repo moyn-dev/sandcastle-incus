@@ -573,6 +573,7 @@ async fn what_github_said_of_the_pull_request_is_shown_and_sent(app: Application
         mergeable: Mergeable::Unknown,
         head_sha: "abc".into(),
         updated_at: "2026-12-16T11:00:00Z".into(),
+        read_at: None,
     };
     let status = BoxStatus {
         pull: Some(pull.clone()),
@@ -581,6 +582,7 @@ async fn what_github_said_of_the_pull_request_is_shown_and_sent(app: Application
         title: None,
         stale: false,
         checked_at: Some("2026-12-16T12:00:00Z".parse().unwrap()),
+        read_since: None,
         refreshing: false,
         github_hidden: false,
         github_refused: false,

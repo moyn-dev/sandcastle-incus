@@ -784,6 +784,8 @@ async fn an_older_status_of_another_commit_splits_no_dismissed_warning(app: Appl
     let mut status = pull_status::cached(&second).await?.expect("cached");
     status.pulls[0].head_sha = "b".repeat(40);
     status.checked_at = Some(Timestamp::from(laravel::now()));
+    status.read_since = status.checked_at;
+    status.pulls[0].read_at = status.checked_at;
     cache::store("database")?
         .put(&app::actions::pull_status::key(&second)?, &status, 7.days())
         .await?;

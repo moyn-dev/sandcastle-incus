@@ -5,6 +5,43 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-25: pull request status in the background, review 3 of PR #600: a status is as old as its oldest answer (#554)
+
+- **The premise: a status was stamped when it was written, not when its answers were read, and every write replaced
+  the kept status.** Blockers 2 and 3 of review 3 shared it: a pass reused from `pull-checks:` just before it
+  expired, and a pull request's answer shared with a second Box in the same pass, were both older than a card's
+  failure written meanwhile, yet stamped later. Now `BoxStatus::read_since` is when GitHub gave the oldest answer a
+  status holds (a reused pass keeps its read time in the cache), `PullStatus::read_at` the same per pull request, and
+  `checked_at` when the read started. Every status write, the card's and the tick's, goes through
+  `pull_status::keep` under the Box's lock and replaces the kept status only when that one was read earlier
+  (`read_since`, then `checked_at`, strictly). The Warnings decide a pull request by its own `read_at`. Alternatives:
+  making `checked_at` itself the oldest answer's time, as the brief put it, was rejected because the card shows the
+  age of `checked_at` past 20 s and asks again once it is older: a card would show `as of 9 minutes ago` right after
+  asking while a pass is kept, and ask on every poll; and with equal oldest times (two reads of one kept pass) a
+  strict rule on the oldest alone would refuse the later read's fresh state, review and mergeability for up to ten
+  minutes. A per-status scalar alone in the Warnings would let a sibling pull request's kept pass delay a reopened
+  failure by up to ten minutes, hence `read_at`.
+- **The per-pass dedupe is gone, not kept with read times.** With read times it was safe, but each Box asking its own
+  questions costs a launcher a few requests a pass (two Boxes at most) and makes a read's request count exact
+  without modelling what an earlier Box asked.
+- **A read is admitted in two steps against exact counts.** The details' count depends on what the lists name and on
+  which passes are kept, so it cannot be known before the lists are read; the lists (2 to 4 requests) are admitted
+  by the Box's kind, then the details by `Listing::requests`. The listing captures the kept passes it counted, so the
+  details reuse exactly those (a pass that expires between the two steps is still used, with its read time) unless
+  the pull request changed. Each step has 2 s per request (`REQUEST_SECONDS`), four times GitHub's usual half second;
+  the busiest read is 48 requests (ten follow-ups and the Box's own older pull request) and 96 s. Alternative: admit
+  against the 48 maximum, which never wastes a list but is a constant, and holds back small Boxes.
+- **A `401` in a pass discards everything the launcher's pass read**, and the fence also refuses while the budget
+  stores a rejection of the token. An allow read just before the rejection could otherwise replace a stored refusal.
+- **The key of before #554 is read only for a Box launched before this Kitchen first booted with the new key.**
+  `box-status:keyed-since` is added at boot (`booted`, `pull_status::mark_keyed`, kept 8 days, longer than the old
+  statuses' 7). Review 3 showed the 60 s bound unsound: an ask of before #554 took its record before it waited for
+  the lock and started its 60 s only after. The new rule assumes a deploy stops the Kitchen of before #554 before the
+  new one boots, as `systemctl restart` does. Alternative: the process's start time, which a later restart would move
+  past a Box launched after the deploy, whose old-key status would then be an earlier Launch's.
+- **Exactly a fifth of the rate limit left stops the tick** (`Quota::kept` is `<=`): the reserve is the person's
+  own, and one more request would spend one of it.
+
 ## 2026-12-25: pull request status in the background, review 2 of PR #600: whole reads only (#554)
 
 - **The premise changed: the tick publishes a status only when it is one whole read, as the card reads it.** Two

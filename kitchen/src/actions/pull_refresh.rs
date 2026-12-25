@@ -7,8 +7,8 @@
 //! - **What it asks about.** Running Boxes of the kept listing (`sc::kept`, never a new `sc ls`)
 //!   whose status is older than [`STALE_SECONDS`] and that it did not ask about within as long,
 //!   oldest first: at most [`PER_PASS`] a pass, [`PER_LAUNCHER`] of one launcher, and
-//!   [`IN_FLIGHT`] launchers at once, each Box's asks within [`ASK_SECONDS`]. No Box is started
-//!   once the pass is [`PASS_SECONDS`] old; the rest wait for the next.
+//!   [`IN_FLIGHT`] launchers at once. No Box is started once the pass is [`PASS_SECONDS`] old;
+//!   the rest wait for the next.
 //! - **What it reads.** One Box's whole status, read as the card reads it (`pull_status::asked`):
 //!   every pull request the status names, with its checks and review. Anything less, a failure,
 //!   the deadline or the budget, publishes nothing, and the Box keeps its status with its age.
@@ -17,20 +17,22 @@
 //!   and their statuses keep their age.
 //! - **How much.** Each launcher has a [`Budget`] in the database cache (`pull-refresh:<id>`):
 //!   [`HOURLY`] requests in a fixed hourly window and [`IN_FIVE_MINUTES`] in any five minutes,
-//!   each reserved before it is sent, and a Box starts only with [`BOX_REQUESTS`] left, as many
-//!   as its read can take. Each answer's rate limit is read before the next request: below a
-//!   fifth of GitHub's hourly limit for the token ([`Quota::kept`]) the launcher waits for its
-//!   reset, and an answer without it stops the launcher for the pass. A rate limit waits for its
-//!   reset, or a minute; a server error or a timeout doubles a wait from a minute to half an
-//!   hour; no wait shortens a longer one; a `401` rejects that token for good. A pass asks each
-//!   question once per launcher, so their Boxes of one repository or pull request share the
-//!   answers.
+//!   each reserved before it is sent. A Box's read is admitted in two steps, each against its
+//!   exact requests: its lists, then, from what they list and the checks kept, its pull requests'
+//!   details. Each step has [`REQUEST_SECONDS`] for each of its requests. A Box whose details do
+//!   not fit what is left is read no further. Each answer's rate limit is read before the next
+//!   request: down to a fifth of GitHub's hourly limit for the token ([`Quota::kept`]) the
+//!   launcher waits for its reset, and an answer without it stops the launcher for the pass. A
+//!   rate limit waits for its reset, or a minute; a server error or a timeout doubles a wait from
+//!   a minute to half an hour; no wait shortens a longer one; a `401` rejects that token for good
+//!   and discards everything the launcher's pass read with it.
 //! - **What it writes.** Nothing while it asks. [`Asked::publish`] checks that the Box record
-//!   still has the Launch it asked for and the launcher the token it asked with, then writes the
-//!   launcher's answer for the repository with the time it was asked, never over a newer one, and
-//!   the Box's status only while that newest answer allows and no newer status is kept.
+//!   still has the Launch it asked for and the launcher the token it asked with, not rejected
+//!   since, then writes the launcher's answer for the repository with the time it was asked,
+//!   never over a newer one, and the Box's status only while that newest answer allows and the
+//!   status kept was read before it (`pull_status::keep`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use futures_util::{StreamExt, stream};
@@ -60,18 +62,20 @@ pub const PER_PASS: usize = 8;
 pub const PER_LAUNCHER: usize = 2;
 /// Launchers asked for at once: each asks for their Boxes one after another.
 pub const IN_FLIGHT: usize = 4;
-/// How long the asks about one Box may take: the busiest, an issue's Box with ten open pull
-/// requests, sends [`BOX_REQUESTS`] one after another, at about half a second each.
-pub const ASK_SECONDS: i64 = 25;
+/// How long each request of a Box's read may take, on average: GitHub answers in about half a
+/// second. A step of the read has this for each of its requests, so the busiest read, of
+/// [`MOST_REQUESTS`], has 96 seconds.
+pub const REQUEST_SECONDS: i64 = 2;
 /// The most requests one Box's read sends: the repository, its pull requests and, for an issue,
-/// the repository's newest ones and the issue, then four for each of [`pull_status::PULLS`].
-pub const BOX_REQUESTS: u32 = 4 + 4 * pull_status::PULLS as u32;
+/// the repository's newest ones and the issue, then four for each pull request it names, ten
+/// and its own older one beside them.
+pub const MOST_REQUESTS: u32 = 4 + 4 * (pull_status::PULLS as u32 + 1);
 /// No Box is started once a pass is this old.
 pub const PASS_SECONDS: u64 = 8;
 /// Requests a launcher's token may send in one hourly window.
 pub const HOURLY: u32 = 600;
-/// Requests a launcher's token may send in any five minutes: twice [`BOX_REQUESTS`] and more, so
-/// a busy Box leaves room for another.
+/// Requests a launcher's token may send in any five minutes: twice [`MOST_REQUESTS`] and more, so
+/// the busiest Box leaves room for another.
 pub const IN_FIVE_MINUTES: usize = 100;
 /// How long a rate limit without a reset time waits.
 const RATE_WAIT_SECONDS: i64 = 60;
@@ -142,11 +146,12 @@ impl Asked {
     }
 
     /// Keeps the answer when the Box record still has the Launch it was asked for and the
-    /// launcher the token it was asked with: first the launcher's answer for the repository, with
-    /// the time it was asked and never over a newer one, then the status, only while that newest
-    /// answer allows and no newer status is kept. A status is written holding the lock the card's
-    /// ask writes under, and nothing is undone: a relaunch after the check leaves the status under
-    /// the old Launch's key, and a refusal stored after it hides the status wherever it is read
+    /// launcher the token it was asked with, which GitHub has not rejected since: first the
+    /// launcher's answer for the repository, with the time it was asked and never over a newer
+    /// one, then the status, only while that newest answer allows and the status kept was read
+    /// before it (`pull_status::keep`). A status is written holding the lock the card's ask
+    /// writes under, and nothing is undone: a relaunch after the check leaves the status under the
+    /// old Launch's key, and a refusal stored after it hides the status wherever it is read
     /// (`visibility::stored`). Whether the status was kept.
     pub async fn publish(self) -> laravel::Result<bool> {
         let repository = self.record.target()?.repository;
@@ -171,14 +176,9 @@ impl Asked {
                 if stored.refuses() {
                     return Ok(false);
                 }
-                let newer = pull_status::cached(&self.record)
-                    .await?
-                    .and_then(|kept| kept.checked_at)
-                    .is_some_and(|at| status.checked_at.is_none_or(|checked_at| at > checked_at));
-                if newer {
+                if !pull_status::keep(&self.record, status).await? {
                     return Ok(false);
                 }
-                store.put(&key, &status, 7.days()).await?;
                 store.forget(&pull_status::failed_key(&key)).await?;
                 Ok(true)
             })
@@ -193,12 +193,15 @@ impl Asked {
     }
 
     /// Whether the Box record still has the Launch the answer was asked for and the launcher the
-    /// token it was asked with.
+    /// token it was asked with, which GitHub has not answered `401` to since.
     async fn fenced(&self) -> laravel::Result<bool> {
         let Some(record) = BoxRecord::first_where(BoxRecord::id.eq(self.record.id)).await? else {
             return Ok(false);
         };
         if record.launched_at != self.record.launched_at {
+            return Ok(false);
+        }
+        if Budget::of(self.launcher.id).await?.rejected.as_deref() == Some(self.fingerprint.as_str()) {
             return Ok(false);
         }
         let token = github::own_token_now(&self.launcher).await?;
@@ -285,7 +288,7 @@ impl Launcher {
             return Ok(None);
         };
         let budget = Budget::of(user.id).await?;
-        if !budget.lets_ask(&fingerprint(&token), now) || budget.room(now) < BOX_REQUESTS {
+        if !budget.lets_ask(&fingerprint(&token), now) || budget.room(now) == 0 {
             return Ok(None);
         }
 
@@ -297,22 +300,22 @@ impl Launcher {
         }))
     }
 
-    /// Asks about the launcher's Boxes one after another, until one fails or the pass is too old.
+    /// Asks about the launcher's Boxes one after another, until one fails, the budget has no room
+    /// for the next or the pass is too old. A token GitHub rejects discards every answer it gave
+    /// in the pass.
     async fn ask(self, started: Instant) -> Vec<Asked> {
         let fingerprint = fingerprint(&self.token);
         let mut asks = LauncherAsks::new(self.user.id, self.token, self.budget);
         let mut asked = Vec::new();
         for record in self.records {
-            if started.elapsed() >= Duration::from_secs(PASS_SECONDS) || asks.budget.room(now()) < BOX_REQUESTS {
+            if started.elapsed() >= Duration::from_secs(PASS_SECONDS) {
                 break;
             }
             if let Err(error) = tried(&record).await {
                 tracing::warn!(machine = %record.machine, %error, "a background ask was not noted");
                 break;
             }
-            let answer = task::timeout(ASK_SECONDS.seconds(), ask_box(&mut asks, &record))
-                .await
-                .and_then(|answer| answer);
+            let answer = ask_box(&mut asks, &record).await;
             match answer {
                 Ok(((access, access_at), outcome, learned)) => {
                     asks.budget.answered();
@@ -329,6 +332,9 @@ impl Launcher {
                 Err(error) => {
                     tracing::info!(machine = %record.machine, %error, "a pull request status was not asked in the background");
                     asks.budget.failed(&error, &fingerprint, now());
+                    if error.is::<GitHubTokenNeeded>() {
+                        asked.clear();
+                    }
                     break;
                 }
             }
@@ -341,17 +347,23 @@ impl Launcher {
     }
 }
 
-/// The repository first, and the Box's whole status only when the launcher may read it.
+/// The repository and the Box's lists first, then, when the launcher may read it and the budget
+/// has room for every detail they call for, the Box's whole status. Each step is admitted against
+/// its exact requests, and has [`REQUEST_SECONDS`] for each.
 async fn ask_box(
     asks: &mut LauncherAsks,
     record: &BoxRecord,
 ) -> laravel::Result<((RepositoryAccess, Timestamp), Outcome, Vec<Learned>)> {
     let repository = record.target()?.repository;
-    let access = asks.access(&repository).await?;
-    if access.0 < RepositoryAccess::Read {
+    let requests = 1 + pull_status::list_requests(record)?;
+    asks.admit(requests)?;
+    let (access, listing) = task::timeout(deadline(requests), list_box(asks, record, &repository)).await??;
+    let Some(listing) = listing else {
         return Ok((access, Outcome::Refused, Vec::new()));
-    }
-    let (status, learned) = pull_status::asked(asks, record).await?;
+    };
+    let requests = listing.requests();
+    asks.admit(requests)?;
+    let (status, learned) = task::timeout(deadline(requests), listing.read(asks)).await??;
     let outcome = match status.pulls.is_empty() {
         true => Outcome::NoPull(status),
         false => Outcome::Found(status),
@@ -360,26 +372,34 @@ async fn ask_box(
     Ok((access, outcome, learned))
 }
 
-/// A launcher's asks in one pass: each request is reserved from their budget before it is sent,
-/// and each question is asked once, its answer given to every Box of theirs that asks it again.
+/// The launcher's access to the repository, and the Box's lists when it may read it.
+async fn list_box(
+    asks: &mut LauncherAsks,
+    record: &BoxRecord,
+    repository: &Repository,
+) -> laravel::Result<((RepositoryAccess, Timestamp), Option<pull_status::Listing>)> {
+    let access = asks.access(repository).await?;
+    if access.0 < RepositoryAccess::Read {
+        return Ok((access, None));
+    }
+
+    Ok((access, Some(pull_status::listed(asks, record).await?)))
+}
+
+/// How long a step of `requests` requests may take.
+fn deadline(requests: u32) -> laravel::time::Span {
+    (REQUEST_SECONDS * i64::from(requests.max(1))).seconds()
+}
+
+/// A launcher's asks in one pass: each request is reserved from their budget before it is sent.
+/// Each Box asks its own questions, so every answer in its status is as new as its read: none
+/// is another Box's, read earlier in the pass.
 struct LauncherAsks {
     launcher: u64,
     token: Token,
     budget: Budget,
-    access: HashMap<String, (RepositoryAccess, Timestamp)>,
-    pulls: HashMap<(String, u64), Option<PullAnswer>>,
-    branches: HashMap<(String, String), Vec<PullAnswer>>,
-    recent: HashMap<String, Vec<PullAnswer>>,
-    issues: HashMap<(String, u64), Option<Issue>>,
-    statuses: HashMap<(String, String), Vec<String>>,
-    runs: HashMap<(String, String), Vec<CheckRun>>,
-    reviews: HashMap<(String, u64), Vec<ReviewAnswer>>,
     /// An answer came without its rate limit: nothing more is sent this pass.
     blind: bool,
-}
-
-fn named(repository: &Repository) -> String {
-    repository.to_string().to_ascii_lowercase()
 }
 
 impl LauncherAsks {
@@ -388,16 +408,18 @@ impl LauncherAsks {
             launcher,
             token,
             budget,
-            access: HashMap::new(),
-            pulls: HashMap::new(),
-            branches: HashMap::new(),
-            recent: HashMap::new(),
-            issues: HashMap::new(),
-            statuses: HashMap::new(),
-            runs: HashMap::new(),
-            reviews: HashMap::new(),
             blind: false,
         }
+    }
+
+    /// Whether the budget has room for all of a step's `requests` now: a step it cannot finish is
+    /// not started.
+    fn admit(&self, requests: u32) -> laravel::Result<()> {
+        if self.blind || !self.budget.lets_now(now()) || self.budget.room(now()) < requests {
+            return Err(BudgetSpent.into());
+        }
+
+        Ok(())
     }
 
     /// Takes one request from the budget, and keeps it taken, before it is sent. None once GitHub
@@ -429,102 +451,49 @@ impl LauncherAsks {
 
     /// The launcher's access to the repository, and when GitHub was asked.
     async fn access(&mut self, repository: &Repository) -> laravel::Result<(RepositoryAccess, Timestamp)> {
-        let key = named(repository);
-        if let Some(known) = self.access.get(&key) {
-            return Ok(*known);
-        }
         let at = now();
         let token = self.token.clone();
-        let access = (self.send(github::repository_access(&token, repository)).await?, at);
-        self.access.insert(key, access);
 
-        Ok(access)
+        Ok((self.send(github::repository_access(&token, repository)).await?, at))
     }
 }
 
 impl Asks for LauncherAsks {
     async fn pull(&mut self, repository: &Repository, number: u64) -> laravel::Result<Option<PullAnswer>> {
-        let key = (named(repository), number);
-        if let Some(known) = self.pulls.get(&key) {
-            return Ok(known.clone());
-        }
         let token = self.token.clone();
-        let answer = self.send(pulls::pull(&token, repository, number)).await?;
-        self.pulls.insert(key, answer.clone());
-
-        Ok(answer)
+        self.send(pulls::pull(&token, repository, number)).await
     }
 
     async fn pulls_from_branch(&mut self, repository: &Repository, branch: &str) -> laravel::Result<Vec<PullAnswer>> {
-        let key = (named(repository), branch.to_owned());
-        if let Some(known) = self.branches.get(&key) {
-            return Ok(known.clone());
-        }
         let token = self.token.clone();
-        let answers = self.send(pulls::pulls_from_branch(&token, repository, branch)).await?;
-        self.branches.insert(key, answers.clone());
-
-        Ok(answers)
+        self.send(pulls::pulls_from_branch(&token, repository, branch)).await
     }
 
-    async fn recent_pulls(&mut self, repository: &Repository) -> laravel::Result<Vec<PullAnswer>> {
-        let key = named(repository);
-        if let Some(known) = self.recent.get(&key) {
-            return Ok(known.clone());
-        }
+    async fn recent_pulls(&mut self, repository: &Repository) -> laravel::Result<(Vec<PullAnswer>, Timestamp)> {
+        let at = now();
         let token = self.token.clone();
-        let answers = self.send(pulls::recent_pulls(&token, repository)).await?;
-        self.recent.insert(key, answers.clone());
 
-        Ok(answers)
+        Ok((self.send(pulls::recent_pulls(&token, repository)).await?, at))
     }
 
     async fn issue(&mut self, repository: &Repository, number: u64) -> laravel::Result<Option<Issue>> {
-        let key = (named(repository), number);
-        if let Some(known) = self.issues.get(&key) {
-            return Ok(known.clone());
-        }
         let token = self.token.clone();
-        let issue = self.send(github::issue(&token, repository, number)).await?;
-        self.issues.insert(key, issue.clone());
-
-        Ok(issue)
+        self.send(github::issue(&token, repository, number)).await
     }
 
     async fn statuses(&mut self, repository: &Repository, sha: &str) -> laravel::Result<Vec<String>> {
-        let key = (named(repository), sha.to_owned());
-        if let Some(known) = self.statuses.get(&key) {
-            return Ok(known.clone());
-        }
         let token = self.token.clone();
-        let statuses = self.send(pulls::statuses(&token, repository, sha)).await?;
-        self.statuses.insert(key, statuses.clone());
-
-        Ok(statuses)
+        self.send(pulls::statuses(&token, repository, sha)).await
     }
 
     async fn check_runs(&mut self, repository: &Repository, sha: &str) -> laravel::Result<Vec<CheckRun>> {
-        let key = (named(repository), sha.to_owned());
-        if let Some(known) = self.runs.get(&key) {
-            return Ok(known.clone());
-        }
         let token = self.token.clone();
-        let runs = self.send(pulls::check_runs(&token, repository, sha)).await?;
-        self.runs.insert(key, runs.clone());
-
-        Ok(runs)
+        self.send(pulls::check_runs(&token, repository, sha)).await
     }
 
     async fn reviews(&mut self, repository: &Repository, number: u64) -> laravel::Result<Vec<ReviewAnswer>> {
-        let key = (named(repository), number);
-        if let Some(known) = self.reviews.get(&key) {
-            return Ok(known.clone());
-        }
         let token = self.token.clone();
-        let reviews = self.send(pulls::reviews(&token, repository, number)).await?;
-        self.reviews.insert(key, reviews.clone());
-
-        Ok(reviews)
+        self.send(pulls::reviews(&token, repository, number)).await
     }
 }
 
@@ -740,13 +709,48 @@ mod tests {
     }
 
     #[test]
-    fn a_box_starts_only_with_room_for_its_whole_read() {
+    fn a_fifth_of_the_limit_left_is_the_launchers() {
+        let mut budget = Budget::default();
+        let quota = Quota {
+            remaining: 1_000,
+            limit: 5_000,
+            reset: Some(at(600)),
+        };
+        budget.noted(quota, at(0));
+        assert_eq!(budget.backoff_until, Some(at(600)), "exactly a fifth left");
+        let mut budget = Budget::default();
+        budget.noted(
+            Quota {
+                remaining: 1_001,
+                ..quota
+            },
+            at(0),
+        );
+        assert_eq!(budget.backoff_until, None);
+    }
+
+    #[test]
+    fn the_room_comes_back_five_minutes_on() {
         let mut budget = Budget::default();
         assert_eq!(budget.room(at(0)), IN_FIVE_MINUTES as u32);
-        for _ in 0..(IN_FIVE_MINUTES as u32 - BOX_REQUESTS + 1) {
+        for _ in 0..(IN_FIVE_MINUTES as u32 - MOST_REQUESTS + 1) {
             assert!(budget.reserve(at(0)));
         }
-        assert!(budget.room(at(0)) < BOX_REQUESTS);
+        assert!(budget.room(at(0)) < MOST_REQUESTS);
         assert_eq!(budget.room(at(300)), IN_FIVE_MINUTES as u32, "five minutes on");
+    }
+
+    #[test]
+    fn the_busiest_read_has_time_for_each_request_at_half_a_second_and_more() {
+        // An issue's Box: the repository, its branch, the 100 newest, the issue, then ten follow-up
+        // pull requests and its own older one, four requests each.
+        assert_eq!(MOST_REQUESTS, 48);
+        // Each step has time for its own requests at a second each, twice GitHub's usual, so the
+        // details of the busiest read (44) fit, which 25 seconds for a whole read (48 at 0.55 s)
+        // did not.
+        for requests in [1, 4, 44, MOST_REQUESTS] {
+            assert!(deadline(requests).get_seconds() >= i64::from(requests), "{requests}");
+        }
+        assert!(deadline(4).get_seconds() + deadline(44).get_seconds() <= 100, "bounded");
     }
 }

@@ -645,8 +645,8 @@ fn subject_of(kind: WarningKind, thread: &dashboard::DashboardThread) -> Option<
 #[derive(Default)]
 struct PullsSeen {
     present: Vec<Present>,
-    /// Each pull request some cached status lists, by lower-case url, with the `checked_at` of
-    /// the freshest such status, which says how it stands.
+    /// Each pull request some cached status lists, by lower-case url, with the time of its
+    /// freshest read (`read_at`, else its status's `checked_at`), which says how it stands.
     checked_at: BTreeMap<String, Timestamp>,
     /// The repositories of the person's Boxes, lower-case `owner/name`.
     repositories: BTreeSet<String>,
@@ -686,6 +686,8 @@ async fn observe_pulls(records: &[&BoxRecord]) -> laravel::Result<PullsSeen> {
         };
         for pull in status.pulls {
             let url = pull.url.to_ascii_lowercase();
+            // A pass reused in a newer status counts as read when GitHub gave it.
+            let at = pull.read_at.unwrap_or(at);
             if freshest.get(&url).is_none_or(|(known, _)| *known < at) {
                 freshest.insert(url, (at, pull));
             }
