@@ -12,7 +12,7 @@ use laravel::model::{create, update};
 use laravel::storage::{self, FakeDisk};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
-use laravel::time::{Timestamp, ToSpan};
+use laravel::time::ToSpan;
 use serde_json::{Value, json};
 use support::cli::*;
 use support::sessions::*;
@@ -573,7 +573,6 @@ async fn what_github_said_of_the_pull_request_is_shown_and_sent(app: Application
         mergeable: Mergeable::Unknown,
         head_sha: "abc".into(),
         updated_at: "2026-12-16T11:00:00Z".into(),
-        read_at: None,
     };
     let status = BoxStatus {
         pull: Some(pull.clone()),
@@ -582,12 +581,11 @@ async fn what_github_said_of_the_pull_request_is_shown_and_sent(app: Application
         title: None,
         stale: false,
         checked_at: Some("2026-12-16T12:00:00Z".parse().unwrap()),
-        read_since: None,
         refreshing: false,
         github_hidden: false,
         github_refused: false,
     };
-    let key = app::actions::pull_status::key(&record)?;
+    let key = format!("box-status:{}:{}", record.machine, record.target()?);
     cache::store("database")?.put(&key, &status, 1.hours()).await?;
 
     let opened = session("s-1").await?.id;
@@ -611,18 +609,6 @@ async fn what_github_said_of_the_pull_request_is_shown_and_sent(app: Application
         (&state["state"], &state["checks"]),
         (&json!("closed"), &json!("failing"))
     );
-
-    // GitHub refuses Lena the repository now (#554): her session's page shows nothing GitHub said
-    // of its pull request, as her Box's card shows nothing.
-    app::actions::visibility::store(
-        record.user_id,
-        &record.target()?.repository,
-        app::actions::github::RepositoryAccess::None,
-        Timestamp::from(laravel::now()),
-    )
-    .await?;
-    let refused = props(&app, &browser, opened, "").await;
-    assert_eq!(refused["pull"], json!(null), "hidden while the refusal stands");
 
     Ok(())
 }

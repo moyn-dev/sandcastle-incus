@@ -127,7 +127,7 @@ struct Runs {
     check_runs: Vec<CheckRun>,
 }
 
-fn states(response: &Response) -> laravel::Result<Vec<String>> {
+fn statuses(response: &Response) -> laravel::Result<Vec<String>> {
     #[derive(Deserialize)]
     struct Status {
         state: String,
@@ -146,45 +146,33 @@ fn states(response: &Response) -> laravel::Result<Vec<String>> {
         .collect())
 }
 
-/// The state of each commit status on a commit, one request: none when the token may not read
-/// them.
-pub async fn statuses(token: &Token, repository: &Repository, sha: &str) -> laravel::Result<Vec<String>> {
+/// The commit statuses and check runs on a commit. A token that may not read them (a GitHub
+/// App's user token without `checks` or `statuses`) gets none, not an error.
+pub async fn checks(token: &Token, repository: &Repository, sha: &str) -> laravel::Result<CheckAnswer> {
     let api = match Source::of(token).await? {
         Source::Simulated(person) => {
             simulated::troubled(repository).await?;
-            return Ok(person.checks(repository, sha).statuses);
+            return Ok(person.checks(repository, sha));
         }
         Source::Live(api) => api,
     };
+
     let sha = path_encoded(sha);
+    let mut answer = CheckAnswer::default();
     let response = get(&api, token, &format!("/repos/{repository}/commits/{sha}/status"))
         .query([("per_page", "100")])
         .await?;
-    if hidden(&response)? {
-        return Ok(Vec::new());
+    if !hidden(&response)? {
+        answer.statuses = statuses(&response)?;
     }
-
-    states(&response)
-}
-
-/// The check runs on a commit, one request: none when the token may not read them.
-pub async fn check_runs(token: &Token, repository: &Repository, sha: &str) -> laravel::Result<Vec<CheckRun>> {
-    let api = match Source::of(token).await? {
-        Source::Simulated(person) => {
-            simulated::troubled(repository).await?;
-            return Ok(person.checks(repository, sha).runs);
-        }
-        Source::Live(api) => api,
-    };
-    let sha = path_encoded(sha);
     let response = get(&api, token, &format!("/repos/{repository}/commits/{sha}/check-runs"))
         .query([("per_page", "100")])
         .await?;
-    if hidden(&response)? {
-        return Ok(Vec::new());
+    if !hidden(&response)? {
+        answer.runs = response.json::<Runs>()?.check_runs;
     }
 
-    Ok(response.json::<Runs>()?.check_runs)
+    Ok(answer)
 }
 
 /// The reviews submitted on a pull request, oldest first.
@@ -322,7 +310,7 @@ impl<'a> AppReader<'a> {
         }
 
         Ok(Some(CheckAnswer {
-            statuses: states(&response)?,
+            statuses: statuses(&response)?,
             runs,
         }))
     }

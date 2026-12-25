@@ -16,8 +16,8 @@ use laravel::task;
 use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
-use crate::actions::github::pulls::{self, CheckAnswer, CheckRun, PullAnswer, ReviewAnswer};
-use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, Issue, IssueState, Repository, RepositoryAccess};
+use crate::actions::github::pulls::{self, CheckAnswer, PullAnswer, ReviewAnswer};
+use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, IssueState, Repository, RepositoryAccess};
 use crate::actions::launch::TargetKind;
 use crate::actions::task_outcomes::{self, Learned};
 use crate::actions::visibility::{self, Viewer};
@@ -30,9 +30,6 @@ const STORE: &str = "database";
 const FRESH_SECONDS: i64 = 20;
 /// How long one ask behind a status may take, a grant's renewal included.
 const REFRESH_DEADLINE_SECONDS: i64 = 60;
-/// When this Kitchen first booted with statuses kept per Launch (#554): set once, at boot, by
-/// [`mark_keyed`]. A status under the key of before is read only for a Box launched before then.
-const KEYED_SINCE: &str = "box-status:keyed-since";
 /// How long the lock of one ask is held at most: longer than its deadline, so it never ends
 /// while its ask still runs.
 const REFRESH_LEASE_SECONDS: i64 = 120;
@@ -42,7 +39,7 @@ const RETRY_SECONDS: i64 = 30;
 /// How long a person's Boxes of one repository share one list of its newest pull requests.
 const RECENT_SECONDS: i64 = 40;
 /// A status names this many pull requests at most: each open one costs four requests to GitHub.
-pub const PULLS: usize = 10;
+const PULLS: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
@@ -91,11 +88,6 @@ pub struct PullStatus {
     pub mergeable: Mergeable,
     pub head_sha: String,
     pub updated_at: String,
-    /// When GitHub gave the oldest answer this holds: its checks and review may be a pass read
-    /// earlier and reused (`checks_and_review`). The Warnings order the reads of one pull request
-    /// by it. `None` in a status kept before #554.
-    #[serde(default)]
-    pub read_at: Option<Timestamp>,
 }
 
 /// What the Box list shows of a Box's issue and pull request.
@@ -113,14 +105,8 @@ pub struct BoxStatus {
     /// GitHub did not answer the last ask, so this is the last answer known, or what the
     /// Kitchen stored.
     pub stale: bool,
-    /// When GitHub was asked for this answer: the start of its read. `None` when it never did.
+    /// When GitHub gave this answer. `None` when it never did.
     pub checked_at: Option<Timestamp>,
-    /// When GitHub gave the oldest answer this status holds, a pass read earlier and reused among
-    /// them: never after `checked_at`. A status replaces a kept one only when it was read after
-    /// it, by this first and `checked_at` next ([`keep`]). `None` in a status kept before #554,
-    /// which then counts from `checked_at`.
-    #[serde(default)]
-    pub read_since: Option<Timestamp>,
     /// GitHub is being asked behind this answer, which is older than 20 seconds or, without
     /// `checked_at`, what the Kitchen stored. Asked again soon, the status has GitHub's answer.
     /// Within 30 seconds of a failed ask GitHub is not asked again, and this is `false`.
@@ -161,7 +147,8 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
         false => None,
     };
     let denied = answer.is_some_and(|answer| answer.refuses());
-    let last = kept(record).await?;
+    // An answer of another shape, from before a deploy, is no answer...
+    let last: Option<BoxStatus> = store.get(&key).await.unwrap_or(None);
     if !denied
         && let Some(last) = &last
         && last
@@ -235,115 +222,74 @@ fn hidden_if(denied: bool, withheld: bool, status: BoxStatus) -> BoxStatus {
 /// holds the lock.
 fn refresh_behind(token: Option<Token>, person: User, record: BoxRecord, key: String) -> laravel::Result<()> {
     task::background(async move {
-        let store = cache::store(STORE)?;
-        let lock = store.lock(&format!("{key}:refreshing"), REFRESH_LEASE_SECONDS.seconds());
-        lock.get(|| async {
+        refresh(token, person, record, key).await?;
+        Ok(())
+    })
+}
+
+/// The ask behind a card, awaited (#554): the `pull-refresh` tick asks with the launcher's own
+/// token exactly as a card of theirs would, under the same lock, deadline and keys. Nothing is
+/// asked while another ask of the Box holds its lock. Gives the ask's own error, which it logged
+/// and noted as a card's, so the tick can back off.
+pub async fn refresh_now(token: Token, person: User, record: BoxRecord) -> laravel::Result<Option<laravel::Error>> {
+    let key = key(&record)?;
+    refresh(Some(token), person, record, key).await
+}
+
+async fn refresh(
+    token: Option<Token>,
+    person: User,
+    record: BoxRecord,
+    key: String,
+) -> laravel::Result<Option<laravel::Error>> {
+    let store = cache::store(STORE)?;
+    let lock = store.lock(&format!("{key}:refreshing"), REFRESH_LEASE_SECONDS.seconds());
+    let failed = lock
+        .get(|| async {
             let asked = task::timeout(REFRESH_DEADLINE_SECONDS.seconds(), async {
                 let token = match token {
                     Some(token) => token,
                     None => GitHubSource::Mcp.token(&person).await?,
                 };
                 let repository = &record.target()?.repository;
-                let asked_at = now();
                 let access = github::repository_access(&token, repository).await?;
-                // A newer answer stored meanwhile, a refusal among them, stands.
-                let stored = visibility::store(person.id, repository, access, asked_at).await?;
-                if access < RepositoryAccess::Read || stored.refuses() {
+                visibility::store(person.id, repository, access).await?;
+                if access < RepositoryAccess::Read {
                     return Ok(());
                 }
-                let mut behind = Behind {
-                    token: &token,
-                    person: person.id,
-                };
-                let (status, learned) = asked(&mut behind, &record).await?;
+                let status = asked(&token, person.id, &record).await?;
                 if lock.refresh().await? {
-                    keep(&record, &status).await?;
+                    store.put(&key, &status, 7.days()).await?;
                     store.forget(&failed_key(&key)).await?;
                 }
-                record_learned(&record, &learned).await;
                 Ok(())
             });
-            if let Err(error) = asked.await.and_then(|asked| asked) {
-                tracing::info!(machine = %record.machine, %error, "a Box's pull request status is stale");
-                if lock.is_owned().await? {
-                    store.put(&failed_key(&key), now(), 7.days()).await?;
-                }
+            let Err(error) = asked.await.and_then(|asked| asked) else {
+                return Ok(None);
+            };
+            tracing::info!(machine = %record.machine, %error, "a Box's pull request status is stale");
+            // The tick stopping to leave a launcher their reserve is no failure of GitHub's.
+            if !error.is::<github::Reserved>() && lock.is_owned().await? {
+                store.put(&failed_key(&key), now(), 7.days()).await?;
             }
-            Ok(())
+            Ok(Some(error))
         })
         .await?;
-        Ok(())
-    })
+
+    Ok(failed.flatten())
 }
 
-pub fn failed_key(key: &str) -> String {
+fn failed_key(key: &str) -> String {
     format!("{key}:failed")
 }
 
 /// The last status GitHub gave for the Box, from the cache alone: GitHub is not asked.
 pub async fn cached(record: &BoxRecord) -> laravel::Result<Option<BoxStatus>> {
-    kept(record).await
+    Ok(cache::store(STORE)?.get(&key(record)?).await.unwrap_or(None))
 }
 
-/// The status kept under [`key`], else one kept under the key of before #554, which named no
-/// Launch, for a Box launched before this Kitchen first booted with the new key
-/// ([`KEYED_SINCE`]): what a card and the Warnings of before #554 showed for it, they show at the
-/// deploy, and no more. Only a Kitchen of before #554 wrote the old key, and it stopped before
-/// this one first booted, so a Box launched since has no status of its own there: one kept there
-/// is an earlier Launch's, and no status. A status of another shape is no status. The fallback
-/// can go a week after #554's deploy, when every status under the old key has expired.
-async fn kept(record: &BoxRecord) -> laravel::Result<Option<BoxStatus>> {
-    let store = cache::store(STORE)?;
-    if let Some(status) = store.get::<BoxStatus>(&key(record)?).await.unwrap_or(None) {
-        return Ok(Some(status));
-    }
-    let keyed_since: Option<Timestamp> = store.get(KEYED_SINCE).await.unwrap_or(None);
-    if keyed_since.is_none_or(|since| record.launched_at >= since) {
-        return Ok(None);
-    }
-    let legacy = format!("box-status:{}:{}", record.machine, record.target()?);
-
-    Ok(store.get(&legacy).await.unwrap_or(None))
-}
-
-/// Notes when this Kitchen first booted with statuses kept per Launch ([`KEYED_SINCE`]), unless
-/// an earlier boot did. Kept 8 days, longer than any status under the old key lives (7), so once
-/// it expires and a later boot notes a later time, no such status is left.
-pub async fn mark_keyed() -> laravel::Result<()> {
-    cache::store(STORE)?.add(KEYED_SINCE, now(), 8.days()).await?;
-
-    Ok(())
-}
-
-/// Keeps `status` as the Box's, unless the status kept is as new: read since, by its oldest
-/// answer first ([`BoxStatus::read_since`]) and the start of its read next. Every writer, the
-/// card's ask and the `pull-refresh` tick, keeps a status this way while it holds the Box's lock,
-/// so an older read never replaces a newer one, whichever ends last. Whether it was kept.
-pub(crate) async fn keep(record: &BoxRecord, status: &BoxStatus) -> laravel::Result<bool> {
-    if kept(record)
-        .await?
-        .is_some_and(|kept| read_order(&kept) >= read_order(status))
-    {
-        return Ok(false);
-    }
-    cache::store(STORE)?.put(&key(record)?, status, 7.days()).await?;
-
-    Ok(true)
-}
-
-fn read_order(status: &BoxStatus) -> (Option<Timestamp>, Option<Timestamp>) {
-    (status.read_since.or(status.checked_at), status.checked_at)
-}
-
-/// One status per Launch of the Box: a relaunch starts from none, and a status asked for the Launch
-/// before it is never kept for this one (#554).
-pub fn key(record: &BoxRecord) -> laravel::Result<String> {
-    Ok(format!(
-        "box-status:{}:{}:{}",
-        record.machine,
-        record.launched_at.as_millisecond(),
-        record.target()?
-    ))
+fn key(record: &BoxRecord) -> laravel::Result<String> {
+    Ok(format!("box-status:{}:{}", record.machine, record.target()?))
 }
 
 fn stale(last: Option<BoxStatus>, record: &BoxRecord) -> BoxStatus {
@@ -358,7 +304,6 @@ fn stale(last: Option<BoxStatus>, record: &BoxRecord) -> BoxStatus {
         title: record.title.clone(),
         stale: true,
         checked_at: None,
-        read_since: None,
         refreshing: false,
         github_hidden: false,
         github_refused: false,
@@ -371,145 +316,29 @@ fn stale(last: Option<BoxStatus>, record: &BoxRecord) -> BoxStatus {
     }
 }
 
-/// How a status asks GitHub, one request each: the card's ask behind its answer ([`Behind`]), or
-/// the `pull-refresh` tick's, which reserves each request from a launcher's budget before it is
-/// sent and asks each question once a pass (#554). Both read the same status the same way
-/// ([`asked`]).
-pub(crate) trait Asks {
-    async fn pull(&mut self, repository: &Repository, number: u64) -> laravel::Result<Option<PullAnswer>>;
-    async fn pulls_from_branch(&mut self, repository: &Repository, branch: &str) -> laravel::Result<Vec<PullAnswer>>;
-    /// The repository's newest pull requests, and when GitHub gave them.
-    async fn recent_pulls(&mut self, repository: &Repository) -> laravel::Result<(Vec<PullAnswer>, Timestamp)>;
-    async fn issue(&mut self, repository: &Repository, number: u64) -> laravel::Result<Option<Issue>>;
-    async fn statuses(&mut self, repository: &Repository, sha: &str) -> laravel::Result<Vec<String>>;
-    async fn check_runs(&mut self, repository: &Repository, sha: &str) -> laravel::Result<Vec<CheckRun>>;
-    async fn reviews(&mut self, repository: &Repository, number: u64) -> laravel::Result<Vec<ReviewAnswer>>;
-}
-
-/// The card's ask behind its answer, with the viewer's token, as before #554.
-struct Behind<'a> {
-    token: &'a Token,
-    person: u64,
-}
-
-impl Asks for Behind<'_> {
-    async fn pull(&mut self, repository: &Repository, number: u64) -> laravel::Result<Option<PullAnswer>> {
-        pulls::pull(self.token, repository, number).await
-    }
-
-    async fn pulls_from_branch(&mut self, repository: &Repository, branch: &str) -> laravel::Result<Vec<PullAnswer>> {
-        pulls::pulls_from_branch(self.token, repository, branch).await
-    }
-
-    async fn recent_pulls(&mut self, repository: &Repository) -> laravel::Result<(Vec<PullAnswer>, Timestamp)> {
-        recent_pulls(self.token, self.person, repository).await
-    }
-
-    async fn issue(&mut self, repository: &Repository, number: u64) -> laravel::Result<Option<Issue>> {
-        github::issue(self.token, repository, number).await
-    }
-
-    async fn statuses(&mut self, repository: &Repository, sha: &str) -> laravel::Result<Vec<String>> {
-        pulls::statuses(self.token, repository, sha).await
-    }
-
-    async fn check_runs(&mut self, repository: &Repository, sha: &str) -> laravel::Result<Vec<CheckRun>> {
-        pulls::check_runs(self.token, repository, sha).await
-    }
-
-    async fn reviews(&mut self, repository: &Repository, number: u64) -> laravel::Result<Vec<ReviewAnswer>> {
-        pulls::reviews(self.token, repository, number).await
-    }
-}
-
-/// Keeps what a status learned of the task's pull requests for the statistics.
-pub(crate) async fn record_learned(record: &BoxRecord, learned: &[Learned]) {
-    let Ok(target) = record.target() else {
-        return;
-    };
-    for learned in learned {
-        // The Box list is worth more than the statistics.
-        if let Err(error) = task_outcomes::record(&target.repository, learned).await {
-            tracing::warn!(repository = %target.repository, number = learned.number, %error, "a pull request's outcome was not kept");
-        }
-    }
-}
-
-/// The Box's status as GitHub answers `asks` now, and what it learned of the task's pull
-/// requests: its pull requests listed ([`listed`]), then each one's details ([`Listing::read`]).
-pub(crate) async fn asked(asks: &mut impl Asks, record: &BoxRecord) -> laravel::Result<(BoxStatus, Vec<Learned>)> {
-    listed(asks, record).await?.read(asks).await
-}
-
-/// The requests [`listed`] sends for the Box: its pull requests and, for an issue, the
-/// repository's newest and the issue, or for another Box of a pull request its own branch's.
-pub(crate) fn list_requests(record: &BoxRecord) -> laravel::Result<u32> {
-    Ok(match record.target()?.kind {
-        TargetKind::Issue(_) => 3,
-        TargetKind::PullRequest(_) if record.instance.is_some() => 2,
-        _ => 1,
-    })
-}
-
-/// The pull requests a Box's status names, listed, with what each one's details will ask.
-pub(crate) struct Listing {
-    record: BoxRecord,
-    /// When the read started: every answer GitHub gives it is newer.
-    started: Timestamp,
-    /// When GitHub gave the lists, a person's newest pull requests shared for 40 seconds among them.
-    listed_at: Timestamp,
-    main: Option<u64>,
-    issue: Option<Issue>,
-    entries: Vec<Entry>,
-}
-
-struct Entry {
-    answer: PullAnswer,
-    /// The pull request's details are read: it is the Box's own or open.
-    detailed: bool,
-    /// Its own answer is asked: a list leaves out `mergeable`. Not a pull request Box's own
-    /// pull request, which it was asked for by itself.
-    asks_pull: bool,
-    /// Its checks and review, kept and reused ([`known_checks`]), as they stood when listed.
-    known: Option<Known>,
-}
-
-/// A pull request's checks and review as a read gave them, and when (`pull-checks:`).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-struct Known {
-    checks: Checks,
-    review: Review,
-    at: Timestamp,
-}
-
-/// The Box's pull requests, as GitHub lists them now, ten at most and its own always. Nothing is
-/// written.
-pub(crate) async fn listed(asks: &mut impl Asks, record: &BoxRecord) -> laravel::Result<Listing> {
-    let started = now();
+async fn asked(token: &Token, person: u64, record: &BoxRecord) -> laravel::Result<BoxStatus> {
     let target = record.target()?;
     let repository = &target.repository;
     let own = match target.kind {
-        TargetKind::PullRequest(number) => asks.pull(repository, number).await?.into_iter().collect(),
-        _ => asks.pulls_from_branch(repository, &record.branch).await?,
+        TargetKind::PullRequest(number) => pulls::pull(token, repository, number).await?.into_iter().collect(),
+        _ => pulls::pulls_from_branch(token, repository, &record.branch).await?,
     };
     let main = own.first().map(|answer| answer.number);
-    let mut listed_at = started;
     let (answers, issue) = match target.kind {
         TargetKind::Issue(number) => {
-            let (recent, at) = asks.recent_pulls(repository).await?;
-            listed_at = listed_at.min(at);
+            let recent = recent_pulls(token, person, repository).await?;
             let follow_ups = recent
                 .into_iter()
                 .filter(|answer| follows_up(answer, repository, &record.branch));
             (
                 newest_first(own.into_iter().chain(follow_ups)),
-                asks.issue(repository, number).await?,
+                github::issue(token, repository, number).await?,
             )
         }
         // Another Box of a pull request (#547) works on a branch of its own, and its pull requests
         // from there are its own too, after the one it is for.
         TargetKind::PullRequest(_) if record.instance.is_some() => {
-            let from_branch = asks.pulls_from_branch(repository, &record.branch).await?;
+            let from_branch = pulls::pulls_from_branch(token, repository, &record.branch).await?;
             (
                 own.into_iter().chain(newest_first(from_branch.into_iter())).collect(),
                 None,
@@ -519,132 +348,62 @@ pub(crate) async fn listed(asks: &mut impl Asks, record: &BoxRecord) -> laravel:
     };
     let main = main.or_else(|| answers.first().map(|answer| answer.number));
 
-    let mut entries = Vec::new();
+    let mut statuses = Vec::new();
+    let mut learned = Vec::new();
     for (index, answer) in answers.into_iter().enumerate() {
         let is_main = main == Some(answer.number);
         if index >= PULLS && !is_main {
             continue;
         }
-        let detailed = is_main || answer.state == "open";
-        let asks_pull = !matches!(target.kind, TargetKind::PullRequest(number) if answer.number == number);
-        let known = match detailed {
-            true => known_checks(repository, &answer).await?,
-            false => None,
-        };
-        entries.push(Entry {
-            answer,
-            detailed,
-            asks_pull,
-            known,
+        statuses.push(if is_main || answer.state == "open" {
+            // A list leaves out `mergeable`, so the pull request is asked for itself...
+            let answer = match target.kind {
+                TargetKind::PullRequest(number) if answer.number == number => answer,
+                _ => pulls::pull(token, repository, answer.number).await?.unwrap_or(answer),
+            };
+            let (checks, review) = checks_and_review(token, repository, &answer).await?;
+            learned.push(Learned::of(repository, &answer, Some(checks)));
+            status_of(answer, checks, review)
+        } else {
+            learned.push(Learned::of(repository, &answer, None));
+            status_of(answer, Checks::None, Review::Required)
         });
     }
+    for learned in &learned {
+        // The Box list is worth more than the statistics.
+        if let Err(error) = task_outcomes::record(repository, learned).await {
+            tracing::warn!(%repository, number = learned.number, %error, "a pull request's outcome was not kept");
+        }
+    }
+    let pull = statuses.iter().find(|status| main == Some(status.number)).cloned();
 
-    Ok(Listing {
-        record: record.clone(),
-        started,
-        listed_at,
-        main,
-        issue,
-        entries,
+    let (issue_state, title) = match (&target.kind, issue) {
+        (TargetKind::Issue(_), Some(issue)) => (Some(issue.state), Some(issue.title)),
+        (TargetKind::PullRequest(_), _) if pull.is_some() => (None, pull.as_ref().map(|pull| pull.title.clone())),
+        _ => (stale(None, record).issue_state, record.title.clone()),
+    };
+
+    Ok(BoxStatus {
+        pull,
+        pulls: statuses,
+        issue_state,
+        title,
+        stale: false,
+        checked_at: Some(now()),
+        refreshing: false,
+        github_hidden: false,
+        github_refused: false,
     })
 }
 
-impl Listing {
-    /// The requests [`Listing::read`] sends: for each pull request whose details it reads, its own
-    /// answer unless it was asked for by itself, and its commit statuses, check runs and reviews
-    /// unless a pass is kept for them. Exact, unless a pull request changes between its listing
-    /// and its own answer, which asks its checks again.
-    pub(crate) fn requests(&self) -> u32 {
-        self.entries
-            .iter()
-            .filter(|entry| entry.detailed)
-            .map(|entry| u32::from(entry.asks_pull) + if entry.known.is_some() { 0 } else { 3 })
-            .sum()
-    }
-
-    /// Every pull request listed, the details of each one read, or the read fails: a status is one
-    /// whole read. Nothing is written but the checks and review it read ([`checks_and_review`]).
-    pub(crate) async fn read(self, asks: &mut impl Asks) -> laravel::Result<(BoxStatus, Vec<Learned>)> {
-        let Self {
-            record,
-            started,
-            listed_at,
-            main,
-            issue,
-            entries,
-        } = self;
-        let target = record.target()?;
-        let repository = &target.repository;
-        let mut statuses = Vec::new();
-        let mut learned = Vec::new();
-        for entry in entries {
-            let Entry {
-                answer,
-                detailed,
-                asks_pull,
-                known,
-            } = entry;
-            if !detailed {
-                learned.push(Learned::of(repository, &answer, None));
-                statuses.push(status_of(answer, Checks::None, Review::Required, listed_at));
-                continue;
-            }
-            let listed_key = checks_key(repository, &answer);
-            let answer = match asks_pull {
-                true => asks.pull(repository, answer.number).await?.unwrap_or(answer),
-                false => answer,
-            };
-            // A pull request that changed since its listing has its checks asked again.
-            let known = known.filter(|_| checks_key(repository, &answer) == listed_key);
-            let known = checks_and_review(asks, repository, &answer, known).await?;
-            learned.push(Learned::of(repository, &answer, Some(known.checks)));
-            statuses.push(status_of(answer, known.checks, known.review, known.at.min(started)));
-        }
-        let pull = statuses.iter().find(|status| main == Some(status.number)).cloned();
-        let read_since = statuses
-            .iter()
-            .filter_map(|status| status.read_at)
-            .fold(listed_at, Timestamp::min);
-
-        let (issue_state, title) = match (&target.kind, issue) {
-            (TargetKind::Issue(_), Some(issue)) => (Some(issue.state), Some(issue.title)),
-            (TargetKind::PullRequest(_), _) if pull.is_some() => (None, pull.as_ref().map(|pull| pull.title.clone())),
-            _ => (stale(None, &record).issue_state, record.title.clone()),
-        };
-
-        Ok((
-            BoxStatus {
-                pull,
-                pulls: statuses,
-                issue_state,
-                title,
-                stale: false,
-                checked_at: Some(started),
-                read_since: Some(read_since),
-                refreshing: false,
-                github_hidden: false,
-                github_refused: false,
-            },
-            learned,
-        ))
-    }
-}
-
-/// The repository's newest pull requests, asked once for all of a person's Boxes of it, and when
-/// GitHub gave them.
-async fn recent_pulls(
-    token: &Token,
-    person: u64,
-    repository: &Repository,
-) -> laravel::Result<(Vec<PullAnswer>, Timestamp)> {
+/// The repository's newest pull requests, asked once for all of a person's Boxes of it.
+async fn recent_pulls(token: &Token, person: u64, repository: &Repository) -> laravel::Result<Vec<PullAnswer>> {
     let store = cache::store(STORE)?;
     let key = format!("recent-pulls:{person}:{}", repository.to_string().to_ascii_lowercase());
-    // A list kept before #554, without its time, is asked again.
     if let Some(known) = store.get(&key).await.unwrap_or(None) {
         return Ok(known);
     }
-    let at = now();
-    let recent = (pulls::recent_pulls(token, repository).await?, at);
+    let recent = pulls::recent_pulls(token, repository).await?;
     store.put(&key, &recent, RECENT_SECONDS.seconds()).await?;
 
     Ok(recent)
@@ -674,58 +433,37 @@ fn newest_first(answers: impl Iterator<Item = PullAnswer>) -> Vec<PullAnswer> {
     by_number.into_values().rev().collect()
 }
 
-fn checks_key(repository: &Repository, answer: &PullAnswer) -> String {
-    format!(
+/// One pull request's checks and review, asked again when the pull request changed, its checks
+/// were still running or failed, or ten minutes passed. A check that is run again does not change
+/// the pull request, and a failure is what a person runs again: kept, it would hide the rerun's
+/// pass for ten minutes (#551). A pass is kept, so a failure after it shows once they are over.
+async fn checks_and_review(
+    token: &Token,
+    repository: &Repository,
+    answer: &PullAnswer,
+) -> laravel::Result<(Checks, Review)> {
+    let store = cache::store(STORE)?;
+    let key = format!(
         "pull-checks:{}#{}:{}:{}",
         repository.to_string().to_ascii_lowercase(),
         answer.number,
         answer.head.sha,
         answer.updated_at
-    )
+    );
+    let known: Option<(Checks, Review)> = store.get(&key).await.unwrap_or(None);
+    Ok(match known {
+        Some(known) if !matches!(known.0, Checks::Pending | Checks::Failing) => known,
+        _ => {
+            let checks = checks_of(&pulls::checks(token, repository, &answer.head.sha).await?);
+            let review = review_of(&pulls::reviews(token, repository, answer.number).await?);
+            store.put(&key, (checks, review), 10.minutes()).await?;
+            (checks, review)
+        }
+    })
 }
 
-/// The pull request's checks and review as a read kept them, when they may be reused: they
-/// passed, or none ran. Kept ten minutes. A pull request that changed has another key, and a
-/// check that is run again does not change it. A failure is what a person runs again: reused, it
-/// would hide the rerun's pass for ten minutes (#551), so it and a pending one are asked again. A
-/// value kept before #554, without its time, is asked again.
-async fn known_checks(repository: &Repository, answer: &PullAnswer) -> laravel::Result<Option<Known>> {
-    let known: Option<Known> = cache::store(STORE)?
-        .get(&checks_key(repository, answer))
-        .await
-        .unwrap_or(None);
-
-    Ok(known.filter(|known| !matches!(known.checks, Checks::Pending | Checks::Failing)))
-}
-
-/// One pull request's checks and review: `known` when its listing found them kept for this very
-/// commit and update ([`known_checks`]), else asked of GitHub and kept. The card and the
-/// `pull-refresh` tick both read through this cache (#554), and a reused pass keeps the time
-/// GitHub gave it, so the status that holds it counts as read then ([`keep`]).
-async fn checks_and_review(
-    asks: &mut impl Asks,
-    repository: &Repository,
-    answer: &PullAnswer,
-    known: Option<Known>,
-) -> laravel::Result<Known> {
-    if let Some(known) = known {
-        return Ok(known);
-    }
-    let key = checks_key(repository, answer);
-    let at = now();
-    let statuses = asks.statuses(repository, &answer.head.sha).await?;
-    let runs = asks.check_runs(repository, &answer.head.sha).await?;
-    let checks = checks_of(&CheckAnswer { statuses, runs });
-    let review = review_of(&asks.reviews(repository, answer.number).await?);
-    let known = Known { checks, review, at };
-    cache::store(STORE)?.put(&key, known, 10.minutes()).await?;
-
-    Ok(known)
-}
-
-fn status_of(answer: PullAnswer, checks: Checks, review: Review, read_at: Timestamp) -> PullStatus {
+fn status_of(answer: PullAnswer, checks: Checks, review: Review) -> PullStatus {
     PullStatus {
-        read_at: Some(read_at),
         state: state_of(&answer),
         mergeable: mergeable_of(answer.mergeable, answer.mergeable_state.as_deref()),
         checks,

@@ -784,10 +784,12 @@ async fn an_older_status_of_another_commit_splits_no_dismissed_warning(app: Appl
     let mut status = pull_status::cached(&second).await?.expect("cached");
     status.pulls[0].head_sha = "b".repeat(40);
     status.checked_at = Some(Timestamp::from(laravel::now()));
-    status.read_since = status.checked_at;
-    status.pulls[0].read_at = status.checked_at;
     cache::store("database")?
-        .put(&app::actions::pull_status::key(&second)?, &status, 7.days())
+        .put(
+            &format!("box-status:{}:{}", second.machine, second.target()?),
+            &status,
+            7.days(),
+        )
         .await?;
     app.tick("warnings").await?;
     let new_commit = ids(&app, &ada).await;
@@ -810,7 +812,7 @@ async fn an_older_status_of_another_commit_splits_no_dismissed_warning(app: Appl
 /// The status of `record` expired from the cache.
 async fn forget_status(record: &BoxRecord) -> laravel::Result<()> {
     cache::store("database")?
-        .forget(&app::actions::pull_status::key(record)?)
+        .forget(&format!("box-status:{}:{}", record.machine, record.target()?))
         .await?;
     Ok(())
 }

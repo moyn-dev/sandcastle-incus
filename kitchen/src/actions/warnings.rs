@@ -21,9 +21,8 @@
 //!   freshest status that lists it says its checks do not fail or it is merged or closed, or when
 //!   no Box of its repository is left ([`PullsSeen::observes`]). A status lists ten pull requests
 //!   at most, so one that lists it not is no observation: the row is not seen and leaves the count.
-//!   The statuses are the ones the `pull-refresh` tick asks for with the launcher's own token
-//!   (#554), or a Box card with the person's (`pull_status::of`), whichever is newer: each is one
-//!   whole read of the Box's pull requests.
+//!   The statuses are the ones the Box cards ask for with the person's own token
+//!   (`pull_status::of`), so a pull request's warning is as fresh as the last card poll.
 //! - A row not seen for [`SHOWN_FOR`] is neither counted nor listed, without being closed: a Box
 //!   that answers again brings it back with its dismissal.
 
@@ -41,7 +40,7 @@ use crate::actions::dashboard;
 use crate::actions::health::Health;
 use crate::actions::live::Live;
 use crate::actions::pull_status::{self, Checks, PullState, PullStatus};
-use crate::actions::visibility::{self, Viewer};
+use crate::actions::visibility::Viewer;
 use crate::models::{BoxId, BoxRecord, User, Warning, WarningKind};
 
 /// A row the tick has not seen for this long is not counted or listed: its Box stopped
@@ -137,11 +136,6 @@ pub async fn shown(viewer: &mut Viewer<'_>) -> laravel::Result<Shown> {
     let mut pulls: BTreeMap<String, (Timestamp, PullStatus, &BoxRecord, bool)> = BTreeMap::new();
     if rows.iter().any(|row| row.kind == WarningKind::FailingPull) {
         for (record, access) in &seen {
-            // While the launcher's newest answer for the repository is a refusal, nothing GitHub
-            // said of their Box is shown, as on its card (#554).
-            if visibility::denied(record.user_id, &record.target()?.repository).await? {
-                continue;
-            }
             let Some(status) = pull_status::cached(record).await? else {
                 continue;
             };
@@ -645,8 +639,8 @@ fn subject_of(kind: WarningKind, thread: &dashboard::DashboardThread) -> Option<
 #[derive(Default)]
 struct PullsSeen {
     present: Vec<Present>,
-    /// Each pull request some cached status lists, by lower-case url, with the time of its
-    /// freshest read (`read_at`, else its status's `checked_at`), which says how it stands.
+    /// Each pull request some cached status lists, by lower-case url, with the `checked_at` of
+    /// the freshest such status, which says how it stands.
     checked_at: BTreeMap<String, Timestamp>,
     /// The repositories of the person's Boxes, lower-case `owner/name`.
     repositories: BTreeSet<String>,
@@ -686,8 +680,6 @@ async fn observe_pulls(records: &[&BoxRecord]) -> laravel::Result<PullsSeen> {
         };
         for pull in status.pulls {
             let url = pull.url.to_ascii_lowercase();
-            // A pass reused in a newer status counts as read when GitHub gave it.
-            let at = pull.read_at.unwrap_or(at);
             if freshest.get(&url).is_none_or(|(known, _)| *known < at) {
                 freshest.insert(url, (at, pull));
             }

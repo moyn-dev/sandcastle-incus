@@ -6,7 +6,7 @@ use tower_http::compression::CompressionLayer;
 use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
 
 use crate::actions::github::GitHubTokenNeeded;
-use crate::actions::{attention, pull_refresh, pull_status, warnings};
+use crate::actions::{attention, pull_refresh, warnings};
 use crate::config::attention::Attention;
 use crate::config::github::GitHub;
 use crate::config::pull_refresh::PullRefresh;
@@ -26,9 +26,6 @@ pub fn configure() -> ApplicationBuilder {
             }
         })
         .with_migrations(migrations())
-        // Before any Launch of this Kitchen: a status kept under the key of before #554 is read
-        // only for a Box launched before (`pull_status::kept`).
-        .booted(|_| async { pull_status::mark_keyed().await })
         .with_schema(laravel::db::schema!("database/schema"))
         .with_auth(|auth, _| {
             auth.session::<model::Users<User>>();
@@ -60,9 +57,9 @@ pub fn configure() -> ApplicationBuilder {
                 .name("warnings")
                 .jitter(3.seconds())
                 .when(|host| host.is_server() && laravel::config().section::<Attention>().tick);
-            // The only code that asks GitHub for pull requests in the background (#554), with
-            // each launcher's own token, so the warnings above see a failing pull request with no
-            // page open. `KITCHEN_PULL_REFRESH=false` turns it off; the pass reads it too.
+            // The pull request status of running Boxes, asked with each launcher's own token as a
+            // card of theirs asks (#554), so the warnings above see a failing pull request with no
+            // page open. `KITCHEN_PULL_REFRESH=false` turns it off; the tick reads it too.
             ticks
                 .every(10.seconds(), pull_refresh::tick)
                 .name("pull-refresh")

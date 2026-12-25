@@ -7,8 +7,7 @@ use serde::Serialize;
 use super::counted::{Counted, counted};
 use super::{explorer::Source, insights};
 use crate::actions::pull_status::{self, PullStatus};
-use crate::actions::visibility;
-use crate::models::{Agent, AgentSession, User};
+use crate::models::{Agent, AgentSession};
 
 /// The subagents of a session, and theirs, rolled up.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -70,26 +69,11 @@ pub async fn subagents(session: &Counted) -> laravel::Result<Subagents> {
 
 /// What GitHub last said of the pull request this session worked on, and when, from the Box list's
 /// cache: GitHub is not asked. `None` for a session that sent nothing to GitHub, and for a deleted Box.
-/// While the launcher's newest answer for the repository is a refusal, the launcher sees none, as
-/// on the Box's card (`pull_status::of`), and neither does work done for no one in particular
-/// (`viewer` `None`, the evaluation), whose result the launcher reads (#554).
-pub async fn pull(
-    source: &Source,
-    session: &Counted,
-    viewer: Option<&User>,
-) -> laravel::Result<Option<(PullStatus, Option<Timestamp>)>> {
-    let Source::Live(record) = source else {
-        return Ok(None);
-    };
-    if !session.reached_github() {
-        return Ok(None);
+pub async fn pull(source: &Source, session: &Counted) -> laravel::Result<Option<(PullStatus, Option<Timestamp>)>> {
+    match source {
+        Source::Live(record) if session.reached_github() => Ok(pull_status::cached(record)
+            .await?
+            .and_then(|status| Some((status.pull?, status.checked_at)))),
+        _ => Ok(None),
     }
-    let launcher = viewer.is_none_or(|viewer| viewer.id == record.user_id);
-    if launcher && visibility::denied(record.user_id, &record.target()?.repository).await? {
-        return Ok(None);
-    }
-
-    Ok(pull_status::cached(record)
-        .await?
-        .and_then(|status| Some((status.pull?, status.checked_at))))
 }

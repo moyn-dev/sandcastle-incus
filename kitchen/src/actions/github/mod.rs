@@ -657,12 +657,12 @@ impl RateLimited {
     }
 }
 
-/// What GitHub said of the hourly rate limit of the token that asked, in an answer (#554).
+/// What an answer said of the hourly rate limit of the token that asked (#554).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Quota {
     /// `x-ratelimit-remaining`.
     pub remaining: i64,
-    /// `x-ratelimit-limit`, 5,000 for a person's token when GitHub leaves it out.
+    /// `x-ratelimit-limit`.
     pub limit: i64,
     /// `x-ratelimit-reset`, when the hour's limit starts again.
     pub reset: Option<Timestamp>,
@@ -674,42 +674,92 @@ impl Quota {
 
         Some(Self {
             remaining: number("x-ratelimit-remaining")?,
-            limit: number("x-ratelimit-limit").unwrap_or(5_000),
+            limit: number("x-ratelimit-limit")?,
             reset: number("x-ratelimit-reset").and_then(|at| Timestamp::from_second(at).ok()),
         })
     }
 
     /// Whether what is left is the person's own: a fifth of the limit or less (1,000 of a
-    /// person's 5,000 an hour), so a background asker that stops here never sends one of those.
-    /// A fifth, not a fixed number, so a larger limit keeps as large a share, and their own pages
-    /// have most of an hour's asks left when a background asker stops.
+    /// person's 5,000 an hour), which a background asker never spends.
     pub fn kept(&self) -> bool {
         self.remaining <= self.limit / 5
     }
 }
 
-tokio::task_local! {
-    static QUOTA: Cell<Option<Quota>>;
+/// A background asker stopped before its next request: the answer before it left the person only
+/// their reserve ([`Quota::kept`]), did not say what is left, or was the last its budget allowed.
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+#[error("a background ask stopped to leave the person their GitHub rate limit")]
+pub struct Reserved;
+
+/// What the requests within [`within_reserve`] spent and were told.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Spent {
+    /// Requests GitHub answered.
+    pub requests: u32,
+    /// What the last answer said of the rate limit, `None` when it said nothing.
+    pub quota: Option<Quota>,
 }
 
-/// Runs `asks` and gives, beside its answer, what the last answer GitHub gave within it said of
-/// the token's rate limit (#554). Elsewhere no answer's rate limit is noted.
-pub async fn noting_quota<T>(asks: impl Future<Output = T>) -> (T, Option<Quota>) {
-    QUOTA
-        .scope(Cell::new(None), async {
+#[derive(Clone, Copy)]
+struct Guard {
+    left: u32,
+    spent: Spent,
+}
+
+tokio::task_local! {
+    static GUARD: Cell<Guard>;
+}
+
+/// Runs `asks` as a background asker of a person's own token (the `pull-refresh` tick, #554):
+/// with at most `requests` requests, each sent only when the answer before it said what is left of
+/// the token's rate limit and that it is more than the person's reserve. Otherwise the next
+/// request fails with [`Reserved`] before it is sent. Outside it nothing limits a request.
+pub async fn within_reserve<T>(requests: u32, asks: impl Future<Output = T>) -> (T, Spent) {
+    let guard = Guard {
+        left: requests,
+        spent: Spent::default(),
+    };
+    GUARD
+        .scope(Cell::new(guard), async {
             let answer = asks.await;
-            (answer, QUOTA.with(Cell::get))
+            (answer, GUARD.with(|guard| guard.get().spent))
         })
         .await
 }
 
+/// Notes the answer within [`within_reserve`], and whether no other request may follow it.
+fn spent(response: &Response) -> bool {
+    GUARD
+        .try_with(|cell| {
+            let mut guard = cell.get();
+            let quota = Quota::of(response);
+            guard.left = guard.left.saturating_sub(1);
+            guard.spent = Spent {
+                requests: guard.spent.requests + 1,
+                quota,
+            };
+            cell.set(guard);
+            guard.left == 0 || quota.is_none_or(|quota| quota.kept())
+        })
+        .unwrap_or(false)
+}
+
 /// GitHub answers `404` for what a person may not see, and `403` when the GitHub App may not see
 /// it. A rate limit is an error, not an answer. A `401` means the token no longer works, so the
-/// person must sign in again.
+/// person must sign in again. Within [`within_reserve`] an answer after which no request may
+/// follow is [`Reserved`].
 fn hidden(response: &Response) -> laravel::Result<bool> {
-    if let Some(quota) = Quota::of(response) {
-        let _ = QUOTA.try_with(|noted| noted.set(Some(quota)));
+    let stop = spent(response);
+    let hidden = classified(response)?;
+    if stop {
+        return Err(Reserved.into());
     }
+
+    Ok(hidden)
+}
+
+fn classified(response: &Response) -> laravel::Result<bool> {
     if let Some(limited) = RateLimited::of(response) {
         return Err(limited.into());
     }

@@ -5,150 +5,31 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
-## 2026-12-25: pull request status in the background, review 3 of PR #600: a status is as old as its oldest answer (#554)
+## 2026-12-25: The background pull request refresh runs the card's own ask (#554)
 
-- **The premise: a status was stamped when it was written, not when its answers were read, and every write replaced
-  the kept status.** Blockers 2 and 3 of review 3 shared it: a pass reused from `pull-checks:` just before it
-  expired, and a pull request's answer shared with a second Box in the same pass, were both older than a card's
-  failure written meanwhile, yet stamped later. Now `BoxStatus::read_since` is when GitHub gave the oldest answer a
-  status holds (a reused pass keeps its read time in the cache), `PullStatus::read_at` the same per pull request, and
-  `checked_at` when the read started. Every status write, the card's and the tick's, goes through
-  `pull_status::keep` under the Box's lock and replaces the kept status only when that one was read earlier
-  (`read_since`, then `checked_at`, strictly). The Warnings decide a pull request by its own `read_at`. Alternatives:
-  making `checked_at` itself the oldest answer's time, as the brief put it, was rejected because the card shows the
-  age of `checked_at` past 20 s and asks again once it is older: a card would show `as of 9 minutes ago` right after
-  asking while a pass is kept, and ask on every poll; and with equal oldest times (two reads of one kept pass) a
-  strict rule on the oldest alone would refuse the later read's fresh state, review and mergeability for up to ten
-  minutes. A per-status scalar alone in the Warnings would let a sibling pull request's kept pass delay a reopened
-  failure by up to ten minutes, hence `read_at`.
-- **The per-pass dedupe is gone, not kept with read times.** With read times it was safe, but each Box asking its own
-  questions costs a launcher a few requests a pass (two Boxes at most) and makes a read's request count exact
-  without modelling what an earlier Box asked.
-- **A read is admitted in two steps against exact counts.** The details' count depends on what the lists name and on
-  which passes are kept, so it cannot be known before the lists are read; the lists (2 to 4 requests) are admitted
-  by the Box's kind, then the details by `Listing::requests`. The listing captures the kept passes it counted, so the
-  details reuse exactly those (a pass that expires between the two steps is still used, with its read time) unless
-  the pull request changed. Each step has 2 s per request (`REQUEST_SECONDS`), four times GitHub's usual half second;
-  the busiest read is 48 requests (ten follow-ups and the Box's own older pull request) and 96 s. Alternative: admit
-  against the 48 maximum, which never wastes a list but is a constant, and holds back small Boxes.
-- **A `401` in a pass discards everything the launcher's pass read**, and the fence also refuses while the budget
-  stores a rejection of the token. An allow read just before the rejection could otherwise replace a stored refusal.
-- **The key of before #554 is read only for a Box launched before this Kitchen first booted with the new key.**
-  `box-status:keyed-since` is added at boot (`booted`, `pull_status::mark_keyed`, kept 8 days, longer than the old
-  statuses' 7). Review 3 showed the 60 s bound unsound: an ask of before #554 took its record before it waited for
-  the lock and started its 60 s only after. The new rule assumes a deploy stops the Kitchen of before #554 before the
-  new one boots, as `systemctl restart` does. Alternative: the process's start time, which a later restart would move
-  past a Box launched after the deploy, whose old-key status would then be an earlier Launch's.
-- **Exactly a fifth of the rate limit left stops the tick** (`Quota::kept` is `<=`): the reserve is the person's
-  own, and one more request would spend one of it.
+- **The premise dropped: the tick is not a second writer.** Four rounds of PR #600 gave the tick its own read,
+  publish, dating and concurrency beside the card's ask, and each review found blockers in what the round before
+  had added (stores, fences, carry-forward, rotation, dedupe, read-time ordering, a legacy key cutoff, two-step
+  admission, a boot hook that broke `migrate --force` on an empty database). The tick now awaits the card's ask
+  (`pull_status::refresh_now`, the body of `refresh_behind`), so a refresh is one more card of the launcher,
+  which v0.96.0 already supports. All of the earlier rounds' code and notes are gone; ADR-0007 records why.
+- **The smallest refactor that makes the ask callable**: `refresh_behind` spawned its body and swallowed the ask's
+  error. The body is now `refresh`, which returns that error as a value (`Option<laravel::Error>`) after logging
+  and noting it as before; `refresh_behind` spawns it unchanged. The tick needs the error to back off.
+- **The budget is a task-local guard, not a parameter.** Threading a guard through `asked` and every
+  `github::pulls` call would change a dozen signatures the card shares. `github::within_reserve` scopes a guard
+  that `github::hidden` updates; every live answer passes `hidden`, and outside the scope it does nothing. The
+  check falls after each answer and fails the ask before its next request, so the answer that reached the reserve
+  is thrown away; the first request of an ask is gated by the launcher's stored hold.
+- **A stop at the reserve notes no `<key>:failed`**: otherwise a launcher's open card would show `stale` and skip
+  asking for 30 s although GitHub answered. Cards never meet that error, so their behaviour is unchanged.
+- **A `401` backs off like a server error** (a minute, doubling to 30), not a permanent rejection with a token
+  fingerprint: the card asks again with the same token 30 s later, so this is no worse than an open card, and a
+  new sign-in replaces the token anyway.
+- **600 requests an hour per launcher stays** (from #554's "budget it"), counted from the guard's answered
+  requests. The 5-minute cap and the admission counts are gone: the reserve and the hour bound the use, and the
+  card's 60 s deadline bounds a read.
 
-## 2026-12-25: pull request status in the background, review 2 of PR #600: whole reads only (#554)
-
-- **The premise changed: the tick publishes a status only when it is one whole read, as the card reads it.** Two
-  reviews in a row found blockers that came from partial reads: sources carried forward with their old read times
-  and four pull requests a pass in rotation made a status mean "several reads of several ages", and every Warnings
-  rule that compares statuses of several Boxes broke in a new way each round (an older Box deciding after a newer
-  read, rotation starving a pull request, a refused source dated by a read that was not). Now a status always means
-  one read at its `checked_at`, whoever wrote it, so Warnings' open and close rules are back to those of before #554
-  (subtracted: `CheckSources`, `SourceRead`, `carried`, `with_sources`, `checks_read_at`, `DETAILS`,
-  `ChecksUnreadable`, the `Option` sources of `CheckAnswer`, and the refusal check in the warnings writer). The
-  review-1 entries below on sources, busy Boxes in parts and the undone write are superseded.
-- **A busy Box gets 25 s instead of being skipped.** An issue's Box with ten open pull requests is 44 requests one
-  after another; 10 s was too short. Skipping such Boxes would leave out exactly the ones most likely to fail. Ticks
-  never overlap, so a pass can run about 33 s; launchers stay 4 at once, one request each in flight.
-- **A Box starts only with 44 requests left in its launcher's budget, and the five-minute cap is 100.** A read cut
-  short by the budget publishes nothing, so starting one that cannot finish would waste its requests and could
-  starve the Box. 100 in any five minutes (twice a busy Box) keeps room for a second Box; the hourly 600 is
-  unchanged.
-- **The tick reads checks through the card's `pull-checks:` cache.** Finding 3: the card reused a pass for ten
-  minutes and stamped it as new, closing a failure the tick had read meanwhile. Either a per-pull-request read time
-  (a new field and a Warnings change) or one shared cache fixes it; the shared cache is the card's own read, so the
-  tick's read has the card's meaning, and the newest read of a pull request is what both reuse. Cost: a check rerun
-  on the same commit that fails shows within ten minutes, as on the card before.
-- **The two check requests are two `Asks` calls** (`pulls::statuses`, `pulls::check_runs`), so the reserve and the
-  rate limit are checked before each request. An answer without `x-ratelimit-remaining` stops the launcher for the
-  pass (simulated GitHub sends none and is exempt), and no wait shortens a longer one already known.
-- **The fence comes first, under the card's lock, and nothing is undone.** The repository answer and the status are
-  written only after the fence holds. A relaunch after the check leaves the status under the old Launch's key, which
-  is never read for the new one, and a refusal stored after it hides the status wherever it is read (card, Warnings
-  details, session page), so a rollback, and its missing ownership check, are not needed.
-- **The session page and the evaluation apply the launcher's stored refusal**, as the card does: the launcher sees no
-  pull request while it stands, another viewer still does (the card shows them theirs). The evaluation has no viewer
-  and its result is the launcher's to read, so it hides too.
-- **The old-key fallback needs `checked_at` at least 60 s after `launched_at`.** The bound is the card's ask-behind
-  deadline (`REFRESH_DEADLINE_SECONDS`, a `task::timeout` around the ask and its write; it runs in a background task,
-  so the 30 s request timeout does not bound it). A status checked within a minute of its Launch is asked again.
-
-## 2026-12-24: pull request status in the background, review 1 of PR #600 (#554)
-
-- **A stored repository answer carries the time it was asked, not the time it was written.** `visibility::store`
-  now takes `asked_at` and writes only over an older answer, under a cache lock, so the comparison holds for the
-  write. Every writer (a page's live ask, the card's ask behind, the tick) goes through it. Alternative: a separate
-  conditional store for the tick alone; a card whose ask took long could then still overwrite a newer refusal.
-- **The tick writes a status under the card's `<key>:refreshing` lock and checks its fence again after the
-  write**, undoing it (restoring the status it replaced) when the Launch, the token or the stored answer changed.
-  The cache has no compare-and-set; holding the card's lock makes the tick and the card exclusive, and a card that
-  holds it is asking now, so the tick gives way. A lease of 10 s, since the write is short.
-- **A card's status counts as a read of both sources at its `checked_at`** when the tick carries from it
-  (`PullStatus::with_sources`). The card did not tell sources apart, so a failure it saw may have come from either;
-  counting it as both never takes it for a pass. The other half of the rule: a source with no known read is
-  unknown, and an open pull request with no read source failing and a source unknown is no observation. With an
-  App that grants only one source, a failing warning then never closes from a pass; it leaves the count after
-  2 minutes. A column on `warnings` with the sources readable at opening would close it, at the cost of a
-  migration.
-- **A failure is dated by the newest read of a failing source, anything else by the oldest read.** One failing
-  source fails the checks, so the failure is as fresh as that read; a pass rests on every source.
-- **Busy Boxes are asked in parts, not cut at the deadline.** 4 pull requests a pass get their checks and review
-  (the Box's own first, then the oldest read), the rest carry their last read of the same commit. Publishing what a
-  timed-out ask had read was the alternative, but `asked` is not resumable and a partial status would need every
-  undetailed pull request's age anyway. 4 keeps a Box at 20 requests, and two such Boxes of one launcher within the
-  50-in-5-minutes budget.
-- **The rate-limit reserve is a fifth of `x-ratelimit-limit`** (1,000 of 5,000), not a fixed 500: it scales to a
-  larger limit. GitHub's answers reach the tick through a task-local (`github::noting_quota`) that `hidden` fills,
-  so no GitHub function changes its signature, and nothing outside the tick notes anything.
-- **The status key of before #554 is read as a fallback**, only when the new key is absent and that status was
-  checked during the record's current Launch (`checked_at >= launched_at`), so an earlier Launch's never shows.
-  Writes go to the new key alone. It can go a week after the deploy.
-
-## 2026-12-24: pull request status in the background, the choices the brief left open (#554)
-
-- **Answers are shared within one launcher's pass, never across launchers.** The brief asks one GitHub ask per
-  repository and pass across Boxes; across launchers that would put an answer one person's token got onto another
-  person's Box, which R2 rules out. So the memo is per launcher, and with two Boxes of one launcher a pass that is
-  where the saving is. Alternative: a pass-wide memo keyed by token; equal in effect, more state.
-- **A Box asked about is noted for 2 minutes (`pull-refresh:tried:<id>:<launched_at>`).** A refused or failing Box
-  writes no status, so "older than 2 minutes" alone would pick it every 10 seconds and spend the launcher's 50 in five
-  minutes on one repository check. The note keeps a pass from asking the same Box within the staleness window.
-- **No Box starts after 8 s, and a started one keeps its 10 s.** Ticks never overlap (laravel-rust's `Ticks::every`
-  counts from the end of the last), so a pass can run up to about 18 s without a second pass beside it. Cutting the
-  in-flight asks at 8 s would make the 10 s timeout, and the timeout backoff, unreachable.
-- **A launcher's Boxes are asked one after another; launchers run 4 at once.** "4 asks in flight" then holds with no
-  shared lock on the memo, and a failure ends the launcher's pass before their next Box spends more of the budget.
-- **Every failure that is not a rate limit, a `401` or a spent budget doubles the wait**, not only `5xx` and
-  timeouts: a body that does not parse or a connection that fails says as little about the next ask.
-- **The 5-minute cap is sliding (a list of at most 50 times), the hour fixed.** "50 in any 5 min" in the brief; a
-  fixed 5-minute window would let 100 through across a boundary. Fifty in any five minutes is already at most 600 an hour, so the
-  hourly window binds only when it started inside a burst; both are kept because the brief names both.
-- **Refused comes from the repository check alone.** A pull request's `404` is `NoPull`, per final decision 3 ("never
-  by a pull request's `404`"), which the brief's "403/404 on the repository or pull" would otherwise contradict.
-- **Two sources without a migration.** "Closes only when every source readable at opening reads passing" is kept by
-  carrying a refused source's last read of the same pull request and commit (`pull_status::carried`): a source that
-  failed at opening and is refused now still reads failing, and a new commit is a new occurrence anyway. A column on
-  `warnings` with the sources at opening was the alternative.
-- **A pull request no source could be read of is "not listed"** for the sweep: its row is neither closed nor seen, so
-  it leaves the count after 2 minutes and keeps its dismissal, as a Box that does not answer does. Keeping it counted
-  would need a time for checks nobody read.
-- **The tick skips the shared `pull-checks:` cache.** It keeps `(Checks, Review)` across people without sources; the
-  tick reads both sources each time, which costs three requests a pull request inside the budget.
-- **The tick does not write over a newer status**, and clears `<key>:failed` when it keeps one: a card's failure
-  would otherwise mark the tick's fresh answer stale.
-- **The status key changed shape** (since review 1, the old key is read as a fallback; see above), so statuses from before the deploy were not read: each card asks once and the
-  tick refills running Boxes within its first passes. `agent_sessions::index` read the key by hand and now reads
-  `pull_status::cached`.
-- **`KITCHEN_PULL_REFRESH` defaults on** and tests default it off (`src/testing.rs`), as `KITCHEN_T3_ATTENTION`.
-- **The bench needs no change**: the tick's asks go through simulated GitHub's `Source::of`, which logs
-  `simulated GitHub answers`, and with no page open in the idle phase they are the only ones, so `github_answers`
-  over `seconds` is the background asks per minute.
 ## 2026-12-24: The Kitchen patches laravel-rust-database 0.2.0 (#336)
 
 - **The copy lives in `kitchen/patches/laravel-rust-database-0.2.0/`**, pulled in by `[patch.crates-io]` with a path.
