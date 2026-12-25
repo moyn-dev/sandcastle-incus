@@ -429,7 +429,11 @@ async fn a_tokenless_launcher_holds_back_no_coworkers_card(app: Application) -> 
     without.assert_json(json!({ "pull": null, "pulls": [], "checked_at": null, "github_hidden": true }));
     without.assert_dont_see("Simulated pull request 12");
 
+    // Her poll once the status aged would ask for all of it: her failure holds that back too.
     app.travel(21.seconds());
+    answered(&app, &bea, &path)
+        .await
+        .assert_json(json!({ "pull": null, "github_hidden": true, "refreshing": false }));
     app.get(&path)
         .with_cookies_from(&carol)
         .await

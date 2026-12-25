@@ -181,7 +181,9 @@ repositories' checks:
      from) and stores the allow or refusal; it writes no status, no `checks`
      and no `<key>:failed`, so a launcher whose token reads the repository but
      not its checks cannot rewrite a teammate's failing result and reopen a
-     dismissed warning as a new row. A single "Dismiss" judges its row like
+     dismissed warning as a new row. That ask counts as no try of the status
+     (`Asked::Renewed`): a status that turns 2 minutes old just after it is
+     asked for by the next pass. A single "Dismiss" judges its row like
      "Dismiss all": a hidden row is a `404`. A launcher
      without a token (signed out, app mode after a restart) or in a long
      backoff loses the warning until their next ask.
@@ -190,12 +192,23 @@ repositories' checks:
      (`OWN_ALLOW_SECONDS`, the 20 s freshness plus the 60 s deadline of one
      ask, so the launcher's own asks always qualify). Otherwise the card hides
      GitHub's fields (`github_hidden`). Behind a fresh status it asks the
-     repository's access alone (`Asks::Access`, its own lock `<key>:access`
-     and its own launcher-only gate `<key>:access-failed`), never the status,
-     so a launcher without a token, whose ask fails, never sets the Box-wide
-     30 s gate that would hold another viewer's card stale; behind an older
-     status it asks as before. `card_would_ask` reads the same rule, so the
-     tick asks where the card would.
+     repository's access alone (`Asks::Access`, its own lock `<key>:access`),
+     never the status; behind an older status it asks as before.
+     `card_would_ask` reads the same rule, so the tick asks where the card
+     would.
+   - **Whose failure gates whom.** A launcher's ask that fails before it reads
+     the status (no token, a token GitHub turns down, an access-only ask) sets
+     only the launcher's 30 s gate `<key>:access-failed`, which holds back
+     every ask of theirs, of either kind. Only a failure in reading the status
+     sets the Box-wide `<key>:failed`. So a launcher without a token never
+     holds another viewer's card stale, whichever ask they made. A teammate's
+     failure gates as before.
+   - **Stored answers are ordered by when they were asked.** An answer is
+     dated when its ask started, and `visibility::store` keeps it only when no
+     answer asked later is stored (compared and written under the lock
+     `repository-access:<person>:<repo>:writing`). A slow allow never undoes a
+     newer refusal, whichever ask or page made either, and an allow never
+     counts as younger than GitHub's answer is.
    - **Residual window**: a launcher who lost access sees a failing-check
      warning for at most 10 minutes after their last allow, and a fresh
      status on their card for at most 80 s after it. That is GitHub's last

@@ -166,7 +166,7 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
     // Only the launcher gets here with a fresh status, which lacks only their own allow: their
     // card asks for that alone, and writes nothing another viewer reads (ADR-0007).
     let asks = if fresh { Asks::Access } else { Asks::Status };
-    let failed_at: Option<Timestamp> = store.get(&failed_key(&key, asks)).await.unwrap_or(None);
+    let failed_at = failed_at(&key, record.user_id == viewer.user.id, asks).await?;
     // An older answer is never shown to the launcher, failed or not: only their own ask, which is
     // behind it, may say they still read the repository.
     let shown = record.user_id != viewer.user.id;
@@ -222,9 +222,27 @@ pub async fn card_would_ask(record: &BoxRecord) -> laravel::Result<bool> {
         return Ok(false);
     }
     let asks = if fresh { Asks::Access } else { Asks::Status };
-    let failed_at: Option<Timestamp> = store.get(&failed_key(&key, asks)).await.unwrap_or(None);
+    let failed_at = failed_at(&key, true, asks).await?;
 
     Ok(failed_at.is_none_or(|at| now().duration_since(at).as_secs() >= RETRY_SECONDS))
+}
+
+/// When an ask failed last that holds back this viewer's next ask of `asks`. The launcher's own
+/// failures, before any status was read (no token, a token GitHub turned down), hold back only the
+/// launcher, and every ask of theirs. A failure in reading the status holds back every viewer's
+/// next status ask (ADR-0007).
+async fn failed_at(key: &str, launcher: bool, asks: Asks) -> laravel::Result<Option<Timestamp>> {
+    let store = cache::store(STORE)?;
+    let own: Option<Timestamp> = match launcher {
+        true => store.get(&failed_key(key, Asks::Access)).await.unwrap_or(None),
+        false => None,
+    };
+    let shared: Option<Timestamp> = match asks {
+        Asks::Status => store.get(&failed_key(key, Asks::Status)).await.unwrap_or(None),
+        Asks::Access => None,
+    };
+
+    Ok(own.max(shared))
 }
 
 /// Whether the status was checked less than `seconds` ago.
@@ -325,6 +343,9 @@ pub enum Asked {
     Skipped,
     /// The ask ended without a failure: a status or a refusal was kept.
     Answered,
+    /// Only the launcher's access was asked, beside a fresh status, and the answer kept. The
+    /// status was not asked, so the tick does not count it as tried (ADR-0007).
+    Renewed,
     Failed(laravel::Error),
 }
 
@@ -351,6 +372,7 @@ pub async fn refresh_now(person: User, record: BoxRecord) -> laravel::Result<Ask
 
     Ok(match refresh(None, person, record, key, Asker::Tick, asks).await? {
         None => Asked::Skipped,
+        Some(None) if asks == Asks::Access => Asked::Renewed,
         Some(None) => Asked::Answered,
         Some(Some(error)) => Asked::Failed(error),
     })
@@ -371,9 +393,13 @@ async fn refresh(
         Asks::Status => format!("{key}:refreshing"),
         Asks::Access => format!("{key}:access"),
     };
+    let launcher = record.user_id == person.id;
     let lock = store.lock(&lock_key, REFRESH_LEASE_SECONDS.seconds());
     lock.get(|| async {
+        // Set once the person's own token and access are settled: a failure before it is theirs.
+        let reading = std::sync::atomic::AtomicBool::new(false);
         let asked = task::timeout(REFRESH_DEADLINE_SECONDS.seconds(), async {
+            let asked_at = now();
             let token = match (token, asker) {
                 (Some(token), _) => token,
                 (None, Asker::Card) => GitHubSource::Mcp.token(&person).await?,
@@ -381,14 +407,14 @@ async fn refresh(
             };
             let repository = &record.target()?.repository;
             let access = github::repository_access(&token, repository).await?;
-            visibility::store(person.id, repository, access).await?;
-            if asks == Asks::Access {
-                store.forget(&failed_key(&key, asks)).await?;
+            visibility::store(person.id, repository, access, asked_at).await?;
+            if launcher {
+                store.forget(&failed_key(&key, Asks::Access)).await?;
+            }
+            if asks == Asks::Access || access < RepositoryAccess::Read {
                 return Ok(());
             }
-            if access < RepositoryAccess::Read {
-                return Ok(());
-            }
+            reading.store(true, std::sync::atomic::Ordering::SeqCst);
             let status = asked(&token, person.id, &record).await?;
             if lock.refresh().await? {
                 store.put(&key, &status, 7.days()).await?;
@@ -400,8 +426,12 @@ async fn refresh(
             return Ok(None);
         };
         tracing::info!(machine = %record.machine, %error, "a Box's pull request status is stale");
+        // The launcher's own token or access failing is theirs alone: it never holds back
+        // another viewer's card (ADR-0007).
+        let own = launcher && (asks == Asks::Access || !reading.load(std::sync::atomic::Ordering::SeqCst));
+        let marker = if own { Asks::Access } else { Asks::Status };
         if asker == Asker::Card && lock.is_owned().await? {
-            store.put(&failed_key(&key, asks), now(), 7.days()).await?;
+            store.put(&failed_key(&key, marker), now(), 7.days()).await?;
         }
         Ok(Some(error))
     })

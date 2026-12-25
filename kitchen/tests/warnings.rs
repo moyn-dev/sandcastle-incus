@@ -940,7 +940,13 @@ async fn a_failure_older_than_the_pass_that_closed_it_opens_nothing(app: Applica
 
 /// What GitHub last said of Ada and `repository`, as a live ask with her token stores it.
 async fn ada_may(record: &BoxRecord, repository: &str, access: RepositoryAccess) -> laravel::Result<()> {
-    visibility::store(record.user_id, &repository.parse()?, access).await
+    visibility::store(
+        record.user_id,
+        &repository.parse()?,
+        access,
+        Timestamp::from(laravel::now()),
+    )
+    .await
 }
 
 /// The number of Ada's warnings the page says are dismissed.

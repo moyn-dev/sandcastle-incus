@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use laravel::auth::social::Token;
 use laravel::cache;
 use laravel::prelude::*;
-use laravel::time::Timestamp;
+use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
 use crate::actions::boxes::{self, Access, Audience};
@@ -24,6 +24,8 @@ const STORE: &str = "database";
 /// How long an answer is stored: a refusal holds until a newer answer, so it outlives any idle
 /// stretch of a launcher's Dashboard.
 const STORED_DAYS: i64 = 7;
+/// How long one write of an answer holds its lock at most, and how long another waits for it.
+const WRITING_SECONDS: i64 = 10;
 
 /// GitHub's last answer to what a person may do with a repository.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -152,8 +154,9 @@ impl<'a> Viewer<'a> {
         if let Some(known) = self.answers.get(&key) {
             return Ok(*known);
         }
+        let asked_at = Timestamp::from(laravel::now());
         let answer = github::repository_access(self.token().await?, repository).await?;
-        if let Err(error) = store(self.user.id, repository, answer).await {
+        if let Err(error) = store(self.user.id, repository, answer, asked_at).await {
             tracing::warn!(%repository, %error, "a repository access was not stored");
         }
         self.answers.insert(key, answer);
@@ -181,15 +184,33 @@ fn stored_key(user_id: u64, repository: &Repository) -> String {
     )
 }
 
-/// Keeps GitHub's answer to what the person may do with the repository, which a live ask just
-/// gave with their token. It replaces the answer stored before, a refusal among them.
-pub async fn store(user_id: u64, repository: &Repository, access: RepositoryAccess) -> laravel::Result<()> {
-    let stored = Stored {
-        access,
-        at: Timestamp::from(laravel::now()),
-    };
-    cache::store(STORE)?
-        .put(&stored_key(user_id, repository), &stored, STORED_DAYS.days())
+/// Keeps GitHub's answer to what the person may do with the repository, which a live ask with
+/// their token, started at `asked_at`, just gave. It replaces the answer stored before, a refusal
+/// among them, unless that one was asked for later: a slow allow never undoes a newer refusal
+/// (ADR-0007). The answer is dated when it was asked for, so an allow never counts as younger than
+/// GitHub's answer is.
+pub async fn store(
+    user_id: u64,
+    repository: &Repository,
+    access: RepositoryAccess,
+    asked_at: Timestamp,
+) -> laravel::Result<()> {
+    let store = cache::store(STORE)?;
+    let key = stored_key(user_id, repository);
+    // Compared and written under one lock, so a slower ask never writes between the two.
+    store
+        .lock(&format!("{key}:writing"), WRITING_SECONDS.seconds())
+        .block(WRITING_SECONDS.seconds())
+        .get(|| async {
+            if stored(user_id, repository)
+                .await?
+                .is_some_and(|stored| stored.at > asked_at)
+            {
+                return Ok(());
+            }
+            let stored = Stored { access, at: asked_at };
+            store.put(&key, &stored, STORED_DAYS.days()).await
+        })
         .await
 }
 

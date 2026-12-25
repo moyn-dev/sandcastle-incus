@@ -7,6 +7,27 @@ decisions live in `docs/adr/`. Newest first.
 
 ## 2026-12-25: The Kitchen's App asks for `checks: read` and `statuses: read` (#554)
 
+- **Review round 4: three rules, not a fifth patch.** Round 3's review found
+  a late allow undoing a newer refusal, a tokenless launcher's follow-up full
+  ask still writing the Box-wide `:failed`, and an access-only tick stamping
+  the status as tried. Premises written down and tested:
+  (a) the two locks race: true, but harmless once answers are ordered, so the
+  locks stay apart (a teammate's status ask never waits for a launcher's
+  access ask); (b) stored answers are unordered: true, `visibility::store`
+  overwrote with the write time. It now dates an answer by its ask's start and
+  keeps it only when no later-asked answer is stored, compared and written
+  under `<stored key>:writing`. Dating by the start also keeps the 80 s
+  `OWN_ALLOW_SECONDS` bound true. Without the lock the compare leaves the same
+  race in a smaller window; the lock costs two cache writes per stored answer.
+  (c) a launcher's own failure writes shared state: true for any ask kind. The
+  gate is now chosen by who failed: a launcher's failure before the status
+  read sets `<key>:access-failed`, which holds back all of their asks; only a
+  status-read failure sets `<key>:failed`. Teammates gate as before.
+  (d) an access-only ask stamps `tried`: true. `refresh_now` returns
+  `Asked::Renewed` for it, and the tick does not stamp it.
+  Rejected: one lock per Box for both kinds (a launcher's slow access ask
+  would block a teammate's status), and dropping the access-only ask (reopens
+  round 1's teammate polling and round 2's tokenless stall).
 - **Review round 3: renew the launcher's allow with an access-only ask.** The
   premise of rounds 1 and 2 was that renewing the launcher's allow needs the
   full status ask with their token. It also wrote shared state: the status

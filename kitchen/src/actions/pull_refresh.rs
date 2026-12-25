@@ -249,7 +249,8 @@ impl Launcher {
                 Ok(Asked::Skipped) => pass.skipped += 1,
                 _ => pass.asked += 1,
             }
-            if !matches!(asked, Ok(Asked::Skipped))
+            // An ask of the launcher's access alone read no status: the status is still due.
+            if !matches!(asked, Ok(Asked::Skipped | Asked::Renewed))
                 && let Err(error) = tried(&record, &self.hold).await
             {
                 tracing::warn!(machine = %record.machine, %error, "a background ask was not noted");
@@ -257,7 +258,7 @@ impl Launcher {
             let next = match asked {
                 // The card would not ask now, or another ask holds the Box.
                 Ok(Asked::Skipped) => true,
-                Ok(Asked::Answered) => {
+                Ok(Asked::Answered | Asked::Renewed) => {
                     self.hold.streak = 0;
                     true
                 }

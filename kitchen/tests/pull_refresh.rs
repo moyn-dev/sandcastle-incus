@@ -240,6 +240,97 @@ async fn renewing_an_allow_beside_a_teammates_status_keeps_its_checks_and_a_dism
     Ok(())
 }
 
+/// A slow allow never undoes a newer refusal (ADR-0007). A teammate keeps Alice's failing status
+/// fresh, so the tick asks only her access. GitHub still allows it, but the answer is slow: a
+/// newer ask, started 3 seconds later, stores GitHub's refusal first. The late allow is dropped,
+/// and Alice's warning stays hidden.
+#[laravel::test(app = live_app)]
+async fn a_late_allow_never_undoes_a_newer_refusal(app: Application) -> laravel::Result<()> {
+    let http = github_with_pull_21();
+    let alice = alice_through_github(&app).await;
+    let record = boxed("alice", "alice-kitchen-7", "issues", 7, "issues/7").await?;
+    let _processes = listed(&["alice-kitchen-7"], &[]).await;
+    app.tick("pull-refresh").await?;
+    app.tick("warnings").await?;
+    assert_eq!(warnings_count(&app, &alice).await, 1);
+
+    app.travel(3.minutes());
+    let key = format!("box-status:{}:{}", record.machine, record.target()?);
+    let mut teammates = status_of("alice-kitchen-7").await?.expect("kept");
+    teammates.checked_at = Some(Timestamp::from(laravel::now()));
+    cache::store("database")?.put(&key, &teammates, 7.days()).await?;
+    let asked_access = || {
+        http.sent()
+            .iter()
+            .filter(|request| request.url().ends_with("/repos/moyn-dev/kitchen"))
+            .count()
+    };
+    let before = asked_access();
+    // The allow's answer is held back while the newer refusal is stored.
+    let stored = format!("repository-access:{}:moyn-dev/kitchen", record.user_id);
+    let slow = cache::store("database")?.lock(&format!("{stored}:writing"), 1.minutes());
+    assert!(slow.acquire().await?);
+    let newer_refusal = async {
+        let store = cache::store("database")?;
+        while asked_access() == before {
+            tokio::task::yield_now().await;
+        }
+        app.travel(3.seconds());
+        let refusal = visibility::Stored {
+            access: github::RepositoryAccess::None,
+            at: Timestamp::from(laravel::now()),
+        };
+        store.put(&stored, &refusal, 7.days()).await?;
+        slow.release().await?;
+        Ok::<(), laravel::Error>(())
+    };
+    let (ticked, refused) = tokio::join!(app.tick("pull-refresh"), newer_refusal);
+    ticked?;
+    refused?;
+
+    let kept = visibility::stored(record.user_id, &record.target()?.repository)
+        .await?
+        .expect("an answer");
+    assert!(kept.refuses(), "the newer refusal stands");
+    app.tick("warnings").await?;
+    assert_eq!(warnings_count(&app, &alice).await, 0);
+
+    Ok(())
+}
+
+/// An ask of the launcher's access alone does not count as a try of the status (ADR-0007). A
+/// teammate's status is 110 seconds old when the tick renews Ivy's allow beside it. 15 seconds
+/// later it is older than the tick's two minutes, and the next pass asks for the status itself.
+#[laravel::test(app = simulated_app)]
+async fn renewing_an_allow_does_not_delay_the_next_status_ask(app: Application) -> laravel::Result<()> {
+    simulated_sign_in(&app, "ivy-renew", "moyn-dev/kitchen#12").await;
+    let record = boxed("ivy-renew", "ivy-renew-12", "pull", 12, "simulated/12").await?;
+    let _processes = listed(&["ivy-renew-12"], &[]).await;
+    app.tick("pull-refresh").await?;
+
+    app.travel(5.minutes());
+    let key = format!("box-status:{}:{}", record.machine, record.target()?);
+    let mut teammates = status_of("ivy-renew-12").await?.expect("kept");
+    let teammates_at = Timestamp::from(laravel::now()) - 110.seconds();
+    teammates.checked_at = Some(teammates_at);
+    cache::store("database")?.put(&key, &teammates, 7.days()).await?;
+    app.tick("pull-refresh").await?;
+    assert_eq!(
+        status_of("ivy-renew-12").await?.expect("kept").checked_at,
+        Some(teammates_at),
+        "only her access was asked"
+    );
+
+    app.travel(15.seconds());
+    app.tick("pull-refresh").await?;
+    assert!(
+        status_of("ivy-renew-12").await?.expect("kept").checked_at > Some(teammates_at),
+        "the status is asked for again"
+    );
+
+    Ok(())
+}
+
 #[laravel::test(app = switched_off_app)]
 async fn switched_off_the_tick_asks_github_nothing(app: Application) -> laravel::Result<()> {
     let http = github_with_pull_21();
