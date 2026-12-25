@@ -62,6 +62,9 @@ type fakeKitchenMachine struct {
 	opTokens []string
 	// unreadableEnv makes the environment file there but unreadable.
 	unreadableEnv bool
+	// beforeSum runs before the next checksum read, as another deploy that
+	// writes in between would; it runs once.
+	beforeSum func()
 	// commands are the command lines of every exec.
 	commands []string
 }
@@ -181,6 +184,10 @@ func (m *fakeKitchenMachine) ExecInstance(_ string, post api.InstanceExecPost, a
 		m.files[parts[3]] = m.files[parts[1]]
 		delete(m.files, parts[1])
 	case strings.HasPrefix(script, "sha256sum "):
+		if before := m.beforeSum; before != nil {
+			m.beforeSum = nil
+			before()
+		}
 		for _, path := range strings.Split(script, "'") {
 			if content, ok := m.files[path]; ok {
 				sum := sha256.Sum256([]byte(content))

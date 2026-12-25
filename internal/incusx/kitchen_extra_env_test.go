@@ -3,6 +3,7 @@ package incusx
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -164,5 +165,117 @@ func TestUpdateKitchenKeepsExtraSettings(t *testing.T) {
 	}
 	if host.machine.files[KitchenEnvPath] != env {
 		t.Fatalf("an update changed the environment:\n%s", host.machine.files[KitchenEnvPath])
+	}
+}
+
+// A hand-edited line the deploy reads safely is kept byte for byte; one it
+// cannot, such as a quoted value over several lines, refuses the deploy by
+// its number, so no part of a value passes for a setting or reaches the
+// output.
+func TestDeployKitchenKeepsHandEditedLinesAsWrittenAndRefusesWhatItCannotRead(t *testing.T) {
+	host, _ := deployKitchenWithProxy(t)
+	creator := TenantCreator{Server: host}
+	kept0 := host.machine.files[KitchenEnvPath]
+	for name, line := range map[string]string{
+		"a double-quoted value over several lines": "KITCHEN_CERT=\"-----BEGIN-----\nFRAG=leaked-part\n-----END-----\"\n",
+		"a line continuation":                      "KITCHEN_LONG=first \\\nFRAG=leaked-part\n",
+		"an escape in a bare value":                "KITCHEN_ESC=a\\nb\n",
+		"an unknown escape in double quotes":       "KITCHEN_ESC=\"a\\nb\"\n",
+		"a comment that continues":                 "# note \\\nFRAG=leaked-part\n",
+	} {
+		host.machine.files[KitchenEnvPath] = kept0 + line
+		before := host.machine.files[KitchenEnvPath]
+		host.machine.writes = nil
+		_, err := creator.DeployKitchen(context.Background(), kitchenTestRequest("s3cret"))
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("line %d of %s", strings.Count(kept0, "\n")+1, KitchenEnvPath)) {
+			t.Errorf("%s: err = %v, want a refusal that names the line of the entry", name, err)
+			continue
+		}
+		if strings.Contains(err.Error(), "FRAG") || strings.Contains(err.Error(), "leaked") || strings.Contains(err.Error(), "BEGIN") {
+			t.Errorf("%s: the refusal carries file content: %v", name, err)
+		}
+		if host.machine.files[KitchenEnvPath] != before || len(host.machine.writes) != 0 {
+			t.Errorf("%s: a refused deploy wrote %v", name, host.machine.writes)
+		}
+	}
+	host.machine.files[KitchenEnvPath] = kept0
+	handEdited := "KITCHEN_SINGLE='a b\\c'\n" + "KITCHEN_SPACED =plain-value\n" + "# a comment\n" + "KITCHEN_BARE=x=y\n"
+	host.machine.files[KitchenEnvPath] += handEdited
+
+	kept, err := creator.DeployKitchen(context.Background(), kitchenTestRequest("s3cret"))
+	if err == nil {
+		t.Fatalf("a single-quoted value with a backslash is not refused: %+v", kept.ExtraEnv)
+	}
+	host.machine.files[KitchenEnvPath] = strings.Replace(host.machine.files[KitchenEnvPath], `a b\c`, "a b c", 1)
+	handEdited = strings.Replace(handEdited, `a b\c`, "a b c", 1)
+
+	if kept, err = creator.DeployKitchen(context.Background(), kitchenTestRequest("s3cret")); err != nil {
+		t.Fatal(err)
+	}
+	if env := host.machine.files[KitchenEnvPath]; !strings.HasSuffix(env, strings.Replace(handEdited, "# a comment\n", "", 1)) {
+		t.Fatalf("the hand-edited lines are not kept as written:\n%s", env)
+	}
+	if want := []string{"KITCHEN_PROXY_URL", "KITCHEN_PROXY_API_KEY", "KITCHEN_SINGLE", "KITCHEN_SPACED", "KITCHEN_BARE"}; !slices.Equal(kept.ExtraEnv.Kept, want) {
+		t.Fatalf("kept %v, want %v", kept.ExtraEnv.Kept, want)
+	}
+
+}
+
+// An --unset-env argument that is no name is never echoed: a pasted
+// KEY=value would print the value.
+func TestKitchenUnsetEnvRefusalNeverEchoesTheArgument(t *testing.T) {
+	for _, arg := range []string{"KITCHEN_PROXY_API_KEY=sk-s3cret", "sk-s3cret", "lower=sk-s3cret"} {
+		err := ValidateKitchenUnsetEnv([]string{"KITCHEN_X", arg}, nil)
+		if err == nil || strings.Contains(err.Error(), "s3cret") || !strings.Contains(err.Error(), "number 2") {
+			t.Errorf("--unset-env %s: %v", arg, err)
+		}
+	}
+}
+
+// Deploy A reads the file, B writes a setting meanwhile: A refuses instead
+// of writing its stale copy over B's.
+func TestDeployKitchenRefusesAnEnvironmentFileChangedDuringTheDeploy(t *testing.T) {
+	host, _ := deployKitchenWithProxy(t)
+	var other string
+	host.machine.beforeSum = func() {
+		host.machine.files[KitchenEnvPath] += `KITCHEN_DAILY_PAGE_FETCHES="50"` + "\n"
+		other = host.machine.files[KitchenEnvPath]
+	}
+	req := kitchenTestRequest("s3cret")
+	req.Settings.Admins = []string{"alice", "bob"}
+	_, err := TenantCreator{Server: host}.DeployKitchen(context.Background(), req)
+	if err == nil || !strings.Contains(err.Error(), "changed during this deploy") || !strings.Contains(err.Error(), "run the deploy again") {
+		t.Fatalf("err = %v, want the overlapping write refused", err)
+	}
+	if host.machine.files[KitchenEnvPath] != other {
+		t.Fatalf("the other deploy's setting was overwritten:\n%s", host.machine.files[KitchenEnvPath])
+	}
+}
+
+// `sc-adm kitchen status` reads what it can, as on main: a file it cannot
+// read gives the default admission, not a failure.
+func TestKitchenStatusFallsBackOnAnUnreadableEnvironmentFile(t *testing.T) {
+	host, _ := deployKitchenWithProxy(t)
+	host.machine.unreadableEnv = true
+	status, err := TenantCreator{Server: host}.KitchenStatus(context.Background(), "sc2", "acme")
+	if err != nil || status.Admission != KitchenDefaultAdmission {
+		t.Fatalf("status = %+v, err = %v; want the default admission", status, err)
+	}
+}
+
+// A rename refused by the environment file leaves the record on the old
+// hostname: the file is read before anything is written.
+func TestDeployKitchenRefusedRenameKeepsTheRecord(t *testing.T) {
+	host, _ := deployKitchenWithProxy(t)
+	recorded := *host.record(t)
+	host.machine.unreadableEnv = true
+	host.machine.writes = nil
+	renamed := kitchenTestRequest("s3cret")
+	renamed.Hostname = "cook.example.com"
+	if _, err := (TenantCreator{Server: host}).DeployKitchen(context.Background(), renamed); err == nil {
+		t.Fatal("a deploy that cannot read the environment file is not refused")
+	}
+	if *host.record(t) != recorded || len(host.machine.writes) != 0 {
+		t.Fatalf("a refused rename changed the record to %+v, wrote %v", *host.record(t), host.machine.writes)
 	}
 }

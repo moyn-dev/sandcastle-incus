@@ -411,6 +411,10 @@ sc-adm kitchen destroy --yes               # Machine + credential; Launch Projec
   (the model proxy: `KITCHEN_PROXY_URL`, `KITCHEN_PROXY_API_KEY`). A later
   deploy keeps them without the file; a new `--env-file` line replaces the
   kept one of the same name, and `--unset-env KEY` (repeatable) removes one.
+  The deploy stops, naming only the line number, on a line of
+  `/etc/kitchen/env` it cannot read safely (a quoted value over several lines,
+  a trailing backslash), and when the file changed during the run ("run the
+  deploy again"). Both stops come before it writes anything.
 - Brain summaries take the brain's token in `--brain-token-file` or
   `SANDCASTLE_KITCHEN_BRAIN_TOKEN` and the model's key in
   `--summary-model-key-file` or `SANDCASTLE_KITCHEN_SUMMARY_MODEL_KEY`. A

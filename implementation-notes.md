@@ -16321,15 +16321,37 @@ thieso2 decided that a redeploy keeps the extra settings the Kitchen already has
 - **Removing.** `--unset-env KEY`, repeatable. A name the Kitchen does not have is no error, so the same command run
   again converges. An owned name and a name the same run also sets are refused before anything is deployed.
 - **The first deploy.** The file is read on every deploy, after the Machine exists. On a new Machine it is missing and
-  nothing is kept. The read used `cat … || true`, which made an unreadable file look empty; it is now
+  nothing is kept. The read used `cat … || true`, which made an unreadable file look empty; the deploy's read is now
   `cat … || [ ! -e … ]`, so a file that is there and cannot be read stops the deploy before it writes anything. This is
-  also stricter for the settings `keepKitchenSettings` keeps (sign-in, 1Password, ghcr.io, box token, admission) and
-  for `sc-adm kitchen status`, which now fail instead of falling back to defaults.
-- **Unquoted values.** The parser takes a value without quotes as written, because a hand-edited `KEY=value` line is
-  an extra setting systemd reads. Before, such a line was skipped.
+  also stricter for the settings `keepKitchenSettings` keeps (sign-in, 1Password, ghcr.io, box token, admission).
+  `sc-adm kitchen status` keeps main's lenient read: it only shows the admission, and falls back to the default.
 - **Names only.** `KitchenDeployResult.ExtraEnv` holds `kept`, `added` (every name this run's `--env-file` set, new
   or replacing) and `removed` names, so neither the text nor the JSON output can carry a value. Errors name keys only.
 - **`sc-adm update`** already kept the file: `UpdateKitchen` never writes it. A test now pins that.
+- **Review fixes: which lines the deploy reads.** The first version split the file into physical lines and re-quoted
+  every kept value. A double-quoted value over several lines then lost its tail, and a line inside it such as `FRAG=…`
+  became a kept setting whose name was part of a value; single-quoted values gained literal quotes, and bare
+  backslashes changed meaning. Two ways out: a full parser that follows systemd's `EnvironmentFile=` state machine
+  (quotes, escapes, continuations over lines, comment continuations), or a strict reader that knows only lines whose
+  meaning is plain and refuses the deploy on any other. The strict reader is smaller and cannot misread: it accepts
+  comments (not ending in a backslash), blank lines, and one-line `NAME=value` with the value in double quotes (escapes
+  `\"`, `\\`, `\$`, `` \` `` only), in single quotes (no backslash), or bare (no quote, no backslash); whitespace
+  around the name is allowed, as systemd allows it. Any other line, `\r` included, refuses with its line number, never
+  its content. A kept line is written back byte for byte from what was read; only the lines of this run's
+  `--env-file` are quoted by the deploy. `sc-adm kitchen status` and `kitchen admission` read the entries before the
+  first unknown line and ignore the rest, so they never fail on a hand edit.
+- **Review fixes: refusals before writes.** For an existing Kitchen the record (which may carry a new hostname) is
+  saved only after the file is read, parsed and every refusal of the deploy is past (network admission on the
+  internet, the 1Password check), and the setup script runs after the read too. Starting a stopped Machine still comes
+  first, because the file cannot be read otherwise. A new Kitchen's record is still saved before its Machine is made.
+- **Review fixes: overlapping deploys.** No lock: `syncApplianceFiles` already reads every checksum right before it
+  writes, so the deploy passes the file as it read it, and a checksum that differs refuses with "changed during this
+  deploy … run the deploy again" before any file is written. The window left is the one between that checksum read
+  and the write, which a lock would close; the issue asked for the simple compare.
+- **Review fixes: output.** An `--unset-env` argument that is no setting name is named by its position, never quoted:
+  a pasted `KEY=value` would print the value. The `Extra settings …` lines come before `Changed:` / `Nothing changed.`,
+  so a run that changes nothing still ends with `Nothing changed.`, as the e2e (18d, 18g2) reads it.
+
 ## 2026-12-25: the machine side of Workstations (#612)
 
 ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, the pure `Converge`, T3, the service, the installer) and `internal/cli/workstation.go`. Choices the ADR does not make:

@@ -659,11 +659,6 @@ func formatKitchenDeploy(result incusx.KitchenDeployResult, reached kitchenReach
 		"Health: " + result.Health,
 	}
 	lines = append(lines, formatKitchenReach(result, reached))
-	if len(result.Changed) == 0 {
-		lines = append(lines, "Nothing changed.")
-	} else {
-		lines = append(lines, "Changed: "+strings.Join(result.Changed, ", "))
-	}
 	for _, names := range []struct {
 		what  string
 		names []string
@@ -675,6 +670,13 @@ func formatKitchenDeploy(result incusx.KitchenDeployResult, reached kitchenReach
 		if len(names.names) > 0 {
 			lines = append(lines, "Extra settings "+names.what+": "+strings.Join(names.names, ", "))
 		}
+	}
+	// The extra settings come first, so a run that changes nothing still
+	// ends with "Nothing changed.".
+	if len(result.Changed) == 0 {
+		lines = append(lines, "Nothing changed.")
+	} else {
+		lines = append(lines, "Changed: "+strings.Join(result.Changed, ", "))
 	}
 	if result.OnePasswordVault != "" {
 		how := "kept from the earlier deploy; --no-1password drops it"

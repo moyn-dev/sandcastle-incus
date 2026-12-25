@@ -662,7 +662,7 @@ func TestKitchenEnvironmentCarriesTheBoxToken(t *testing.T) {
 	if env := kitchenEnv(plan, KitchenSettings{BoxToken: " Launcher "}); !strings.Contains(env, "KITCHEN_BOX_TOKEN=\"launcher\"\n") {
 		t.Errorf("a Box does not get its launcher's token:\n%s", env)
 	}
-	if err := ValidateKitchenExtraEnv([]KitchenEnvLine{{"KITCHEN_BOX_TOKEN", "launcher"}}); err == nil {
+	if err := ValidateKitchenExtraEnv([]KitchenEnvLine{{Key: "KITCHEN_BOX_TOKEN", Value: "launcher"}}); err == nil {
 		t.Error("--env-file sets KITCHEN_BOX_TOKEN past --box-token")
 	}
 }
@@ -704,7 +704,7 @@ func TestDeployKitchenKeepsTheAdmissionUntilTheOperatorNamesAnother(t *testing.T
 	if env := machine.files[KitchenEnvPath]; !strings.Contains(env, "KITCHEN_ADMISSION=\"organization\"\n") {
 		t.Fatalf("a fresh Kitchen does not admit by organization:\n%s", env)
 	}
-	if err := ValidateKitchenExtraEnv([]KitchenEnvLine{{"KITCHEN_ADMISSION", "network"}}); err == nil {
+	if err := ValidateKitchenExtraEnv([]KitchenEnvLine{{Key: "KITCHEN_ADMISSION", Value: "network"}}); err == nil {
 		t.Error("--env-file sets KITCHEN_ADMISSION past --admission")
 	}
 
@@ -793,7 +793,7 @@ func TestKitchenEnvironmentAndUnits(t *testing.T) {
 		Admins:              []string{"alice", " bob "},
 		SimulateGitHubToken: "sim",
 		GitHubURL:           "https://github.example.com",
-		Extra:               []KitchenEnvLine{{"KITCHEN_PROXY_URL", "http://proxy.example.com"}},
+		Extra:               []KitchenEnvLine{{Key: "KITCHEN_PROXY_URL", Value: "http://proxy.example.com"}},
 	})
 	for _, want := range []string{
 		`GITHUB_CLIENT_ID="Iv1.abc"`,
@@ -819,16 +819,16 @@ func TestKitchenEnvironmentAndUnits(t *testing.T) {
 		t.Error("without a GitHub address the file must not name GITHUB_URL: empty is not github.com")
 	}
 	for name, extra := range map[string][]KitchenEnvLine{
-		"a name the deploy writes": {{"KITCHEN_ADMINS", "mallory"}},
-		"the app key":              {{"APP_KEY", "x"}},
-		"a lower-case name":        {{"proxy", "x"}},
-		"a name twice":             {{"A", "1"}, {"A", "2"}},
+		"a name the deploy writes": {{Key: "KITCHEN_ADMINS", Value: "mallory"}},
+		"the app key":              {{Key: "APP_KEY", Value: "x"}},
+		"a lower-case name":        {{Key: "proxy", Value: "x"}},
+		"a name twice":             {{Key: "A", Value: "1"}, {Key: "A", Value: "2"}},
 	} {
 		if ValidateKitchenExtraEnv(extra) == nil {
 			t.Errorf("%s was accepted as an extra setting", name)
 		}
 	}
-	if err := ValidateKitchenExtraEnv([]KitchenEnvLine{{"KITCHEN_PROXY_URL", "http://p"}, {"KITCHEN_PROXY_API_KEY", "k"}}); err != nil {
+	if err := ValidateKitchenExtraEnv([]KitchenEnvLine{{Key: "KITCHEN_PROXY_URL", Value: "http://p"}, {Key: "KITCHEN_PROXY_API_KEY", Value: "k"}}); err != nil {
 		t.Errorf("settings the deploy has no flag for were refused: %v", err)
 	}
 	if strings.Contains(env, "APP_KEY") {
@@ -878,7 +878,7 @@ func TestKitchenExtraEnvRefusesEverySettingADeployFlagWrites(t *testing.T) {
 		"KITCHEN_GITHUB_CLIENT_ID", "KITCHEN_GITHUB_CLIENT_SECRET", "KITCHEN_SIMULATE_GITHUB_TOKEN",
 		"KITCHEN_GITHUB_ORG", "KITCHEN_BOX_IMAGE", "KITCHEN_LAUNCH_PROJECT",
 	} {
-		err := ValidateKitchenExtraEnv([]KitchenEnvLine{{name, "x"}})
+		err := ValidateKitchenExtraEnv([]KitchenEnvLine{{Key: name, Value: "x"}})
 		if err == nil || !strings.Contains(err.Error(), name+" is written by the deploy itself") {
 			t.Errorf("%s in --env-file: err = %v, want it refused as the deploy's own", name, err)
 		}

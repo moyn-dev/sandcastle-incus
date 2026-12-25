@@ -1143,3 +1143,14 @@ func TestKitchenDeployUnsetsExtraSettingsByName(t *testing.T) {
 		}
 	}
 }
+
+// A redeploy that keeps the extra settings and changes nothing still ends
+// with "Nothing changed." (e2e 18g2).
+func TestKitchenDeployOutputEndsWithNothingChangedAfterKeptSettings(t *testing.T) {
+	out := strings.TrimSpace(formatKitchenDeploy(incusx.KitchenDeployResult{ExtraEnv: incusx.KitchenExtraEnvChange{
+		Kept: []string{"KITCHEN_PROXY_URL"},
+	}}, reachedNothing))
+	if lines := strings.Split(out, "\n"); lines[len(lines)-1] != "Nothing changed." {
+		t.Fatalf("the output does not end with Nothing changed.:\n%s", out)
+	}
+}
