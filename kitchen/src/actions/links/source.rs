@@ -10,6 +10,10 @@ use std::str::FromStr;
 pub struct PostId(u64);
 
 impl PostId {
+    pub fn number(self) -> u64 {
+        self.0
+    }
+
     /// The canonical link: no user part, no query, no fragment. One post, one link.
     pub fn url(self) -> String {
         format!("https://x.com/i/status/{}", self.0)

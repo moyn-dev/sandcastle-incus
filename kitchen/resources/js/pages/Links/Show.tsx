@@ -59,6 +59,12 @@ export default function Show({ draft, actions, max_prompt }: Props) {
         router.put(`/links/${draft.id}`, { action }, { preserveScroll: true });
     };
 
+    const [launching, setLaunching] = useState(false);
+    const launch = () => {
+        setLaunching(true);
+        router.post(`/links/${draft.id}/launches`, {}, { onFinish: () => setLaunching(false) });
+    };
+
     const pasted = draft.thread.posts.find((post) => post.id === draft.thread.pasted);
     const others = draft.thread.posts.filter((post) => post.id !== draft.thread.pasted);
 
@@ -133,11 +139,16 @@ export default function Show({ draft, actions, max_prompt }: Props) {
             />
             <p className="text-sm text-muted">
                 {saved ? 'Saved.' : 'Saving…'} The post goes to the Box as untrusted material, apart from this prompt.
-                Launching a Box from a link arrives with the next step.
+                The Box holds no GitHub token.
             </p>
-            <button type="button" onClick={() => router.delete(`/links/${draft.id}`)} className="mt-4">
-                Delete this draft
-            </button>
+            <div className="mt-4 flex gap-3">
+                <button type="button" onClick={launch} disabled={!saved || launching || prompt.trim() === ''}>
+                    Launch
+                </button>
+                <button type="button" onClick={() => router.delete(`/links/${draft.id}`)}>
+                    Delete this draft
+                </button>
+            </div>
         </AppLayout>
     );
 }

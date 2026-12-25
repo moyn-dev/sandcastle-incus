@@ -52,7 +52,11 @@ pub async fn readable_by(viewer: &mut Viewer<'_>) -> laravel::Result<Vec<(Archiv
     for archive in deleted().await? {
         let access = match archive.repository() {
             _ if archive.user_id == viewer.user.id => Access::Launcher,
-            Ok(repository) => viewer.lists(archive.user_id, archive.audience(), &repository).await?,
+            Ok(repository) => {
+                viewer
+                    .lists(archive.user_id, archive.audience(), repository.as_ref())
+                    .await?
+            }
             Err(_) => Access::None,
         };
         if access.can_see() {
@@ -87,7 +91,7 @@ pub async fn readable(source: GitHubSource<'_>, user: &User, id: u64) -> laravel
         return Ok((archive, Access::Launcher));
     }
     let repository = archive.repository().map_err(|_| laravel::abort(404))?;
-    let access = boxes::access(source, user, archive.user_id, archive.audience(), &repository).await?;
+    let access = boxes::access(source, user, archive.user_id, archive.audience(), repository.as_ref()).await?;
     if !access.can_see() {
         return Err(laravel::abort(404));
     }
@@ -142,13 +146,15 @@ pub async fn record(
         return Ok(archive);
     }
 
+    let (owner, repo) = record.owner_and_repo()?;
     create!(Archive {
         file: file,
         machine: &record.machine,
         box_id: record.id,
         user_id: record.user_id,
-        owner: &record.owner,
-        repo: &record.repo,
+        owner: owner,
+        repo: repo,
+        link_url: record.link_url.clone(),
         kind: &record.kind,
         number: record.number,
         branch: &record.branch,

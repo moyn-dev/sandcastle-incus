@@ -14,6 +14,7 @@ use laravel::time::Timestamp;
 use sha2::{Digest, Sha256};
 
 use crate::actions::box_images;
+use crate::actions::boxes::Audience;
 use crate::actions::github::Repository;
 use crate::actions::jobs::{self, End, Start};
 use crate::actions::launch::BoxName;
@@ -147,7 +148,16 @@ pub fn enabled() -> bool {
 /// are `by`'s alone: the log names the sibling repositories the image holds.
 pub async fn bake(repository: &Repository, by: &User) -> laravel::Result<Option<Job>> {
     let name = bake_machine(repository);
-    let job = match jobs::start(JobKind::Bake, &name, repository.owner(), repository.name(), by).await? {
+    let job = match jobs::start(
+        JobKind::Bake,
+        &name,
+        repository.owner(),
+        repository.name(),
+        by,
+        Audience::Repository,
+    )
+    .await?
+    {
         Start::Started(job) => job,
         Start::Busy(_) => return Ok(None),
     };
@@ -381,7 +391,7 @@ fn by_repository(launches: Vec<Job>) -> Vec<(Repository, u64)> {
 /// so it keeps no other repository from its bake or its cleanup.
 fn repository_of(job: &Job) -> Option<Repository> {
     match job.repository() {
-        Ok(repository) => Some(repository),
+        Ok(repository) => repository,
         Err(error) => {
             tracing::warn!(job = job.id, %error, "a job's repository does not parse; Repository images skip it");
             None

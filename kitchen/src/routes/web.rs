@@ -143,6 +143,7 @@ pub fn routes(route: &mut Router) {
     route.get("/links/{draft}", links::show);
     route.put("/links/{draft}", links::update);
     route.delete("/links/{draft}", links::destroy);
+    route.post("/links/{draft}/launches", links::launch);
     route.post("/launches", launches::store);
 
     route.get("/{owner}/{repo}/issues/{number}", launch::show);

@@ -144,7 +144,7 @@ pub fn digest(sessions: Vec<(Session, Vec<Entry>)>, limit: usize) -> String {
 }
 
 pub fn prompt(summary: &Summary, digest: &str) -> laravel::Result<String> {
-    let target = target_props(&summary.target()?);
+    let target = target_props(&summary.target()?.into());
     let label = target["label"].as_str().unwrap_or_default();
     let url = target["github_url"].as_str().unwrap_or_default();
     let title = summary.title.as_deref().unwrap_or_default();
@@ -227,7 +227,7 @@ fn quoted(text: &str) -> String {
 
 /// The whole page. The same inputs give the same page.
 pub fn page(summary: &Summary, archive: &Archive, body: &str) -> laravel::Result<String> {
-    let target = target_props(&summary.target()?);
+    let target = target_props(&summary.target()?.into());
     let label = target["label"].as_str().unwrap_or_default();
     let url = target["github_url"].as_str().unwrap_or_default();
     let title = match &summary.title {

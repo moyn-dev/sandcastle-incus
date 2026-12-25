@@ -140,10 +140,17 @@ pub struct BoxStatus {
 /// GitHub's fields out says so (`github_hidden`), and one that leaves them out for a refusal says
 /// that too (`github_refused`).
 pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<BoxStatus> {
+    // A Box for a link has no issue or pull request: GitHub is never asked about it.
+    let Some(repository) = record.target()?.repository().cloned() else {
+        return Ok(BoxStatus {
+            stale: false,
+            ..stale(None, record)
+        });
+    };
     let store = cache::store(STORE)?;
     let key = key(record)?;
     let answer = match record.user_id == viewer.user.id {
-        true => visibility::stored(viewer.user.id, &record.target()?.repository).await?,
+        true => visibility::stored(viewer.user.id, &repository).await?,
         false => None,
     };
     let denied = answer.is_some_and(|answer| answer.refuses());
@@ -199,9 +206,12 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
 /// card's ask failed within [`RETRY_SECONDS`]. The `pull-refresh` tick picks only such a Box. It
 /// reads them on its own so that [`of`], which a card waits for, stays as it is.
 pub async fn card_would_ask(record: &BoxRecord) -> laravel::Result<bool> {
+    let Some(repository) = record.target()?.repository().cloned() else {
+        return Ok(false);
+    };
     let store = cache::store(STORE)?;
     let key = key(record)?;
-    let answer = visibility::stored(record.user_id, &record.target()?.repository).await?;
+    let answer = visibility::stored(record.user_id, &repository).await?;
     let denied = answer.is_some_and(|answer| answer.refuses());
     if denied && answer.is_some_and(|answer| now().duration_since(answer.at).as_secs() < RETRY_SECONDS) {
         return Ok(false);
@@ -312,7 +322,10 @@ async fn refresh(
                 (None, Asker::Card) => GitHubSource::Mcp.token(&person).await?,
                 (None, Asker::Tick) => github::own_token_now(&person).await?.ok_or(GitHubTokenNeeded)?,
             };
-            let repository = &record.target()?.repository;
+            let Some(repository) = record.target()?.repository().cloned() else {
+                return Ok(());
+            };
+            let repository = &repository;
             let access = github::repository_access(&token, repository).await?;
             visibility::store(person.id, repository, access).await?;
             if access < RepositoryAccess::Read {
@@ -375,7 +388,9 @@ fn stale(last: Option<BoxStatus>, record: &BoxRecord) -> BoxStatus {
 }
 
 async fn asked(token: &Token, person: u64, record: &BoxRecord) -> laravel::Result<BoxStatus> {
-    let target = record.target()?;
+    let Some(target) = record.target()?.launch_target().cloned() else {
+        return Ok(stale(None, record));
+    };
     let repository = &target.repository;
     let own = match target.kind {
         TargetKind::PullRequest(number) => pulls::pull(token, repository, number).await?.into_iter().collect(),

@@ -7,6 +7,7 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 
+use crate::actions::boxes::Audience;
 use crate::actions::github::GitHubSource;
 use crate::actions::launch::BoxName;
 use crate::actions::pairing::{self, PairingLinks};
@@ -61,11 +62,23 @@ impl End {
 
 /// Records a job for a Box and claims the Box for it. Dispatch the queued work after this
 /// returns `Started`, and end the job if the dispatch fails.
-pub async fn start(kind: JobKind, machine: &BoxName, owner: &str, repo: &str, user: &User) -> laravel::Result<Start> {
+///
+/// `audience` is who the job is for, from what the caller knows: a first Launch has no record yet,
+/// and a Box for a link is its launcher's alone from that job on. A record that is its launcher's
+/// alone makes the job so whatever `audience` says.
+pub async fn start(
+    kind: JobKind,
+    machine: &BoxName,
+    owner: &str,
+    repo: &str,
+    user: &User,
+    audience: Audience,
+) -> laravel::Result<Start> {
     give_up_lost(machine).await?;
     // A job of a Box that is its launcher's alone is too, and stays so when the Box is gone.
     let record = BoxRecord::first_where(BoxRecord::machine.eq(machine.as_str())).await?;
-    let launcher_alone = record.as_ref().is_some_and(|record| !record.audience().admits_others());
+    let launcher_alone =
+        !audience.admits_others() || record.as_ref().is_some_and(|record| !record.audience().admits_others());
 
     let created = create!(Job {
         kind: kind,
@@ -110,7 +123,7 @@ pub async fn visible(source: GitHubSource<'_>, user: &User, id: u64) -> laravel:
     let job = Job::find(id).await?.or_abort(404)?;
     if job.user_id != user.id
         && !Viewer::new(source, user)
-            .sees(job.user_id, job.audience(), &job.repository()?)
+            .sees(job.user_id, job.audience(), job.repository()?.as_ref())
             .await?
     {
         return Err(laravel::abort(404));
@@ -215,7 +228,8 @@ mod tests {
 
     use super::LOST_AFTER_MINUTES;
     use crate::jobs::{
-        AwaitDockerfileImage, BakeRepositoryImage, DeleteBox, DeleteIdleBox, LaunchBox, RebuildDockerfileImage, StopBox,
+        AwaitDockerfileImage, BakeRepositoryImage, DeleteBox, DeleteIdleBox, LaunchBox, LaunchLinkBox,
+        RebuildDockerfileImage, StopBox,
     };
 
     /// The queue worker drops an attempt at its job's timeout, and that is what ends the work of
@@ -227,6 +241,7 @@ mod tests {
         let lost_after = Duration::from_secs(LOST_AFTER_MINUTES.unsigned_abs() * 60);
         let timeouts = [
             ("LaunchBox", LaunchBox::options().timeout),
+            ("LaunchLinkBox", LaunchLinkBox::options().timeout),
             ("AwaitDockerfileImage", AwaitDockerfileImage::options().timeout),
             ("DeleteBox", DeleteBox::options().timeout),
             ("DeleteIdleBox", DeleteIdleBox::options().timeout),

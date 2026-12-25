@@ -255,7 +255,7 @@ impl Redactor {
     pub async fn of_box(record: &BoxRecord) -> laravel::Result<Self> {
         let given = given_secrets::of_box(&record.machine, record.created_at).await?;
 
-        Self::of(Some(&record.repository()?), given).await
+        Self::of(record.target()?.repository(), given).await
     }
 
     /// For the sessions in an archive: what the Box was given, for as long as the Kitchen keeps
@@ -271,7 +271,7 @@ impl Redactor {
         };
         // An archive outlives its repository's name. A name that is none has no secrets page, so
         // no stored value.
-        let repository = archive.repository().ok();
+        let repository = archive.repository().ok().flatten();
 
         Self::of(repository.as_ref(), given).await
     }
@@ -290,6 +290,7 @@ impl Redactor {
         let config = laravel::config();
         let launch = config.section::<Launch>();
         let proxy_key = launch.proxy_api_key.clone();
+        let link_proxy_key = launch.link_proxy_api_key.clone();
         let pull_token = launch.ghcr_pull_token.clone();
         // No Box gets the token, but a Launch's log holds what `op` says.
         let op_token = one_password::vault().map(|vault| vault.token().to_owned());
@@ -301,6 +302,7 @@ impl Redactor {
                 .into_iter()
                 .chain(stored.into_iter().map(|secret| secret.value.into_inner()))
                 .chain(proxy_key)
+                .chain(link_proxy_key)
                 .chain(pull_token)
                 .chain(op_token)
                 .chain(x_key),

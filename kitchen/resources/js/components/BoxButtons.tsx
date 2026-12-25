@@ -41,7 +41,7 @@ export function RelaunchButton({
     /** The Box's T3 versions, which decide whether the relaunch dialog offers a T3 restart (#552). */
     t3: T3Versions | null;
 }) {
-    if (!box.mine || box.state !== 'running') return null;
+    if (!box.mine || box.state !== 'running' || box.target.link) return null;
     return (
         <button
             type="button"
@@ -134,7 +134,7 @@ export default function BoxButtons({ box, busy, unused, waiting, open, from, ask
                             <BoxIcon name="stop" />
                         </button>
                     )}
-                    {!running && (
+                    {!running && !box.target.link && (
                         <button
                             title="Start Box (launch again)"
                             aria-label="Start Box"

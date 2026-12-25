@@ -26,7 +26,7 @@ pub async fn show(
         .get()
         .await?
         .into_iter()
-        .map(|record| format!("{}/{}", record.owner, record.repo))
+        .filter_map(|record| Some(record.target().ok()?.repository()?.to_string()))
         .collect();
     repositories.sort_unstable_by_key(|repository| repository.to_lowercase());
     repositories.dedup_by_key(|repository| repository.to_lowercase());

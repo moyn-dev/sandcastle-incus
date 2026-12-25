@@ -8,6 +8,7 @@
 //! Both share the repository's job name, so a repository has one build or rebuild at a time, and
 //! every Launch that misses meanwhile waits for the one that runs.
 
+use crate::actions::boxes::Audience;
 use laravel::auth::social::Token;
 use laravel::crypt;
 use sha2::{Digest, Sha256};
@@ -44,7 +45,7 @@ pub(super) async fn start_build(by: &User, token: &Token, repository: &ResolvedR
 async fn start_job(kind: JobKind, by: &User, token: &Token, repository: &ResolvedRepository) -> laravel::Result<Start> {
     let named = repository.repository();
     let name = rebuild_machine(named);
-    let started = jobs::start(kind, &name, named.owner(), named.name(), by).await?;
+    let started = jobs::start(kind, &name, named.owner(), named.name(), by, Audience::Repository).await?;
     if let Start::Started(job) = &started {
         let queued = RebuildDockerfileImage {
             job: job.clone(),
@@ -101,7 +102,9 @@ pub async fn rebuild(job: Job, token: Token) -> laravel::Result<()> {
 }
 
 async fn phases(job: &Job, token: &Token, what: Build, log: &mut JobLog) -> Result<(), Failure> {
-    let named = job.repository()?;
+    let Some(named) = job.repository()? else {
+        return stop("The job names no repository.");
+    };
     let Some((repository, _)) = github::resolve(token, &named).await? else {
         return stop(format!(
             "GitHub does not show {named} to the token of this build. Nothing was built."

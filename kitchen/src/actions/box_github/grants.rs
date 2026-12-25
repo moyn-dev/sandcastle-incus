@@ -192,7 +192,8 @@ pub async fn ask(
     };
 
     let answer = ask_for(&record, repository, permissions).await?;
-    let own = format!("{}/{}", record.owner, record.repo);
+    let (owner, repo) = record.owner_and_repo()?;
+    let own = format!("{owner}/{repo}");
     match &answer {
         Ok(granted) => tracing::info!(
             r#box = %record.machine,
@@ -235,7 +236,10 @@ async fn ask_for(
         Err(malformed) => return Ok(Err(AskRefused::Malformed(malformed))),
     };
 
-    let own = record.repository()?;
+    // A Box for a link holds no renewal secret, so none leads here.
+    let Some(own) = record.target()?.repository().cloned() else {
+        return Ok(Err(AskRefused::Unknown));
+    };
     let asked = ask.target.repository(own.owner())?;
     match granted(
         record,

@@ -7,6 +7,7 @@ use laravel::prelude::*;
 use laravel::task;
 use laravel::time::Timestamp;
 
+use super::budget::Caller;
 use super::material;
 use super::prompt::{self, Action};
 use super::repositories;
@@ -39,7 +40,11 @@ pub async fn preview(user: &User, token: Token, text: &str) -> laravel::Result<R
         Ok(id) => id,
         Err(not) => return Ok(Err(not.into())),
     };
-    let thread = match x::thread(user, id).await? {
+    let caller = Caller {
+        user_id: user.id,
+        box_id: None,
+    };
+    let thread = match x::thread(caller, id).await? {
         Ok(thread) => thread,
         Err(refused) => return Ok(Err(refused.into())),
     };

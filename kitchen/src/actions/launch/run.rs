@@ -13,12 +13,12 @@ use super::dockerfile_image::{self, Chosen};
 use super::image_wait::{self, Carried, Waiting};
 use super::tool_bundle::{self, ToolBundles};
 use super::{
-    BoxName, BoxSecrets, FirstThread, KitchenSetup, LaunchTarget, Packages, SiblingName, Siblings, TargetKind,
-    box_files_archive,
+    BoxName, BoxSecrets, FirstThread, HostAccess, KitchenSetup, LaunchTarget, Packages, SiblingName, Siblings,
+    TargetKind, box_files_archive,
 };
 use crate::actions::archives;
 use crate::actions::box_changes;
-use crate::actions::box_github::{self, BoxGitHubToken, ForBox};
+use crate::actions::box_github::{self, BoxGitHubToken, ForBox, SecretHash};
 use crate::actions::boxes::{self, T3_PORT};
 use crate::actions::github::{self, Repository};
 use crate::actions::github_app::BoxAccess;
@@ -36,7 +36,7 @@ use crate::config::box_token::BoxTokenMode;
 use crate::config::launch::Launch;
 use crate::models::{BoxRecord, GivenFrom, Job, JobState, LaunchOutcome, LaunchResult, PhaseOutcome, T3Hub, User};
 
-const PAIRING: &str = "pairing";
+pub(super) const PAIRING: &str = "pairing";
 
 /// Why a Launch stops when a value it needs cannot be decrypted: one its log must hide, or a
 /// secret of the App that mints the Box's token.
@@ -53,7 +53,7 @@ const ANSWER_TRIES: u32 = 30;
 /// attempt ends here, with a line in the log, and not in the queue's timeout.
 /// A cold build of a Dockerfile image (#472) is not part of it: the Launch waits for its build
 /// without a worker (`image_wait`).
-const DEADLINE: Duration = Duration::from_secs(27 * 60);
+pub(super) const DEADLINE: Duration = Duration::from_secs(27 * 60);
 
 /// A Launch that cannot go on, for a reason the launcher can read. It is the launch that failed,
 /// not the Kitchen, so the queue does not try again.
@@ -264,7 +264,10 @@ async fn launch(
     if job.user_id != record.user_id {
         return stop("This Box belongs to a different launcher.");
     }
-    let target = record.target()?;
+    // A Box for a link is launched by `launch::link`, which gives it none of what follows.
+    let Some(target) = record.target()?.launch_target().cloned() else {
+        return stop("This Box is for a link, so launch it again from the link's preview.");
+    };
     let name = record.name()?;
     let config = laravel::config();
     let settings = config.section::<Launch>();
@@ -379,7 +382,7 @@ async fn launch(
         Chosen::Existing => (vec![FromImage::box_image()], None),
         Chosen::Legacy => images(&for_box, &target.repository, state, log).await?,
     };
-    machine(&name, state, &kitchen_setup.1, &from, log).await?;
+    machine(&name, state, &kitchen_setup.1, &from, sc::create, log).await?;
     // A new Machine notes its Dockerfile image, and one from another image notes none: the image
     // of an earlier Machine of the Box is no longer what the Box runs.
     if state.is_none() {
@@ -411,11 +414,40 @@ async fn launch(
             .number()
             .map_or_else(|| "-".to_owned(), |number| number.to_string()),
     );
+    let record = pair(job, record, &name, &command, secrets.stdin(), Some(renewal.hash()), log).await?;
+    link_into_hub(&record, link_to_hub, log).await;
+    let saw = Saw {
+        repository: &target.repository,
+        id: for_box.repository.id(),
+        secrets: &secrets_hash,
+        from: kitchen_setup.2,
+        token,
+    };
+    if for_box.access == BoxAccess::Write {
+        update!(Job::query().filter(Job::id.eq(job.id)) { by_writer: true }).await?;
+        if repository_image::enabled() && !dockerfile {
+            refresh_image(&record, saw, aliases, log).await?;
+        }
+    }
+
+    Ok(Launched::Done)
+}
+
+/// Phases 3 to 5: runs `command`, which reads `stdin`, on the Box, and keeps the pairing links it
+/// printed for the launcher. `renewal` is the hash of the renewal secret the command hands over.
+/// The record, paired now.
+pub(super) async fn pair(
+    job: &Job,
+    record: BoxRecord,
+    name: &BoxName,
+    command: &str,
+    stdin: String,
+    renewal: Option<SecretHash>,
+    log: &mut JobLog,
+) -> Result<BoxRecord, Failure> {
     let mut thread_path = None;
     let exit = stream(
-        sc::connect(&name, &command)?
-            .input(secrets.stdin())
-            .timeout(25.minutes()),
+        sc::connect(name, command)?.input(stdin).timeout(25.minutes()),
         log,
         |line| {
             if let Some(path) = pairing::thread_path(line) {
@@ -428,10 +460,11 @@ async fn launch(
     // has written the renewal secret, and the secret before it ends here. The line is the Box's
     // signal and no proof: it arrives in the Box's output (`box_github::handover`). A stream
     // that ended earlier says nothing, and the Box's next renewal proves the secret.
-    if log.phase_number().is_some_and(|phase| phase >= 4) {
-        box_github::proved(&renewal.hash()).await?;
+    if let Some(renewal) = renewal
+        && log.phase_number().is_some_and(|phase| phase >= 4)
+    {
+        box_github::proved(&renewal).await?;
     }
-
     let machine = sc::machines()
         .await
         .ok()
@@ -471,22 +504,8 @@ async fn launch(
                 paired_at: laravel::now()
             })
             .await?;
-            link_into_hub(&record, link_to_hub, log).await;
-            let saw = Saw {
-                repository: &target.repository,
-                id: for_box.repository.id(),
-                secrets: &secrets_hash,
-                from: kitchen_setup.2,
-                token,
-            };
-            if for_box.access == BoxAccess::Write {
-                update!(Job::query().filter(Job::id.eq(job.id)) { by_writer: true }).await?;
-                if repository_image::enabled() && !dockerfile {
-                    refresh_image(&record, saw, aliases, log).await?;
-                }
-            }
 
-            Ok(Launched::Done)
+            Ok(record)
         }
         (exit, _) => {
             // The pairing's output holds a token. Of a pairing that failed, only T3's own
@@ -1009,7 +1028,7 @@ pub(super) async fn repository_secrets(
     ))
 }
 
-async fn machine_state(name: &BoxName, log: &mut JobLog) -> Result<Option<MachineState>, Failure> {
+pub(super) async fn machine_state(name: &BoxName, log: &mut JobLog) -> Result<Option<MachineState>, Failure> {
     let machines = match sc::machines().await {
         Ok(machines) => machines,
         Err(error) => {
@@ -1232,12 +1251,17 @@ async fn outdated(saw: &Saw<'_>, aliases: Option<Vec<ImageAlias>>) -> laravel::R
     Ok(None)
 }
 
+/// How the Machine is created: `sc::create`, or for a Box for a link the create that mounts no
+/// shared volume.
+pub(super) type Create = fn(&BoxName, &str, HostAccess) -> laravel::Result<Process>;
+
 /// Phase 1: the Box's Machine exists, runs and answers.
-async fn machine(
+pub(super) async fn machine(
     name: &BoxName,
     state: Option<MachineState>,
     setup: &KitchenSetup,
     from: &[FromImage],
+    with: Create,
     log: &mut JobLog,
 ) -> Result<(), Failure> {
     match state {
@@ -1253,7 +1277,7 @@ async fn machine(
             sc::note(name.as_str(), Some(MachineState::Running)).await;
             log.say("started").await?;
         }
-        None => create(name, setup, from, log).await?,
+        None => create(name, setup, from, with, log).await?,
     }
 
     answer(name).await
@@ -1265,6 +1289,7 @@ pub(super) async fn create(
     name: &BoxName,
     setup: &KitchenSetup,
     from: &[FromImage],
+    with: Create,
     log: &mut JobLog,
 ) -> Result<(), Failure> {
     let attempts = setup.features.host_access();
@@ -1293,7 +1318,7 @@ pub(super) async fn create(
                 if access.vsock { ", with vsock and vhost-net" } else { "" },
             ))
             .await?;
-            if run_logged(sc::create(name, image.source(), *access)?, log).await? == Some(0) {
+            if run_logged(with(name, image.source(), *access)?, log).await? == Some(0) {
                 return Ok(());
             }
         }

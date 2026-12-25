@@ -5,6 +5,18 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-25: Link Boxes for X posts (#613, step 3)
+
+- **A job of its own, `LaunchLinkBox`**, not branches inside `run.rs`: the repository Launch takes a GitHub token and a repository everywhere. They share `machine`, `send_files` and `pair`.
+- **`BoxRecord.owner`/`repo` are private**, so the compiler holds "`target()` is the only reader". `archives.link_url` is a third new column (ADR named `boxes` only), so an archive can show its link.
+- **A unique index `(user_id, link_url)`** makes two launches at once reach one Box. `boxes.read_secret_hash` is unique too.
+- **`KITCHEN_PROXY_URL` is required with the key**: a key without the proxy does nothing.
+- **The read secret is stored before the secrets go over**, because the first thread may read before the connection ends. A Launch that fails after that has ended the old secret; launching again repairs it.
+- **The draft is deleted once the job is queued**, so the job carries the prompt, title and framed material. A Launch that fails leaves no draft; paste the link again to retry. The list's relaunch buttons are hidden for a link Box for the same reason.
+- **Cache key `links:x-thread:<canonical URL>`** holds only whole threads: one cut by a budget or a failed search is not cached, so the next read asks again. A cached read charges the caller the posts X billed for it.
+- **Endpoint statuses**: 400 usage, 403 unknown secret or a launcher who left, 503 membership unconfirmed or no X key, 422 a link it does not read, 404 no such post, 429 over budget, 502 X failed.
+- **Not in this change**: `box.sh link` and `kitchen-read` (images/box, another owner), `KITCHEN_READ_*` in `kitchen.py`'s reserved names (so no `kitchen_setup` fixture for them yet), and a `sc-adm kitchen deploy` flag for the key (it goes through `--env-file`).
+
 ## 2026-12-25: the Link preview of an X post (#613, step 2)
 
 - **ADR-0008 after three security reviews.** The reviews added what the issue did not say: a Link Box masks every writable shared volume (`/workspace`'s private mirrors, and `/.sc/local`, which every Machine sources at SSH login), has a proxy key of its own, is never a T3 hub nor linked into one, and the reader takes its URL on stdin. None changed a Decision of the issue. thieso2 accepted the cookie risk (a Box page may set cookies for the Kitchen's domain): the session cookie is not renamed.

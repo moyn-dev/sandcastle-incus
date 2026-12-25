@@ -3,6 +3,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::actions::github::Repository;
+use crate::actions::links::source::{self, PostId};
 
 /// What a Box is for: a repository, an issue of it, or a pull request of it. Parsed once, from a
 /// URL or from a Box's record, and then trusted.
@@ -107,6 +108,149 @@ impl fmt::Display for LaunchTarget {
     }
 }
 
+/// What any Box is for (#613, ADR-0008 decision 1): a repository, an issue or a pull request, or
+/// a link. Code that needs a repository takes [`LaunchTarget`], so the compiler finds every
+/// place that must branch; a link never reaches GitHub, repository secrets or a repository image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    Repository(LaunchTarget),
+    Link(LinkTarget),
+}
+
+/// A link a Box is for: what it is read from, and its one canonical URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkTarget {
+    source: LinkSource,
+    url: CanonicalUrl,
+}
+
+/// Where a link's text comes from. A web page joins with the reader (#613, step 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkSource {
+    X(PostId),
+}
+
+/// A link with no user part, query or fragment: one source, one URL. Only [`LinkTarget`] makes one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanonicalUrl(String);
+
+impl CanonicalUrl {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for CanonicalUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl LinkTarget {
+    pub fn x(id: PostId) -> Self {
+        Self {
+            source: LinkSource::X(id),
+            url: CanonicalUrl(id.url()),
+        }
+    }
+
+    /// The link a Box's record keeps, which is canonical or an error.
+    pub fn stored(url: &str) -> Option<Self> {
+        let target = Self::x(source::x_post(url).ok()?);
+
+        (target.url.as_str() == url).then_some(target)
+    }
+
+    pub fn source(&self) -> LinkSource {
+        self.source
+    }
+
+    pub fn url(&self) -> &CanonicalUrl {
+        &self.url
+    }
+}
+
+impl Target {
+    /// The repository target, `None` for a link.
+    pub fn launch_target(&self) -> Option<&LaunchTarget> {
+        match self {
+            Self::Repository(target) => Some(target),
+            Self::Link(_) => None,
+        }
+    }
+
+    /// The repository the Box is for, `None` for a link: such a Box is its launcher's alone, and
+    /// nothing asks GitHub about it.
+    pub fn repository(&self) -> Option<&Repository> {
+        self.launch_target().map(|target| &target.repository)
+    }
+
+    /// The word `boxes.kind` holds.
+    pub fn kind_word(&self) -> &'static str {
+        match self {
+            Self::Repository(target) => target.kind_word(),
+            Self::Link(_) => LINK_KIND,
+        }
+    }
+
+    pub fn number(&self) -> Option<u64> {
+        self.launch_target().and_then(LaunchTarget::number)
+    }
+
+    /// What a stored row (a Box's record, an archive) says it was for. A row of kind `link` with an
+    /// owner, a repository or a number, or without a canonical link, is an error, and so is another
+    /// kind with a link.
+    pub fn stored(
+        owner: &str,
+        repo: &str,
+        kind: &str,
+        number: Option<u64>,
+        link_url: Option<&str>,
+    ) -> laravel::Result<Self> {
+        let inconsistent = || laravel::Error::msg("a stored row does not say what its Box is for");
+        match (kind == LINK_KIND, link_url) {
+            (true, Some(url)) if owner.is_empty() && repo.is_empty() && number.is_none() => {
+                LinkTarget::stored(url).map(Self::Link).ok_or_else(inconsistent)
+            }
+            (false, None) => {
+                let repository: Repository = format!("{owner}/{repo}").parse()?;
+                Ok(Self::Repository(LaunchTarget::from_words(repository, kind, number)?))
+            }
+            _ => Err(inconsistent()),
+        }
+    }
+}
+
+/// The repository a row names, `None` when it names none: a row of a Box for a link.
+pub fn stored_repository(owner: &str, repo: &str) -> laravel::Result<Option<Repository>> {
+    if owner.is_empty() && repo.is_empty() {
+        return Ok(None);
+    }
+
+    Ok(Some(format!("{owner}/{repo}").parse()?))
+}
+
+/// The word of a Box for a link in `boxes.kind`.
+pub const LINK_KIND: &str = "link";
+
+/// The Machine name of the reader (#613, step 4): no Box may have it.
+pub const READER_MACHINE: &str = "kitchen-reader";
+
+impl fmt::Display for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Repository(target) => target.fmt(f),
+            Self::Link(link) => link.url.fmt(f),
+        }
+    }
+}
+
+impl From<LaunchTarget> for Target {
+    fn from(target: LaunchTarget) -> Self {
+        Self::Repository(target)
+    }
+}
+
 /// A Box's name, which is its Machine's name: one DNS label.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -120,6 +264,8 @@ pub enum InvalidBoxName {
     Length { name: String, length: usize },
     #[error("{0:?} is not a Box name: lower case letters, digits and dashes, not ending in a dash")]
     Characters(String),
+    #[error("The name {0} is the Kitchen's own, so no Box has it.")]
+    Reserved(String),
 }
 
 impl BoxName {
@@ -150,6 +296,21 @@ impl BoxName {
         name.try_into()
     }
 
+    /// The name of `login`'s Box for a link: `<login>-x-<post id in base 36>`. It is not the
+    /// key: a person's Box for a link is found by its URL.
+    pub fn of_link(login: &str, target: &LinkTarget) -> Result<Self, InvalidBoxName> {
+        let LinkSource::X(id) = target.source();
+        let login: String = login
+            .chars()
+            .map(|c| match c.to_ascii_lowercase() {
+                c @ ('a'..='z' | '0'..='9' | '-') => c,
+                _ => '-',
+            })
+            .collect();
+
+        format!("{login}-x-{}", base36(id.number())).try_into()
+    }
+
     /// The name of the person's Box number `instance` for the same target (#547): this first
     /// Box's name with `-i<instance>`, for 2 and up. `-<n>` alone is issue n's Box, so the `i`
     /// keeps a repository's second Box from taking issue 2's name.
@@ -178,6 +339,10 @@ impl TryFrom<String> for BoxName {
             return Err(InvalidBoxName::Length { name, length });
         }
 
+        if name == READER_MACHINE {
+            return Err(InvalidBoxName::Reserved(name));
+        }
+
         Ok(Self(name))
     }
 }
@@ -200,4 +365,17 @@ impl fmt::Display for BoxName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
+}
+
+fn base36(mut number: u64) -> String {
+    let mut digits = Vec::new();
+    loop {
+        digits.push(char::from_digit((number % 36) as u32, 36).expect("below 36"));
+        number /= 36;
+        if number == 0 {
+            break;
+        }
+    }
+
+    digits.iter().rev().collect()
 }

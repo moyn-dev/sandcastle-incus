@@ -100,8 +100,8 @@ async fn runs(readable: &mut Readable<'_>) -> laravel::Result<Vec<Value>> {
             let visible = own.contains(&note.machine)
                 || !alone.contains(&note.machine)
                     && match note.repository() {
-                        Ok(repository) => readable.repository(&repository).await,
-                        Err(_) => false,
+                        Ok(Some(repository)) => readable.repository(&repository).await,
+                        Ok(None) | Err(_) => false,
                     };
             if visible {
                 lines.push(json!({
