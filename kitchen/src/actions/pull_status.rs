@@ -142,10 +142,7 @@ pub struct BoxStatus {
 pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<BoxStatus> {
     let store = cache::store(STORE)?;
     let key = key(record)?;
-    let answer = match record.user_id == viewer.user.id {
-        true => visibility::stored(viewer.user.id, &record.target()?.repository).await?,
-        false => None,
-    };
+    let answer = launchers_answer(viewer.user.id, record).await?;
     let denied = answer.is_some_and(|answer| answer.refuses());
     // An answer of another shape, from before a deploy, is no answer...
     let last: Option<BoxStatus> = store.get(&key).await.unwrap_or(None);
@@ -222,18 +219,28 @@ fn hidden_if(denied: bool, withheld: bool, status: BoxStatus) -> BoxStatus {
 /// holds the lock.
 fn refresh_behind(token: Option<Token>, person: User, record: BoxRecord, key: String) -> laravel::Result<()> {
     task::background(async move {
-        refresh(token, person, record, key).await?;
+        refresh(token, person, record, key, Asker::Card).await?;
         Ok(())
     })
 }
 
+/// Who asks behind a status.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asker {
+    /// A card: its failure holds every card's next ask for [`RETRY_SECONDS`].
+    Card,
+    /// The `pull-refresh` tick: its failure is left to the tick's own backoff, so a card opened
+    /// after it asks at once, as it did before the tick (#554).
+    Tick,
+}
+
 /// The ask behind a card, awaited (#554): the `pull-refresh` tick asks with the launcher's own
 /// token exactly as a card of theirs would, under the same lock, deadline and keys. Nothing is
-/// asked while another ask of the Box holds its lock. Gives the ask's own error, which it logged
-/// and noted as a card's, so the tick can back off.
+/// asked while another ask of the Box holds its lock. A failure is not noted for the cards: the
+/// tick gets the ask's own error, which it logged, and backs off on its own.
 pub async fn refresh_now(token: Token, person: User, record: BoxRecord) -> laravel::Result<Option<laravel::Error>> {
     let key = key(&record)?;
-    refresh(Some(token), person, record, key).await
+    refresh(Some(token), person, record, key, Asker::Tick).await
 }
 
 async fn refresh(
@@ -241,6 +248,7 @@ async fn refresh(
     person: User,
     record: BoxRecord,
     key: String,
+    asker: Asker,
 ) -> laravel::Result<Option<laravel::Error>> {
     let store = cache::store(STORE)?;
     let lock = store.lock(&format!("{key}:refreshing"), REFRESH_LEASE_SECONDS.seconds());
@@ -268,8 +276,7 @@ async fn refresh(
                 return Ok(None);
             };
             tracing::info!(machine = %record.machine, %error, "a Box's pull request status is stale");
-            // The tick stopping to leave a launcher their reserve is no failure of GitHub's.
-            if !error.is::<github::Reserved>() && lock.is_owned().await? {
+            if asker == Asker::Card && lock.is_owned().await? {
                 store.put(&failed_key(&key), now(), 7.days()).await?;
             }
             Ok(Some(error))
@@ -283,9 +290,36 @@ fn failed_key(key: &str) -> String {
     format!("{key}:failed")
 }
 
-/// The last status GitHub gave for the Box, from the cache alone: GitHub is not asked.
+/// The last status GitHub gave for the Box, from the cache alone: GitHub is not asked. Whatever
+/// shows it to a person reads [`cached_for`].
 pub async fn cached(record: &BoxRecord) -> laravel::Result<Option<BoxStatus>> {
     Ok(cache::store(STORE)?.get(&key(record)?).await.unwrap_or(None))
+}
+
+/// The last status GitHub gave for the Box, from the cache alone, as the card applies the
+/// launcher's refusal: `None` while `viewer` is its launcher and GitHub's last answer to them
+/// refused the repository, of any age. Another viewer gets the status, as the card shows it them.
+pub async fn cached_for(viewer: u64, record: &BoxRecord) -> laravel::Result<Option<BoxStatus>> {
+    if refused(viewer, record).await? {
+        return Ok(None);
+    }
+    cached(record).await
+}
+
+/// Whether the card leaves GitHub's fields out for `viewer` because GitHub refused them the
+/// repository: they launched the Box, and GitHub's last answer to them, of any age, is a refusal.
+pub async fn refused(viewer: u64, record: &BoxRecord) -> laravel::Result<bool> {
+    Ok(launchers_answer(viewer, record)
+        .await?
+        .is_some_and(|answer| answer.refuses()))
+}
+
+/// GitHub's last answer to the launcher for the Box's repository, when `viewer` is its launcher.
+async fn launchers_answer(viewer: u64, record: &BoxRecord) -> laravel::Result<Option<visibility::Stored>> {
+    match record.user_id == viewer {
+        true => visibility::stored(viewer, &record.target()?.repository).await,
+        false => Ok(None),
+    }
 }
 
 fn key(record: &BoxRecord) -> laravel::Result<String> {

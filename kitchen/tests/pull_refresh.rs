@@ -7,8 +7,8 @@ mod support;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use app::actions::{pull_status, visibility};
-use app::models::{BoxRecord, User};
+use app::actions::{github, pull_status, visibility};
+use app::models::{BoxRecord, User, Warning};
 use laravel::cache;
 use laravel::http::client::{self, Request};
 use laravel::model::create;
@@ -205,6 +205,82 @@ async fn a_refused_launcher_gets_no_status_and_no_warning(app: Application) -> l
     assert!(stored.refuses());
     assert!(status_of("fay-kitchen-12").await?.is_none());
     assert_eq!(warnings_count(&app, &fay).await, 0);
+
+    Ok(())
+}
+
+/// The tick kept Gil's failing pull request, and its warning counts. GitHub then stops letting
+/// Gil read the repository: the tick's next ask stores the refusal and keeps the cached status,
+/// as a card's does. From then on Gil sees nothing of the pull request, as on the card: the count
+/// leaves it out at once, the page lists nothing of it, and the writer closes its row.
+#[laravel::test(app = simulated_app)]
+async fn a_refusal_after_a_kept_status_hides_its_warning_at_once(app: Application) -> laravel::Result<()> {
+    let gil = simulated_sign_in(&app, "gil-refresh", "moyn-dev/kitchen#12").await;
+    let record = boxed("gil-refresh", "gil-kitchen-12", "pull", 12, "simulated/12").await?;
+    let _processes = listed(&["gil-kitchen-12"], &[]).await;
+    app.tick("pull-refresh").await?;
+    app.travel(3.minutes());
+    app.tick("warnings").await?;
+    assert_eq!(warnings_count(&app, &gil).await, 1);
+    app.get("/warnings")
+        .with_cookies_from(&gil)
+        .await
+        .assert_inertia()
+        .equals("warnings.0.pull.number", 12)
+        .etc();
+
+    let gil = app
+        .post("/auth/simulate")
+        .form([
+            ("token", SIMULATE_TOKEN),
+            ("login", "gil-refresh"),
+            ("read", "moyn-dev/secret"),
+        ])
+        .await;
+    app.tick("pull-refresh").await?;
+    let stored = visibility::stored(record.user_id, &record.target()?.repository)
+        .await?
+        .expect("an answer");
+    assert!(stored.refuses());
+    assert!(
+        status_of("gil-kitchen-12").await?.is_some(),
+        "the failing status stays cached"
+    );
+
+    assert_eq!(warnings_count(&app, &gil).await, 0, "before the writer runs");
+    let page = app.get("/warnings").with_cookies_from(&gil).await;
+    page.assert_dont_see("Simulated pull request 12");
+    page.assert_inertia().equals("warnings", json!([])).etc();
+    app.tick("warnings").await?;
+    assert_eq!(warnings_count(&app, &gil).await, 0);
+    let open = Warning::query()
+        .filter(Warning::user_id.eq(record.user_id) & Warning::closed_at.is_null())
+        .count()
+        .await?;
+    assert_eq!(open, 0, "the writer closed the row");
+
+    Ok(())
+}
+
+/// The tick's ask of Hal's Box fails. Hal opens the card right after: it asks GitHub at once, as
+/// it did before the tick, since the tick's failure waits only in the tick's own backoff.
+#[laravel::test(app = simulated_app)]
+async fn a_failed_tick_does_not_hold_back_the_card(app: Application) -> laravel::Result<()> {
+    let hal = simulated_sign_in(&app, "hal-refresh", "moyn-dev/kitchen#12").await;
+    boxed("hal-refresh", "hal-kitchen-12", "pull", 12, "simulated/12").await?;
+    let _processes = listed(&["hal-kitchen-12"], &[]).await;
+    let repository = "moyn-dev/kitchen".parse()?;
+    github::set_simulated_trouble(&repository, true).await?;
+    app.tick("pull-refresh").await?;
+    github::set_simulated_trouble(&repository, false).await?;
+    assert!(status_of("hal-kitchen-12").await?.is_none(), "the tick failed");
+
+    app.travel(5.seconds());
+    app.get("/boxes/hal-kitchen-12/status")
+        .with_cookies_from(&hal)
+        .await
+        .assert_ok()
+        .assert_json(json!({ "stale": false, "refreshing": true }));
 
     Ok(())
 }

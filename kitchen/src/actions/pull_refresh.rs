@@ -267,6 +267,10 @@ impl Hold {
             .saturating_mul(1 << (self.streak - 1).min(10))
             .min(LONGEST_WAIT_SECONDS);
         self.wait_until(now + wait.seconds());
+        // An answer before the failure that left only the reserve still holds until its reset.
+        if let Some(quota) = spent.quota.filter(|quota| quota.kept()) {
+            self.wait_until(reset(quota.reset));
+        }
     }
 }
 
@@ -291,4 +295,51 @@ fn younger(at: Timestamp, now: Timestamp) -> bool {
 
 fn now() -> Timestamp {
     Timestamp::from(laravel::now())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::actions::github::Quota;
+
+    fn at(seconds: i64) -> Timestamp {
+        Timestamp::from_second(1_800_000_000 + seconds).unwrap()
+    }
+
+    fn server_error() -> laravel::Error {
+        laravel::Error::msg("GitHub answered 502")
+    }
+
+    #[test]
+    fn a_wait_is_never_shortened() {
+        let mut hold = Hold::default();
+        let limited = laravel::Error::from(RateLimited { reset: Some(at(600)) });
+        hold.failed(&limited, Spent::default(), at(0));
+        assert_eq!(hold.until, Some(at(600)));
+
+        hold.failed(&server_error(), Spent::default(), at(10));
+        assert_eq!(hold.until, Some(at(600)), "a minute's backoff");
+        hold.failed(&laravel::Error::from(Reserved), Spent::default(), at(20));
+        assert_eq!(hold.until, Some(at(600)), "a stop that names no reset");
+        let sooner = laravel::Error::from(RateLimited { reset: Some(at(100)) });
+        hold.failed(&sooner, Spent::default(), at(30));
+        assert_eq!(hold.until, Some(at(600)), "an earlier reset");
+    }
+
+    #[test]
+    fn a_failure_after_an_answer_at_the_reserve_waits_for_its_reset() {
+        let mut hold = Hold::default();
+        let spent = Spent {
+            requests: 1,
+            quota: Some(Quota {
+                remaining: 900,
+                limit: 5000,
+                reset: Some(at(1200)),
+            }),
+        };
+        hold.failed(&server_error(), spent, at(0));
+
+        assert_eq!(hold.until, Some(at(1200)), "the reset, not a minute's backoff");
+        assert_eq!(hold.streak, 1);
+    }
 }

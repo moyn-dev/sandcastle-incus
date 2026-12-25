@@ -37,10 +37,11 @@ use serde::Serialize;
 use crate::actions::agent_sessions::context::Context;
 use crate::actions::box_list::{self, View};
 use crate::actions::dashboard;
+use crate::actions::github::Repository;
 use crate::actions::health::Health;
 use crate::actions::live::Live;
 use crate::actions::pull_status::{self, Checks, PullState, PullStatus};
-use crate::actions::visibility::Viewer;
+use crate::actions::visibility::{self, Viewer};
 use crate::models::{BoxId, BoxRecord, User, Warning, WarningKind};
 
 /// A row the tick has not seen for this long is not counted or listed: its Box stopped
@@ -102,14 +103,48 @@ fn shown_query(user: &User, now: Timestamp) -> db::Builder<Warning> {
         .filter(Warning::user_id.eq(user.id) & Warning::closed_at.is_null() & Warning::last_seen_at.ge(now - SHOWN_FOR))
 }
 
-/// The number of warnings not dismissed, for the navigation: one count of rows.
+/// The number of warnings not dismissed, for the navigation: the rows, without those of
+/// repositories GitHub refused the person ([`without_refused`]).
 pub async fn count(user: &User) -> laravel::Result<u64> {
     let now = Timestamp::from(laravel::now());
-
-    shown_query(user, now)
+    let rows = shown_query(user, now)
         .filter(Warning::dismissed_at.is_null())
-        .count()
-        .await
+        .get()
+        .await?;
+
+    Ok(without_refused(user.id, rows).await?.len() as u64)
+}
+
+/// The rows without the pull requests of a repository GitHub's last answer to the person refused,
+/// of any age, as their own Box's card shows nothing of it (`pull_status::refused`). The writer
+/// closes such a row on its next run; until then it is neither counted nor listed.
+async fn without_refused(user_id: u64, rows: Vec<Warning>) -> laravel::Result<Vec<Warning>> {
+    let mut refused: HashMap<String, bool> = HashMap::new();
+    let mut kept = Vec::with_capacity(rows.len());
+    for row in rows {
+        let repository = (row.kind == WarningKind::FailingPull)
+            .then(|| repository_of(&row.subject))
+            .flatten();
+        let hidden = match repository {
+            Some(repository) => match refused.get(&repository) {
+                Some(hidden) => *hidden,
+                None => {
+                    let hidden = match repository.parse::<Repository>() {
+                        Ok(parsed) => visibility::denied(user_id, &parsed).await?,
+                        Err(_) => false,
+                    };
+                    refused.insert(repository, hidden);
+                    hidden
+                }
+            },
+            None => false,
+        };
+        if !hidden {
+            kept.push(row);
+        }
+    }
+
+    Ok(kept)
 }
 
 /// The warnings the count counts, each with what the caches say of it now, and the number
@@ -118,11 +153,8 @@ pub async fn count(user: &User) -> laravel::Result<u64> {
 /// Boxes, so visibility and redaction are the Dashboard's.
 pub async fn shown(viewer: &mut Viewer<'_>) -> laravel::Result<Shown> {
     let now = Timestamp::from(laravel::now());
-    let (dismissed, rows): (Vec<Warning>, Vec<Warning>) = shown_query(viewer.user, now)
-        .get()
-        .await?
-        .into_iter()
-        .partition(|row| row.dismissed_at.is_some());
+    let rows = without_refused(viewer.user.id, shown_query(viewer.user, now).get().await?).await?;
+    let (dismissed, rows): (Vec<Warning>, Vec<Warning>) = rows.into_iter().partition(|row| row.dismissed_at.is_some());
     let seen = box_list::seen(viewer, View::Mine).await?;
 
     let mut threads: HashMap<u64, Vec<dashboard::DashboardThread>> = HashMap::new();
@@ -136,7 +168,7 @@ pub async fn shown(viewer: &mut Viewer<'_>) -> laravel::Result<Shown> {
     let mut pulls: BTreeMap<String, (Timestamp, PullStatus, &BoxRecord, bool)> = BTreeMap::new();
     if rows.iter().any(|row| row.kind == WarningKind::FailingPull) {
         for (record, access) in &seen {
-            let Some(status) = pull_status::cached(record).await? else {
+            let Some(status) = pull_status::cached_for(viewer.user.id, record).await? else {
                 continue;
             };
             let Some(checked_at) = status.checked_at else {
@@ -665,11 +697,16 @@ fn repository_of(url: &str) -> Option<String> {
 }
 
 /// The cached statuses hold GitHub's answers alone, each replacing the Box's last whole, so a
-/// status says how its pull requests stood at its `checked_at`, however old.
+/// status says how its pull requests stood at its `checked_at`, however old. A Box whose launcher
+/// GitHub last refused its repository counts as none, as its card shows them nothing of it
+/// (`pull_status::cached_for`): its pull requests are observed gone, and their rows close.
 async fn observe_pulls(records: &[&BoxRecord]) -> laravel::Result<PullsSeen> {
     let mut seen = PullsSeen::default();
     let mut freshest: BTreeMap<String, (Timestamp, PullStatus)> = BTreeMap::new();
     for record in records {
+        if pull_status::refused(record.user_id, record).await? {
+            continue;
+        }
         let repository = format!("{}/{}", record.owner, record.repo).to_ascii_lowercase();
         seen.repositories.insert(repository);
         let Some((status, at)) = pull_status::cached(record)

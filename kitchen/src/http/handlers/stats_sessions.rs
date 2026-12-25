@@ -57,15 +57,17 @@ pub async fn show(
     let known = explorer::redactor_of(&source).await?;
     let chunk = detail::part(&agent_session, &archive, part.place(), &known).await?;
     let counted = counted::of(&agent_session).await?;
-    let pull = page::pull(&source, &counted).await?.map(|(pull, checked_at)| {
-        json!({
-            "number": pull.number,
-            "url": pull.url,
-            "state": pull.state,
-            "checks": pull.checks,
-            "checked_at": checked_at,
-        })
-    });
+    let pull = page::pull(&source, &counted, Some(user.id))
+        .await?
+        .map(|(pull, checked_at)| {
+            json!({
+                "number": pull.number,
+                "url": pull.url,
+                "state": pull.state,
+                "checks": pull.checks,
+                "checked_at": checked_at,
+            })
+        });
     let prompts = explorer::prompts(&agent_session, &known).await?;
 
     head::merge(Head::new().title(format!("Session {}", agent_session.id)));

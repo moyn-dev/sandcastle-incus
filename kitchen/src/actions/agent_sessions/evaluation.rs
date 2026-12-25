@@ -243,7 +243,7 @@ async fn ask(session: &AgentSession) -> laravel::Result<Judged> {
     let counted = counted::of(session).await?;
     let insight = insights::shown(&counted, &known).await?;
     let prompts = explorer::prompts(session, &known).await?;
-    let pull = page::pull(&source, &counted).await?;
+    let pull = page::pull(&source, &counted, None).await?;
     let evidence = evidence::of(session, &archive, &prompts, insight.as_ref(), pull.as_ref(), &known).await?;
     let numbers = evidence::numbers(&counted, insight.as_ref());
     let question = question(&known.text(&goal(&archive)), &numbers, &evidence)?;

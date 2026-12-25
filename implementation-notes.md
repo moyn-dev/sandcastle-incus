@@ -21,8 +21,20 @@ decisions live in `docs/adr/`. Newest first.
   that `github::hidden` updates; every live answer passes `hidden`, and outside the scope it does nothing. The
   check falls after each answer and fails the ask before its next request, so the answer that reached the reserve
   is thrown away; the first request of an ask is gated by the launcher's stored hold.
-- **A stop at the reserve notes no `<key>:failed`**: otherwise a launcher's open card would show `stale` and skip
-  asking for 30 s although GitHub answered. Cards never meet that error, so their behaviour is unchanged.
+- **No failure of the tick notes `<key>:failed`** (`Asker::Tick`, a private enum of `pull_status`): that stamp
+  holds every card's next ask for 30 s, so a transient `502` of the tick would leave a card opened right after it
+  stale and unasked, where v0.96.0's card asks at once. The tick's failures wait only in its own `Hold`. A flag
+  on `refresh` was chosen over a second copy of its body; the card passes `Asker::Card` and its behaviour is
+  byte-identical (it never met `Reserved`, the only error the old check exempted).
+- **Readers apply the launcher's stored refusal** (`pull_status::refused`, `cached_for`), the card's own check,
+  rather than the tick dropping the cached status on a refusal: the card already keeps the status beside a
+  refusal, and the readers are where v0.96.0 hid it. The Warnings writer counts a refused Box as none, so its
+  rows close as gone; the count and page filter such rows at once (`warnings::without_refused`, one stored
+  answer per repository) so they do not show for the up-to-18 s until the writer runs. The count became a row
+  read instead of `COUNT(*)`: a person's open rows are few. The session judge (no viewer) keeps reading the
+  status unfiltered, as before; ADR-0007 lists it.
+- **A failure after an answer at the reserve waits for that answer's reset** when it is later than the
+  backoff: a backoff must never shorten an observed reset.
 - **A `401` backs off like a server error** (a minute, doubling to 30), not a permanent rejection with a token
   fingerprint: the card asks again with the same token 30 s later, so this is no worse than an open card, and a
   new sign-in replaces the token anyway.
