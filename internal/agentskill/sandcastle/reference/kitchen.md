@@ -131,9 +131,9 @@ sc box delete <box> [--yes] [--detach]  # your own Box; archives its sessions, t
 
 ## Pairing
 
-For a T3 hub, open `/t3-hub` and select **Pair iPhone** beside the saved,
-running hub. Scan the one-use QR code on the tailnet. The device list updates
-after pairing.
+To pair an iPhone with a Workstation, run `t3 pair` on the Workstation
+itself: the Kitchen cannot reach a person's own machine. Settings shows the
+command beside each Workstation.
 
 `sc box pair <box>` asks a running Box for a new T3 pairing link, as the
 Box's pairing page does. It prints the browser link and the `t3code://` app
@@ -466,6 +466,34 @@ trust. Repository scripts and members of the Shared Tenant can read the
 token. Relaunch private Boxes to pick up a change. Shared Boxes never get
 the token. Revoke superseded tokens in jot when no longer needed. Removing
 a token from the Kitchen does not revoke it in jot.
+
+## Workstations
+
+A Workstation is a person's own machine with T3 that links their Boxes, so its
+agents can work on them (`t3 environment link`). It replaces the T3 hub.
+
+- Sign up once on the machine: `sc workstation sign-up --kitchen <url>`.
+  Open the printed address, type the code, name the Workstation and choose
+  its access (`auto` by default). The machine keeps its key in
+  `~/.config/sandcastle/workstation/key`.
+- Run the service: `sc workstation service install` (a systemd user unit or a
+  launchd agent). It asks the Kitchen which Boxes belong to the machine, links
+  them, renews links before their 30 days end, and removes the links it made
+  to Boxes that left. It never touches a link made by hand.
+  `sc workstation status` shows its links. On a Sandcastle machine,
+  `scripts/workstation.sh --kitchen-workstation <url>` does both steps.
+- Which Box goes where: rules in the Kitchen's Settings. The most specific
+  wins: the Box's own **Link to**, then its repository, then its owner, then
+  "everything else", which starts as Don't link. A new Workstation gets no Box
+  until a rule or a Box's choice names it.
+- At launch: `sc box launch <target> --link-to auto|none|<workstation name>`.
+  Without the flag a new Box is Automatic and a relaunched Box keeps its
+  choice. A link never delays or fails a launch.
+- The Kitchen never connects to a Workstation. Removing a Workstation in
+  Settings stops its key at once and revokes its sessions on the Boxes. Only
+  relaunching or deleting a Box clears what the Workstation's agents may have
+  done there.
+- To pair a phone with a Workstation, run `t3 pair` on it.
 
 ## Kitchen MCP
 

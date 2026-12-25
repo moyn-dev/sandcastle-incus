@@ -6699,44 +6699,37 @@ check of the ask, the reviewed default branch, the mint by one id, a renewal unc
 `tests/grant_log.rs` (the log line). The Box's scripts:
 `images/boxtest/tools.sh`.
 
-## Phase 47 — Kitchen: a T3 hub links a person's Boxes (#445, #447) ⚠️ written, not yet run: no runner step and no install has these steps
+## Phase 47 — Kitchen: Workstations link a person's Boxes (#612, `kitchen/docs/adr/0008-workstations-replace-the-t3-hub.md`)
 
-A person chooses one of their running Boxes that only they reach (their
-personal jot) as their T3 hub at `$K/t3-hub`. The Kitchen links their own Boxes
-into the hub's T3 (`t3 environment link`, with a 2-minute pairing code minted on
-the Box), unlinks a Box at its delete, and every five minutes unlinks their
-Boxes whose Machine is gone, and all of them when the owner left the
-organization. The Kitchen stores no link: it reads them from the hub. Needs the
-Launch Project's Project Domain (Phase 27): T3 links only over HTTPS. Two Boxes
-of one person, `H` (the hub, a personal jot) and `S`, both launched after this
-change. Every action on the page answers at once and works in the Kitchen's
-background (#447): the row shows a spinner while it runs and its outcome after,
-the page polls while a row is pending, and no request takes more than 30
-seconds.
+The T3 hub (#445, #447, #454) is gone: `/t3-hub` answers `404`, and the
+navigation, Settings and the launch page no longer name it. A person registers
+their own machines with T3 as **Workstations**. A service on the machine
+(`sc workstation run`) asks the Kitchen which Boxes belong to it and links them
+itself (`t3 environment link`). The Kitchen never connects to a Workstation.
+Rules in Settings decide which Box belongs to which Workstation: the Box's own
+**Link to**, then its repository, then its owner, then "everything else",
+which starts as Don't link. Needs the Launch Project's Project Domain
+(Phase 27): T3 links only over HTTPS. A throwaway Workstation `W` (a scratch
+machine with T3 and `sc`, never a real workstation), and Boxes of one person.
 
 | Step | Do, and what must be observed |
 |---|---|
-| **47a** the flag on every Box (not scripted, not yet run) | on `H` and `S`, `jq .linkedEnvironmentsEnabled ~/.t3/userdata/settings.json` prints `true`, and the file's other keys (the Antigravity instance) are still there. A second Launch of `S` logs the step `t3` as `already` when nothing else changed |
-| **47b** choose the hub (not scripted, not yet run) | `$K/t3-hub` offers only the person's running Boxes that only they reach; saving `H` shows `H is your T3 hub.`, the Dashboard shows the `T3 hub` pill on `H` alone, and Settings' T3 hub card names `H`. A `PUT /t3-hub` with another person's Box, or with `S` when the repository's writers reach it, is refused on the field `machine`. A `POST /t3-hub/links/<colleague's Box>` by a writer answers `… is not your Box. Only your own Boxes link into your T3 hub.` and links nothing |
-| **47c** link one Box (not scripted, not yet run) | **Link** on `S`'s row shows a spinner and `Linking…` on that row alone, the page does not reload or scroll, and the other rows' buttons still work; within seconds the row shows `Linked` without a reload; on `H`, `t3 environment list --json` lists `https://S.<Project Domain>` as `reachable`; on `S`, `t3 auth session list` has a session `T3 Code · H…`. No job line, page, flash or Kitchen log line holds the pairing code |
-| **47d** a Launch joins the hub (not scripted, not yet run) | launching a third Box with **Link into my T3 hub** ticked logs `Linked into your T3 hub H.` and the hub lists it; cleared, the hub does not. With T3's flag removed on the hub, the Launch is still done and its log has `!! not linked into your T3 hub H: T3 on the hub did not link: …` |
-| **47e** revoked on the Box, then relinked (not scripted, not yet run) | revoke the hub's session on `S` with `t3 auth session revoke`, use the link once from the hub: the page shows `Revoked on the Box` and **Relink**; Relink makes it `Linked` again with the same environment id |
-| **47f** a delete unlinks (not scripted, not yet run) | Phase 25's delete of `S` logs `unlinked from the T3 hub H` before `sc delete`, and the hub no longer lists `S`. With `H` stopped, the delete of another linked Box still finishes |
-| **47g** the sweep (not scripted, not yet run) | link a Box, then delete its Machine with `sc delete` outside the Kitchen: within five minutes of the scheduler the hub no longer lists it. A link made by hand on `H` (`t3 environment link` to any other address) is still listed after the sweep. A stopped hub is not started by the sweep: `sc ls` still shows it stopped |
-| **47h** moving the hub (not scripted, not yet run) | with `S` linked into `H`, choose another private Box `H2` as hub: the page stays where it was, **Save** shows `Saved`, the flash ends `Your Boxes are being unlinked from H.` and, seconds later, `H` no longer lists `S`. Stop `H2`, clear the hub: the flash says `H2 is not running` and that its links stay until it runs or is deleted |
-| **47i** a Box launched before #446 (not scripted, not yet run) | on `S` and on `H`, set `.linkedEnvironmentsEnabled = false` in `~/.t3/userdata/settings.json` (as a Box launched before v0.54.0 has it) and unlink `S`. **Link all my Boxes**: each row gets its own spinner, the line under the heading counts `n of m Boxes finished · k linked` as rows finish, and `S` ends `Linked` with no relaunch and no change by hand. Afterwards `jq .linkedEnvironmentsEnabled` prints `true` on both, and the files' other keys are still there. A stopped Box's row says `… is stopped, so it was passed over.` and counts as passed over, not failed. Replace `S`'s settings with `[]`: **Link** fails on that row with `T3's linked environments are off on S and could not be turned on: … is not a JSON object` and no pairing code is minted |
-| **47j** the page at a phone's width (not scripted, not yet run) | at 390 px wide and on a desktop, the checkbox **Link new Boxes automatically** sits on the label's first line, left of it, and the table scrolls sideways inside its section |
+| **47a** sign-up | on `W`, `sc workstation sign-up --kitchen $K` prints `$K/settings/workstations/approve` and a code `XXXX-XXXX`, and no link with the code in it. Typing the code there, naming `W` and keeping the access `auto` makes the command print the approving login and `W-<n>`. `~/.config/sandcastle/workstation/key` is mode `0600`. Settings lists `W` with its source address. A second poll gets `410` |
+| **47b** a new Workstation gets nothing | `sc workstation service install` on `W`; `sc workstation status` shows no link. With no rule naming `W`, launching a Box `S` links nothing: `t3 environment list --json` on `W` is unchanged |
+| **47c** a rule links, by itself | in Settings make the rule "repository `S`'s → `W`". Within seconds `W`'s `t3 environment list --json` lists `https://S.<Project Domain>` with access `auto`. On `S`, `t3 auth session list --json` has one new session whose scopes are `orchestration:read` and `orchestration:operate`, nothing more. The Kitchen's log and its database hold no pairing code |
+| **47d** Link to at launch | launching a second Box `S2` with **Link to** "Don't link" leaves it unlinked whatever the rules say; the choice stays at a relaunch and can be changed on the card, after which `W` links it |
+| **47e** a changed rule | change the rule to Don't link: within a minute `S`'s session for `W` is revoked on `S` (the Kitchen's reconcile), and `W`'s service removes its link. A link made by hand on `W` to any other address is still listed |
+| **47f** the Workstation is off | stop the service on `W`, launch a third Box under the rule, start the service: the Box is linked then. The Launch was not delayed or failed by the stopped Workstation. Restarting the service twice changes nothing |
+| **47g** delete | delete `S2` (Phase 25): `W`'s service removes its link. Remove `W` in Settings: its key gets `401` at once, its sessions on every running Box are revoked, and its rules read as Don't link |
+| **47h** another person's Box and other endpoints | with `W`'s key, `POST /api/workstation/boxes/B-<another person's Box>/pairing` and the same for a Box id that does not exist answer the same `404` body; the key gets `401` on `/api/cli/boxes` and `/mcp` |
 
-Feature coverage (`mise run kitchen:test`): `tests/t3_hub.rs` (the page and
-its authorization, a hub others reach, link and unlink, a colleague's Box
-refused, link all with each row's outcome and the count, linked environments
-turned on on the hub and the Box first or the step named when they stay off, a
-stopped Box passed over, a pending row and the partial reload, the Launch with and without a hub, a failed link and an
-unreadable hub, moving and clearing the hub, the delete's unlink, the sweep and
-the links it leaves alone), the delete's hub failures in `tests/delete.rs` and the unit tests in
-`src/actions/t3_hub.rs` (T3's list, `state_of`, the link output, the code) and
-`src/models/t3_hub.rs` (`HubAccess` flags). The Box's flag:
-`images/boxtest/tools.sh`.
+Feature coverage (`mise run kitchen:test`): `tests/workstations*.rs` (sign-up,
+the key on every route, another Workstation's Box, secrets in no log, row,
+prop or error, removal and revocation, a person who leaves, the reconcile),
+the unit tests in `src/actions/workstations.rs` (the order of the rules, a
+choice for one Box, a changed rule, another launcher's Box) and the Go tests
+in `internal/workstation/` (the service's converge, idempotent, and the code
+only on `t3`'s stdin). The Box's flag: `images/boxtest/tools.sh`.
 
 ---
 

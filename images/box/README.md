@@ -971,15 +971,15 @@ In ACP mode agy asks the proxy for its own default model, `gemini-3.1-pro-previe
 `gemini-4-neon` with the thinking level apart. ACP ignores `--model` and refuses `gemini-api://` ids in
 `session/set_model` (agy 1.5.31). The deployed proxy serves those names as aliases (#397).
 
-## Linked environments in T3 (#445)
+## Linked environments in T3 (#445, #612)
 
-The step `t3` merges `"linkedEnvironmentsEnabled": true` into `~/.t3/userdata/settings.json`, so the Box can be a
-person's T3 hub and can be linked into one (`t3 environment link`, `kitchen/AGENTS.md`, "The T3 hub"). T3 takes a link
+The step `t3` merges `"linkedEnvironmentsEnabled": true` into `~/.t3/userdata/settings.json`, so a person's
+Workstation can link the Box (`t3 environment link`, `kitchen/docs/adr/0008-workstations-replace-the-t3-hub.md`). T3 takes a link
 only with the flag on at both ends, and reads the file as it changes, with no restart (T3 0.1.13). The merge keeps
 every other key and leaves a file that already has the flag alone, so a second Launch changes nothing. `generalize`
 removes `~/.t3/userdata`, and the next Launch writes the flag again. A settings file that is not a JSON object is left
-alone, with the line `!! <file> is not a JSON object, so it is left alone and T3 takes no T3 hub link until it is
-fixed`, and the Launch goes on.
+alone, with the line `!! <file> is not a JSON object, so it is left alone and T3 takes no Workstation link until it
+is fixed`, and the Launch goes on.
 
 ## T3's built-in browser (#561)
 
