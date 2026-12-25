@@ -10,20 +10,24 @@
 //!   status is older than [`STALE_SECONDS`] and that it did not ask about within as long, the
 //!   longest unread or untried first: at most [`PER_PASS`] a pass, [`PER_LAUNCHER`] of one launcher, [`IN_FLIGHT`]
 //!   launchers at once. No Box is started once the pass is [`PASS_SECONDS`] old.
-//! - **When.** Only where the launcher's card would ask now: [`pull_status::refresh_now`] passes
-//!   the card's own gates (a fresh answer, a refusal or a card's failure within 30 seconds) and
-//!   asks nothing where they hold.
+//! - **When.** Only where the launcher's card would ask now ([`pull_status::card_would_ask`]: no
+//!   fresh answer, no refusal and no card's failure within 30 seconds). A Box it would not ask
+//!   about is not picked and takes no place in the pass, and [`pull_status::refresh_now`] checks
+//!   again before it asks.
 //! - **With what.** Only the launcher's own token as it is now ([`github::own_token_now`]), read
 //!   again before each Box, never renewed here, never the App's, never another person's. Without
 //!   one the launcher's remaining Boxes are skipped, and a token that cannot be read (a grant
 //!   written with another `APP_KEY`) skips only that launcher, logged once.
-//! - **How much.** Each ask runs [`github::within_reserve`]: every request after the first is
-//!   sent only when the answer before it said what is left of the token's rate limit and that it
-//!   is more than a fifth of it. A launcher sends at most [`HOURLY`] requests an hour. After a
-//!   stop at the reserve or a rate limit the launcher waits for the reset GitHub gave; after any
-//!   other failure for a wait that doubles from a minute to half an hour. A wait is never
-//!   shortened, except by a new token (a sign-in, a renewed grant), with which the person's card
-//!   would ask at once: the wait was the old token's. The hour's budget stays.
+//! - **How much.** Judged between asks, never within one: an ask once started runs to its end as
+//!   a card's does, and only GitHub's own answers (a rate limit, a `401`) or the deadline end it.
+//!   Each ask is [`github::counted`]. The next starts only when the last answer before it said
+//!   what is left of the token's rate limit and that it is more than a fifth of it, and while the
+//!   launcher has sent fewer than [`HOURLY`] requests this hour. One ask (48 requests at most)
+//!   can run past either. After an answer at the reserve or a rate limit the launcher waits for
+//!   the reset GitHub gave, whatever token they have then: GitHub counts the person, not the
+//!   token. After any other failure the wait doubles from a minute to half an hour, and a new
+//!   token (a sign-in, a renewed grant) ends it, as the person's card would ask at once with it.
+//!   No wait is shortened otherwise.
 
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -38,7 +42,7 @@ use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::actions::github::{self, RateLimited, Reserved, Spent};
+use crate::actions::github::{self, RateLimited, Spent};
 use crate::actions::pull_status::{self, Asked};
 use crate::actions::sc::{self, MachineState};
 use crate::config::pull_refresh::PullRefresh;
@@ -128,29 +132,43 @@ async fn picked(now: Timestamp) -> laravel::Result<Vec<Launcher>> {
             Some(index) => index,
             None => match Launcher::of(record.user_id, now).await {
                 Ok(Some(launcher)) => {
+                    noted(Trouble::Setup, record.user_id, false);
                     launchers.push(launcher);
                     launchers.len() - 1
                 }
                 Ok(None) => {
+                    noted(Trouble::Setup, record.user_id, false);
                     skipped.insert(record.user_id);
                     continue;
                 }
                 // One launcher's trouble stops no other launcher.
                 Err(error) => {
-                    tracing::warn!(user = record.user_id, %error, "a launcher is not asked for in the background");
+                    if noted(Trouble::Setup, record.user_id, true) {
+                        tracing::warn!(user = record.user_id, %error, "a launcher is not asked for in the background");
+                    }
                     skipped.insert(record.user_id);
                     continue;
                 }
             },
         };
+        if launchers[index].records.len() == PER_LAUNCHER {
+            continue;
+        }
         // A try counts with the token it was made with: with a new one the card would ask at once.
         if tried.is_some_and(|tried| younger(tried.at, now) && launchers[index].hold.token == Some(tried.token)) {
             continue;
         }
-        if launchers[index].records.len() < PER_LAUNCHER {
-            launchers[index].records.push(record);
-            picked += 1;
+        // A Box the launcher's card would not ask about now takes no place: the next due Box does.
+        match pull_status::card_would_ask(&record).await {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(error) => {
+                tracing::warn!(machine = %record.machine, %error, "a Box is not asked about in the background");
+                continue;
+            }
         }
+        launchers[index].records.push(record);
+        picked += 1;
     }
 
     Ok(launchers)
@@ -178,12 +196,12 @@ impl Launcher {
         }))
     }
 
-    /// Runs the card's ask for the launcher's Boxes one after another, until one fails or stops,
-    /// the launcher has no token left, or the pass is too old.
+    /// Runs the card's ask for the launcher's Boxes one after another, until one fails, the last
+    /// answer leaves the launcher only their reserve or does not say, the launcher has no token or
+    /// hour's budget left, or the pass is too old. Each is checked before an ask, never within it.
     async fn ask(mut self, started: Instant) {
         for record in self.records {
-            let left = self.hold.left(now());
-            if started.elapsed() >= Duration::from_secs(PASS_SECONDS) || left == 0 {
+            if started.elapsed() >= Duration::from_secs(PASS_SECONDS) || self.hold.left(now()) == 0 {
                 break;
             }
             // Read again for each Box: one that ran out while the Box before was asked about is
@@ -192,33 +210,35 @@ impl Launcher {
                 break;
             };
             self.hold.adopt(&token);
+            if self.hold.waits(now()) {
+                break;
+            }
             let (asked, spent) =
-                github::within_reserve(left, pull_status::refresh_now(token, self.user.clone(), record.clone())).await;
+                github::counted(pull_status::refresh_now(token, self.user.clone(), record.clone())).await;
             self.hold.spend(spent.requests, now());
             if !matches!(asked, Ok(Asked::Skipped))
                 && let Err(error) = tried(&record, &self.hold).await
             {
                 tracing::warn!(machine = %record.machine, %error, "a background ask was not noted");
             }
-            match asked {
+            let next = match asked {
                 // The card would not ask now, or another ask holds the Box.
-                Ok(Asked::Skipped) => {}
+                Ok(Asked::Skipped) => true,
                 Ok(Asked::Answered) => {
                     self.hold.streak = 0;
-                    // A refusal is kept at the reserve too, and ends the ask: no other may follow.
-                    if spent.requests > 0 && spent.quota.is_none_or(|quota| quota.kept()) {
-                        self.hold.failed(&laravel::Error::from(Reserved), spent, now());
-                        break;
-                    }
+                    true
                 }
                 Ok(Asked::Failed(error)) => {
-                    self.hold.failed(&error, spent, now());
-                    break;
+                    self.hold.failed(&error, now());
+                    false
                 }
                 Err(error) => {
                     tracing::warn!(machine = %record.machine, %error, "a pull request status was not asked in the background");
-                    break;
+                    false
                 }
+            };
+            if !self.hold.answered(spent, now()) || !next {
+                break;
             }
         }
         if let Err(error) = self.hold.save(self.user.id).await {
@@ -232,9 +252,15 @@ impl Launcher {
 struct Hold {
     window_start: Option<Timestamp>,
     used: u32,
-    until: Option<Timestamp>,
+    /// The backoff after a failure, the token's: a new token ends it.
+    #[serde(default)]
+    backoff_until: Option<Timestamp>,
+    /// GitHub's reset after an answer at the reserve or a rate limit, the person's whatever their
+    /// token.
+    #[serde(default)]
+    rate_until: Option<Timestamp>,
     streak: u32,
-    /// A digest of the token the wait was learned with, never the token.
+    /// A digest of the token the backoff was learned with, never the token.
     #[serde(default)]
     token: Option<String>,
 }
@@ -250,19 +276,20 @@ impl Hold {
         cache::store(STORE)?.put(&hold_key(launcher), self, 1.days()).await
     }
 
-    /// A wait is the token's it was learned with: with a new one (a sign-in, a renewed grant) the
-    /// person's card would ask at once, and so does the tick. The hour's budget stays.
+    /// The backoff is the token's it was learned with: with a new one (a sign-in, a renewed
+    /// grant) the person's card would ask at once, and so does the tick. GitHub's reset and the
+    /// hour's budget stay.
     fn adopt(&mut self, token: &Token) {
         let digest = digest(token);
         if self.token.as_deref() != Some(digest.as_str()) {
-            self.until = None;
+            self.backoff_until = None;
             self.streak = 0;
             self.token = Some(digest);
         }
     }
 
     fn waits(&self, now: Timestamp) -> bool {
-        self.until.is_some_and(|until| until > now)
+        self.backoff_until.max(self.rate_until).is_some_and(|until| until > now)
     }
 
     /// Requests left in the hourly window.
@@ -284,49 +311,76 @@ impl Hold {
         self.used += requests;
     }
 
-    /// Waits until `until`, unless a wait already known lasts longer.
-    fn wait_until(&mut self, until: Timestamp) {
-        self.until = self.until.max(Some(until));
-    }
-
-    fn failed(&mut self, error: &laravel::Error, spent: Spent, now: Timestamp) {
-        let reset = |reset: Option<Timestamp>| {
-            reset
-                .filter(|reset| *reset > now)
-                .unwrap_or(now + RATE_WAIT_SECONDS.seconds())
-        };
+    /// After a failed ask: a rate limit waits for its reset, any other failure backs off.
+    fn failed(&mut self, error: &laravel::Error, now: Timestamp) {
         if let Some(limited) = error.downcast_ref::<RateLimited>() {
-            self.wait_until(reset(limited.reset));
-        } else if !error.is::<Reserved>() {
+            self.rate_until = self.rate_until.max(Some(reset(limited.reset, now)));
+        } else {
             self.streak += 1;
             let wait = FIRST_WAIT_SECONDS
                 .saturating_mul(1 << (self.streak - 1).min(10))
                 .min(LONGEST_WAIT_SECONDS);
-            self.wait_until(now + wait.seconds());
+            self.backoff_until = self.backoff_until.max(Some(now + wait.seconds()));
         }
-        // An answer that left only the reserve, the failing one included, holds until its reset.
-        // A stop without the rate limit in its answer stops only the pass: the hour's budget ends
-        // on its own.
-        if let Some(quota) = spent.quota.filter(|quota| quota.kept()) {
-            self.wait_until(reset(quota.reset));
+    }
+
+    /// Whether another ask may start after one that spent `spent`: its last answer said what is
+    /// left of the rate limit, and that it is more than the reserve. An answer at the reserve
+    /// holds the launcher until its reset. One that did not say stops only the pass.
+    fn answered(&mut self, spent: Spent, now: Timestamp) -> bool {
+        if spent.requests == 0 {
+            return true;
+        }
+        match spent.quota {
+            None => false,
+            Some(quota) if quota.kept() => {
+                self.rate_until = self.rate_until.max(Some(reset(quota.reset, now)));
+                false
+            }
+            Some(_) => true,
         }
     }
 }
 
-/// Launchers whose token could not be read, each logged once until it reads again.
-static UNREADABLE: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(Mutex::default);
+/// GitHub's reset, or a minute from now when it gave none that is later.
+fn reset(reset: Option<Timestamp>, now: Timestamp) -> Timestamp {
+    reset
+        .filter(|reset| *reset > now)
+        .unwrap_or(now + RATE_WAIT_SECONDS.seconds())
+}
+
+/// What keeps a launcher from being asked for, logged once until it clears.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Trouble {
+    /// Their token cannot be read.
+    Token,
+    /// Anything else of theirs failed: reading their record or their budget.
+    Setup,
+}
+
+static NOTED: LazyLock<Mutex<HashSet<(Trouble, u64)>>> = LazyLock::new(Mutex::default);
+
+/// Notes whether `trouble` holds for the launcher now, and says whether it is new, to be logged.
+fn noted(trouble: Trouble, launcher: u64, holds: bool) -> bool {
+    let mut noted = NOTED.lock().unwrap_or_else(PoisonError::into_inner);
+    match holds {
+        true => noted.insert((trouble, launcher)),
+        false => {
+            noted.remove(&(trouble, launcher));
+            false
+        }
+    }
+}
 
 /// The launcher's own token as it is now. One that cannot be read skips only this launcher.
 async fn own_token(user: &User) -> Option<Token> {
-    let read = github::own_token_now(user).await;
-    let mut unreadable = UNREADABLE.lock().unwrap_or_else(PoisonError::into_inner);
-    match read {
+    match github::own_token_now(user).await {
         Ok(token) => {
-            unreadable.remove(&user.id);
+            noted(Trouble::Token, user.id, false);
             token
         }
         Err(error) => {
-            if unreadable.insert(user.id) {
+            if noted(Trouble::Token, user.id, true) {
                 tracing::warn!(user = user.id, %error, "a launcher's GitHub token cannot be read, so the background skips them");
             }
             None
@@ -390,20 +444,18 @@ mod tests {
     fn a_wait_is_never_shortened() {
         let mut hold = Hold::default();
         let limited = laravel::Error::from(RateLimited { reset: Some(at(600)) });
-        hold.failed(&limited, Spent::default(), at(0));
-        assert_eq!(hold.until, Some(at(600)));
+        hold.failed(&limited, at(0));
 
-        hold.failed(&server_error(), Spent::default(), at(10));
-        assert_eq!(hold.until, Some(at(600)), "a minute's backoff");
-        hold.failed(&laravel::Error::from(Reserved), Spent::default(), at(20));
-        assert_eq!(hold.until, Some(at(600)), "a stop that names no reset");
+        hold.failed(&server_error(), at(10));
+        assert!(hold.waits(at(599)), "a minute's backoff");
         let sooner = laravel::Error::from(RateLimited { reset: Some(at(100)) });
-        hold.failed(&sooner, Spent::default(), at(30));
-        assert_eq!(hold.until, Some(at(600)), "an earlier reset");
+        hold.failed(&sooner, at(30));
+        assert!(hold.waits(at(599)), "an earlier reset");
+        assert!(!hold.waits(at(600)));
     }
 
     #[test]
-    fn a_failure_after_an_answer_at_the_reserve_waits_for_its_reset() {
+    fn an_answer_at_the_reserve_waits_for_its_reset_after_a_failure_too() {
         let mut hold = Hold::default();
         let spent = Spent {
             requests: 1,
@@ -413,26 +465,29 @@ mod tests {
                 reset: Some(at(1200)),
             }),
         };
-        hold.failed(&server_error(), spent, at(0));
+        hold.failed(&server_error(), at(0));
 
-        assert_eq!(hold.until, Some(at(1200)), "the reset, not a minute's backoff");
+        assert!(!hold.answered(spent, at(0)));
+        assert!(hold.waits(at(1199)), "the reset, not a minute's backoff");
         assert_eq!(hold.streak, 1);
     }
 
     #[test]
-    fn a_secondary_limit_at_the_reserve_waits_for_the_later_reset() {
-        let mut hold = Hold::default();
-        let spent = Spent {
-            requests: 1,
-            quota: Some(Quota {
-                remaining: 900,
-                limit: 5000,
-                reset: Some(at(1800)),
-            }),
+    fn a_new_token_ends_the_backoff_but_not_githubs_reset() {
+        let token = |access: &str| Token {
+            access: access.to_owned(),
+            refresh: None,
+            expires_at: None,
+            scopes: Vec::new(),
         };
-        let secondary = laravel::Error::from(RateLimited { reset: Some(at(60)) });
-        hold.failed(&secondary, spent, at(0));
+        let mut hold = Hold::default();
+        hold.adopt(&token("one"));
+        hold.failed(&server_error(), at(0));
+        hold.adopt(&token("two"));
+        assert!(!hold.waits(at(1)), "the backoff was the old token's");
 
-        assert_eq!(hold.until, Some(at(1800)), "the reserve's reset, not Retry-After");
+        hold.failed(&laravel::Error::from(RateLimited { reset: Some(at(600)) }), at(1));
+        hold.adopt(&token("three"));
+        assert!(hold.waits(at(599)), "GitHub counts the person");
     }
 }

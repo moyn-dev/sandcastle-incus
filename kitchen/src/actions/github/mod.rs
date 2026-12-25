@@ -243,7 +243,7 @@ pub async fn repository_access(token: &Token, repository: &Repository) -> larave
     }
 
     let response = get(&api, token, &format!("/repos/{repository}")).await?;
-    if refused(&response)? {
+    if hidden(&response)? {
         return Ok(RepositoryAccess::None);
     }
     let repo: Repo = response.json()?;
@@ -686,13 +686,7 @@ impl Quota {
     }
 }
 
-/// A background asker stopped before its next request: the answer before it left the person only
-/// their reserve ([`Quota::kept`]), did not say what is left, or was the last its budget allowed.
-#[derive(Debug, Clone, Copy, thiserror::Error)]
-#[error("a background ask stopped to leave the person their GitHub rate limit")]
-pub struct Reserved;
-
-/// What the requests within [`within_reserve`] spent and were told.
+/// What the requests within [`counted`] spent and were told.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Spent {
     /// Requests GitHub answered.
@@ -701,80 +695,32 @@ pub struct Spent {
     pub quota: Option<Quota>,
 }
 
-#[derive(Clone, Copy)]
-struct Guard {
-    left: u32,
-    spent: Spent,
-}
-
 tokio::task_local! {
-    static GUARD: Cell<Guard>;
+    static SPENT: Cell<Spent>;
 }
 
-/// Runs `asks` as a background asker of a person's own token (the `pull-refresh` tick, #554):
-/// with at most `requests` requests, each sent only when the answer before it said what is left of
-/// the token's rate limit and that it is more than the person's reserve. Otherwise the next
-/// request fails with [`Reserved`] before it is sent. Outside it nothing limits a request.
-pub async fn within_reserve<T>(requests: u32, asks: impl Future<Output = T>) -> (T, Spent) {
-    let guard = Guard {
-        left: requests,
-        spent: Spent::default(),
-    };
-    GUARD
-        .scope(Cell::new(guard), async {
+/// Runs `asks` and counts the answers GitHub gave it, noting what the last one said of the
+/// token's rate limit (the `pull-refresh` tick, #554). It limits nothing: the tick judges its
+/// budget between asks, never within one, so an ask it starts runs as a card's does.
+pub async fn counted<T>(asks: impl Future<Output = T>) -> (T, Spent) {
+    SPENT
+        .scope(Cell::new(Spent::default()), async {
             let answer = asks.await;
-            (answer, GUARD.with(|guard| guard.get().spent))
+            (answer, SPENT.with(Cell::get))
         })
         .await
 }
 
-/// Notes the answer within [`within_reserve`], and whether no other request may follow it.
-fn spent(response: &Response) -> bool {
-    GUARD
-        .try_with(|cell| {
-            let mut guard = cell.get();
-            let quota = Quota::of(response);
-            guard.left = guard.left.saturating_sub(1);
-            guard.spent = Spent {
-                requests: guard.spent.requests + 1,
-                quota,
-            };
-            cell.set(guard);
-            guard.left == 0 || quota.is_none_or(|quota| quota.kept())
-        })
-        .unwrap_or(false)
-}
-
 /// GitHub answers `404` for what a person may not see, and `403` when the GitHub App may not see
 /// it. A rate limit is an error, not an answer. A `401` means the token no longer works, so the
-/// person must sign in again. Within [`within_reserve`] an answer after which no request may
-/// follow is [`Reserved`].
+/// person must sign in again. Within [`counted`] the answer is counted.
 fn hidden(response: &Response) -> laravel::Result<bool> {
-    let stop = spent(response);
-    let hidden = classified(response)?;
-    if stop {
-        return Err(Reserved.into());
-    }
-
-    Ok(hidden)
-}
-
-/// [`hidden`] for an answer that ends the ask when it refuses: the refusal is kept even when no
-/// request may follow it, as the card keeps it, and only an answer that does not refuse is
-/// [`Reserved`].
-fn refused(response: &Response) -> laravel::Result<bool> {
-    let stop = spent(response);
-    if classified(response)? {
-        return Ok(true);
-    }
-    if stop {
-        return Err(Reserved.into());
-    }
-
-    Ok(false)
-}
-
-fn classified(response: &Response) -> laravel::Result<bool> {
+    let _ = SPENT.try_with(|spent| {
+        spent.set(Spent {
+            requests: spent.get().requests + 1,
+            quota: Quota::of(response),
+        })
+    });
     if let Some(limited) = RateLimited::of(response) {
         return Err(limited.into());
     }

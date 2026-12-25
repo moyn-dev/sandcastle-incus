@@ -5,7 +5,7 @@
 mod support;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use app::actions::{github, pull_status, visibility};
 use app::models::{BoxRecord, User, Warning};
@@ -354,12 +354,34 @@ fn plenty(response: client::FakeResponse) -> client::FakeResponse {
         .header("x-ratelimit-remaining", "4999")
 }
 
+/// GitHub's answer with `body`, counting the token's requests as GitHub does: each answer says
+/// what `left` was before it, less one, and that the hour starts again in ten minutes.
+fn counted(left: &Arc<AtomicI64>, body: Value) -> impl Fn(&Request) -> client::FakeResponse + Send + Sync + 'static {
+    let left = left.clone();
+    let reset = Timestamp::from(laravel::now()).as_second() + 600;
+    move |_: &Request| {
+        let remaining = left.fetch_sub(1, Ordering::SeqCst) - 1;
+        client::response()
+            .header("x-ratelimit-limit", "5000")
+            .header("x-ratelimit-remaining", &remaining.to_string())
+            .header("x-ratelimit-reset", &reset.to_string())
+            .json(body.clone())
+    }
+}
+
 trait WithGitHub {
     fn with_github(self) -> Self;
+    /// GitHub with `left` requests of the token's hour left before the first.
+    fn with_github_left(self, left: &Arc<AtomicI64>) -> Self;
 }
 
 impl WithGitHub for client::HttpFake {
     fn with_github(self) -> Self {
+        self.with_github_left(&Arc::new(AtomicI64::new(5000)))
+    }
+
+    fn with_github_left(self, left: &Arc<AtomicI64>) -> Self {
+        let answer = |body: Value| counted(left, body);
         let pull = json!({
             "number": 21,
             "html_url": "https://github.com/moyn-dev/kitchen/pull/21",
@@ -398,7 +420,7 @@ impl WithGitHub for client::HttpFake {
             "api.github.com/repos/moyn-dev/kitchen/pulls/21/reviews?*",
             answer(json!([])),
         )
-        .with("api.github.com/repos/moyn-dev/kitchen/pulls/21", answer(pull.clone()))
+        .with("api.github.com/repos/moyn-dev/kitchen/pulls/21", answer(pull))
         .with(
             "api.github.com/repos/moyn-dev/kitchen/commits/abc123/status?*",
             answer(json!({ "statuses": [{ "state": "success" }] })),
@@ -551,34 +573,35 @@ async fn the_tick_and_a_card_share_their_checks(app: Application) -> laravel::Re
 
 // The budget.
 
-/// GitHub says Alice's token has a fifth of its hourly limit left. The tick stops asking for her
-/// until the limit's reset, and leaves the rest to her own pages.
+/// Alice's token has three requests left above her reserve when the tick asks about her first
+/// Box. The ask crosses the reserve and runs to its end, as her card's would, so the Box's status
+/// is kept. No other ask starts for her until the hour's reset GitHub gave, and her own pages have
+/// the rest.
 #[laravel::test(app = live_app)]
 async fn a_launchers_last_fifth_of_their_rate_limit_is_left_to_them(app: Application) -> laravel::Result<()> {
-    let reset = Timestamp::from(laravel::now()).as_second() + 600;
-    let http = client::fake()
-        .with("api.github.com/repos/moyn-dev/kitchen", move |_: &Request| {
-            client::response()
-                .header("x-ratelimit-limit", "5000")
-                .header("x-ratelimit-remaining", "1000")
-                .header("x-ratelimit-reset", &reset.to_string())
-                .json(json!({ "permissions": { "pull": true } }))
-        })
-        .with_github();
+    let http = client::fake().with_github_left(&Arc::new(AtomicI64::new(1003)));
     alice_through_github(&app).await;
-    for number in 1..=3 {
-        boxed("alice", &format!("alice-kitchen-{number}"), "pull", 30 + number, "fix").await?;
+    for letter in ["a", "b", "c"] {
+        boxed("alice", &format!("alice-kitchen-{letter}"), "issues", 7, "issues/7").await?;
     }
-    let _processes = listed(&["alice-kitchen-1", "alice-kitchen-2", "alice-kitchen-3"], &[]).await;
+    let _processes = listed(&["alice-kitchen-a", "alice-kitchen-b", "alice-kitchen-c"], &[]).await;
+    let asks = || {
+        http.sent()
+            .iter()
+            .filter(|request| request.url().ends_with("/repos/moyn-dev/kitchen"))
+            .count()
+    };
 
     app.tick("pull-refresh").await?;
-    assert_eq!(sent_to_repos(&http), 1, "the first answer says the rest is hers");
+    assert_eq!(asks(), 1, "the first ask leaves her only her reserve");
+    let kept = status_of("alice-kitchen-a").await?.expect("the ask ran to its end");
+    assert_eq!(kept.pull.expect("21").checks, pull_status::Checks::Failing);
     app.travel(9.minutes());
     app.tick("pull-refresh").await?;
-    assert_eq!(sent_to_repos(&http), 1, "nothing before the reset");
+    assert_eq!(asks(), 1, "nothing before the reset");
     app.travel(2.minutes());
     app.tick("pull-refresh").await?;
-    assert_eq!(sent_to_repos(&http), 2, "after it, and still at the reserve");
+    assert_eq!(asks(), 2, "after it, and still at the reserve");
 
     Ok(())
 }
@@ -609,49 +632,30 @@ async fn a_refusal_at_the_reserve_is_kept_and_ends_the_pass(app: Application) ->
     Ok(())
 }
 
-/// The commit statuses say Alice's token is down to its reserve. The check runs, the next
-/// request, are not sent, and the read keeps nothing.
+/// The last answer of the ask about Alice's first Box does not say what is left of her rate
+/// limit. The ask runs to its end and keeps the status, and no other ask starts in the pass.
 #[laravel::test(app = live_app)]
-async fn the_reserve_is_checked_before_each_request(app: Application) -> laravel::Result<()> {
+async fn an_ask_whose_last_answer_does_not_say_its_rate_limit_ends_the_pass(app: Application) -> laravel::Result<()> {
     let http = client::fake()
-        .with(
-            "api.github.com/repos/moyn-dev/kitchen/commits/abc123/status?*",
-            client::response()
-                .header("x-ratelimit-limit", "5000")
-                .header("x-ratelimit-remaining", "999")
-                .json(json!({ "statuses": [] })),
-        )
+        .with("api.github.com/repos/moyn-dev/kitchen/pulls/21/reviews?*", json!([]))
         .with_github();
     alice_through_github(&app).await;
     boxed("alice", "alice-kitchen-7", "issues", 7, "issues/7").await?;
-    let _processes = listed(&["alice-kitchen-7"], &[]).await;
-
-    app.tick("pull-refresh").await?;
-
-    http.assert_not_sent(|request| request.url().contains("/check-runs"));
-    assert!(status_of("alice-kitchen-7").await?.is_none());
-
-    Ok(())
-}
-
-/// An answer that does not say what is left of the rate limit stops the launcher for the pass.
-#[laravel::test(app = live_app)]
-async fn an_answer_without_its_rate_limit_stops_the_launcher(app: Application) -> laravel::Result<()> {
-    let http = client::fake()
-        .with(
-            "api.github.com/repos/moyn-dev/kitchen",
-            json!({ "permissions": { "pull": true } }),
-        )
-        .with_github();
-    alice_through_github(&app).await;
-    boxed("alice", "alice-kitchen-7", "issues", 7, "issues/7").await?;
-    boxed("alice", "alice-kitchen-8", "issues", 8, "issues/8").await?;
+    boxed("alice", "alice-kitchen-8", "issues", 7, "issues/7").await?;
     let _processes = listed(&["alice-kitchen-7", "alice-kitchen-8"], &[]).await;
 
     app.tick("pull-refresh").await?;
 
-    assert_eq!(sent_to_repos(&http), 1, "nothing after it");
-    assert!(status_of("alice-kitchen-7").await?.is_none());
+    let to_repository = http
+        .sent()
+        .iter()
+        .filter(|request| request.url().ends_with("/repos/moyn-dev/kitchen"))
+        .count();
+    assert_eq!(to_repository, 1, "no second ask");
+    assert!(
+        status_of("alice-kitchen-7").await?.is_some(),
+        "the first ran to its end"
+    );
     assert!(status_of("alice-kitchen-8").await?.is_none());
 
     Ok(())
@@ -808,6 +812,32 @@ async fn the_tick_keeps_the_cards_wait_after_a_failure(app: Application) -> lara
     Ok(())
 }
 
+/// Alice's cards failed on two of her Boxes a moment ago, so her card would not ask about them
+/// for 30 seconds. They take no place in the pass: her third Box, whose checks fail, is asked
+/// about in the first pass.
+#[laravel::test(app = live_app)]
+async fn boxes_the_card_would_not_ask_about_take_no_place(app: Application) -> laravel::Result<()> {
+    let _http = github_with_pull_21();
+    alice_through_github(&app).await;
+    for letter in ["a", "b"] {
+        let record = boxed("alice", &format!("alice-kitchen-{letter}"), "issues", 7, "issues/7").await?;
+        let failed = format!("box-status:{}:{}:failed", record.machine, record.target()?);
+        cache::store("database")?
+            .put(&failed, Timestamp::from(laravel::now()), 7.days())
+            .await?;
+    }
+    boxed("alice", "alice-kitchen-c", "issues", 7, "issues/7").await?;
+    let _processes = listed(&["alice-kitchen-a", "alice-kitchen-b", "alice-kitchen-c"], &[]).await;
+
+    app.tick("pull-refresh").await?;
+
+    let status = status_of("alice-kitchen-c").await?.expect("asked in the first pass");
+    assert_eq!(status.pull.expect("21").checks, pull_status::Checks::Failing);
+    assert!(status_of("alice-kitchen-a").await?.is_none());
+
+    Ok(())
+}
+
 // The token, as it is when each Box is asked about.
 
 /// Alice's token has two seconds left when the pass begins, and her first Box takes three. Her
@@ -886,32 +916,27 @@ async fn a_new_sign_in_ends_the_wait(app: Application) -> laravel::Result<()> {
 
 // A card asking while the tick holds the Box.
 
-/// The tick asks about Alice's Box first and stops at her reserve, keeping nothing. A card of
-/// hers that asked while the tick held the Box asked nothing then; the tick left nothing that
-/// holds it back, so its next poll, three seconds on, asks at once and gets her status.
+/// The tick's ask of Alice's Box crosses her reserve halfway. It runs to its end all the same,
+/// as her card's would, and keeps her status: the tick never holds a Box's lock without keeping
+/// what it asked, except where GitHub fails a card too. Her card's next poll shows it at once,
+/// without asking GitHub again.
 #[laravel::test(app = live_app)]
-async fn a_tick_stopped_at_the_reserve_leaves_the_card_its_next_poll(app: Application) -> laravel::Result<()> {
-    let _http = client::fake()
-        .with(
-            "api.github.com/repos/moyn-dev/kitchen/commits/abc123/status?*",
-            client::response()
-                .header("x-ratelimit-limit", "5000")
-                .header("x-ratelimit-remaining", "999")
-                .json(json!({ "statuses": [] })),
-        )
-        .with_github();
+async fn a_tick_that_crosses_the_reserve_keeps_what_it_asked_for_the_card(app: Application) -> laravel::Result<()> {
+    let http = client::fake().with_github_left(&Arc::new(AtomicI64::new(1004)));
     let alice = alice_through_github(&app).await;
     boxed("alice", "alice-kitchen-7", "issues", 7, "issues/7").await?;
     let _processes = listed(&["alice-kitchen-7"], &[]).await;
 
     app.tick("pull-refresh").await?;
-    assert!(status_of("alice-kitchen-7").await?.is_none(), "stopped at the reserve");
+    http.assert_sent(|request| request.url().contains("/check-runs"));
+    let by_the_tick = http.sent().len();
 
     app.travel(3.seconds());
     let status = support::answered(&app, &alice, "/boxes/alice-kitchen-7/status").await;
     assert_eq!(status.json()["stale"], false);
-    let pull = status_of("alice-kitchen-7").await?.expect("kept").pull.expect("21");
-    assert_eq!(pull.checks, pull_status::Checks::Failing);
+    assert_eq!(status.json()["refreshing"], false, "the tick's answer is fresh");
+    assert_eq!(status.json()["pull"]["checks"], "failing");
+    assert_eq!(http.sent().len(), by_the_tick, "the card asked GitHub nothing");
 
     Ok(())
 }

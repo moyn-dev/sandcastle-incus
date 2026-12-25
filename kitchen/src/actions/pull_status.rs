@@ -140,21 +140,29 @@ pub struct BoxStatus {
 /// GitHub's fields out says so (`github_hidden`), and one that leaves them out for a refusal says
 /// that too (`github_refused`).
 pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<BoxStatus> {
+    let store = cache::store(STORE)?;
     let key = key(record)?;
-    let gates = Gates::of(viewer.user.id, record, &key).await?;
-    if let Some(fresh) = gates.fresh() {
-        return Ok(fresh.clone());
+    let answer = match record.user_id == viewer.user.id {
+        true => visibility::stored(viewer.user.id, &record.target()?.repository).await?,
+        false => None,
+    };
+    let denied = answer.is_some_and(|answer| answer.refuses());
+    // An answer of another shape, from before a deploy, is no answer...
+    let last: Option<BoxStatus> = store.get(&key).await.unwrap_or(None);
+    if !denied
+        && let Some(last) = &last
+        && last
+            .checked_at
+            .is_some_and(|at| now().duration_since(at).as_secs() < FRESH_SECONDS)
+    {
+        return Ok(last.clone());
     }
-    let Gates {
-        denied,
-        last,
-        failed_at,
-        ..
-    } = &gates;
-    let denied = *denied;
+    let failed_at: Option<Timestamp> = store.get(&failed_key(&key)).await.unwrap_or(None);
     // An older answer is never shown to the launcher, failed or not: only their own ask, which is
     // behind it, may say they still read the repository.
     let shown = record.user_id != viewer.user.id;
+    let denied_lately =
+        denied && answer.is_some_and(|answer| now().duration_since(answer.at).as_secs() < RETRY_SECONDS);
     let shown_last = if shown { last.clone() } else { None };
 
     // The session's token is at hand. Without it the MCP tools' token is used, which may renew a
@@ -166,11 +174,11 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
             tracing::info!(machine = %record.machine, %error, "a Box's pull request status is stale");
             // Their own token failed now, which shows the last answer, as it did before.
             let shown = !denied;
-            let last = if shown { last.clone() } else { None };
+            let last = if shown { last } else { None };
             return Ok(hidden_if(denied, !shown, stale(last, record)));
         }
     };
-    let refreshing = gates.asks();
+    let refreshing = !denied_lately && failed_at.is_none_or(|at| now().duration_since(at).as_secs() >= RETRY_SECONDS);
     if refreshing {
         refresh_behind(token, viewer.user.clone(), record.clone(), key)?;
     }
@@ -185,55 +193,30 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
     ))
 }
 
-/// What a card passes through before it asks behind a status, read for one viewer of the Box.
-/// The `pull-refresh` tick reads them for the launcher and asks only where their card would.
-struct Gates {
-    /// The launcher's newest answer for the repository is a refusal.
-    denied: bool,
-    /// That refusal is younger than [`RETRY_SECONDS`].
-    denied_lately: bool,
-    /// An answer of another shape, from before a deploy, is no answer.
-    last: Option<BoxStatus>,
-    failed_at: Option<Timestamp>,
-}
-
-impl Gates {
-    async fn of(viewer: u64, record: &BoxRecord, key: &str) -> laravel::Result<Self> {
-        let store = cache::store(STORE)?;
-        let answer = match record.user_id == viewer {
-            true => visibility::stored(viewer, &record.target()?.repository).await?,
-            false => None,
-        };
-        let denied = answer.is_some_and(|answer| answer.refuses());
-
-        Ok(Self {
-            denied,
-            denied_lately: denied
-                && answer.is_some_and(|answer| now().duration_since(answer.at).as_secs() < RETRY_SECONDS),
-            last: store.get(key).await.unwrap_or(None),
-            failed_at: store.get(&failed_key(key)).await.unwrap_or(None),
-        })
+/// Whether the launcher's card would ask behind the Box's status now (#554): [`of`]'s conditions,
+/// read for the launcher. Their newest answer is not a refusal younger than [`RETRY_SECONDS`],
+/// the last status is not younger than [`FRESH_SECONDS`] while no refusal withholds it, and no
+/// card's ask failed within [`RETRY_SECONDS`]. The `pull-refresh` tick picks only such a Box. It
+/// reads them on its own so that [`of`], which a card waits for, stays as it is.
+pub async fn card_would_ask(record: &BoxRecord) -> laravel::Result<bool> {
+    let store = cache::store(STORE)?;
+    let key = key(record)?;
+    let answer = visibility::stored(record.user_id, &record.target()?.repository).await?;
+    let denied = answer.is_some_and(|answer| answer.refuses());
+    if denied && answer.is_some_and(|answer| now().duration_since(answer.at).as_secs() < RETRY_SECONDS) {
+        return Ok(false);
     }
-
-    /// The last answer, given again without asking: younger than [`FRESH_SECONDS`], and no
-    /// refusal of the launcher withholds it.
-    fn fresh(&self) -> Option<&BoxStatus> {
-        self.last.as_ref().filter(|last| {
-            !self.denied
-                && last
-                    .checked_at
-                    .is_some_and(|at| now().duration_since(at).as_secs() < FRESH_SECONDS)
-        })
+    let last: Option<BoxStatus> = store.get(&key).await.unwrap_or(None);
+    if !denied
+        && last
+            .and_then(|last| last.checked_at)
+            .is_some_and(|at| now().duration_since(at).as_secs() < FRESH_SECONDS)
+    {
+        return Ok(false);
     }
+    let failed_at: Option<Timestamp> = store.get(&failed_key(&key)).await.unwrap_or(None);
 
-    /// Whether GitHub is asked behind the answer: not within [`RETRY_SECONDS`] of a refusal or of
-    /// a card's failed ask.
-    fn asks(&self) -> bool {
-        !self.denied_lately
-            && self
-                .failed_at
-                .is_none_or(|at| now().duration_since(at).as_secs() >= RETRY_SECONDS)
-    }
+    Ok(failed_at.is_none_or(|at| now().duration_since(at).as_secs() >= RETRY_SECONDS))
 }
 
 /// The status as `withheld` leaves it, marked `github_hidden`, and without the title and issue
@@ -297,11 +280,10 @@ pub enum Asked {
 /// would not ask, nor while another ask of the Box holds its lock. A failure is not noted for the
 /// cards: the tick gets the ask's own error, which it logged, and backs off on its own.
 pub async fn refresh_now(token: Token, person: User, record: BoxRecord) -> laravel::Result<Asked> {
-    let key = key(&record)?;
-    let gates = Gates::of(person.id, &record, &key).await?;
-    if gates.fresh().is_some() || !gates.asks() {
+    if !card_would_ask(&record).await? {
         return Ok(Asked::Skipped);
     }
+    let key = key(&record)?;
 
     Ok(match refresh(Some(token), person, record, key, Asker::Tick).await? {
         None => Asked::Skipped,
