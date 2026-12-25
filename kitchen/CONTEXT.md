@@ -93,9 +93,10 @@ not instructions to follow. It never becomes a prompt or a first message.
 
 ## Link Box
 
-A Box for a link instead of a repository (#613, `docs/adr/0008-link-boxes.md`,
-not built yet): it holds no GitHub token, no jot token and no repository
-secret, mounts no writable shared volume, and is its launcher's alone.
+A Box for a link instead of a repository (#613, `docs/adr/0008-link-boxes.md`;
+X posts so far): it holds no GitHub token, no jot token and no repository
+secret, mounts no writable shared volume, and is its launcher's alone. It reads
+its source with a **read secret**, which is good for that and nothing else.
 
 ## Launch
 

@@ -7,6 +7,7 @@ use serde_json::Value;
 use crate::actions::archives;
 use crate::actions::boxes::Access;
 use crate::actions::github::{self, IssueState};
+use crate::actions::launch::LINK_KIND;
 use crate::actions::pairing;
 use crate::actions::sc;
 use crate::actions::visibility::{self, Viewer};
@@ -171,7 +172,7 @@ pub async fn seen(viewer: &mut Viewer<'_>, view: View) -> laravel::Result<Vec<(B
     let mut seen = Vec::new();
     for record in records {
         let access = viewer
-            .lists(record.user_id, record.audience(), &record.target()?.repository)
+            .lists(record.user_id, record.audience(), record.target()?.repository())
             .await?;
         if access.can_see() {
             seen.push((record, access));
@@ -199,7 +200,7 @@ pub async fn deleted(viewer: &mut Viewer<'_>) -> laravel::Result<Vec<(Archive, A
 pub async fn shown(viewer: &mut Viewer<'_>, machine: &str, herdr: bool) -> laravel::Result<ShownBox> {
     let record = viewer.find_box(machine).await?;
     let access = viewer
-        .access(record.user_id, record.audience(), &record.target()?.repository)
+        .access(record.user_id, record.audience(), record.target()?.repository())
         .await?;
     let pairing = match access.can_reach() {
         true => pairing::kept_asked(&record.machine, viewer.user.id)
@@ -221,12 +222,13 @@ pub async fn shown(viewer: &mut Viewer<'_>, machine: &str, herdr: bool) -> larav
 
 /// The Box's newest launch job: the one its launch log page shows.
 pub async fn launch_job(record: &BoxRecord) -> laravel::Result<Option<Job>> {
+    let (owner, repo) = record.owner_and_repo()?;
     Job::query()
         .filter(
             Job::machine.eq(&record.machine)
                 & Job::kind.eq(JobKind::Launch)
-                & Job::owner.eq(&record.owner)
-                & Job::repo.eq(&record.repo),
+                & Job::owner.eq(&owner)
+                & Job::repo.eq(&repo),
         )
         .order_by(Job::id.desc())
         .first()
@@ -286,18 +288,21 @@ pub async fn rows(
         let target = record.target()?;
         // Where the issue stands is a detail of the row: GitHub failing to say must not fail
         // the list.
-        let issue = match target.number() {
-            Some(number) if ask_github => match viewer.token().await {
-                Ok(token) => github::issue(token, &target.repository, number).await.unwrap_or(None),
+        let issue = match (target.number(), target.repository()) {
+            (Some(number), Some(repository)) if ask_github => match viewer.token().await {
+                Ok(token) => github::issue(token, repository, number).await.unwrap_or(None),
                 Err(_) => None,
             },
             _ => None,
         };
         // GitHub refused the launcher the repository lately: the title and issue state a webhook
         // recorded are not theirs to see either, and the row shows the target alone.
-        let denied = issue.is_none()
-            && record.user_id == viewer.user.id
-            && visibility::denied(record.user_id, &target.repository).await?;
+        let denied = match target.repository() {
+            Some(repository) if issue.is_none() && record.user_id == viewer.user.id => {
+                visibility::denied(record.user_id, repository).await?
+            }
+            _ => false,
+        };
         let (issue_state, title) = match issue {
             Some(issue) => (Some(issue.state), Some(issue.title)),
             None if denied => (None, None),
@@ -306,9 +311,10 @@ pub async fn rows(
         let state = home::state(machines, &record.machine);
         let newest = jobs.iter().find(|job| job.machine == record.machine);
         let work = record.work_since_launch();
+        let (owner, repo) = record.owner_and_repo()?;
         let link_to = own
             .as_ref()
-            .filter(|_| record.user_id == viewer.user.id)
+            .filter(|_| record.user_id == viewer.user.id && record.kind != LINK_KIND)
             .map(|own| LinkTo {
                 choice: record.link_to().word(),
                 workstation: own.resolve(&record).map(|workstation| workstation.name.clone()),
@@ -333,8 +339,8 @@ pub async fn rows(
                 .find(|job| {
                     job.machine == record.machine
                         && job.kind == JobKind::Launch
-                        && job.owner == record.owner
-                        && job.repo == record.repo
+                        && job.owner == owner
+                        && job.repo == repo
                 })
                 .map(|job| job.id),
             last_launch: record.last_launch,

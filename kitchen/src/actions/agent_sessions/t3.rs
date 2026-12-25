@@ -6,12 +6,13 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
-use laravel::db::sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqliteRow};
+use laravel::db::sqlx::sqlite::{SqliteConnection, SqliteRow};
 use laravel::db::sqlx::{self, AssertSqlSafe, Connection, Row, TypeInfo, ValueRef};
 use serde_json::Value;
 
 use super::tools::{chars, json_text};
 use super::{Event, Parsed, Signals, What, first_line, time, tool_input};
+use crate::actions::box_database;
 use crate::actions::transcript::{Entry, EntryKind};
 use crate::models::Agent;
 
@@ -372,8 +373,7 @@ fn clip(text: &str, limit: usize) -> String {
 /// Every thread of a copy of T3's database with its turn items in order. A database of an older
 /// T3, whose tables lack a column, is read without it.
 pub async fn read(path: &Path) -> laravel::Result<Vec<(Thread, Vec<Item>)>> {
-    let options = SqliteConnectOptions::new().filename(path).read_only(true);
-    let mut connection = SqliteConnection::connect_with(&options).await?;
+    let mut connection = box_database::open(path).await?;
     let read = read_from(&mut connection).await;
     connection.close().await?;
 
@@ -383,8 +383,7 @@ pub async fn read(path: &Path) -> laravel::Result<Vec<(Thread, Vec<Item>)>> {
 /// The ids of every thread of a copy of T3's database, as [`read`] finds them, without reading
 /// their items.
 pub async fn thread_ids(path: &Path) -> laravel::Result<BTreeSet<String>> {
-    let options = SqliteConnectOptions::new().filename(path).read_only(true);
-    let mut connection = SqliteConnection::connect_with(&options).await?;
+    let mut connection = box_database::open(path).await?;
     let read = thread_ids_from(&mut connection).await;
     connection.close().await?;
 

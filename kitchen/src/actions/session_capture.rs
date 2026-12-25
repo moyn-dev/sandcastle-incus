@@ -260,13 +260,15 @@ async fn keep(record: &BoxRecord, current: Option<&Archive>, snapshot: &Snapshot
         if archives::capture_of(record).await?.is_some() {
             return Ok(false);
         }
+        let (owner, repo) = record.owner_and_repo()?;
         create!(Archive {
             file: snapshot.file,
             machine: &record.machine,
             box_id: record.id,
             user_id: record.user_id,
-            owner: &record.owner,
-            repo: &record.repo,
+            owner: owner,
+            repo: repo,
+            link_url: record.link_url.clone(),
             kind: &record.kind,
             number: record.number,
             branch: &record.branch,

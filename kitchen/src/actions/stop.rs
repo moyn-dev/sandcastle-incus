@@ -113,7 +113,8 @@ pub async fn check_work(name: &BoxName) -> laravel::Result<Work> {
 /// Starts stopping a Box as a job of its own, so it does not run beside a launch or a delete.
 /// `Err(job)` is the unfinished job in the way.
 pub async fn start(user: &User, record: &BoxRecord) -> laravel::Result<Result<Job, Job>> {
-    let job = match jobs::start(JobKind::Stop, &record.name()?, &record.owner, &record.repo, user).await? {
+    let (owner, repo) = record.owner_and_repo()?;
+    let job = match jobs::start(JobKind::Stop, &record.name()?, &owner, &repo, user, record.audience()).await? {
         Start::Started(job) => job,
         Start::Busy(job) => return Ok(Err(job)),
     };

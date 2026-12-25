@@ -20,6 +20,9 @@ testing = []
 [dependencies]
 # Pinned exactly: laravel-rust is in beta and any 0.x release may break its API.
 laravel-rust = { version = "=0.2.0", features = ["database-sqlite"] }
+# The SQLite under sqlx, already in the tree through it, for the one setting sqlx does not
+# expose: defensive mode on a Box's database (`actions::box_database`).
+libsqlite3-sys = { version = "0.40", default-features = false }
 # The web terminal only (`src/http/handlers/terminal_socket.rs`): the framework has no WebSocket
 # and no pty. axum is the framework's own, so the version must stay the one it resolves to.
 axum = { version = "0.8", features = ["ws"] }

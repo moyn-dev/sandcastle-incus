@@ -275,12 +275,13 @@ async fn launched_again(machine: &str) -> laravel::Result<Job> {
     let record = BoxRecord::first_where(BoxRecord::machine.eq(machine))
         .await?
         .expect("a Box");
+    let (owner, repo) = record.owner_and_repo()?;
     create!(Job {
         kind: JobKind::Launch,
         machine: machine,
         user_id: record.user_id,
-        owner: &record.owner,
-        repo: &record.repo,
+        owner: owner,
+        repo: repo,
         state: JobState::Running,
         started_at: laravel::now(),
     })

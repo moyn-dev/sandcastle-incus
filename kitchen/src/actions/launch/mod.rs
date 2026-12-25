@@ -10,6 +10,7 @@ mod first_thread;
 mod image_snapshot;
 mod image_wait;
 mod kitchen_setup;
+mod link;
 mod pasted;
 mod run;
 mod secrets;
@@ -34,11 +35,15 @@ pub use self::kitchen_setup::{
     KitchenSetup, LeftOut, MAX_GRANTS, MAX_SIBLINGS, Need, Packages, ReadImage, ReadSetup, RepoPath, SecretAsk,
     SecretName, SiblingName, Siblings,
 };
+pub use self::link::{LinkRefused, read_secret_hash, run as run_link, start as start_link};
 pub use self::pasted::{NotATarget, pasted};
 pub use self::run::{conclude, run};
 pub use self::secrets::BoxSecrets;
 pub use self::start::{
     AppMissing, Checked, Found, InvalidWhich, Outcome, Picked, Refusal, Started, Which, box_name, check, start,
 };
-pub use self::target::{BoxName, InvalidBoxName, InvalidTarget, LaunchTarget, TargetKind};
+pub use self::target::{
+    BoxName, CanonicalUrl, InvalidBoxName, InvalidTarget, LINK_KIND, LaunchTarget, LinkSource, LinkTarget, Target,
+    TargetKind, stored_repository,
+};
 pub use self::tool_bundle::{Bundle, Holds, LinuxArch, Manifest, Refused, Store, Tool, ToolBundles, receive_command};

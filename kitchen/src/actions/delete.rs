@@ -66,7 +66,8 @@ pub async fn start_for_cleanup(launcher: &User, record: &BoxRecord) -> laravel::
 
 async fn start_as(asked_by: AskedBy, user: &User, record: &BoxRecord) -> laravel::Result<Started> {
     let name = record.name()?;
-    let job = match jobs::start(JobKind::Delete, &name, &record.owner, &record.repo, user).await? {
+    let (owner, repo) = record.owner_and_repo()?;
+    let job = match jobs::start(JobKind::Delete, &name, &owner, &repo, user, record.audience()).await? {
         Start::Started(job) => job,
         Start::Busy(job) => return Ok(Started::Busy(job)),
     };

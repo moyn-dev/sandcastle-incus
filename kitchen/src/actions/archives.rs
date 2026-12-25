@@ -52,7 +52,11 @@ pub async fn readable_by(viewer: &mut Viewer<'_>) -> laravel::Result<Vec<(Archiv
     for archive in deleted().await? {
         let access = match archive.repository() {
             _ if archive.user_id == viewer.user.id => Access::Launcher,
-            Ok(repository) => viewer.lists(archive.user_id, archive.audience(), &repository).await?,
+            Ok(repository) => {
+                viewer
+                    .lists(archive.user_id, archive.audience(), repository.as_ref())
+                    .await?
+            }
             Err(_) => Access::None,
         };
         if access.can_see() {
@@ -87,7 +91,7 @@ pub async fn readable(source: GitHubSource<'_>, user: &User, id: u64) -> laravel
         return Ok((archive, Access::Launcher));
     }
     let repository = archive.repository().map_err(|_| laravel::abort(404))?;
-    let access = boxes::access(source, user, archive.user_id, archive.audience(), &repository).await?;
+    let access = boxes::access(source, user, archive.user_id, archive.audience(), repository.as_ref()).await?;
     if !access.can_see() {
         return Err(laravel::abort(404));
     }
@@ -142,13 +146,15 @@ pub async fn record(
         return Ok(archive);
     }
 
+    let (owner, repo) = record.owner_and_repo()?;
     create!(Archive {
         file: file,
         machine: &record.machine,
         box_id: record.id,
         user_id: record.user_id,
-        owner: &record.owner,
-        repo: &record.repo,
+        owner: owner,
+        repo: repo,
+        link_url: record.link_url.clone(),
         kind: &record.kind,
         number: record.number,
         branch: &record.branch,
@@ -248,8 +254,14 @@ pub async fn set_aside(capture: &Archive, why: &str) -> laravel::Result<()> {
 }
 
 /// The lifetime of the Box with this id ended: the captures of it that were set aside are
-/// deleted Boxes' archives from now on.
+/// deleted Boxes' archives from now on, and a Link Box's read secret reads nothing more (its
+/// record stays when the Machine went outside the Kitchen).
 pub async fn end_set_aside(box_id: u64) -> laravel::Result<()> {
+    let reading = BoxRecord::query().filter(BoxRecord::id.eq(box_id) & BoxRecord::read_secret_hash.is_not_null());
+    laravel::model::update!(reading {
+        read_secret_hash: None::<String>,
+    })
+    .await?;
     laravel::model::update!(Archive::query().filter(
         Archive::box_id.eq(box_id) & Archive::unreadable.is_not_null() & Archive::deleted_at.is_null()
     ) {

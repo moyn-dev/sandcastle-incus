@@ -60,7 +60,10 @@ impl<'a> Readable<'a> {
             return false;
         }
         match record.target() {
-            Ok(target) => self.repository(&target.repository).await,
+            Ok(target) => match target.repository() {
+                Some(repository) => self.repository(repository).await,
+                None => false,
+            },
             Err(_) => false,
         }
     }

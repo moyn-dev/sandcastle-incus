@@ -15,7 +15,7 @@ pub struct LinkDraft {
     pub user_id: u64,
     /// The canonical link, such as `https://x.com/i/status/42`.
     pub url: String,
-    /// `x`; `web` arrives with the reader.
+    /// `x`; `web` arrives in step 4.
     pub source: String,
     pub thread: StoredThread,
     pub summary_state: SummaryState,

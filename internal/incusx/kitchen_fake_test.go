@@ -121,6 +121,8 @@ func (m *fakeKitchenMachine) DeleteInstance(string) (incus.Operation, error) {
 	return fakeOperation{}, nil
 }
 
+func (m *fakeKitchenMachine) GetInstances(api.InstanceType) ([]api.Instance, error) { return nil, nil }
+
 func (m *fakeKitchenMachine) GetInstanceNames(api.InstanceType) ([]string, error) { return nil, nil }
 
 func (m *fakeKitchenMachine) GetProfile(name string) (*api.Profile, string, error) {

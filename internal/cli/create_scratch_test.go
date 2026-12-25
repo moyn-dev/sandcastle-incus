@@ -17,6 +17,7 @@ func TestCreateRejectsBadScratchFlagsBeforeTouchingIncus(t *testing.T) {
 	}{
 		"garbage size": {createV2Options{ScratchSize: "lots"}, "invalid scratch size"},
 		"conflict":     {createV2Options{NoScratch: true, ScratchSize: "5GiB"}, "cannot be combined"},
+		"home share":   {createV2Options{HomeShare: true, NoSharedVolumes: true}, "--home-share and --no-shared-volumes"},
 	} {
 		err := runCreateMachineV2(context.Background(), commandConfig{}, &rootOptions{}, summary, "default:web", tc.options)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {

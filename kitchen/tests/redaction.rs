@@ -53,6 +53,11 @@ const CASES: &[(&str, &str, &str)] = &[
         "GH_RENEWAL_SECRET=[secret]",
     ),
     (
+        "a Link Box's read secret",
+        "secret kitchen_read_0123456789abcdefghijABCDEFGHIJ0123456789 sent",
+        "secret [secret] sent",
+    ),
+    (
         "GitHub fine-grained token",
         "github_pat_11AAAAAAA0abcdefghij_klmnopqrstuvwxyz0123456789",
         "[secret]",
@@ -177,6 +182,16 @@ const CASES: &[(&str, &str, &str)] = &[
         "X app-only key glued to JSON",
         r#"{"k":"AAAAAAAAAAAAAAAAAAAAAInventedXKey0%2Bnot%2Freal%3Dfake0123"}"#,
         r#"{"k":"[secret]"}"#,
+    ),
+    (
+        "X app-only key URL-decoded",
+        "echo AAAAAAAAAAAAAAAAAAAAAInventedXKey0+not/real=fake0123 done",
+        "echo [secret] done",
+    ),
+    (
+        "bearer token after an escaped space or a plus",
+        "?auth=Bearer%20abcdefghijklmnop0123&h=Bearer+abcdefghijklmnop0123",
+        "?auth=Bearer%20[secret]&h=Bearer+[secret]",
     ),
     (
         "public addresses and versions stay",

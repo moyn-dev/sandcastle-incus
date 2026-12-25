@@ -18,6 +18,10 @@ if [ -z "$real" ]; then
 fi
 [ -n "$real" ] || { echo "box/bin/gh: no gh on PATH besides $self, and mise has none" >&2; exit 1; }
 
+# A Link Box (it alone has KITCHEN_READ_SECRET) holds no GitHub token on purpose, so there is none to fetch: gh runs
+# as it is, signed in only if a person does it.
+! grep -q '^KITCHEN_READ_SECRET=' "$HOME/.kitchen-setup/env" 2>/dev/null || exec "$real" "$@"
+
 repository=${GH_REPO:-}
 previous=''
 for arg in "$@"; do

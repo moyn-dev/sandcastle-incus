@@ -5,6 +5,53 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-25: articles are fetched directly, not through a reader (#613, step 4 design)
+
+- **thieso2 dropped the reader Machine and the proxy** (relayed on #613). ADR-0008 decisions 16 and 17 now say where the fetch runs, which the decision left to me: **the Kitchen fetches only for the preview**, which comes before any Box exists, behind a guard that resolves the host, accepts only globally reachable unicast addresses and connects to the address it checked; **a Link Box fetches pages itself**, and `kitchen-read` stays X-only. Alternatives: the Kitchen also fetches for the Box (rejected: a stranger-driven agent would choose URLs fetched from the Kitchen's network position, for no gain, since the Box already reaches the internet), or only the Box fetches (rejected: an article's preview would have no text, summary or repositories).
+- **Given up with the reader:** parsing outside the Kitchen's process, and hiding the Kitchen's address from the sites it reads. Both are in the ADR's Consequences.
+- **The fetch stays inside the framework's HTTP client.** My first draft said the framework's client could not pin a connection to a checked address and asked for a second exception beside the terminal. The ADR review showed that `configure_transport` hands over reqwest's builder, whose `dns_resolver` can return only the checked addresses; the ADR now says so.
+- **The review added limits the first draft lacked:** `Accept-Encoding: identity` with a streamed 2 MB stop (the framework buffers whole bodies, and a compressed body could expand far past 2 MB), a depth and element limit on extraction run off the async threads (a deeply nested page could overflow the stack and end the server), a Kitchen-wide daily cap on page fetches (network admission lets every GitHub account preview), and a deploy-time deny list for the host's and the Kitchen's own public addresses.
+- **Step 3's reserved Machine name `kitchen-reader` is removed** (`InvalidBoxName::Reserved` with it): there is no reader Machine to protect.
+
+## 2026-12-25: Link Box review fixes (#613, step 3)
+
+- **`sc shared-volumes` says which mount is the Machine's own scratch (`own_scratch`)** instead of the Kitchen rebuilding the volume name: a long name is hashed, and only Sandcastle's code should know how. An `sc` without the field makes the Kitchen refuse the scratch.
+- **A cached X thread that fits the caller's room post for post is served whole even when X billed more** (a search counts as one more): the caller is charged the posts returned. Refusing or cutting it would claim posts were left out when none were.
+- **The budget check and the count are still two steps**, so concurrent reads of one Box can pass the same check. Left as it was.
+- **A Link Box's read secret ends with the Box's lifetime (`archives::end_set_aside`).** A Box lost outside the Kitchen before its first capture is not noticed by the Kitchen at all, so its secret lasts until the next Launch or the delete.
+- **The profile-write repair stays fail-closed.** `maskMarkedMachines` lists the project's machines on every profile write, and a failed listing aborts `sc fix`, `sc payload-sync` and `sc update` even in a project with no marked Machine. Skipping it on failure could leave a marked Machine unmasked, which is worse than a command that must be run again.
+
+## 2026-12-25: a Machine without shared volumes (#613, step 3, ADR-0008 decision 3a)
+
+- **A shared volume is a disk device with a `pool` and a `source`.** A source without a pool is a host path or a generated config drive. A layer is exempt only when the device is read-only and its volume is a read-only `/.sc` layer (`tenant.V2SCVolumes`); a writable device of `sc-keys` is masked.
+- **The repair masks before the profile write**, not after: Incus plugs a new profile disk into a running machine at once. It hangs off the two places that add profile disks, the payload onboarding (`sc fix`, `sc payload-sync`, `sc update`, the admin payload-sync) and the profile re-render, which the ADR did not name. A failed mask stops the profile write. `sc fix --check` and `sc payload-sync --check` repair nothing.
+- **A disk of the instance's own is never masked by the repair.** It is not a profile disk; the scratch volume is one. `sc shared-volumes` lists it, so a caller sees an attached volume.
+- **`sc shared-volumes` lists the scratch volume** (device `scratch`), because it reports every mounted custom volume and leaves policy to the caller. The Kitchen's check must accept it, or launch Link Boxes with `--no-scratch`.
+- **`--home-share` is refused with the flag; `--bare` is allowed** (it masks two of the same devices).
+## 2026-12-25: opening a Box's SQLite database (#613, step 3, ADR-0008 decision 20)
+
+- **`libsqlite3-sys` is a direct dependency and `box_database` has the crate's one `unsafe` block.** sqlx does not expose `sqlite3_db_config`, and defensive mode has no pragma. The alternative, rusqlite, would be a second SQLite binding in the tree. `trusted_schema` is set with the same call rather than a pragma, so SQLite answers the new state and the open fails if it did not take.
+- **The `sqlite3` reads on a Box are unchanged** (`agy::DUMP`, `activity.py`, `box_tar::PACK`). They run on the Box, on its own files, not in the Kitchen.
+## 2026-12-25: Link Boxes for X posts (#613, step 3)
+
+- **A job of its own, `LaunchLinkBox`**, not branches inside `run.rs`: the repository Launch takes a GitHub token and a repository everywhere. They share `machine`, `send_files` and `pair`.
+- **`BoxRecord.owner`/`repo` are private**, so the compiler holds "`target()` is the only reader". `archives.link_url` is a third new column (ADR named `boxes` only), so an archive can show its link.
+- **A unique index `(user_id, link_url)`** makes two launches at once reach one Box. `boxes.read_secret_hash` is unique too.
+- **`KITCHEN_PROXY_URL` is required with the key**: a key without the proxy does nothing.
+- **The read secret is stored before the secrets go over**, because the first thread may read before the connection ends. A Launch that fails after that has ended the old secret; launching again repairs it.
+- **The draft is deleted once the job is queued**, so the job carries the prompt, title and framed material. A Launch that fails leaves no draft; paste the link again to retry. The list's relaunch buttons are hidden for a link Box for the same reason.
+- **Cache key `links:x-thread:<canonical URL>`** holds only whole threads: one cut by a budget or a failed search is not cached, so the next read asks again. A cached read charges the caller the posts X billed for it.
+- **Endpoint statuses**: 400 usage, 403 unknown secret or a launcher who left, 503 membership unconfirmed or no X key, 422 a link it does not read, 404 no such post, 429 over budget, 502 X failed.
+- **Not in this change**: `box.sh link` and `kitchen-read` (images/box, another owner), `KITCHEN_READ_*` in `kitchen.py`'s reserved names (so no `kitchen_setup` fixture for them yet), and a `sc-adm kitchen deploy` flag for the key (it goes through `--env-file`).
+## 2026-12-25: the Box side of a Link Box (#613, step 3)
+
+- **The rule is a file, `images/box/link.md`**, copied to `~/link/AGENTS.md` and `CLAUDE.md` at every Launch, as `session.md` and `read-only.md` are files. It also covers what `kitchen-read` prints and a cloned repository's own instruction files, and says that only T3's port is open, since `session.md`, which every Box gets, says 8000 to 8999 are. ADR-0008 names neither. `session.md` itself is unchanged.
+- **`box/bin/gh` passes through on a Link Box.** It is first on `PATH` and stopped with "holds no GH_TOKEN". Now it runs the real `gh`, which says it is not signed in. It tells a Link Box by `KITCHEN_READ_SECRET` in `env`, which no other Box gets, instead of a marker file that a second Launch would have to keep in step.
+- **The Link Box's git identity never replaces one that is set**, as for a repository's Box.
+- **`kitchen-read` reads `env` itself** at every call, not the shell's environment: a Launch again replaces the read secret, and T3 keeps the environment it started with. It follows no redirect, so the secret goes to `KITCHEN_READ_URL` alone. Exit codes: 3 for 403, 4 for 422, 5 for 429, 2 for usage or no secret, 1 for the rest.
+- **The source is not touched by `box.sh`.** `thread/source.md` arrives with the other thread files in the Launch's tar.
+- **Not tested with a real Claude Code, Codex or agy on a Link Box.** The tests use stand-ins; a real T3 0.1.17 was checked to add the plain directory `~/link` and start a thread there. That each agent reads `~/link`'s instructions stays for Phase 56.
+
 ## 2026-12-25: Workstations, slice R2: sign-up, key, list, pairing, reports and the reconcile (#612)
 
 ADR-0009 decisions 1, 3, 4, 9 to 12 and 15 to 17 in the Kitchen. Choices the ADR does not make:
@@ -16398,3 +16445,16 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
   `json.RawMessage` in order and writes them back with `json.Indent`, so `9007199254740993` is not rounded through a
   `float64`. It holds `flock` on `.kitchen-linked-environments.lock` beside the file, the lock the Kitchen's own write
   on a Box takes, while it reads, merges and renames.
+
+## 2026-12-25: a Link Box is on no Workstation's list (#613, after #612)
+
+#612 replaced the T3 hub with Workstations while step 3 was open. Step 3 had kept Link Boxes out of the hub (`may_be_hub`, `LinkRefusal::LinkBox`); the merge carries the same rule to Workstations in one place: `BoxRecord::link_to` answers `DontLink` for kind `link`, whatever `boxes.link_choice` holds. Every list, pairing and reconcile resolves through `link_facts`, which reads `link_to`, so no rule (an "everything else" rule included), own choice or Workstation launch reaches a Link Box. Alternatives: a check in `workstations::resolve` (it gets `BoxFacts`, which has no kind, and would need a new field on a pure function shared with launch previews) or refusing to store a choice for a Link Box (a stored row could still say otherwise). The read of the row is the one place every path goes through.
+
+## 2026-12-25: the X key page's security review, applied (#613, ADR-0010)
+
+- **Redaction knows each key also URL-decoded.** `key::known()` adds every known key with its `%XX` escapes decoded, when that differs, because an agent that decodes the key prints `+`, `/` and `=`. A small decoder in `key.rs` does it; the Kitchen has no percent-decoding crate, and one function did not earn one. The X key shape's tail takes `+`, `/` and `=` too, for a key the Kitchen does not know.
+- **The shape over-redacts on purpose.** A base64 blob with 20 `A` in a row and 20 more characters is hidden too. Requiring a non-`A` in the tail was considered; it narrows little and adds a lookahead the regex crate lacks. Hiding shown data leaks nothing.
+- **The bearer rule takes `%20` and `+` as the separator**, as a URL spells `Bearer <token>`.
+- **One timestamp for `set_at` and `checked_at`**, so a save reads as one moment.
+- **`config::links::Links` prints a placeholder for the deploy key in `Debug`.** The derive would print `KITCHEN_X_BEARER_TOKEN` in any debug log of the section.
+- **ADR-0010 decision 3 is corrected**: the page decrypts the saved key once, only to say whether it is unreadable; it never shows it.

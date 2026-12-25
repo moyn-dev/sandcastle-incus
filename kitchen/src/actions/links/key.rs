@@ -91,9 +91,10 @@ pub async fn x_source() -> laravel::Result<XSource> {
     })
 }
 
-/// Every X key redaction must know: the deploy setting and the saved key, whichever is in effect.
-/// A saved key that cannot be decrypted is left out, and the X key shape in `redact` stands in
-/// for it (ADR-0010 decision 7): one warning, at most once an hour per process, never the value.
+/// Every X key redaction must know: the deploy setting and the saved key, whichever is in effect,
+/// each also as an agent that URL-decodes it would print it (`%2F` as `/`). A saved key that
+/// cannot be decrypted is left out, and the X key shape in `redact` stands in for it (ADR-0010
+/// decision 7): one warning, at most once an hour per process, never the value.
 pub async fn known() -> laravel::Result<Vec<String>> {
     let mut keys: Vec<String> = deploy_setting().map(|key| key.0).into_iter().collect();
     match stored().await? {
@@ -101,8 +102,32 @@ pub async fn known() -> laravel::Result<Vec<String>> {
         Ok(None) => {}
         Err(_) => warn_unreadable(),
     }
+    let decoded: Vec<String> = keys.iter().filter_map(|key| percent_decoded(key)).collect();
+    keys.extend(decoded);
 
     Ok(keys)
+}
+
+/// `key` with each `%XX` escape decoded, when it has one and decodes to UTF-8.
+fn percent_decoded(key: &str) -> Option<String> {
+    let bytes = key.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes.get(i + 1..i + 3).and_then(|pair| std::str::from_utf8(pair).ok());
+        match (bytes[i], hex.and_then(|pair| u8::from_str_radix(pair, 16).ok())) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                i += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+
+    String::from_utf8(out).ok().filter(|decoded| decoded != key)
 }
 
 /// Whether a saved key can be decrypted. The page asks this to say so; the value is dropped here.
@@ -213,7 +238,7 @@ pub async fn save(admin: &User, key: &XKey) -> laravel::Result<Checked> {
                 singleton: 1_i64,
                 bearer_token: key.expose(),
                 set_by_login: admin.login.as_str(),
-                set_at: laravel::now(),
+                set_at: checked_at.clone(),
                 checked_at: checked_at,
             }]),
             [XApiKey::singleton],

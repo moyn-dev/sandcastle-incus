@@ -17,9 +17,12 @@ fn admin_app() -> Application {
 async fn a_save_logs_who_and_the_outcome_and_never_the_key(app: Application) -> laravel::Result<()> {
     let (lines, _guard) = support::logs::capture();
     let ada = sign_in(&app, &Person::new("ada")).await;
-    let answers: [fn() -> client::HttpFake; 3] = [
+    let answers: [fn() -> client::HttpFake; 6] = [
         || client::fake().with("api.x.com/2/usage/tweets", 200),
         || client::fake().with("api.x.com/2/usage/tweets", 401),
+        || client::fake().with("api.x.com/2/usage/tweets", 402),
+        || client::fake().with("api.x.com/2/usage/tweets", 403),
+        || client::fake().with("api.x.com/2/usage/tweets", 429),
         || client::fake().with("api.x.com/2/usage/tweets", client::failed_connection()),
     ];
 
@@ -52,6 +55,9 @@ async fn a_save_logs_who_and_the_outcome_and_never_the_key(app: Application) -> 
         [
             r#""stored""#,
             r#""refused by X""#,
+            r#""stored without credit""#,
+            r#""refused by X""#,
+            r#""X asks to wait""#,
             r#""X did not answer""#,
             r#""deleted""#
         ],

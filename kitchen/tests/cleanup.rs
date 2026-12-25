@@ -1113,7 +1113,15 @@ async fn a_run_leaves_a_busy_box_alone_and_skips_when_sandcastle_does_not_answer
     let bob = User::find(record.user_id).await?.expect("bob");
     let project = Project::with("running", "Work: clean\n", t3_down());
     let processes = sc(&project);
-    app::actions::jobs::start(JobKind::Launch, &record.name()?, "moyn-dev", "kitchen", &bob).await?;
+    app::actions::jobs::start(
+        JobKind::Launch,
+        &record.name()?,
+        "moyn-dev",
+        "kitchen",
+        &bob,
+        record.audience(),
+    )
+    .await?;
 
     let run = run_now(&app).await?;
 

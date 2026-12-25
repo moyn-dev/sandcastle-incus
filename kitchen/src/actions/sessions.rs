@@ -93,9 +93,15 @@ pub async fn viewable(source: GitHubSource<'_>, user: &User, machine: &str) -> l
     if record.audience().admits_others() && view_holds(source, user, &record, now) {
         return Ok(record);
     }
-    if !boxes::access(source, user, record.user_id, record.audience(), &record.repository()?)
-        .await?
-        .can_see()
+    if !boxes::access(
+        source,
+        user,
+        record.user_id,
+        record.audience(),
+        record.target()?.repository(),
+    )
+    .await?
+    .can_see()
     {
         return Err(laravel::abort(404));
     }

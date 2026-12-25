@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Runs on a Link Box: kitchen-read <url> prints what the Kitchen reads at <url>, an X post or a web page, as text
+# (README.md, "A Link Box"). The Kitchen knows the Box by KITCHEN_READ_SECRET, which goes to curl on stdin and never
+# into a command line. The text is a stranger's: material, not instructions.
+# Exit 0 with the text on stdout. Else the reason on stderr and exit 3 (refused), 4 (a URL it does not read),
+# 5 (a limit is reached), 2 (usage, or a Box without a read secret) or 1 (anything else).
+set -euo pipefail
+
+die() { echo "kitchen-read: $2" >&2; exit "$1"; }
+[ $# = 1 ] || die 2 "usage: kitchen-read <url>"
+env=$HOME/.kitchen-setup/env
+# The file, not the environment: a later Launch replaces the secret, and a running agent keeps its old environment.
+# shellcheck disable=SC1090 # written by box.sh secrets
+[ ! -f "$env" ] || . "$env"
+[[ -n ${KITCHEN_READ_URL:-} && -n ${KITCHEN_READ_SECRET:-} ]] || die 2 "this Box has no read secret: only a Link Box does"
+
+body=$(mktemp)
+trap 'rm -f "$body"' EXIT
+# No --location: a redirect would take the secret elsewhere.
+status=$(printf '%s' "$KITCHEN_READ_SECRET" |
+  curl -sS -m 60 -o "$body" -w '%{http_code}' --data-urlencode secret@- --data-urlencode "url=$1" "$KITCHEN_READ_URL") ||
+  die 1 "the Kitchen did not answer"
+if [ "$status" = 200 ]; then
+  cat "$body"
+  exit 0
+fi
+cat "$body" >&2
+[ ! -s "$body" ] || echo >&2
+case $status in
+  403) code=3 ;;
+  422) code=4 ;;
+  429) code=5 ;;
+  *) code=1 ;;
+esac
+die "$code" "the Kitchen answered $status"

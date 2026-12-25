@@ -11,7 +11,7 @@ use laravel::auth::social::Token;
 use laravel::prelude::*;
 
 use crate::actions::boxes;
-use crate::actions::github::{self, GitHubSource};
+use crate::actions::github::{self, GitHubSource, RepositoryAccess};
 use crate::actions::membership::{self, Asked, Standing};
 use crate::models::{BoxRecord, User};
 
@@ -89,9 +89,12 @@ async fn ask(user: &User, record: &BoxRecord, token: TokenFrom<'_>) -> laravel::
         return Ok(refused);
     }
 
-    let repository = record.repository()?;
+    let target = record.target()?;
     let access = boxes::decide(user, record.user_id, record.audience(), async {
-        github::repository_access(&token.token(user).await?, &repository).await
+        match target.repository() {
+            Some(repository) => github::repository_access(&token.token(user).await?, repository).await,
+            None => Ok(RepositoryAccess::None),
+        }
     })
     .await?;
 

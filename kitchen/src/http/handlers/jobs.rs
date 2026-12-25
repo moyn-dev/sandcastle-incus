@@ -26,8 +26,14 @@ pub async fn show(
     let starter = User::find(job.user_id).await?.map(|user| user.login);
     let record = BoxRecord::first_where(BoxRecord::machine.eq(&job.machine)).await?;
     let target = match &record {
-        Some(record) => record.target()?,
-        None => LaunchTarget::from_words(job.repository()?, "repo", None)?,
+        Some(record) => target_props(&record.target()?),
+        // The record is gone: the job names the repository, or nothing for a Box for a link.
+        None => match job.repository()? {
+            Some(repository) => target_props(&LaunchTarget::from_words(repository, "repo", None)?.into()),
+            None => {
+                json!({ "label": job.machine, "noun": "link", "path": "/links", "github_url": "/links", "link": true })
+            }
+        },
     };
     let image = {
         let record = record.filter(|record| job.kind == JobKind::Launch && record.dockerfile_alias.is_some());
@@ -94,7 +100,7 @@ pub async fn show(
                 "failure": job.failure,
                 "waits_for": job.waits_for,
             }),
-            target => target_props(&target),
+            target => target,
             phases => phases,
             notes => lines_of(None),
             links => links.map(|links| links.shown()),
@@ -108,7 +114,11 @@ pub async fn show(
 async fn image_state(record: &BoxRecord, admin: bool) -> laravel::Result<Value> {
     let alias = record.dockerfile_alias.clone().unwrap_or_default();
     let fingerprint = record.dockerfile_fingerprint.clone().unwrap_or_default();
-    let rebuild = admin.then(|| format!("/{}/{}/image/rebuilds", record.owner, record.repo));
+    let rebuild = record
+        .target()?
+        .repository()
+        .filter(|_| admin)
+        .map(|repository| format!("/{repository}/image/rebuilds"));
     let catalog = match Catalog::read().await {
         Ok(catalog) => catalog,
         Err(error) => {

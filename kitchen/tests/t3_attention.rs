@@ -159,6 +159,7 @@ async fn a_tick_does_not_reach_a_box_that_is_being_stopped(app: Application) -> 
         "moyn-dev",
         "demo",
         &user("ada").await?,
+        record.audience(),
     )
     .await?;
     let processes = process::fake()

@@ -51,6 +51,9 @@ async fn put_key(app: &Application, admin: &TestResponse, key: &str) -> TestResp
 }
 
 /// X answers its usage endpoint with `status`, and the request carries `key`.
+/// What a request with an `/api/cli` token and no session gets from a web page.
+const CLI_REFUSED: u16 = 401;
+
 fn x_answers(status: u16) -> client::HttpFake {
     client::fake().with(USAGE, status).prevent_stray_requests()
 }
@@ -79,7 +82,8 @@ async fn the_key() -> laravel::Result<Option<String>> {
 
 #[laravel::test(app = admin_app)]
 async fn only_a_kitchen_admin_reaches_the_page(app: Application) -> laravel::Result<()> {
-    let http = client::fake().prevent_stray_requests();
+    // X would take the key, so only the refusals keep it out.
+    let http = x_answers(200);
     let bob = sign_in(&app, &Person::new("bob")).await;
 
     app.get("/admin/x-key").with_cookies_from(&bob).await.assert_forbidden();
@@ -97,11 +101,7 @@ async fn only_a_kitchen_admin_reaches_the_page(app: Application) -> laravel::Res
     // A Box that holds an admin's `/api/cli` token has no session, so the page is not its.
     let token = cli_token(&app, &ada()).await;
     let answer = put(&app, &token, "/admin/x-key", serde_json::json!({ "bearer_token": KEY })).await;
-    assert!(
-        !answer.status().is_success() && !answer.status().is_redirection(),
-        "{}",
-        answer.status()
-    );
+    assert_eq!(answer.status().as_u16(), CLI_REFUSED);
 
     http.assert_nothing_sent();
     app.assert_database_count("x_api_keys", 0).await;
@@ -272,6 +272,9 @@ async fn the_saved_key_wins_and_the_deploy_setting_is_the_fallback_after_delete(
     // Redaction knows both: the deploy setting stays in the env file.
     let known = Redactor::of_repository(&"moyn-dev/kitchen".parse()?).await?;
     assert_eq!(known.text(&format!("{KEY} {DEPLOY_KEY}")), "[secret] [secret]");
+    // And each as an agent that URL-decodes it prints it, glued where the X key shape misses it.
+    let decoded = KEY.replace("%2B", "+").replace("%2F", "/").replace("%3D", "=");
+    assert_eq!(known.text(&format!("zz{decoded}")), "zz[secret]");
 
     app.delete("/admin/x-key")
         .with_cookies_from(&ada)

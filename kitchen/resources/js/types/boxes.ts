@@ -24,12 +24,15 @@ export type ListPage =
     | '/tools'
     | '/tools?boxes=others';
 
-/** A Launch Target as the Kitchen shows it. `path` is its launch page, and its path on GitHub. */
+/** A Box's target as the Kitchen shows it. `path` is its launch page, and its path on GitHub. A link has
+ * no launch page of its own: `path` is the drafts, `github_url` the link itself. */
 export interface Target {
     label: string;
-    noun: 'repository' | 'issue' | 'pull request';
+    noun: 'repository' | 'issue' | 'pull request' | 'link';
     path: string;
     github_url: string;
+    /** A Box for a link (#613), which launches again only from a new preview of the link. */
+    link?: boolean;
 }
 
 /** What a stop through the Kitchen found on a Box. */

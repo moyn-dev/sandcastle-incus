@@ -8,6 +8,7 @@ use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::actions::github;
+use crate::actions::launch;
 use crate::actions::links::drafts::{self, Change, MAX_PROMPT};
 use crate::actions::links::prompt::Action;
 use crate::actions::links::{self, XSource};
@@ -89,6 +90,17 @@ pub async fn update(
         .ok_or_else(|| laravel::abort(404))?;
 
     Ok(Redirect::to(format!("/links/{id}")))
+}
+
+/// Launches the Box of the person's draft and shows the launch's job page. A refusal stays on
+/// the draft, with its sentence.
+pub async fn launch(Authenticated(user): Authenticated<User>, Params(id): Params<u64>) -> laravel::Result<Redirect> {
+    let draft = drafts::find(&user, id).await?.ok_or_else(|| laravel::abort(404))?;
+
+    Ok(match launch::start_link(&user, &draft).await? {
+        Ok(job) => Redirect::to(format!("/jobs/{}", job.id)),
+        Err(refused) => Redirect::to(format!("/links/{id}")).with("status", refused.to_string()),
+    })
 }
 
 pub async fn destroy(Authenticated(user): Authenticated<User>, Params(id): Params<u64>) -> laravel::Result<Redirect> {

@@ -1086,7 +1086,7 @@ async fn a_box_name_another_box_has_is_refused(app: Application) -> laravel::Res
     let record = BoxRecord::first_where(BoxRecord::machine.eq("bob-kitchen-7-7"))
         .await?
         .expect("the Box");
-    assert_eq!((record.user_id, record.repo.as_str()), (theirs.id, "7"));
+    assert_eq!((record.user_id, record.owner_and_repo()?.1.as_str()), (theirs.id, "7"));
     processes.assert_nothing_ran();
 
     Ok(())
@@ -1134,7 +1134,7 @@ async fn a_default_owner_box_whose_name_another_owners_box_has_is_refused(app: A
     let record = BoxRecord::first_where(BoxRecord::machine.eq("bob-acme-kitchen"))
         .await?
         .expect("the Box");
-    assert_eq!(record.owner, "acme");
+    assert_eq!(record.owner_and_repo()?.0, "acme");
     processes.assert_nothing_ran();
 
     Ok(())

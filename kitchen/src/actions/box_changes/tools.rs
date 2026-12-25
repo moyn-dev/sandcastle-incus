@@ -265,7 +265,12 @@ pub async fn overview(viewer: &mut Viewer<'_>, scope: Scope) -> laravel::Result<
         let box_state = last.as_ref().map(|observed| &observed.state);
         let cells: Vec<Cell> = parts.iter().map(|part| part.cell(box_state, &known)).collect();
         boxes.push(BoxTools {
-            repository: format!("{}/{}", record.owner, record.repo),
+            repository: {
+                let target = record.target()?;
+                target
+                    .repository()
+                    .map_or_else(|| target.to_string(), ToString::to_string)
+            },
             can_reach: row.reach,
             t3: box_state.map(|state| t3_of(state, newest_t3)),
             behind: cells.iter().filter(|cell| cell.status == Status::Behind).count(),
@@ -281,9 +286,8 @@ pub async fn overview(viewer: &mut Viewer<'_>, scope: Scope) -> laravel::Result<
     let repositories: Vec<(u64, String)> = seen
         .iter()
         .filter_map(|(record, _)| {
-            record
-                .github_repository_id
-                .map(|id| (id, format!("{}/{}", record.owner, record.repo)))
+            let repository = record.target().ok()?.repository()?.to_string();
+            record.github_repository_id.map(|id| (id, repository))
         })
         .collect();
     let image_history = super::images::history(&repositories).await?;

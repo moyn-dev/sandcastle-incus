@@ -98,16 +98,16 @@ const RULES: &[Rule] = &[
         replacement: "${head}[secret]",
     },
     Rule {
-        pattern: r"(?i)(?P<kind>bearer)(?P<sp>\s+)[A-Za-z0-9._~+/=%-]{16,}",
+        pattern: r"(?i)(?P<kind>bearer)(?P<sp>\s+|%20|\+)[A-Za-z0-9._~+/=%-]{16,}",
         replacement: "${kind}${sp}[secret]",
     },
     // Prefixes rare enough to need no word boundary, so a token glued to a word is still one:
     // GitHub's personal, OAuth, user-to-server, server-to-server and refresh tokens, Anthropic's
-    // keys, GitLab's, Tailscale's, and the secret a Box renews its GitHub token with. GitHub's
+    // keys, GitLab's, Tailscale's, and the secrets a Box renews its GitHub token and reads a link with. GitHub's
     // installation token is `GHS`, the shape `InstallationToken` takes from GitHub, so a token
     // the Kitchen handed a Box goes whole, to its last character.
     Rule {
-        pattern: r"(?:jot_at_[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+|GHS|gh[pousr]_[A-Za-z0-9]{20,}|kitchen_box_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|tskey-[A-Za-z0-9-]{20,})",
+        pattern: r"(?:jot_at_[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+|GHS|gh[pousr]_[A-Za-z0-9]{20,}|kitchen_box_[A-Za-z0-9]{20,}|kitchen_read_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|tskey-[A-Za-z0-9-]{20,})",
         replacement: "[secret]",
     },
     // Model providers: OpenAI (`sk-..`), Google (`AIza..`), xAI, Hugging Face; npm.
@@ -116,9 +116,11 @@ const RULES: &[Rule] = &[
         replacement: SECRET,
     },
     // X's app-only key (#613, ADR-0010 decision 6), also one the Kitchen cannot name: a run of
-    // `A`, then base64 with escapes such as `%2F` and `%3D`.
+    // `A`, then base64 with escapes such as `%2F` and `%3D`, or decoded as `+`, `/` and `=`. A
+    // base64 blob with 20 `A` in a row and then 20 more characters is hidden too: it garbles
+    // shown data and leaks nothing.
     Rule {
-        pattern: r"{B}A{20,}[A-Za-z0-9%._-]{20,}",
+        pattern: r"{B}A{20,}[A-Za-z0-9%._+/=-]{20,}",
         replacement: SECRET,
     },
     // Others a Box is likely to hold: 1Password service accounts, Slack, AWS access key ids.
@@ -260,7 +262,7 @@ impl Redactor {
     pub async fn of_box(record: &BoxRecord) -> laravel::Result<Self> {
         let given = given_secrets::of_box(&record.machine, record.created_at).await?;
 
-        Self::of(Some(&record.repository()?), given).await
+        Self::of(record.target()?.repository(), given).await
     }
 
     /// For the sessions in an archive: what the Box was given, for as long as the Kitchen keeps
@@ -276,7 +278,7 @@ impl Redactor {
         };
         // An archive outlives its repository's name. A name that is none has no secrets page, so
         // no stored value.
-        let repository = archive.repository().ok();
+        let repository = archive.repository().ok().flatten();
 
         Self::of(repository.as_ref(), given).await
     }
@@ -295,6 +297,7 @@ impl Redactor {
         let config = laravel::config();
         let launch = config.section::<Launch>();
         let proxy_key = launch.proxy_api_key.clone();
+        let link_proxy_key = launch.link_proxy_api_key.clone();
         let pull_token = launch.ghcr_pull_token.clone();
         // No Box gets the token, but a Launch's log holds what `op` says.
         let op_token = one_password::vault().map(|vault| vault.token().to_owned());
@@ -307,6 +310,7 @@ impl Redactor {
                 .into_iter()
                 .chain(stored.into_iter().map(|secret| secret.value.into_inner()))
                 .chain(proxy_key)
+                .chain(link_proxy_key)
                 .chain(pull_token)
                 .chain(op_token)
                 .chain(x_keys),

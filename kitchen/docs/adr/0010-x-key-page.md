@@ -38,8 +38,8 @@ instead, as the GitHub App's secrets are kept today.
    any part of it, not as a prop, a flash, old input, a log line or an
    error. The input is `type=password` with `autocomplete="new-password"`,
    the field is in `errors.dont_flash`, and the page offers no copy or
-   reveal. The status reads the row's plain columns only and never decrypts
-   the key, so it works when the key is unreadable.
+   reveal. The status reads the row's plain columns, and decrypts the key
+   once only to tell whether it is unreadable; the value goes nowhere.
 
 4. **X checks the key before it is stored.** The `PUT` trims the value and
    refuses an empty one or one with whitespace or a control character

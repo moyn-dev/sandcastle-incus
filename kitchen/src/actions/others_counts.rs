@@ -209,7 +209,7 @@ async fn counted(token: Token, user: &User) -> laravel::Result<Option<OthersCoun
     for record in records {
         boxes += usize::from(
             viewer
-                .lists(record.user_id, record.audience(), &record.target()?.repository)
+                .lists(record.user_id, record.audience(), record.target()?.repository())
                 .await?
                 .can_see(),
         );
@@ -220,7 +220,7 @@ async fn counted(token: Token, user: &User) -> laravel::Result<Option<OthersCoun
         if let Ok(repository) = archive.repository() {
             deleted += usize::from(
                 viewer
-                    .lists(archive.user_id, archive.audience(), &repository)
+                    .lists(archive.user_id, archive.audience(), repository.as_ref())
                     .await?
                     .can_see(),
             );
@@ -230,7 +230,7 @@ async fn counted(token: Token, user: &User) -> laravel::Result<Option<OthersCoun
     for job in jobs {
         running += usize::from(
             viewer
-                .lists(job.user_id, job.audience(), &job.repository()?)
+                .lists(job.user_id, job.audience(), job.repository()?.as_ref())
                 .await?
                 .can_see(),
         );
