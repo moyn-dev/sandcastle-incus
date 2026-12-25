@@ -18,6 +18,10 @@ decisions live in `docs/adr/`. Newest first.
   Alternative: keep start dating and lengthen the retry. Rejected, because the ages of allows and
   refusals would then differ from main for no gain. Test:
   `box_status::a_slow_refusal_holds_the_retry_from_its_answer`.
+- **An ask is dated after its token.** `asked` is taken right before the request to GitHub, not
+  before the token: a grant's renewal can wait under its lock, and a refusal asked after it was
+  dropped beside an allow another Box stored meanwhile. Same in `visibility`. Test:
+  `box_status::a_refusal_asked_after_a_slow_renewal_stands`.
 
 ## 2026-12-25: thieso2 chose A: decision 2 fails closed beside a teammate's status (#554)
 

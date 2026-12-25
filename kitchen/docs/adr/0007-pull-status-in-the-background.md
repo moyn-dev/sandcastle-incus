@@ -197,7 +197,9 @@ repositories' checks:
      review round found a new way for them to overwrite or hold back a
      teammate's shared result.
    - **Stored answers are ordered by when they were asked.** An answer keeps
-     when its ask started (`asked`), and `visibility::store` keeps it only when
+     when its request to GitHub started (`asked`), taken once the token is in
+     hand, so a grant's renewal before it never makes the answer look older
+     than it is. `visibility::store` keeps it only when
      no answer asked later is stored (compared and written under the lock
      `repository-access:<person>:<repo>:writing`). A slow allow never undoes a
      newer refusal, whichever ask or page made either. The answer is still

@@ -159,8 +159,10 @@ impl<'a> Viewer<'a> {
         if let Some(known) = self.answers.get(&key) {
             return Ok(*known);
         }
+        // The time is taken once the token is in hand, which may wait for a grant's renewal.
+        let token = self.token().await?;
         let asked_at = Timestamp::from(laravel::now());
-        let answer = github::repository_access(self.token().await?, repository).await?;
+        let answer = github::repository_access(token, repository).await?;
         if let Err(error) = store(self.user.id, repository, answer, asked_at).await {
             tracing::warn!(%repository, %error, "a repository access was not stored");
         }

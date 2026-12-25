@@ -339,13 +339,15 @@ async fn refresh(
     let lock = store.lock(&format!("{key}:refreshing"), REFRESH_LEASE_SECONDS.seconds());
     lock.get(|| async {
         let asked = task::timeout(REFRESH_DEADLINE_SECONDS.seconds(), async {
-            let asked_at = now();
             let token = match (token, asker) {
                 (Some(token), _) => token,
                 (None, Asker::Card) => GitHubSource::Mcp.token(&person).await?,
                 (None, Asker::Tick) => github::own_token_now(&person).await?.ok_or(GitHubTokenNeeded)?,
             };
             let repository = &record.target()?.repository;
+            // Taken once the token is in hand: a grant's renewal may wait under its lock, and an
+            // answer is ordered by when its request to GitHub started (ADR-0007).
+            let asked_at = now();
             let access = github::repository_access(&token, repository).await?;
             visibility::store(person.id, repository, access, asked_at).await?;
             if access < RepositoryAccess::Read {
