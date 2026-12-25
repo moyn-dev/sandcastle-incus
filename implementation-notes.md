@@ -15996,3 +15996,20 @@ ADR-0008 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
 - **Rule upsert.** Saving a rule for a subject that has one changes its target instead of a unique-key error. An owner subject is letters, digits and `-`; a repository subject must resolve on GitHub with the person's token, and its stored subject is GitHub's name in lower case.
 - **Any access change reconciles**, not only a lowering: a raise ends nothing (`within` holds) and costs one look at Boxes with link rows. The flash names the Boxes the Workstation had an `orchestration:operate` link to, read before the reconcile deletes those rows.
 - **The "Automatic" hint on the launch page** uses the existing first Box's `github_repository_id` when there is one, else the target's name as the page has it; a Box not launched yet has no GitHub id to match by, so a repository rule saved for a since-renamed repository may not match there until the Box exists.
+## 2026-12-25: the kitchen-e2e step for Workstations (#612)
+
+- **Where the Workstation runs.** A throwaway Machine `ws-e2e-612` in the Launch Project, made from
+  `kitchen-box-latest`, with this checkout's `sc` pushed to `/opt/ws-e2e/bin/sc`, and a scratch HOME and T3CODE_HOME
+  under `/tmp/ws-e2e-612`. The Box image already has T3 and node, the Machine resolves the Kitchen and trusts the
+  Tenant CA, and nothing on it is a real T3. The client has no T3, and installing T3 on the browser Machine would
+  download it on every run. The Machine is in the Launch Project, as `8f-try`'s is, because the Box image is there.
+- **Settings routes before R3.** The rules and the removal of a Workstation are driven through guessed routes
+  (`POST`/`DELETE /settings/workstations/rules`, `DELETE /settings/workstations/{W-n}`), each in one helper marked
+  `TODO(#612 R3)`, so they can be corrected in one place.
+- **Without HTTPS the step ends SKIP, not ok.** The harness has no Project Domain, so the Kitchen lists the Box with
+  `url: null` and refuses a pairing code with `409 not_running`. The step still checks the sign-up, the list, the
+  rule, the delete and the `401`, prints `NOT RUN` for the T3 half, and ends SKIP so that a run without a Project
+  Domain is never read as a pass of the links. Alternative: `ok` with `NOT RUN` lines, as `pages-f` does; rejected
+  because the links are the point of the step.
+- **One step, not one per row.** The rows share one Workstation and one Box, and one trap cleans them up on every
+  way out. Separate steps would each need their own sign-up and cleanup.
