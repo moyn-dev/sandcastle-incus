@@ -169,12 +169,15 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
             return Ok(last.clone());
         }
         // The launcher's allow is too old for another viewer's fresh status: nothing of GitHub is
-        // shown, and nothing is asked beside it (ADR-0007).
+        // shown, not even the title and issue state a webhook recorded, and nothing is asked
+        // beside it (ADR-0007).
         return Ok(hidden_if(
             false,
             true,
             BoxStatus {
                 stale: false,
+                issue_state: None,
+                title: None,
                 ..stale(None, record)
             },
         ));

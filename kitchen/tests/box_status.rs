@@ -398,12 +398,44 @@ async fn a_launcher_sees_a_coworkers_fresh_status_only_after_their_own_allow(app
     let asking = app.get(&path).with_cookies_from(&bob).await;
     asking
         .assert_json(json!({ "pull": null, "pulls": [], "checked_at": null }))
+        .assert_json(json!({ "title": null, "issue_state": null }))
         .assert_json(json!({ "refreshing": false, "github_hidden": true, "github_refused": false }));
     asking.assert_dont_see("Simulated pull request 12");
+    asking.assert_dont_see("Recorded title 12");
     app.travel(21.seconds());
     answered(&app, &bob, &path)
         .await
         .assert_json(json!({ "pull": { "number": 12, "checks": "failing" }, "github_hidden": false }));
+
+    Ok(())
+}
+
+/// A refusal's retry waits from GitHub's answer, not from when a slow ask started (ADR-0007): a
+/// refusal stored 12 seconds after its ask began holds Bob's card back for 30 seconds from then,
+/// so a quick retry beside another viewer's fresh status cannot fail for the whole Box.
+#[laravel::test(app = simulated_app)]
+async fn a_slow_refusal_holds_the_retry_from_its_answer(app: Application) -> laravel::Result<()> {
+    let bob = sign_in(&app, "bob").await;
+    let machine = boxed("bob", "pull", 12, "simulated/12").await?;
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(&machine))
+        .await?
+        .expect("a Box");
+    let path = format!("/boxes/{machine}/status");
+    let started = Timestamp::from(laravel::now());
+    app.travel(12.seconds());
+    visibility::store(
+        record.user_id,
+        &record.target()?.repository,
+        github::RepositoryAccess::None,
+        started,
+    )
+    .await?;
+
+    app.travel(19.seconds());
+    app.get(&path)
+        .with_cookies_from(&bob)
+        .await
+        .assert_json(json!({ "refreshing": false, "github_refused": true }));
 
     Ok(())
 }

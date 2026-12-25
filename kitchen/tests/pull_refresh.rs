@@ -263,6 +263,7 @@ async fn a_late_allow_never_undoes_a_newer_refusal(app: Application) -> laravel:
         let refusal = visibility::Stored {
             access: github::RepositoryAccess::None,
             at: Timestamp::from(laravel::now()),
+            asked: None,
         };
         store.put(&stored, &refusal, 7.days()).await?;
         slow.release().await?;

@@ -31,7 +31,12 @@ const WRITING_SECONDS: i64 = 10;
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Stored {
     pub access: RepositoryAccess,
+    /// When GitHub's answer was stored. A refusal's retry and an allow's age count from it.
     pub at: Timestamp,
+    /// When the ask that gave it started, which orders answers: an answer from an earlier ask
+    /// never replaces it. An answer stored before it was kept is ordered by `at`.
+    #[serde(default)]
+    pub asked: Option<Timestamp>,
 }
 
 impl Stored {
@@ -187,8 +192,8 @@ fn stored_key(user_id: u64, repository: &Repository) -> String {
 /// Keeps GitHub's answer to what the person may do with the repository, which a live ask with
 /// their token, started at `asked_at`, just gave. It replaces the answer stored before, a refusal
 /// among them, unless that one was asked for later: a slow allow never undoes a newer refusal
-/// (ADR-0007). The answer is dated when it was asked for, so an allow never counts as younger than
-/// GitHub's answer is.
+/// (ADR-0007). The answer is dated when it is stored, as before, so a refusal's retry waits from
+/// GitHub's answer, not from the start of a slow ask.
 pub async fn store(
     user_id: u64,
     repository: &Repository,
@@ -204,11 +209,15 @@ pub async fn store(
         .get(|| async {
             if stored(user_id, repository)
                 .await?
-                .is_some_and(|stored| stored.at > asked_at)
+                .is_some_and(|stored| stored.asked.unwrap_or(stored.at) > asked_at)
             {
                 return Ok(());
             }
-            let stored = Stored { access, at: asked_at };
+            let stored = Stored {
+                access,
+                at: Timestamp::from(laravel::now()),
+                asked: Some(asked_at),
+            };
             store.put(&key, &stored, STORED_DAYS.days()).await
         })
         .await

@@ -196,12 +196,18 @@ repositories' checks:
      tick judging by the launcher's own read, were built and dropped: each
      review round found a new way for them to overwrite or hold back a
      teammate's shared result.
-   - **Stored answers are ordered by when they were asked.** An answer is
-     dated when its ask started, and `visibility::store` keeps it only when no
-     answer asked later is stored (compared and written under the lock
+   - **Stored answers are ordered by when they were asked.** An answer keeps
+     when its ask started (`asked`), and `visibility::store` keeps it only when
+     no answer asked later is stored (compared and written under the lock
      `repository-access:<person>:<repo>:writing`). A slow allow never undoes a
-     newer refusal, whichever ask or page made either, and an allow never
-     counts as younger than GitHub's answer is.
+     newer refusal, whichever ask or page made either. The answer is still
+     dated (`at`) when it is stored, as on main, so a refusal's 30 s retry and
+     an allow's age count from GitHub's answer.
+   - **A hidden card hides the recorded title and issue state too.** Beside a
+     fresh shared status without the launcher's own allow under 80 s, the card
+     leaves out the title and issue state a webhook recorded, as well as
+     GitHub's fields: a title edited after the launcher lost the repository
+     never shows.
    - **Residual window**: a launcher who lost access sees a failing-check
      warning for at most 10 minutes after their last allow, and a fresh
      status on their card for at most 80 s after it. That is GitHub's last

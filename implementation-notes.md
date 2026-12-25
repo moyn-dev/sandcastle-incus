@@ -5,6 +5,20 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-25: Review of choice A: hidden title, answers dated when stored (#554)
+
+- **A hidden card hides the recorded title and issue state.** Beside a fresh shared status, a
+  launcher without an allow under 80 s got `github_hidden: true` with the record's title, which a
+  webhook keeps current, so a title edited after they lost the repository showed. The card now
+  leaves both out there. Test: `box_status::a_launcher_sees_a_coworkers_fresh_status_only_after_their_own_allow`.
+- **Answers are ordered by ask start but dated when stored.** Dating a refusal by its ask's start
+  let a slow refusal's 30 s retry end early, so a retry beside a teammate's fresh status could set
+  the Box-wide failure marker that main's cooldown prevented. `Stored` gains `asked` (serde default,
+  so stored answers still read) for ordering, and `at` is the store time again, as on main.
+  Alternative: keep start dating and lengthen the retry. Rejected, because the ages of allows and
+  refusals would then differ from main for no gain. Test:
+  `box_status::a_slow_refusal_holds_the_retry_from_its_answer`.
+
 ## 2026-12-25: thieso2 chose A: decision 2 fails closed beside a teammate's status (#554)
 
 - **What.** The access-only ask (`Asks::Access`, its lock `<key>:access`,
