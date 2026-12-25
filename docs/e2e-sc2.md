@@ -7000,6 +7000,7 @@ author's, at most seven days old, and links a public GitHub repository `$R`. Not
 | **56d** only its person | another person opening `/links/<n>` gets `404`, and their `/links` lists nothing of yours |
 | **56e** the key stays in the Kitchen | `grep -rF -f <(printenv KITCHEN_X_BEARER_TOKEN) /var/log/kitchen* storage/logs` on the Kitchen's Machine (the key never on a command line) finds nothing; no page prop holds it |
 | **56f** what it cost | the X developer console shows the posts this phase read; it matches one read for the post, one for the thread's first post, and the search's posts |
+| **56g** no shared volume (needs no X key) | on an install with this `sc`, `sc create <p>:nsv --no-shared-volumes --nesting --port 3773`, then `sc shared-volumes <p>:nsv --json`: `no_shared_volumes` is `true`, and `mounts` holds only `sc-platform` and `sc-keys` (both `readonly`) and the machine's own `scratch`. In the machine, `mountpoint -q /workspace` and `mountpoint -q /.sc/local` fail. `sc payload-sync`, `sc fix <p>:nsv` and `sc update --yes`, each followed by the same command, change nothing in `mounts`. `sc create <p>:x --no-shared-volumes --home-share` is refused and creates nothing. A machine created without the flag lists `workspace` and `sc-local` |
 
 ## Phase 39 — Personal jot access on Boxes (#388)
 

@@ -160,6 +160,7 @@ sc config set ssh-config off # opt out: by default sc c writes ~/.config/sandcas
 sc ssh-config dev           # print the Machine's ssh Host entry; --write stores it (and the Include in ~/.ssh/config)
 sc start dev / sc stop dev / sc restart dev      # aliases: up / down / reboot
 sc delete dev --yes                              # alias: del / rm
+sc shared-volumes dev --json  # which storage volumes it mounts (read-only; lists scratch too)
 sc fix dev                  # backfill maintenance fixups over SSH (idempotent)
 sc fix dev --only authorized-keys --check   # does this machine's sshd read the Tenant Authorized Keys from /.sc/keys? (one state + repair)
 sc p set-image work images:ubuntu/26.04/cloud          # project default image for sc create (unset-image clears); a NEW project gets one at creation: --image, else the tenant's default project's, else the install default (ubuntu 26.04 cloud)
@@ -342,6 +343,7 @@ a TTY; `SANDCASTLE_NO_UPDATE_NOTIFIER=1` silences them.
 | `sc dns …` / `sc trust …` / `sc ssh-key purge` | legacy local resolver / legacy tenant CA / known_hosts |
 | `sc tailscale …` | attach, detach, check the tenant sidecar |
 | `sc incus …` / `sc incus-infra …` | raw incus, scoped to the tenant's app / infra project |
+| `sc shared-volumes <machine>` | the storage volumes a machine mounts |
 | `sc payload-sync` / `sc update` | converge the `/.sc` platform payload / update CLI + sidecar |
 | `sc config set\|show\|unset` / `sc cloud-identity …` / `sc share …` | local config / GCP federation / storage shares |
 | `sc skill install\|status\|uninstall\|show` | install this skill for Claude Code / Codex |
