@@ -257,24 +257,18 @@ impl Hold {
                 .filter(|reset| *reset > now)
                 .unwrap_or(now + RATE_WAIT_SECONDS.seconds())
         };
-        if error.is::<Reserved>() {
-            // The hour's budget ends on its own, and an answer without its rate limit stops only
-            // the pass.
-            if let Some(quota) = spent.quota.filter(|quota| quota.kept()) {
-                self.wait_until(reset(quota.reset));
-            }
-            return;
-        }
         if let Some(limited) = error.downcast_ref::<RateLimited>() {
             self.wait_until(reset(limited.reset));
-            return;
+        } else if !error.is::<Reserved>() {
+            self.streak += 1;
+            let wait = FIRST_WAIT_SECONDS
+                .saturating_mul(1 << (self.streak - 1).min(10))
+                .min(LONGEST_WAIT_SECONDS);
+            self.wait_until(now + wait.seconds());
         }
-        self.streak += 1;
-        let wait = FIRST_WAIT_SECONDS
-            .saturating_mul(1 << (self.streak - 1).min(10))
-            .min(LONGEST_WAIT_SECONDS);
-        self.wait_until(now + wait.seconds());
-        // An answer before the failure that left only the reserve still holds until its reset.
+        // An answer that left only the reserve, the failing one included, holds until its reset.
+        // A stop without the rate limit in its answer stops only the pass: the hour's budget ends
+        // on its own.
         if let Some(quota) = spent.quota.filter(|quota| quota.kept()) {
             self.wait_until(reset(quota.reset));
         }
@@ -348,5 +342,22 @@ mod tests {
 
         assert_eq!(hold.until, Some(at(1200)), "the reset, not a minute's backoff");
         assert_eq!(hold.streak, 1);
+    }
+
+    #[test]
+    fn a_secondary_limit_at_the_reserve_waits_for_the_later_reset() {
+        let mut hold = Hold::default();
+        let spent = Spent {
+            requests: 1,
+            quota: Some(Quota {
+                remaining: 900,
+                limit: 5000,
+                reset: Some(at(1800)),
+            }),
+        };
+        let secondary = laravel::Error::from(RateLimited { reset: Some(at(60)) });
+        hold.failed(&secondary, spent, at(0));
+
+        assert_eq!(hold.until, Some(at(1800)), "the reserve's reset, not Retry-After");
     }
 }

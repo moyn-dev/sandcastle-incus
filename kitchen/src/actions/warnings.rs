@@ -40,7 +40,7 @@ use crate::actions::dashboard;
 use crate::actions::health::Health;
 use crate::actions::live::Live;
 use crate::actions::pull_status::{self, Checks, PullState, PullStatus};
-use crate::actions::visibility::{self, Viewer};
+use crate::actions::visibility::Viewer;
 use crate::models::{BoxId, BoxRecord, User, Warning, WarningKind};
 
 /// A row the tick has not seen for this long is not counted or listed: its Box stopped
@@ -102,61 +102,14 @@ fn shown_query(user: &User, now: Timestamp) -> db::Builder<Warning> {
         .filter(Warning::user_id.eq(user.id) & Warning::closed_at.is_null() & Warning::last_seen_at.ge(now - SHOWN_FOR))
 }
 
-/// The number of warnings not dismissed, for the navigation: the rows, without those of
-/// repositories GitHub refused the person ([`without_refused`]).
+/// The number of warnings not dismissed, for the navigation: one count of rows.
 pub async fn count(user: &User) -> laravel::Result<u64> {
     let now = Timestamp::from(laravel::now());
-    let rows = shown_query(user, now)
+
+    shown_query(user, now)
         .filter(Warning::dismissed_at.is_null())
-        .get()
-        .await?;
-
-    Ok(without_refused(user.id, rows).await?.len() as u64)
-}
-
-/// The rows without the pull requests of the person's Boxes whose repository GitHub's last answer
-/// to them refused, of any age, as each such Box's card shows them nothing of it
-/// (`pull_status::cached_for`). The refusal is looked up under the Box's own target, where the
-/// card's ask stores it, never under a pull request's url, which names the repository's new name
-/// after a rename. A row hides when such a Box's cached status lists its pull request, or its
-/// url is of that target. Rows stay as they are: access coming back shows them again. One
-/// answer is read per repository of the person's Boxes and one status per refused Box, and none
-/// without a pull request's row.
-async fn without_refused(user_id: u64, rows: Vec<Warning>) -> laravel::Result<Vec<Warning>> {
-    if !rows.iter().any(|row| row.kind == WarningKind::FailingPull) {
-        return Ok(rows);
-    }
-    let mut answers: HashMap<String, bool> = HashMap::new();
-    let mut repositories = BTreeSet::new();
-    let mut pulls = BTreeSet::new();
-    for record in BoxRecord::query().filter(BoxRecord::user_id.eq(user_id)).get().await? {
-        let repository = record.target()?.repository;
-        let name = repository.to_string().to_ascii_lowercase();
-        let denied = match answers.get(&name) {
-            Some(denied) => *denied,
-            None => {
-                let denied = visibility::denied(user_id, &repository).await?;
-                answers.insert(name.clone(), denied);
-                denied
-            }
-        };
-        if !denied {
-            continue;
-        }
-        if let Some(status) = pull_status::cached(&record).await? {
-            pulls.extend(status.pulls.into_iter().map(|pull| pull.url.to_ascii_lowercase()));
-        }
-        repositories.insert(name);
-    }
-
-    Ok(rows
-        .into_iter()
-        .filter(|row| {
-            row.kind != WarningKind::FailingPull
-                || !(pulls.contains(&row.subject)
-                    || repository_of(&row.subject).is_some_and(|repository| repositories.contains(&repository)))
-        })
-        .collect())
+        .count()
+        .await
 }
 
 /// The warnings the count counts, each with what the caches say of it now, and the number
@@ -165,8 +118,11 @@ async fn without_refused(user_id: u64, rows: Vec<Warning>) -> laravel::Result<Ve
 /// Boxes, so visibility and redaction are the Dashboard's.
 pub async fn shown(viewer: &mut Viewer<'_>) -> laravel::Result<Shown> {
     let now = Timestamp::from(laravel::now());
-    let rows = without_refused(viewer.user.id, shown_query(viewer.user, now).get().await?).await?;
-    let (dismissed, rows): (Vec<Warning>, Vec<Warning>) = rows.into_iter().partition(|row| row.dismissed_at.is_some());
+    let (dismissed, rows): (Vec<Warning>, Vec<Warning>) = shown_query(viewer.user, now)
+        .get()
+        .await?
+        .into_iter()
+        .partition(|row| row.dismissed_at.is_some());
     let seen = box_list::seen(viewer, View::Mine).await?;
 
     let mut threads: HashMap<u64, Vec<dashboard::DashboardThread>> = HashMap::new();
@@ -180,7 +136,7 @@ pub async fn shown(viewer: &mut Viewer<'_>) -> laravel::Result<Shown> {
     let mut pulls: BTreeMap<String, (Timestamp, PullStatus, &BoxRecord, bool)> = BTreeMap::new();
     if rows.iter().any(|row| row.kind == WarningKind::FailingPull) {
         for (record, access) in &seen {
-            let Some(status) = pull_status::cached_for(viewer.user.id, record).await? else {
+            let Some(status) = pull_status::cached(record).await? else {
                 continue;
             };
             let Some(checked_at) = status.checked_at else {
@@ -709,9 +665,7 @@ fn repository_of(url: &str) -> Option<String> {
 }
 
 /// The cached statuses hold GitHub's answers alone, each replacing the Box's last whole, so a
-/// status says how its pull requests stood at its `checked_at`, however old. A refusal of the
-/// repository changes no row: the readers hide it ([`without_refused`]), so access coming back
-/// finds the rows and their dismissals as they were.
+/// status says how its pull requests stood at its `checked_at`, however old.
 async fn observe_pulls(records: &[&BoxRecord]) -> laravel::Result<PullsSeen> {
     let mut seen = PullsSeen::default();
     let mut freshest: BTreeMap<String, (Timestamp, PullStatus)> = BTreeMap::new();

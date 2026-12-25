@@ -142,7 +142,10 @@ pub struct BoxStatus {
 pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<BoxStatus> {
     let store = cache::store(STORE)?;
     let key = key(record)?;
-    let answer = launchers_answer(viewer.user.id, record).await?;
+    let answer = match record.user_id == viewer.user.id {
+        true => visibility::stored(viewer.user.id, &record.target()?.repository).await?,
+        false => None,
+    };
     let denied = answer.is_some_and(|answer| answer.refuses());
     // An answer of another shape, from before a deploy, is no answer...
     let last: Option<BoxStatus> = store.get(&key).await.unwrap_or(None);
@@ -230,8 +233,7 @@ enum Asker {
     /// A card: its failure holds every card's next ask for [`RETRY_SECONDS`].
     Card,
     /// The `pull-refresh` tick: its failure is left to the tick's own backoff, so a card opened
-    /// after it asks at once, as it did before the tick (#554). It keeps its checks apart from
-    /// the cards' ([`checks_and_review`]).
+    /// after it asks at once, as it did before the tick (#554).
     Tick,
 }
 
@@ -266,7 +268,7 @@ async fn refresh(
                 if access < RepositoryAccess::Read {
                     return Ok(());
                 }
-                let status = asked(&token, person.id, &record, asker).await?;
+                let status = asked(&token, person.id, &record).await?;
                 if lock.refresh().await? {
                     store.put(&key, &status, 7.days()).await?;
                     store.forget(&failed_key(&key)).await?;
@@ -291,36 +293,9 @@ fn failed_key(key: &str) -> String {
     format!("{key}:failed")
 }
 
-/// The last status GitHub gave for the Box, from the cache alone: GitHub is not asked. Whatever
-/// shows it to a person reads [`cached_for`].
+/// The last status GitHub gave for the Box, from the cache alone: GitHub is not asked.
 pub async fn cached(record: &BoxRecord) -> laravel::Result<Option<BoxStatus>> {
     Ok(cache::store(STORE)?.get(&key(record)?).await.unwrap_or(None))
-}
-
-/// The last status GitHub gave for the Box, from the cache alone, as the card applies the
-/// launcher's refusal: `None` while `viewer` is its launcher and GitHub's last answer to them
-/// refused the repository, of any age. Another viewer gets the status, as the card shows it them.
-pub async fn cached_for(viewer: u64, record: &BoxRecord) -> laravel::Result<Option<BoxStatus>> {
-    if refused(viewer, record).await? {
-        return Ok(None);
-    }
-    cached(record).await
-}
-
-/// Whether the card leaves GitHub's fields out for `viewer` because GitHub refused them the
-/// repository: they launched the Box, and GitHub's last answer to them, of any age, is a refusal.
-async fn refused(viewer: u64, record: &BoxRecord) -> laravel::Result<bool> {
-    Ok(launchers_answer(viewer, record)
-        .await?
-        .is_some_and(|answer| answer.refuses()))
-}
-
-/// GitHub's last answer to the launcher for the Box's repository, when `viewer` is its launcher.
-async fn launchers_answer(viewer: u64, record: &BoxRecord) -> laravel::Result<Option<visibility::Stored>> {
-    match record.user_id == viewer {
-        true => visibility::stored(viewer, &record.target()?.repository).await,
-        false => Ok(None),
-    }
 }
 
 fn key(record: &BoxRecord) -> laravel::Result<String> {
@@ -351,7 +326,7 @@ fn stale(last: Option<BoxStatus>, record: &BoxRecord) -> BoxStatus {
     }
 }
 
-async fn asked(token: &Token, person: u64, record: &BoxRecord, asker: Asker) -> laravel::Result<BoxStatus> {
+async fn asked(token: &Token, person: u64, record: &BoxRecord) -> laravel::Result<BoxStatus> {
     let target = record.target()?;
     let repository = &target.repository;
     let own = match target.kind {
@@ -396,7 +371,7 @@ async fn asked(token: &Token, person: u64, record: &BoxRecord, asker: Asker) -> 
                 TargetKind::PullRequest(number) if answer.number == number => answer,
                 _ => pulls::pull(token, repository, answer.number).await?.unwrap_or(answer),
             };
-            let (checks, review) = checks_and_review(token, repository, &answer, asker).await?;
+            let (checks, review) = checks_and_review(token, repository, &answer).await?;
             learned.push(Learned::of(repository, &answer, Some(checks)));
             status_of(answer, checks, review)
         } else {
@@ -472,21 +447,14 @@ fn newest_first(answers: impl Iterator<Item = PullAnswer>) -> Vec<PullAnswer> {
 /// were still running or failed, or ten minutes passed. A check that is run again does not change
 /// the pull request, and a failure is what a person runs again: kept, it would hide the rerun's
 /// pass for ten minutes (#551). A pass is kept, so a failure after it shows once they are over.
-/// The tick keeps its answers apart from the cards' (#554): a card reuses only a pass a card
-/// fetched, as before the tick, and the tick only its own.
 async fn checks_and_review(
     token: &Token,
     repository: &Repository,
     answer: &PullAnswer,
-    asker: Asker,
 ) -> laravel::Result<(Checks, Review)> {
     let store = cache::store(STORE)?;
-    let prefix = match asker {
-        Asker::Card => "pull-checks",
-        Asker::Tick => "pull-checks-tick",
-    };
     let key = format!(
-        "{prefix}:{}#{}:{}:{}",
+        "pull-checks:{}#{}:{}:{}",
         repository.to_string().to_ascii_lowercase(),
         answer.number,
         answer.head.sha,

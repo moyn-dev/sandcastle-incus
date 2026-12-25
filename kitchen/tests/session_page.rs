@@ -4,9 +4,7 @@
 mod support;
 
 use app::actions::agent_sessions::index;
-use app::actions::github::RepositoryAccess;
 use app::actions::pull_status::{BoxStatus, Checks, Mergeable, PullState, PullStatus, Review};
-use app::actions::visibility;
 use app::models::{AgentSession, Archive, Verdict};
 use laravel::cache;
 use laravel::http::client;
@@ -611,26 +609,6 @@ async fn what_github_said_of_the_pull_request_is_shown_and_sent(app: Application
         (&state["state"], &state["checks"]),
         (&json!("closed"), &json!("failing"))
     );
-
-    // GitHub's last answer refuses Lena the repository: as on her Box's card, she sees nothing of
-    // the pull request, however fresh its cached status.
-    visibility::store(record.user_id, &record.target()?.repository, RepositoryAccess::None).await?;
-    let refused = app
-        .get(format!("/stats/sessions/{opened}"))
-        .with_cookies_from(&browser)
-        .await;
-    refused.assert_ok();
-    assert_eq!(refused.assert_inertia().prop("pull").expect("pull"), &json!(null));
-    refused.assert_dont_see("pull/8");
-
-    // Nor does the judge, whose answer Lena reads: it gets nothing of the pull request either.
-    let http = model(answer(
-        json!({"verdict": "unknown", "reason": "Not shown.", "at": null}),
-    ));
-    judge(&app, &browser, opened).await?;
-    let question = asked(&http);
-    assert!(evidence(&question).iter().all(|item| item["kind"] != "pull_state"));
-    assert!(!question.contains("pull/8"));
 
     Ok(())
 }

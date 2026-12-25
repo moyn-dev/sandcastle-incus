@@ -69,20 +69,11 @@ pub async fn subagents(session: &Counted) -> laravel::Result<Subagents> {
 
 /// What GitHub last said of the pull request this session worked on, and when, from the Box list's
 /// cache: GitHub is not asked. `None` for a session that sent nothing to GitHub, and for a deleted Box.
-/// It is what the Box's card shows `viewer`, or its launcher with `None` (the judge, whose answer
-/// the launcher reads): nothing while they launched the Box and GitHub last refused them its
-/// repository (`pull_status::cached_for`).
-pub async fn pull(
-    source: &Source,
-    session: &Counted,
-    viewer: Option<u64>,
-) -> laravel::Result<Option<(PullStatus, Option<Timestamp>)>> {
+pub async fn pull(source: &Source, session: &Counted) -> laravel::Result<Option<(PullStatus, Option<Timestamp>)>> {
     match source {
-        Source::Live(record) if session.reached_github() => {
-            Ok(pull_status::cached_for(viewer.unwrap_or(record.user_id), record)
-                .await?
-                .and_then(|status| Some((status.pull?, status.checked_at))))
-        }
+        Source::Live(record) if session.reached_github() => Ok(pull_status::cached(record)
+            .await?
+            .and_then(|status| Some((status.pull?, status.checked_at)))),
         _ => Ok(None),
     }
 }

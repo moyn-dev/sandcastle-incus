@@ -209,57 +209,9 @@ async fn a_refused_launcher_gets_no_status_and_no_warning(app: Application) -> l
     Ok(())
 }
 
-/// The tick kept Gil's failing pull request, and its warning counts. GitHub then stops letting
-/// Gil read the repository: the tick's next ask stores the refusal and keeps the cached status,
-/// as a card's does. From then on Gil sees nothing of the pull request, as on the card: the count
-/// leaves it out and the page lists nothing of it. The writer leaves its row as it is.
-#[laravel::test(app = simulated_app)]
-async fn a_refusal_after_a_kept_status_hides_its_warning_at_once(app: Application) -> laravel::Result<()> {
-    let gil = simulated_sign_in(&app, "gil-refresh", "moyn-dev/kitchen#12").await;
-    let record = boxed("gil-refresh", "gil-kitchen-12", "pull", 12, "simulated/12").await?;
-    let _processes = listed(&["gil-kitchen-12"], &[]).await;
-    app.tick("pull-refresh").await?;
-    app.travel(3.minutes());
-    app.tick("warnings").await?;
-    assert_eq!(warnings_count(&app, &gil).await, 1);
-    app.get("/warnings")
-        .with_cookies_from(&gil)
-        .await
-        .assert_inertia()
-        .equals("warnings.0.pull.number", 12)
-        .etc();
-
-    let gil = app
-        .post("/auth/simulate")
-        .form([
-            ("token", SIMULATE_TOKEN),
-            ("login", "gil-refresh"),
-            ("read", "moyn-dev/secret"),
-        ])
-        .await;
-    app.tick("pull-refresh").await?;
-    let stored = visibility::stored(record.user_id, &record.target()?.repository)
-        .await?
-        .expect("an answer");
-    assert!(stored.refuses());
-    assert!(
-        status_of("gil-kitchen-12").await?.is_some(),
-        "the failing status stays cached"
-    );
-
-    assert_eq!(warnings_count(&app, &gil).await, 0, "before the writer runs");
-    let page = app.get("/warnings").with_cookies_from(&gil).await;
-    page.assert_dont_see("Simulated pull request 12");
-    page.assert_inertia().equals("warnings", json!([])).etc();
-    app.tick("warnings").await?;
-    assert_eq!(warnings_count(&app, &gil).await, 0);
-
-    Ok(())
-}
-
 /// Ida dismissed her failing pull request's warning. GitHub refuses her the repository for a
 /// while, then lets her read it again, and the pull request still fails on the same commit. Her
-/// dismissal holds: a refusal hides the row from the readers and changes nothing stored.
+/// dismissal holds: a refusal changes no row.
 #[laravel::test(app = simulated_app)]
 async fn access_coming_back_keeps_a_dismissal(app: Application) -> laravel::Result<()> {
     let ida = simulated_sign_in(&app, "ida-refresh", "moyn-dev/kitchen#12").await;
@@ -304,65 +256,6 @@ async fn access_coming_back_keeps_a_dismissal(app: Application) -> laravel::Resu
         .assert_inertia()
         .equals("dismissed", 1)
         .etc();
-
-    Ok(())
-}
-
-/// Jo's Box targets `moyn-dev/kitchen-old`, and the repository was renamed: its cached status
-/// lists the pull request under its new name. GitHub refuses Jo the Box's target, which is where
-/// the card's ask stores the refusal, so neither the count nor the page shows the pull request.
-#[laravel::test(app = simulated_app)]
-async fn a_refusal_hides_a_renamed_repositorys_pull_request(app: Application) -> laravel::Result<()> {
-    let jo = simulated_sign_in(&app, "jo-refresh", "").await;
-    let user = User::first_where(User::login.eq("jo-refresh")).await?.expect("Jo");
-    create!(BoxRecord {
-        machine: "jo-kitchen-12",
-        user_id: user.id,
-        owner: "moyn-dev",
-        repo: "kitchen-old",
-        kind: "pull",
-        number: 12_u64,
-        branch: "fix",
-        title: "Recorded title 12",
-        launched_at: laravel::now(),
-    })
-    .await?;
-    let record = BoxRecord::first_where(BoxRecord::machine.eq("jo-kitchen-12"))
-        .await?
-        .expect("recorded");
-    let pull = pull_status::PullStatus {
-        number: 12,
-        url: "https://github.com/moyn-dev/kitchen-new/pull/12".into(),
-        title: "Renamed pull request".into(),
-        state: pull_status::PullState::Open,
-        checks: pull_status::Checks::Failing,
-        review: pull_status::Review::Required,
-        mergeable: pull_status::Mergeable::Unknown,
-        head_sha: "abc".into(),
-        updated_at: "2026-12-16T11:00:00Z".into(),
-    };
-    let status = pull_status::BoxStatus {
-        pull: Some(pull.clone()),
-        pulls: vec![pull],
-        issue_state: None,
-        title: None,
-        stale: false,
-        checked_at: Some(Timestamp::from(laravel::now())),
-        refreshing: false,
-        github_hidden: false,
-        github_refused: false,
-    };
-    let key = format!("box-status:{}:{}", record.machine, record.target()?);
-    cache::store("database")?.put(&key, &status, 1.hours()).await?;
-    app.tick("warnings").await?;
-    assert_eq!(warnings_count(&app, &jo).await, 1);
-
-    visibility::store(user.id, &record.target()?.repository, github::RepositoryAccess::None).await?;
-
-    assert_eq!(warnings_count(&app, &jo).await, 0);
-    let page = app.get("/warnings").with_cookies_from(&jo).await;
-    page.assert_dont_see("Renamed pull request");
-    page.assert_inertia().equals("warnings", json!([])).etc();
 
     Ok(())
 }
@@ -586,11 +479,13 @@ async fn a_tick_beside_a_cards_ask_is_a_second_card(app: Application) -> laravel
     Ok(())
 }
 
-/// The tick finds pull request 21's checks passing. They are run again and fail on the same
-/// commit, which changes nothing of the pull request. The first card Alice opens asks GitHub for
-/// the checks, as it did before the tick, and shows the failure: it reuses no answer of the tick.
+/// The tick and Alice's cards share pull request 21's checks, as two of her cards do. The tick
+/// finds them passing; they are run again and fail on the same commit. A card 30 seconds later
+/// reuses the pass, as a second card would, so the tick's next pass agrees with what the card
+/// showed. Once the pass is ten minutes old a card asks again and sees the failure, which the
+/// tick's next pass reads too: it never closes the warning the card's failure opened.
 #[laravel::test(app = live_app)]
-async fn a_card_never_reuses_the_ticks_checks(app: Application) -> laravel::Result<()> {
+async fn the_tick_and_a_card_share_their_checks(app: Application) -> laravel::Result<()> {
     let rerun_failed = Arc::new(AtomicBool::new(false));
     let failed = rerun_failed.clone();
     let _http = client::fake()
@@ -608,8 +503,8 @@ async fn a_card_never_reuses_the_ticks_checks(app: Application) -> laravel::Resu
     let alice = alice_through_github(&app).await;
     boxed("alice", "alice-kitchen-7", "issues", 7, "issues/7").await?;
     let _processes = listed(&["alice-kitchen-7"], &[]).await;
-    app.tick("pull-refresh").await?;
     let checks = |status: Option<pull_status::BoxStatus>| status.expect("kept").pull.expect("21").checks;
+    app.tick("pull-refresh").await?;
     assert_eq!(
         checks(status_of("alice-kitchen-7").await?),
         pull_status::Checks::Passing
@@ -618,11 +513,29 @@ async fn a_card_never_reuses_the_ticks_checks(app: Application) -> laravel::Resu
     rerun_failed.store(true, Ordering::SeqCst);
     app.travel(30.seconds());
     support::answered(&app, &alice, "/boxes/alice-kitchen-7/status").await;
+    app.tick("warnings").await?;
+    let after_card = warnings_count(&app, &alice).await;
+    app.travel(3.minutes());
+    app.tick("pull-refresh").await?;
+    app.tick("warnings").await?;
+    assert_eq!(
+        warnings_count(&app, &alice).await,
+        after_card,
+        "the tick undoes no card"
+    );
 
+    app.travel(10.minutes());
+    support::answered(&app, &alice, "/boxes/alice-kitchen-7/status").await;
     assert_eq!(
         checks(status_of("alice-kitchen-7").await?),
         pull_status::Checks::Failing
     );
+    app.tick("warnings").await?;
+    assert_eq!(warnings_count(&app, &alice).await, 1);
+    app.travel(3.minutes());
+    app.tick("pull-refresh").await?;
+    app.tick("warnings").await?;
+    assert_eq!(warnings_count(&app, &alice).await, 1, "the card's failure holds");
 
     Ok(())
 }

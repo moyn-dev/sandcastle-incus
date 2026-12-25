@@ -66,32 +66,53 @@ those guarantees re-derived.
    from a minute doubling to 30 minutes after any other failure (`5xx`, a
    timeout, a `401`). A wait is never shortened (`Hold::wait_until`), and a
    failure after an answer at the reserve waits for that answer's reset too,
-   when it is later than the backoff.
-6. **Readers apply the launcher's stored refusal as the card does; the
-   writer does not.** `pull_status::cached_for(viewer, record)` is the card's
-   check: when the viewer launched the Box and GitHub's last answer to them
-   (`visibility::stored`, under the Box's own target), of any age, refuses the
-   repository, it gives no status. The count and the Warnings page leave out a
-   pull request's row when a refused Box of the person lists it in its cached
-   status or the row's url is of that Box's target
-   (`warnings::without_refused`). The refusal is looked up under the Box's
-   target, never under the pull request's url, which carries a renamed
-   repository's new name. The session page (`/stats/sessions/{id}`) gives no
-   `pull`, and the session judge's evidence reads the status as the Box's
-   launcher would (`page::pull` with no viewer), since the launcher reads the
-   judge's answer. Another viewer gets what the card gives them. The Warnings
-   writer treats a refused Box as v0.96.0 does: rows and dismissals stay as
-   they are, so access coming back finds them unchanged. Without the readers'
-   filter, a status the tick kept before GitHub revoked access would stay
-   counted and listed, which v0.96.0 never showed without a card.
+   when it is later than the backoff. A rate limit's own wait does not
+   shorten it either: a secondary limit's `Retry-After` of 60 s in an answer
+   at the reserve waits for the reserve's reset.
+6. **Readers are as in v0.96.0.** The Warnings writer, count (one
+   `COUNT(*)`) and page, the session page and the session judge read the
+   cached status exactly as on main. The tick adds no reader filter and no
+   key of its own: its check answers share the cards' `pull-checks:` key, so
+   a card that fetched a failure and the tick reuse the same answer, as two
+   cards do.
 7. **Switch** `KITCHEN_PULL_REFRESH`, default on, read by the tick's `when`
    and by each pass. Nothing of the tick runs at boot.
 
+## Open decision: what the background refresh may show
+
+Awaiting the operator's confirmation. The baseline the tick is measured
+against: **every reader is in the state v0.96.0 would be in if the launcher's
+card had been open and asked at the tick's times.** Data the launcher was
+allowed to fetch, shown to the readers v0.96.0 shows a card's status to, is
+not a leak. Rounds 5 to 7 of PR #600 measured the tick against v0.96.0 with
+no card ever open instead, and added reader filters (refusal filters in the
+Warnings count, page and session page, the launcher's refusal on the judge's
+input, a separate `pull-checks-tick:` key). Each filter brought new blockers
+(dismissals, a renamed repository, a refused stopped Box hiding another Box's
+row, a teammate's judge losing evidence, the tick reusing an obsolete pass
+after a card saw the failure), and they are removed.
+
+Known limits under this baseline, each as in v0.96.0 with a card open:
+
+- A refusal after a tick read leaves the cached status visible to the same
+  readers as after a card read: the Warnings, the session page and the judge
+  show it until it ages out (7 days), as on main.
+- A session evaluation can carry pull request evidence that only the tick
+  fetched, also after a later refusal, as it carries a card's.
+- A card opened within 20 s (`FRESH_SECONDS`) of the tick's read shows the
+  tick's status without asking, as it shows another card's.
+- A card within 10 minutes of the tick's passing checks reuses that pass, and
+  the tick reuses a card's, as two cards share them. A rerun that fails on
+  the same commit shows when the pass is 10 minutes old.
+
+The things the baseline does not allow, and the tick does not do: a tick
+failure holds back no card (1), the tick never spends the launcher's reserve
+(4), and it uses only the launcher's own unexpired token (3).
+
 ## Consequences
 
-- The status, its key and its `checked_at` are as in v0.96.0. The Warnings and
-  the session page apply the launcher's refusal (6). No migration, no new key
-  for statuses, no legacy fallback.
+- The status, its key and its `checked_at` are as in v0.96.0, and so is every
+  reader (6). No migration, no new key, no legacy fallback.
 - A tick and a card asking at once are two cards: whoever takes the lock asks,
   the other asks nothing.
 - The busiest Box (its own pull request and ten follow-ups, 48 requests) has
@@ -106,24 +127,6 @@ those guarantees re-derived.
   first request of a launcher's next ask can be sent when the person has
   spent into the reserve themselves; its answer stops the tick.
 - An ask stopped at the reserve wastes the answers it had.
-- Statuses a refusal hid stay cached as on the card (7 days); every reader that
-  shows them to their launcher applies the refusal (6). Rows the refusal
-  hides stay open, and **Dismiss all** dismisses them too, so they stay
-  dismissed when access comes back. Anyone who may see a Box may ask for its
-  session's evaluation; the judge's evidence follows the launcher's refusal
-  whoever asks, so a teammate gets no pull request evidence while the
-  launcher is refused.
-- **The count's cost**: with no failing pull request's row it is the row
-  query alone. With one, it reads the person's Boxes, one stored answer per
-  repository of them and one cached status per refused Box. The Dashboard
-  stream builds a frame every second, so a person with 10 warnings of Boxes of
-  one repository costs 3 reads a second per stream (v0.96.0: one `COUNT(*)`).
-  The frame already reads more than that per Box.
-- **A rerun on the same commit**: the tick keeps its check answers under
-  `pull-checks-tick:`, apart from the cards' `pull-checks:`, so a card reuses
-  only a pass a card fetched, as in v0.96.0. The tick reuses its own pass for
-  10 minutes, so a rerun that fails on the same SHA can reach the Warnings up
-  to 10 minutes late when no card asks.
 - **Timing**: a Box is due 2 minutes after its last answer. Ahead of it, each
   four Boxes of other launchers whose GitHub takes the 60 s deadline cost a
   pass of about 59 s plus the gap to the next tick (up to 12 s), since no Box
@@ -137,9 +140,8 @@ those guarantees re-derived.
   the ask with `Reserved`.
 - **A stop after partial writes**: an ask stopped at the reserve keeps no
   status, but the check, review and recent-pull caches and the task outcomes
-  it wrote before the stop stay. They are GitHub's own answers; the check
-  and review answers are the tick's own (`pull-checks-tick:`), and the recent
-  pulls (40 s) and task outcomes are used as a card's would be.
+  it wrote before the stop stay. They are GitHub's own answers and are used
+  as a card's would be.
 - **Checks on private repositories**: the stock App grants neither `checks`
   nor `statuses`, so a pull request of a private repository has `checks: none`
   after the tick, as on the card. Adding those permissions to the manifest is
