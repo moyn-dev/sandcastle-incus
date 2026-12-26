@@ -337,6 +337,47 @@ pub async fn kept(box_id: u64) -> laravel::Result<Option<Job>> {
         .await
 }
 
+/// What a Link Box's card offers its launcher (decisions 21 and 27): GitHub's new-repository page,
+/// prefilled, and the repository the newest Keep that ended done pushed to.
+#[derive(Debug, Clone, Serialize)]
+pub struct Offer {
+    pub new_repository_url: String,
+    pub kept: Option<KeptIn>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct KeptIn {
+    pub repository: String,
+    pub url: String,
+}
+
+/// GitHub's description takes 350 characters.
+const DESCRIPTION_CHARS: usize = 300;
+
+pub async fn offer(record: &BoxRecord, link: &str) -> laravel::Result<Offer> {
+    let description: String = format!("Kept from a Link Box for {link}")
+        .chars()
+        .take(DESCRIPTION_CHARS)
+        .collect();
+    let query: String = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("name", &record.machine)
+        .append_pair("visibility", "private")
+        .append_pair("description", &description)
+        .finish();
+    let kept = kept(record.id)
+        .await?
+        .and_then(|job| job.kept_repository)
+        .map(|repository| KeptIn {
+            url: repository_url(&repository),
+            repository,
+        });
+
+    Ok(Offer {
+        new_repository_url: format!("{}/new?{query}", github_web()),
+        kept,
+    })
+}
+
 /// GitHub's page of a repository the Kitchen kept into.
 pub fn repository_url(repository: &str) -> String {
     format!("{}/{repository}", github_web())

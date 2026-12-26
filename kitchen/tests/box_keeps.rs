@@ -9,6 +9,7 @@ use laravel::process::{self, ProcessFake};
 use laravel::queue;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use serde_json::Value;
 
 const SIMULATE_TOKEN: &str = "e2e-shared-secret";
 const PROJECT: &str = "/sc/acme/boxes";
@@ -319,6 +320,95 @@ async fn a_launcher_without_a_github_token_goes_through_github(app: Application)
         .assert_redirect_to("/");
     processes.assert_nothing_ran();
     app.assert_database_count("box_jobs", 0).await;
+
+    Ok(())
+}
+
+fn card(rows: &Value, machine: &str) -> Value {
+    rows.as_array()
+        .and_then(|rows| rows.iter().find(|row| row["machine"] == json!(machine)))
+        .cloned()
+        .unwrap_or_else(|| panic!("no card for {machine} in {rows}"))
+}
+
+#[laravel::test(app = kitchen)]
+async fn the_launchers_link_box_card_offers_keep_and_says_where_it_was_kept(app: Application) -> laravel::Result<()> {
+    let _sc = sc("running");
+    let _queue = queue::fake();
+    let bob = sign_in(&app, "bob", &[]).await;
+    let record = bobs_link_box().await?;
+
+    let rows = app
+        .get("/?view=mine")
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .prop("boxes")
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        card(&rows, BOX)["keep"],
+        json!({
+            "new_repository_url": "https://github.com/new?name=bob-x-abc&visibility=private&description=Kept+from+a+Link+Box+for+https%3A%2F%2Fx.com%2Fi%2Fstatus%2F1870000000000000020",
+            "kept": null,
+        })
+    );
+
+    keep(&app, &bob, "moyn-dev/kept", "").await.assert_redirect();
+    let job = Job::first_where(Job::machine.eq(BOX)).await?.expect("a job");
+    let rows = app
+        .get("/?view=mine")
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .prop("boxes")
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        card(&rows, BOX)["keep"]["kept"],
+        Value::Null,
+        "a Keep that has not ended keeps nothing yet"
+    );
+
+    app::actions::jobs::end(&job, app::actions::jobs::End::done()).await?;
+    let rows = app
+        .get("/?view=mine")
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .prop("boxes")
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        card(&rows, BOX)["keep"]["kept"],
+        json!({ "repository": "moyn-dev/kept", "url": "https://github.com/moyn-dev/kept" })
+    );
+    assert_eq!(record.id, job.box_id.expect("the Box's ID"));
+
+    Ok(())
+}
+
+#[laravel::test(app = kitchen)]
+async fn a_keep_of_an_earlier_box_with_the_same_name_is_not_shown(app: Application) -> laravel::Result<()> {
+    let _sc = sc("running");
+    let _queue = queue::fake();
+    let bob = sign_in(&app, "bob", &[]).await;
+    let earlier = bobs_link_box().await?;
+    keep(&app, &bob, "moyn-dev/kept", "").await.assert_redirect();
+    let job = Job::first_where(Job::machine.eq(BOX)).await?.expect("a job");
+    app::actions::jobs::end(&job, app::actions::jobs::End::done()).await?;
+    BoxRecord::query().filter(BoxRecord::id.eq(earlier.id)).delete().await?;
+    bobs_link_box().await?;
+
+    let rows = app
+        .get("/?view=mine")
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .prop("boxes")
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(card(&rows, BOX)["keep"]["kept"], Value::Null);
 
     Ok(())
 }

@@ -5,9 +5,10 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::actions::archives;
+use crate::actions::box_keep;
 use crate::actions::boxes::Access;
 use crate::actions::github::{self, IssueState};
-use crate::actions::launch::LINK_KIND;
+use crate::actions::launch::{LINK_KIND, Target};
 use crate::actions::pairing;
 use crate::actions::sc;
 use crate::actions::visibility::{self, Viewer};
@@ -78,6 +79,8 @@ pub struct BoxRow {
     /// The Box's Link to, on the launcher's own rows alone: another person's Workstations are
     /// theirs.
     pub link_to: Option<LinkTo>,
+    /// Keep this, on the launcher's own Link Box alone (ADR-0008, decision 21).
+    pub keep: Option<box_keep::Offer>,
     /// Whether the Box's newest job is a launch that has not finished.
     #[serde(skip)]
     pub launching: bool,
@@ -319,8 +322,15 @@ pub async fn rows(
                 choice: record.link_to().word(),
                 workstation: own.resolve(&record).map(|workstation| workstation.name.clone()),
             });
+        let keep = match &target {
+            Target::Link(link) if record.user_id == viewer.user.id => {
+                Some(box_keep::offer(&record, link.url().as_str()).await?)
+            }
+            _ => None,
+        };
         boxes.push(BoxRow {
             link_to,
+            keep,
             id: record.box_id(),
             path: format!("{project}/{}", record.machine),
             target: target_props(&target),
