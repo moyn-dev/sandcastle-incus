@@ -123,7 +123,7 @@ vm_client() {
       export DEBIAN_FRONTEND=noninteractive
       command -v incus >/dev/null && command -v make >/dev/null && command -v jq >/dev/null || {
         apt-get update -q
-        apt-get install -y -q incus-client openssh-client curl ca-certificates git jq make dnsutils python3
+        apt-get install -y -q incus-client openssh-client curl ca-certificates git jq make dnsutils python3 zstd
       }
       command -v /root/.local/bin/mise >/dev/null || HOME=/root sh -c \"curl -fsSL https://mise.run | sh\"
       install -m 0755 /root/.local/bin/mise /usr/local/bin/mise

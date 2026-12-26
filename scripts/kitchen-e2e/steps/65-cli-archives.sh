@@ -65,6 +65,8 @@ arch_launcher() {
   client "rm -rf arch-dl && mkdir arch-dl"
   rc_of arch_sc arch-dl jar "box archive download $id -o arch-dl/a.tar.zst --json"
   has "$out" "rc=0" "sc box archive download"
+  # A client set up before zstd was in up.sh's list gets it here.
+  vmsh "incus exec client -- sh -c 'command -v zstd >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -q zstd >/dev/null'"
   rc_of client "zstd -t -q arch-dl/a.tar.zst && tar --zstd -tf arch-dl/a.tar.zst | grep -c '\.claude/projects/-e2e/e2e-session.jsonl'; zstd -dc arch-dl/a.tar.zst | grep -ac ghp_e2e || true"
   same "$out" $'1\n1' "the downloaded archive: the session, and the token, which is the Box's own files"
   local sum
