@@ -256,9 +256,9 @@ siblings_launch() {
   has "$out" "github: it does not reach docs, ghost." "the launch log: a sibling the launcher only reads, and one that does not exist"
   # Someone who administers the Box's own repository may read none of the siblings.
   browser "signin jar-admin e2e-admin -d admin=$GITHUB_ORG/kitchen -d issues=$GITHUB_ORG/kitchen#7" >/dev/null
-  rc_of browser "code jar-admin $job; code jar-admin /boxes/$SIBLING_BOX/terminal; code jar-admin /boxes/$SIBLING_BOX/sessions; code jar-admin /boxes/$SIBLING_BOX/log; page jar-admin '/boxes?view=others' | jq -c '[.props.boxes[] | select(.machine == \"$SIBLING_BOX\")] | length'"
+  rc_of browser "code jar-admin $job; code jar-admin /boxes/$SIBLING_BOX/terminal; code jar-admin /boxes/$SIBLING_BOX/sessions; code jar-admin /boxes/$SIBLING_BOX/log; page jar-admin '/?view=others' | jq -c '[.props.boxes[] | select(.machine == \"$SIBLING_BOX\")] | length'"
   same "$out" $'404\n404\n404\n404\n0' "the job, the terminal, the sessions, the log and the Box list for an admin of the repository"
-  rc_of browser "code jar-sibling $job; page jar-sibling /boxes | jq -c '[.props.boxes[] | select(.machine == \"$SIBLING_BOX\")] | length'"
+  rc_of browser "code jar-sibling $job; page jar-sibling '/?view=mine' | jq -c '[.props.boxes[] | select(.machine == \"$SIBLING_BOX\")] | length'"
   same "$out" $'200\n1' "the job and the Box list for the launcher"
   # A Launch without [github] takes the siblings from the next token and leaves the Box its launcher's alone.
   browser "signin jar-sibling e2e-sibling -d write=$GITHUB_ORG/kitchen,$GITHUB_ORG/studio -d issues=$GITHUB_ORG/kitchen#7 --data-urlencode kitchen_setup=$(printf '%q' $'[features]\n')" >/dev/null
@@ -296,7 +296,7 @@ terminal_page() {
 }
 
 # #296: read access shows a Box, write access reaches it.
-reach_of() { echo "page $1 '/boxes?view=others' | jq -c '[.props.boxes[] | select(.machine == \"$BOX\") | .reach]'"; }
+reach_of() { echo "page $1 '/?view=others' | jq -c '[.props.boxes[] | select(.machine == \"$BOX\") | .reach]'"; }
 terminal_read_only() {
   terminal_signin
   browser "signin reader e2e-reader -d read=$GITHUB_ORG/kitchen; signin writer e2e-writer -d write=$GITHUB_ORG/kitchen" >/dev/null

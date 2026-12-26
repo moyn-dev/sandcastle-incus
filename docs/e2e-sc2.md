@@ -5231,7 +5231,7 @@ post() { curl -sS -b "jar-$1" -c "jar-$1" -o /dev/null -w '%{http_code} %{redire
 | Step | PASS criteria |
 |---|---|
 | **20a** launch and toast | `post e2e-kitchen /$ORG/kitchen/issues/7` prints a redirect to `$K/jobs/<id>`; sign `e2e-kitchen` in again (the launch takes the person's grant from the session; the Box gets the Kitchen's installation token instead). While the job runs, `as e2e-kitchen "$K/?view=mine"` has `"job_toast":{"id":<id>,…,"state":"running"` (or `queued`). `as e2e-kitchen -H 'Accept: application/json' $K/jobs/<id>/state` prints JSON with that state. Poll it every 3 s: it ends `done` or `failed` (with simulated GitHub, `failed` in phase 4, as in 19d). The first page after the end has `"job_toast"` with the final state, or none when the poll saw the end; the page after that has `"job_toast":null` |
-| **20b** my Boxes | `as e2e-kitchen "$K/?view=mine"` has `"component":"Dashboard"`, `"view":"mine"` and one row with `"machine":"e2e-kitchen-kitchen-7"`, `"issue_state":"open"`, `"state":"running"`, `"path":"$P/e2e-kitchen-kitchen-7"` and a `"herdr_link":"herdr-add://sc/<P without its leading slash>/e2e-kitchen-kitchen-7"` |
+| **20b** my Boxes | `as e2e-kitchen "$K/?view=mine"` has `"component":"Dashboard"`, `"view":"mine"` and one row with `"machine":"e2e-kitchen-kitchen-7"`, `"state":"running"`, `"path":"$P/e2e-kitchen-kitchen-7"` and a `"herdr_link":"herdr-add://sc/<P without its leading slash>/e2e-kitchen-kitchen-7"`. `$K/boxes` answers `302 $K/?view=mine`. The row's `issue_state` is what a webhook recorded, so `null` with simulated GitHub: `as e2e-kitchen -H 'Accept: application/json' $K/boxes/e2e-kitchen-kitchen-7/status` has `"issue_state":"open"` once its first ask, which runs behind the answer, has ended (ask again for up to 30 s) |
 | **20c** others' Boxes | `as e2e-reader "$K/?view=others"` lists `e2e-kitchen-kitchen-7` with `"launcher":"e2e-kitchen"`. `as e2e-outsider "$K/?view=others"` lists no row and does not contain `e2e-kitchen-kitchen-7` |
 | **20d** jobs | `as e2e-reader $K/jobs` has `"component":"Jobs/Index"` and the launch's id under `"past"` (or `"running"`). `as e2e-outsider $K/jobs` does not contain `e2e-kitchen-kitchen-7` |
 | **20e** launch log | `as e2e-reader -o /dev/null -w '%{http_code} %{redirect_url}' $K/boxes/e2e-kitchen-kitchen-7/log` prints `302 $K/jobs/<id>` of the newest launch. The same for `e2e-outsider` prints `404`, and so does `$K/jobs/<id>/state` |
@@ -5776,10 +5776,10 @@ cli_parity`, `cargo test --test box_list` (the page, unchanged), and
 
 | Step | Run | PASS |
 |---|---|---|
-| `cli-list-a` | As alice: `sc box list --json`, then `sc box list`. | Both exit 0. `$MOCK_BOX` is in `.boxes` once, with `mine` and `reach` true. alice's `/boxes` page lists it too. The text list names it. |
+| `cli-list-a` | As alice: `sc box list --json`, then `sc box list`. | Both exit 0. `$MOCK_BOX` is in `.boxes` once, with `mine` and `reach` true. alice's Dashboard, `/?view=mine`, lists it too. The text list names it. |
 | `cli-list-b` | As alice: `sc box show $MOCK_BOX --json`, then `sc box log $MOCK_BOX`. | `.launch_job` is the job that `/boxes/$MOCK_BOX/log` redirects to. The log exits 0, shows `== 5. pairing`, ends with `The launch of Box $MOCK_BOX is done.`, and holds no `token=`. |
-| `cli-list-c` | As bob, who reads `acme/widgets`: `sc box list --others --json`, then `sc box show $MOCK_BOX --json`. | `$MOCK_BOX` is in bob's list with `mine` and `reach` false, and on bob's `/boxes?view=others` page. `sc box show` gives `{"reach":false,"pairing":null}`, and the pairing page answers bob `404`: no way into the Box either way. |
-| `cli-list-d` | As alice: `sc box list --deleted --json`. | The archive ids are the ones alice's `/boxes?view=deleted` page lists, in the same order. |
+| `cli-list-c` | As bob, who reads `acme/widgets`: `sc box list --others --json`, then `sc box show $MOCK_BOX --json`. | `$MOCK_BOX` is in bob's list with `mine` and `reach` false, and on bob's Dashboard, `/?view=others`. `sc box show` gives `{"reach":false,"pairing":null}`, and the pairing page answers bob `404`: no way into the Box either way. |
+| `cli-list-d` | As alice: `sc box list --deleted --json`. | The archive ids are the ones alice's Dashboard lists in `/?view=deleted`, in the same order. |
 
 ### 33b — Stop, delete and launch (`sc box launch, stop, delete`)
 
