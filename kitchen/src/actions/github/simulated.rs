@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::pulls::{CheckAnswer, CheckRun, Head, PullAnswer, ReviewAnswer};
-use super::{Issue, IssueState, Person, PullRequest, Repository, RepositoryAccess, ResolvedRepository, SameName};
+use super::{
+    GitRef, Issue, IssueState, Person, PullRequest, Repository, RepositoryAccess, ResolvedRepository, SameName,
+};
 use crate::models::TargetState;
 
 const ACCESS_PREFIX: &str = "simulated:";
@@ -116,6 +118,35 @@ pub async fn reach(own: &Repository) -> laravel::Result<Option<Vec<String>>> {
     cache::store(ROSTER)?.get(&reach_key(own)).await
 }
 
+/// Notes the refs a simulated Keep would have pushed to the repository (ADR-0008, decision 28),
+/// so simulated GitHub answers them from then on, as GitHub would after a push.
+pub async fn note_refs(repository: &Repository, refs: &[GitRef]) -> laravel::Result<()> {
+    cache::store(ROSTER)?
+        .put(&refs_key(repository), refs.to_vec(), (10 * 365).days())
+        .await
+}
+
+/// The branches and tags simulated GitHub answers for the repository: what a simulated Keep
+/// noted, else none for one the sign-in marks `empty`, else `main`.
+pub(crate) async fn refs(person: &SimulatedPerson, repository: &Repository) -> laravel::Result<Vec<GitRef>> {
+    troubled(repository).await?;
+    if let Some(noted) = cache::store(ROSTER)?.get(&refs_key(repository)).await? {
+        return Ok(noted);
+    }
+    if person.is_empty_repository(repository) {
+        return Ok(Vec::new());
+    }
+
+    Ok(vec![GitRef {
+        name: "refs/heads/main".to_owned(),
+        object: "5151515151515151515151515151515151515151".to_owned(),
+    }])
+}
+
+fn refs_key(repository: &Repository) -> String {
+    format!("simulated-github:refs:{}", repository.to_string().to_ascii_lowercase())
+}
+
 fn trouble_key(repository: &Repository) -> String {
     format!(
         "simulated-github:trouble:{}",
@@ -203,6 +234,13 @@ pub struct SimulatedPerson {
     /// Repositories that are forks, each with the repository it is a fork of (#458).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub forked: BTreeMap<Repository, Repository>,
+    /// Repositories that are private (ADR-0008, decision 28). Every other one is public.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub private: BTreeSet<Repository>,
+    /// Repositories with no branch and no tag. Every other one has `main`, unless a simulated
+    /// Keep noted what it would have pushed ([`note_refs`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub empty: BTreeSet<Repository>,
 }
 
 /// When simulated GitHub says a repository was created, unless a sign-in says otherwise: before
@@ -296,7 +334,23 @@ impl SimulatedPerson {
             id,
             repository: repository.clone(),
             created_at,
+            private: self.private.iter().any(|private| private.same_as(repository)),
         }
+    }
+
+    /// The repository with GitHub's id `id` among those the person or the sign-in names, as
+    /// `GET /repositories/{id}` answers the Kitchen's App.
+    pub fn by_id(&self, id: u64) -> Option<ResolvedRepository> {
+        self.repositories
+            .keys()
+            .chain(self.repository_ids.keys())
+            .map(|repository| self.named(repository))
+            .find(|resolved| resolved.id == id)
+    }
+
+    /// Whether the sign-in said the repository has no ref.
+    pub fn is_empty_repository(&self, repository: &Repository) -> bool {
+        self.empty.iter().any(|empty| empty.same_as(repository))
     }
 
     pub(super) fn file(&self, repository: &Repository, name: &str) -> Option<String> {

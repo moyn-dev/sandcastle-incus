@@ -34,6 +34,9 @@ use crate::models::User;
 /// one. A launcher-mode Box's own token pushes only where the App is (#407).
 /// `forked` holds `owner/name=upstream/name`: `owner/name` is a fork of `upstream/name`. A
 /// read-only launcher-mode Box pushes to its launcher's fork of its repository (#458).
+/// `private` holds `owner/name`: a repository that is private; every other one is public.
+/// `empty` holds `owner/name`: a repository with no branch and no tag; every other one has
+/// `main` (ADR-0008, decision 28).
 /// `token_minutes` (1 to 480) is how long the simulated sign-in's token lives, eight hours
 /// without it: a short one makes a launcher-mode grant due for a refresh (#409).
 #[laravel::input]
@@ -62,6 +65,8 @@ pub struct SimulatedSignIn {
     created: Option<String>,
     uninstalled: Option<String>,
     forked: Option<String>,
+    private: Option<String>,
+    empty: Option<String>,
     /// A CLI sign-in to approve as this person once they are signed in.
     cli_code: Option<String>,
     token_minutes: Option<i64>,
@@ -115,10 +120,14 @@ fn simulated_person(input: &SimulatedSignIn) -> Result<SimulatedPerson, String> 
         kitchen_setup: input.kitchen_setup.clone(),
         ..SimulatedPerson::default()
     };
-    for name in items(&input.unreviewed) {
-        person
-            .unreviewed
-            .insert(name.parse().map_err(|error| format!("{error}"))?);
+    for (list, names) in [
+        (&input.unreviewed, &mut person.unreviewed),
+        (&input.private, &mut person.private),
+        (&input.empty, &mut person.empty),
+    ] {
+        for name in items(list) {
+            names.insert(name.parse().map_err(|error| format!("{error}"))?);
+        }
     }
     for owner in items(&input.uninstalled) {
         if !valid_login(&owner.to_ascii_lowercase()) {

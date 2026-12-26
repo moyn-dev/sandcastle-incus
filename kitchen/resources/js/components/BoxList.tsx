@@ -13,6 +13,7 @@ import Age, { duration } from './Age';
 import BoxIcon from './BoxIcon';
 import { githubOf } from './cardGitHub';
 import JobStateTag from './JobStateTag';
+import KeepSheet from './KeepSheet';
 import LinkToSelect from './LinkToSelect';
 import Sparkline from './Sparkline';
 import T3Sheet from './T3Sheet';
@@ -343,6 +344,7 @@ function samplesOf(status: unknown) {
  */
 const Card = memo(function Card({ box, from, expired }: { box: HeldCard; from: ListPage; expired: boolean }) {
     const [open, setOpen] = useState(false);
+    const [keeping, setKeeping] = useState(false);
     // The relaunch dialog: `confirm` is set when a relaunch button opened it (#548).
     const [changes, setChanges] = useState<{ confirm: Confirm | null } | null>(null);
     const ask = (confirm: Confirm) => setChanges({ confirm });
@@ -452,6 +454,29 @@ const Card = memo(function Card({ box, from, expired }: { box: HeldCard; from: L
                     </div>
                 )}
                 {box.mine && box.link_to && <LinkToLine machine={box.machine} link={box.link_to} from={from} />}
+                {box.keep && (
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                        {box.keep.kept && (
+                            <span className="text-muted">
+                                Kept in <a href={box.keep.kept.url}>{box.keep.kept.repository}</a>
+                            </span>
+                        )}
+                        <button
+                            type="button"
+                            aria-haspopup="dialog"
+                            title={
+                                running
+                                    ? "Keep the Box's work in a repository of yours"
+                                    : 'Start the Box to keep its work'
+                            }
+                            className="rounded-md border border-accent bg-card px-2 py-1 text-xs font-semibold text-accent hover:bg-accent/10 disabled:cursor-not-allowed disabled:opacity-40"
+                            disabled={!running || busy}
+                            onClick={() => setKeeping(true)}
+                        >
+                            Keep this
+                        </button>
+                    </div>
+                )}
                 {box.work && (
                     <div className="text-xs text-muted">
                         {box.work === 'clean' ? 'work all pushed' : 'work not pushed'}
@@ -571,6 +596,9 @@ const Card = memo(function Card({ box, from, expired }: { box: HeldCard; from: L
                         sheet.reset();
                     }}
                 />
+            )}
+            {keeping && box.keep && (
+                <KeepSheet id={box.id} machine={box.machine} offer={box.keep} close={() => setKeeping(false)} />
             )}
             {changes && <BoxChanges box={box} confirm={changes.confirm} busy={busy} close={() => setChanges(null)} />}
         </article>

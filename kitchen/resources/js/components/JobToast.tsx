@@ -21,6 +21,11 @@ function said(job: ToastJob): [string, string] {
         if (job.state === 'done') return [`${box} is ready.`, 'pair and open it'];
         return [`Launching ${box} failed.`, 'see the log'];
     }
+    if (job.kind === 'keep') {
+        if (unfinished(job.state)) return [`Keeping ${box}…`, 'see the job'];
+        if (job.state === 'done') return [`${box} is kept.`, 'see the job'];
+        return [`Keeping ${box} failed.`, 'see the log'];
+    }
     const kind = job.kind === 'delete' ? 'Deleting' : 'Stopping';
     if (unfinished(job.state)) return [`${kind} ${box}…`, 'see the job'];
     if (job.state === 'done') return [`${kind} ${box} is done.`, 'see the job'];

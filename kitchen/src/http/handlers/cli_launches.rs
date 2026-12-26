@@ -131,6 +131,10 @@ pub(super) fn answered(launched: CliLaunch) -> laravel::Result<(StatusCode, Valu
             StatusCode::CONFLICT,
             &format!("Box {name} is being stopped. Try again when it has stopped."),
         ),
+        CliLaunch::BeingKept { name } => error(
+            StatusCode::CONFLICT,
+            &format!("Box {name} is being kept in a repository. Try again when that has ended."),
+        ),
         CliLaunch::BeingBaked { name } => error(
             StatusCode::CONFLICT,
             &format!(

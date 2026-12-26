@@ -6,6 +6,7 @@ pub mod box_changes;
 pub mod box_database;
 pub mod box_github;
 pub mod box_images;
+pub mod box_keep;
 pub mod box_list;
 pub mod box_stats;
 pub mod box_tar;

@@ -16731,6 +16731,109 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
   (the draft taken by the first request while the second waited) is a retry, not a `409`. `sc` puts
   `https://` in front of a host and path, so an article link without a scheme previews too.
 
+## 2026-12-26: Keep this, GitHub reads (#613, ADR-0008 decisions 22, 23 and 28)
+
+- **`private` is a field of `ResolvedRepository`** (`is_private()`), not a third value of
+  `github::resolve`'s answer: every maker of one (`resolve`, `resolve_for_app`, simulated GitHub)
+  reads it from the same answer, and the job's `GET /repositories/{id}` builds the same type. A
+  GitHub answer without the field counts as public, so a missing field never lets a push through.
+- **`GrantSource::repository_by_id` and `refs` take the App token** they ask with, minted by
+  `GrantSource::mint` for the one id, instead of minting inside: the POST and the job each mint a read
+  token once and ask twice with it, and the push phase asks again with the write token, as decision 24
+  says.
+- **Simulated refs**: a repository the sign-in marks `empty` has none, every other one has `main`, and a
+  simulated Keep notes what it would have pushed (`github::note_simulated_refs`, the cache, like
+  `note_reach`), which simulated GitHub answers from then on. So a second Keep into the same simulated
+  repository is refused as not empty, and a test can run the retry rule without a real push.
+  Alternative: a sign-in field per ref; rejected, the e2e and the tests only need empty or not.
+
+## 2026-12-26: Keep this, the request and the job (#613, ADR-0008 decisions 21 and 24 to 27)
+
+- **The `KeepLinkBox` payload is `{job, directory}`**, where decision 25 says the payload is the Job
+  alone. The person's `directory` (a path inside the Box, relative, checked by `KeepDirectory`) has to
+  reach the job, and storing it on `box_jobs` would add a column for one string the job reads once. It
+  is no secret and no token, so the rule the ADR protects (nothing to steal in the queue) still holds.
+- **The bundle script reports a refusal on stdout**, as one line `refused <word>` (`no-link`,
+  `directory`, `none`, `several`, `shallow`, `no-refs`, `bundle`), and lists the working trees it
+  found as `tree <path>` lines: `sc connect` exits `1` whatever the command's own exit was, so an exit
+  code cannot carry the reason. The Kitchen reads every line as the stranger's material it is: a word it
+  does not know is a failed job, never a guess.
+- **The secret scan reads every object of the fetched repository** (`git cat-file
+  --batch-all-objects --batch --unordered`), a superset of what the push sends: the set the push sends
+  needs `rev-list --objects` first, and scanning more can only refuse more. The needles are the Box's
+  given secrets and `KITCHEN_LINK_PROXY_API_KEY`, plain and as quoted for bash (`BoxSecrets`), through
+  one `aho-corasick` pass; values shorter than 8 characters are skipped, as `JobLog::redact` does.
+- **git and the Box's stderr are indented three spaces** and redacted before `JobLog::output`, so a
+  line a stranger's repository prints (`== 3. push`) cannot open a phase or decide an outcome.
+- **`box_keep::set_minute(seconds)`** (feature `testing` only) scales every deadline of the job, as
+  `terminal_socket::set_pace` does, so the deadline test runs in seconds. A release build has no such
+  function.
+- **The job tests run a stand-in `sc`** (`KITCHEN_SC_BIN`, a script `tests/keep_job.rs` writes, which
+  runs the Box's script with a scratch `HOME`) and real `git`, not `process::fake()`: the fake would also answer the job's own `git bundle`, `fetch` and
+  `cat-file`, which are what the tests check. `tests/fixtures/stand-in-git.sh` wraps real git and
+  writes each call's arguments and environment names, so a test can see that no token is on a command
+  line. The POST's tests do use `process::fake()`.
+- **A busy Box is a sheet error on `repository`**, and only `Refused::Directory` goes to `directory`:
+  the person can change the directory and nothing else of the Box.
+
+## 2026-12-26: Keep this, the card, the deploy and kitchen-mock (#613, ADR-0008 decisions 21, 27 and 28)
+
+- **The card's prop is one field, `keep`**, on the launcher's own Link Box row alone: `{new_repository_url, kept}`.
+  `box_keep::offer` builds GitHub's new-repository link with `url::form_urlencoded`; the description the ADR asks
+  for is `Kept from a Link Box for <link>`, cut to 300 characters (GitHub takes 350). "Keep this" is disabled while
+  the Box is not running, since the POST refuses that anyway.
+- **git is installed by its own script** (`kitchenGitScript`), run by the deploy after the service user and by
+  `sc-adm update` before it pushes the binary, so a failed install leaves the old Kitchen. It does nothing when
+  `/usr/bin/git` exists and refuses a Machine without `apt-get` with a sentence; the default image is Debian.
+- **kitchen-mock answers `409` for any repository with no ref**, not only one the seed marks `empty`: that is what
+  GitHub does, and it keeps the answer right after the first push. The seed's `empty: true` makes a repository
+  with no commit and takes no `branches`; a seed that says both, or neither, is refused.
+- **No runner step keeps a Link Box.** The ADR asks for one step of the Kitchen e2e. No step launches a Link Box
+  yet (Phase 56 is run by hand: a preview needs X's key or a public page, which the guard refuses on the VM's
+  private network), so Keep is Phase 56z, by hand, against kitchen-mock. The mock's half is covered by
+  `TestAnEmptyRepositoryIsFoundByIDAndTakesItsFirstPush`.
+
+## 2026-12-26: Keep this, review fixes (#613, ADR-0008 decisions 24 to 27)
+
+- **Every command of a Keep streams; none is run with `Process::run`.** `run()` buffers all of a
+  command's output, and the Box (bundle phase) and `git` (verify phase) print what a stranger's work
+  makes them print. `box_keep::streamed` starts the command `quietly`, hands each stdout chunk to a
+  reader that may stop it, keeps at most 64 KiB of stderr, and kills the process group past either.
+  The caps are 64 KiB of the Box's stdout (`BOX_PRINTS`) and 1 MiB of a `git`'s (`GIT_PRINTS`, enough
+  for `bundle list-heads` and `for-each-ref` of 500 refs); past one the job ends as an expected
+  failure, never `Err`, so the queue does not run it twice. `remove_bundle` reads nothing at all. The
+  framework's chunk channel is unbounded, so the bound holds because the readers are synchronous and
+  faster than the pipe, as `fetch_into`'s is; a reader that awaits per chunk would need another look.
+- **The workflow check keeps at most 21 distinct paths** (`Paths`, each cut at 4096 bytes) and kills
+  `git log` at the twenty-first, rather than counting all of them: the count would need the whole log,
+  which an octopus merge can make gigabytes long. The sentence then lists 20 and says "and more"
+  instead of "and N more".
+- **Refs are peeled with one `git cat-file --batch-check=%(objecttype)`** over `<ref>^{}` on stdin,
+  rather than `for-each-ref`'s `%(*objecttype)`, which peels one level only and would refuse a tag of a
+  tag of a commit, which `git log` takes.
+- **The real push is tested against `git http-backend` served by the test itself** (`git_server` in
+  `tests/keep_job.rs`, std's `TcpListener` and a CGI hand-off of about a hundred lines), not against
+  kitchen-mock. The mock needs Go, and the Kitchen's CI job sets up no Go; a Go test that rebuilt the
+  invocation would need the argument list kept in two languages. This way the test runs the Kitchen's
+  own `push_refs` with the real `git`, `prlimit` and cleared environment, and the server takes only
+  the Basic header of the minted token. The stand-in `git` runs the real push when `real-push` exists.
+- **Proxy and CA variables pass to the push alone**, by name (`PASSED_TO_PUSH`), read from the
+  Kitchen's environment at the call. Both cases of `https_proxy`, `all_proxy` and `no_proxy`
+  are passed, and `http_proxy` with it. curl ignores the upper-case `HTTP_PROXY`, which is
+  passed only for completeness. Many hosts set only the lower-case names, which the second
+  review found missing.
+- **The lists of a refusal say "and more" only when there is more.** The workflow check reads
+  one path past 20 before it stops, and the Box prints at most 21 working trees, so a
+  sentence with exactly 20 says no "and more", and 1,000 nested repositories under `~/link`
+  give the "several working trees" sentence instead of overflowing the 64 KiB cap.
+- **`Git` carries the repository's URL** for its own sentences, so a push that `git`'s own timeout
+  stops names the repository; before, it said "look at  before you keep again".
+- **Phase 1 runs both halves under one `within`**, so the check phase takes its one minute at most.
+- **A job that `begin` claimed and `Job::find` then lost is ended failed**, so it does not stay
+  running until `jobs::lost` gives it up. No test reaches it: the row would have to vanish between two
+  statements of one attempt.
+- **The card's "Kept in" is one query per frame** (`box_keep::kept_in`), the newest done Keep per
+  `box_id` among the launcher's own Link Boxes on the page, in place of a query per card.
 ## 2026-12-26: #613's link surface for a Workstation (#612)
 
 - **`preview_link` is refused for a Workstation**, at every access, and is not in its `tools/list`. It is not

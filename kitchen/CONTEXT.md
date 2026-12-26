@@ -101,6 +101,14 @@ secret, mounts no writable shared volume, and is its launcher's alone. It reads
 X with a **read secret**, which is good for that and nothing else, and fetches
 web pages itself.
 
+## Keep
+
+Pushing a Link Box's committed work to an empty private repository its
+launcher made on GitHub ("Keep this" on the card, ADR-0008 decisions 21 to
+28). The Kitchen runs the push with an App token for that one repository; the
+Box only makes a bundle and never gets a token. A Box for a repository has no
+Keep: its work goes to its own repository.
+
 ## Launch
 
 The act of making a Box for a Launch Target: create the Machine, hand it the

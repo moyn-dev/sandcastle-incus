@@ -51,6 +51,9 @@ type SeedRepo struct {
 	// ForkOf names the repository this one is a fork of, as owner/name: GitHub then answers fork: true with
 	// it as parent and source (#458). Empty is no fork.
 	ForkOf string `json:"fork_of,omitempty"`
+	// Empty is a repository with no commit, as GitHub makes one without a README (#613, Keep this):
+	// it has no branches, `git/matching-refs` answers 409, and a push makes its first refs.
+	Empty bool `json:"empty,omitempty"`
 }
 
 // SeedBranch is one commit on top of From (the default branch when empty) that writes Files.
@@ -175,8 +178,8 @@ func (s Seed) validate() error {
 		if parent, child, ok := strings.Cut(repo.ForkOf, "/"); repo.ForkOf != "" && (!ok || parent == "" || child == "" || strings.Contains(child, "/")) {
 			return fmt.Errorf("seed: %s: fork_of %q is not owner/name", repo.FullName, repo.ForkOf)
 		}
-		if len(repo.Branches) == 0 {
-			return fmt.Errorf("seed: %s has no branches", repo.FullName)
+		if repo.Empty != (len(repo.Branches) == 0) {
+			return fmt.Errorf("seed: %s must have branches, or be empty and have none", repo.FullName)
 		}
 		for login, permission := range repo.Access {
 			if !logins[strings.ToLower(login)] {

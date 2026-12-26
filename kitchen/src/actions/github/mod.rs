@@ -26,10 +26,12 @@ pub use self::accounts::account_type;
 pub use self::forks::{SameName, same_name};
 pub use self::rulesets::DefaultBranch;
 pub(crate) use self::rulesets::default_branch_for_app;
+pub(crate) use self::simulated::refs as simulated_refs;
 pub use self::simulated::{
     SimulatedPerson, access as simulated_access, left as simulated_left, note_reach as note_simulated_reach,
-    reach as simulated_reach, remember as remember_simulated, remembered as remembered_simulated,
-    set_access as set_simulated_access, set_member as set_simulated_member, set_trouble as set_simulated_trouble,
+    note_refs as note_simulated_refs, reach as simulated_reach, remember as remember_simulated,
+    remembered as remembered_simulated, set_access as set_simulated_access, set_member as set_simulated_member,
+    set_trouble as set_simulated_trouble,
 };
 pub use self::source::{GitHubSource, own_token_now};
 pub use self::target_state::target_state;
@@ -126,6 +128,7 @@ pub struct ResolvedRepository {
     id: u64,
     repository: Repository,
     created_at: Timestamp,
+    private: bool,
 }
 
 impl ResolvedRepository {
@@ -140,6 +143,11 @@ impl ResolvedRepository {
     /// When GitHub says the repository was created. Nothing from before then is its own.
     pub fn created_at(&self) -> Timestamp {
         self.created_at
+    }
+
+    /// Whether GitHub says the repository is private (ADR-0008, decision 22).
+    pub fn is_private(&self) -> bool {
+        self.private
     }
 }
 
@@ -289,6 +297,8 @@ struct Repo {
     id: u64,
     full_name: String,
     created_at: Timestamp,
+    #[serde(default)]
+    private: bool,
     permissions: Option<Permissions>,
 }
 
@@ -298,6 +308,7 @@ impl Repo {
             id: self.id,
             repository: self.full_name.parse()?,
             created_at: self.created_at,
+            private: self.private,
         })
     }
 }
@@ -327,6 +338,80 @@ pub(crate) async fn resolve_for_app(
     }
 
     Ok(Some(response.json::<Repo>()?.resolved()?))
+}
+
+/// The repository with GitHub's id `id`, asked with a token of the Kitchen's own App for it
+/// (`GET /repositories/{id}`), so a rename or a transfer follows the id (ADR-0008, decision 24).
+/// `None` when GitHub answers `404` or `410`.
+pub(crate) async fn repository_by_id_for_app(
+    installation_token: &str,
+    id: u64,
+) -> laravel::Result<Option<ResolvedRepository>> {
+    let response = client::get(format!("{}/repositories/{id}", api_url()))
+        .token(installation_token)
+        .accept("application/vnd.github+json")
+        .header("x-github-api-version", "2022-11-28")
+        .user_agent(&laravel::config().app.name)
+        .await?;
+    if matches!(response.status().as_u16(), 404 | 410) {
+        return Ok(None);
+    }
+    if hidden(&response)? {
+        return Err(laravel::Error::msg(format!(
+            "GitHub answered HTTP {} to the Kitchen's App about a repository",
+            response.status().as_u16()
+        )));
+    }
+
+    Ok(Some(response.json::<Repo>()?.resolved()?))
+}
+
+/// Every branch and tag of the repository, each with its object id (the tag object of an
+/// annotated tag, as GitHub reports it), asked with a token of the Kitchen's own App. GitHub's
+/// `409` for a repository with no commit counts as none.
+pub(crate) async fn refs_for_app(installation_token: &str, repository: &Repository) -> laravel::Result<Vec<GitRef>> {
+    #[derive(Deserialize)]
+    struct Answered {
+        #[serde(rename = "ref")]
+        name: String,
+        object: Object,
+    }
+    #[derive(Deserialize)]
+    struct Object {
+        sha: String,
+    }
+
+    let mut refs = Vec::new();
+    for kind in ["heads", "tags"] {
+        let response = client::get(format!("{}/repos/{repository}/git/matching-refs/{kind}", api_url()))
+            .token(installation_token)
+            .accept("application/vnd.github+json")
+            .header("x-github-api-version", "2022-11-28")
+            .user_agent(&laravel::config().app.name)
+            .await?;
+        if response.status().as_u16() == 409 {
+            continue;
+        }
+        if hidden(&response)? {
+            return Err(laravel::Error::msg(format!(
+                "GitHub answered HTTP {} to the Kitchen's App about the refs of {repository}",
+                response.status().as_u16()
+            )));
+        }
+        refs.extend(response.json::<Vec<Answered>>()?.into_iter().map(|answered| GitRef {
+            name: answered.name,
+            object: answered.object.sha,
+        }));
+    }
+
+    Ok(refs)
+}
+
+/// A branch or tag with the object it points at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitRef {
+    pub name: String,
+    pub object: String,
 }
 
 /// A file on the repository's default branch, read with a token of the Kitchen's own App for

@@ -295,13 +295,14 @@ async fn list_boxes(user: &User, workstation: &Workstation, args: &Value) -> lar
 }
 
 /// A launch, stop or delete job of one of this Workstation's Boxes, by the job's `box_id`. A build,
-/// rebuild or bake belongs to no Box.
+/// rebuild or bake belongs to no Box, and a Keep belongs to a Link Box, which no Workstation's
+/// list holds (ADR-0008, decision 4).
 async fn own_job(workstation: &Workstation, id: u64) -> laravel::Result<Job> {
     let not_yours = || laravel::Error::from(NotYours::Job(id));
     let job = Job::find(id).await?.ok_or_else(not_yours)?;
     let of_a_box = match job.kind {
         JobKind::Launch | JobKind::Stop | JobKind::Delete => true,
-        JobKind::Bake | JobKind::Rebuild | JobKind::Build => false,
+        JobKind::Bake | JobKind::Rebuild | JobKind::Build | JobKind::Keep => false,
     };
     let record = match job.box_id {
         Some(box_id) if of_a_box => BoxRecord::find(box_id).await?,

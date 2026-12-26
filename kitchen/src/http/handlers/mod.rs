@@ -4,6 +4,7 @@ pub mod archives;
 pub mod box_changes;
 pub mod box_github_grants;
 pub mod box_github_token;
+pub mod box_keeps;
 pub mod box_launch_history;
 pub mod box_links;
 pub mod box_list;

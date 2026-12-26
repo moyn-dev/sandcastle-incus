@@ -1,10 +1,11 @@
+use laravel::db;
 use laravel::model::model;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::actions::boxes::Audience;
-use crate::actions::github::Repository;
+use crate::actions::github::{GitRef, Repository};
 use crate::actions::launch::stored_repository;
 
 /// One piece of background work on a Box: a launch, a delete or a stop, or a bake of a Repository
@@ -52,6 +53,15 @@ pub struct Job {
     #[default]
     #[serde(skip)]
     pub by_writer: bool,
+    /// What a Keep job keeps into (ADR-0008, decision 24): GitHub's id of the repository and the
+    /// lower-case `owner/name` GitHub answered, for the card. `None` for every other job.
+    #[serde(skip)]
+    pub kept_repository_id: Option<u64>,
+    #[serde(skip)]
+    pub kept_repository: Option<String>,
+    /// The refs a Keep job pushes, written once the bundle is verified and before the push.
+    #[serde(skip)]
+    pub kept_refs: Option<KeptRefs>,
     /// Whether a Workstation's MCP access started the job (ADR-0009, decision 19), and which.
     /// `workstation_id` falls to `None` when that Workstation is removed; the job then fails.
     #[default]
@@ -79,6 +89,9 @@ pub enum JobKind {
     /// `machine` with a rebuild, so a repository has one build or rebuild at a time, and the
     /// Launches that miss meanwhile wait for it.
     Build,
+    /// Keep this (#613, ADR-0008 decisions 21 to 28): a Link Box's committed history pushed to
+    /// an empty private repository its launcher made.
+    Keep,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
@@ -110,6 +123,10 @@ impl Job {
         stored_repository(&self.owner, &self.repo)
     }
 }
+
+/// The refs a Keep job pushes, each with its object id.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, db::Json)]
+pub struct KeptRefs(pub Vec<GitRef>);
 
 /// A phase of a job's log: `== 4. box` and how it ended.
 #[model]

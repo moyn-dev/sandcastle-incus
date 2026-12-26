@@ -35,6 +35,14 @@ export interface ListedBox {
     herdr_link: string | null;
     /** The Box's Link to, on the person's own Boxes alone. */
     link_to?: BoxLinkTo | null;
+    /** Keep this, on the person's own Link Box alone (#613). */
+    keep?: KeepOffer | null;
+}
+
+/** What a Link Box's card offers its launcher: GitHub's new-repository page, prefilled, and where the newest Keep went. */
+export interface KeepOffer {
+    new_repository_url: string;
+    kept: { repository: string; url: string } | null;
 }
 
 /** A Box's Link to: its own choice, and the Workstation that links it now (`null` for none). */

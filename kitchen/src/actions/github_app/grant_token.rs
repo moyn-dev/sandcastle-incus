@@ -8,7 +8,7 @@ use laravel::time::{Timestamp, ToSpan};
 use super::box_token::{BoxRepository, BoxTokenRefused, launcher_access, mint};
 use super::grantable::GrantPermissions;
 use super::installations::{InstallationToken, Minted, Named, RepositoryReader, repository_reader};
-use crate::actions::github::{self, Repository, RepositoryAccess, ResolvedRepository, SimulatedPerson};
+use crate::actions::github::{self, GitRef, Repository, RepositoryAccess, ResolvedRepository, SimulatedPerson};
 use crate::models::User;
 
 const CONTENTS: &[(&str, &str)] = &[("contents", "read"), ("metadata", "read")];
@@ -143,6 +143,35 @@ impl GrantSource {
             token: minted.token,
             expires_at: minted.expires_at,
         }))
+    }
+
+    /// The repository with GitHub's id, asked with `token`, a token of the App for it: a rename
+    /// or a transfer follows the id. `None` when GitHub knows no such repository for the token.
+    pub async fn repository_by_id(
+        &self,
+        token: &InstallationToken,
+        id: u64,
+    ) -> laravel::Result<Option<ResolvedRepository>> {
+        if let Some(person) = &self.simulated {
+            return Ok(person.by_id(id));
+        }
+
+        github::repository_by_id_for_app(token.secret(), id).await
+    }
+
+    /// The repository's branches and tags, asked with `token`, a token of the App for it. A
+    /// repository with no commit has none.
+    pub async fn refs(&self, token: &InstallationToken, repository: &Repository) -> laravel::Result<Vec<GitRef>> {
+        if let Some(person) = &self.simulated {
+            return github::simulated_refs(person, repository).await;
+        }
+
+        github::refs_for_app(token.secret(), repository).await
+    }
+
+    /// Whether simulated GitHub answers this source.
+    pub fn is_simulated(&self) -> bool {
+        self.simulated.is_some()
     }
 
     async fn reader(&mut self, owner: &str) -> laravel::Result<Option<&RepositoryReader>> {

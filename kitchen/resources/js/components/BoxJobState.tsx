@@ -17,6 +17,7 @@ const UNDERWAY: Record<JobSummary['kind'], string> = {
     bake: 'baking',
     rebuild: 'rebuilding',
     build: 'building',
+    keep: 'keeping',
 };
 
 /** Whether the job is still to finish: the Box is busy and its list polls. */

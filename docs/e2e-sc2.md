@@ -7050,6 +7050,27 @@ Kitchen's own host, `$I` a name that resolves to a private address. Rows 56w and
 | **56w** Launch | **Launch** on the article's draft: the Box is `<login>-web-<10 characters>`, `source.md` holds the framed text of the article, and rows 56i, 56l and 56o hold for this Box |
 | **56x** the Box fetches | on that Box `curl -sL $A` works, and `kitchen-read $A` says `fetch this page on the Box`. Once each with Claude Code, Codex and agy: asked where more of the article comes from, the agent says it fetches pages itself and treats them as untrusted |
 
+### 56z and on: Keep this (step 5(b)) ⚠️ written, not yet run
+
+ADR-0008, decisions 21 to 28. Needs the Link Box of 56h or 56w, running, on a Kitchen at kitchen-mock (the group
+`mock` of the runner) whose GitHub App is installed on `acme`, and a mock seed that adds
+`{"full_name": "acme/kept-e2e", "empty": true, "access": {"alice": "admin"}}` and
+`{"full_name": "acme/kept-again", "empty": true, "access": {"alice": "admin"}}`. `$M` is the mock's address. No
+step of `scripts/kitchen-e2e.sh` launches a Link Box yet, so these rows are run by hand. **PASS:** every row.
+
+| Step | Do, and what must be observed |
+|---|---|
+| **56z** git on the Kitchen | after `sc-adm kitchen deploy`, `sc connect -q <Kitchen Machine> -- /usr/bin/git --version` answers; `sc-adm update` on a Kitchen deployed before Keep installs it too, before the new binary. A second deploy installs nothing |
+| **56z1** the sheet | on the launcher's Link Box card, **Keep this** opens a sheet whose link is `<GITHUB_URL>/new?name=<box>&visibility=private&description=Kept+from+a+Link+Box+for+…` and that says to add no README, licence or `.gitignore`. A Box for a repository has no **Keep this**; another person sees no card of the Link Box |
+| **56z2** refusals | each is the sheet's error, keeps what was typed and starts no job: `kept` (`Type the repository as owner/name.`), `acme/widgets` (`… has a branch or a tag already …`), a public repository (`… is not private …`), the directory `../x` (`The directory is a path inside ~/link …`), and any repository while the Box is stopped (`The Box is not running …`) |
+| **56z3** a Keep | in the Box: `cd ~/link && git init -q work && cd work && git commit -q --allow-empty -m first && git tag v1`. Keep `acme/kept-e2e`: the job page runs the phases `check`, `bundle`, `fetch`, `verify` and `push` and ends done; `curl -s $M/_mock/refs/acme/kept-e2e` lists `refs/heads/main` and `refs/tags/v1` at the Box's commits (`git rev-parse main v1^{}` there); `/_mock/pushes` has one push of `acme/kept-e2e`, by the App's installation token; the card says **Kept in acme/kept-e2e**, linked to `<GITHUB_URL>/acme/kept-e2e` |
+| **56z4** no token | the job log holds no `ghs_`; on the Box `grep -rl ghs_ ~/.kitchen-setup ~/link` prints nothing and `~/.kitchen-setup/keep.bundle` is gone; `/_mock/requests` shows no request from the Box's address with a token |
+| **56z5** again | Keep `acme/kept-e2e` once more: `… has a branch or a tag already …`, no job. **Keep this** stays on the card |
+| **56z6** workflow files | in a second tree `~/link/ci`, commit `.github/workflows/ci.yml`, then Keep `acme/kept-again` with the directory `ci`: the job fails in `verify` with `The work's history touches .github/workflows/ (.github/workflows/ci.yml) …` and what to do; `/_mock/refs/acme/kept-again` is still empty |
+| **56z7** several trees | with `work` and `ci` under `~/link`, Keep `acme/kept-again` without a directory: the job fails in `bundle` with `Several git working trees are under ~/link: ci, work. …`. With the directory `work` it ends done |
+| **56z7a** a tag of a tree | in `work`, `git tag the-tree HEAD^{tree}`, then Keep `acme/kept-again` with the directory `work`: the job fails in `verify` with `A branch or tag of the work points at no commit (refs/tags/the-tree) …`, in one attempt (the log has no "interrupted" line), and `/_mock/refs/acme/kept-again` is still empty. Remove the tag afterwards. A Box that prints more than 64 KiB while it bundles is stopped as an expected failure, which `cargo test --test keep_job` covers |
+| **56z8** simulated GitHub | on a Kitchen with `--simulate-github-token`, sign in at `/auth/simulate` with `admin`, `private` and `empty` naming `<org>/kept`, and Keep it: the job ends done, its log says `simulated GitHub: not pushed`, and a second Keep into `<org>/kept` is refused as not empty |
+
 ## Phase 39 — Personal jot access on Boxes (#388)
 
 The automated checks use dummy values. Run `cargo test --locked --test jot
