@@ -9,8 +9,8 @@ use crate::http::handlers::{
 use crate::http::handlers::{
     cli_archive_downloads, cli_archive_sessions, cli_archives, cli_box_deletes, cli_box_pairings, cli_box_sessions,
     cli_box_stops, cli_boxes, cli_cleanup, cli_cleanup_box_runs, cli_cleanup_mode, cli_cleanup_runs,
-    cli_dockerfile_rebuilds, cli_github_app, cli_job_list, cli_jobs, cli_jot, cli_launches, cli_me, cli_own_tokens,
-    cli_repository_secrets, cli_sign_in_polls, cli_sign_ins, cli_token_revocations, cli_tokens,
+    cli_dockerfile_rebuilds, cli_github_app, cli_job_list, cli_jobs, cli_jot, cli_launches, cli_links, cli_me,
+    cli_own_tokens, cli_repository_secrets, cli_sign_in_polls, cli_sign_ins, cli_token_revocations, cli_tokens,
 };
 use crate::http::handlers::{
     workstation_boxes, workstation_pairings, workstation_reports, workstation_sign_up_polls, workstation_sign_ups,
@@ -53,7 +53,13 @@ pub fn routes(route: &mut Router) {
     route.middleware(Authenticate::via::<CliTokens>()).group(|route| {
         route
             .post("/cli/launches", cli_launches::store)
-            .middleware(LimitBody::bytes(SMALL_BODY));
+            // A link's final prompt may hold 20,000 characters, escaped in JSON.
+            .middleware(LimitBody::bytes(128 * 1024));
+        route
+            .post("/cli/links", cli_links::store)
+            .middleware(LimitBody::bytes(SMALL_BODY))
+            // Reading the link and its summary's wait, under sc's 60 seconds.
+            .middleware(Timeout::after(50.seconds()));
         route.get("/cli/jobs", cli_job_list::index);
         route.get("/cli/jobs/{job}", cli_jobs::show);
         route.get("/cli/me", cli_me::show);

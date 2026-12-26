@@ -61,10 +61,17 @@ fn proxy(settings: &Launch) -> Result<(&str, &str), LinkRefused> {
     Ok((url, key))
 }
 
+/// The job of a draft's Launch, and whether this request started it.
+#[derive(Debug, Clone)]
+pub struct LinkLaunch {
+    pub job: Job,
+    pub started: bool,
+}
+
 /// Launches the Box for the person's draft: their Box for the link, else a new one. The draft is
 /// gone once the job is queued. A Box that has an unfinished job answers with that job, and the
 /// draft stays.
-pub async fn start(user: &User, draft: &LinkDraft) -> laravel::Result<Result<Job, LinkRefused>> {
+pub async fn start(user: &User, draft: &LinkDraft) -> laravel::Result<Result<LinkLaunch, LinkRefused>> {
     let config = laravel::config();
     let settings = config.section::<Launch>();
     if let Err(refused) = proxy(settings) {
@@ -85,7 +92,7 @@ pub async fn start(user: &User, draft: &LinkDraft) -> laravel::Result<Result<Job
     let name = record.name()?;
     let job = match jobs::start(JobKind::Launch, &name, "", "", user, Audience::LauncherAlone).await? {
         Start::Started(job) => job,
-        Start::Busy(job) => return Ok(Ok(job)),
+        Start::Busy(job) => return Ok(Ok(LinkLaunch { job, started: false })),
     };
 
     let at = laravel::time::Timestamp::from(laravel::now()).to_string();
@@ -119,7 +126,19 @@ pub async fn start(user: &User, draft: &LinkDraft) -> laravel::Result<Result<Job
     }
     drafts::remove(user, draft.id).await?;
 
-    Ok(Ok(job))
+    Ok(Ok(LinkLaunch { job, started: true }))
+}
+
+/// The unfinished job of the person's Box for the link `url`: a Launch takes the draft, so a
+/// retry of a launch whose answer was lost finds its job here.
+pub async fn under_way(user: &User, url: &str) -> laravel::Result<Option<Job>> {
+    let Some(record) = BoxRecord::first_where(BoxRecord::user_id.eq(user.id) & BoxRecord::link_url.eq(url)).await?
+    else {
+        return Ok(None);
+    };
+    Ok(jobs::unfinished(&record.machine)
+        .await?
+        .filter(|job| job.kind == JobKind::Launch))
 }
 
 /// The draft's title on one line, or the default.

@@ -7017,6 +7017,7 @@ need `KITCHEN_LINK_PROXY_API_KEY`, `KITCHEN_PROXY_URL`, and an `sc` and Box imag
 | **56j** read | in the Box `kitchen-read $P` prints the framed post; a second run spends no X post (developer console); a Web link answers `fetch this page on the Box` |
 | **56k** again | pasting `$P` and launching once more reuses the Box; the read secret changed |
 | **56l** only its person | another person sees the Box in no list, job or warning, and `/boxes/<box>/pairing` answers `404`; it is on no Workstation's list (`/api/workstation/boxes` with an "everything else" rule to that Workstation), and its pairing request answers `404` |
+| **56m2** from `sc` and MCP | `sc box launch $P` prints the preview on stderr (`Link: https://x.com/i/status/<id> (x)`, the framed title and summary, `Repositories: $R`) and opens the prompt in `$EDITOR`; save an edit and the job ends done, the Box's first thread has the edit. `sc box launch $P --yes` without a terminal launches with the Kitchen's prompt. `sc box launch https://github.com/<org>/<repo>/issues/<n> --detach` still launches that issue. MCP `preview_link` with `url: $P` answers `draft`, `url`, `about` (a frame whose marker starts `UNTRUSTED-`) and no word of the post; `launch_box` with a link never previewed answers `There is no preview of this link.` |
 | **56m** no key | without `KITCHEN_LINK_PROXY_API_KEY`, Launch answers the sentence that names it and creates nothing |
 
 ### 56n and on: the Box side of a Link Box (step 3) ⚠️ written, not yet run

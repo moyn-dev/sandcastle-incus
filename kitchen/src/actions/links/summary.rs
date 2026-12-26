@@ -75,8 +75,9 @@ pub fn parse(answer: &str) -> Option<Summary> {
     let start = answer.find('{')?;
     let end = answer.rfind('}')?;
     let value: Value = serde_json::from_str(answer.get(start..=end)?).ok()?;
-    let title = value["title"].as_str()?.trim();
-    let summary = value["summary"].as_str()?.trim();
+    let title = printable(value["title"].as_str()?);
+    let summary = printable(value["summary"].as_str()?);
+    let (title, summary) = (title.trim(), summary.trim());
     if title.is_empty() || title.chars().count() > MAX_TITLE || title.contains(['\n', '\r']) {
         return None;
     }
@@ -97,6 +98,14 @@ pub fn parse(answer: &str) -> Option<Summary> {
         summary: summary.to_owned(),
         repositories,
     })
+}
+
+/// `text` without control characters but line breaks and tabs: a stranger can ask the model for an
+/// escape sequence, which would rewrite the terminal `sc` prints the summary to.
+fn printable(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect()
 }
 
 /// `owner/name` as GitHub allows them: an owner of letters, digits and inner hyphens, a name of
@@ -120,6 +129,16 @@ pub fn is_repository_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn control_characters_never_reach_a_title_or_summary() {
+        let parsed = parse(
+            r#"{"title":"A \u001b[2Afaster\u0007 widget","summary":"Line one\nline \u009b two\r","repositories":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.title, "A [2Afaster widget");
+        assert_eq!(parsed.summary, "Line one\nline  two");
+    }
 
     #[test]
     fn the_object_asked_for_is_a_summary() {

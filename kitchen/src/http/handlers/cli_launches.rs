@@ -10,6 +10,7 @@ use crate::actions::workstations::{self, LinkChoice};
 use crate::actions::{owners, sc};
 use crate::config::github::GitHub;
 use crate::http::cli_json;
+use crate::http::handlers::cli_links;
 use crate::models::User;
 
 #[laravel::input]
@@ -41,6 +42,17 @@ pub async fn store(
     let thread = input
         .as_ref()
         .and_then(|input| FirstThread::given(input.message.as_deref(), input.title.as_deref(), input.model.as_deref()));
+
+    let more = input.as_ref().is_some_and(|input| {
+        input.new == Some(true)
+            || [&input.request_id, &input.title, &input.model, &input.link_to]
+                .iter()
+                .any(|given| given.as_deref().is_some_and(|given| !given.trim().is_empty()))
+    });
+    let message = input.as_ref().and_then(|input| input.message.as_deref());
+    if let Some((status, body)) = cli_links::launch(&user, typed, message, more).await? {
+        return Ok((status, Json(body)).into_response());
+    }
 
     let which = Which::parse(
         None,

@@ -11,12 +11,12 @@ import (
 )
 
 func newBoxLaunchCommand(config commandConfig, opts *rootOptions) *cobra.Command {
-	var detach, another bool
+	var detach, another, yes bool
 	var thread kitchenFirstThread
 	var linkTo string
 	command := &cobra.Command{
-		Use:   "launch <target>",
-		Short: "Launch the Box for a Launch Target and follow the launch",
+		Use:   "launch <target | link>",
+		Short: "Launch the Box for a Launch Target, or for an X post or article, and follow the launch",
 		Long: "Launch the Box for a Launch Target, as the Kitchen's Launch button does, and follow the launch " +
 			"until the Box is ready. The target is a GitHub URL, owner/repo, owner/repo#n, or an issue number " +
 			"of the clone you are in. Without --new it is your first Box for the target: one that is ready already " +
@@ -28,9 +28,14 @@ func newBoxLaunchCommand(config commandConfig, opts *rootOptions) *cobra.Command
 			"With --message the Box's first thread is yours, in place of the one that asks the agent to read " +
 			"the issue or pull request; a repository's Box starts it too. The Kitchen refuses a message for a " +
 			"Box that is ready or launching already. --link-to says which of your Workstations links the Box " +
-			"(auto: your rules decide; none: no Workstation); the Box keeps the choice at a relaunch.",
+			"(auto: your rules decide; none: no Workstation); the Box keeps the choice at a relaunch. " +
+			"The link of an X post or a web article launches a Box for the link (a Link Box, with no GitHub token): " +
+			"sc shows the Kitchen's preview (its title and summary are a model's reading of a stranger's text) and " +
+			"opens the proposed prompt in $VISUAL or $EDITOR; the saved text is the Box's first message. " +
+			"--yes launches with the Kitchen's prompt and --message with yours, without the editor.",
 		Example: "  sc box launch moyn-dev/widgets#3\n  sc box launch 3 --detach --json\n  sc box launch moyn-dev/widgets#3 --new\n" +
-			"  sc box launch moyn-dev/widgets#3 --message 'Fix the flaky test' --title 'Flaky test'\n  sc box launch moyn-dev/widgets#3 --link-to laptop",
+			"  sc box launch moyn-dev/widgets#3 --message 'Fix the flaky test' --title 'Flaky test'\n  sc box launch moyn-dev/widgets#3 --link-to laptop\n" +
+			"  sc box launch https://x.com/ada/status/1870000000000000020\n  sc box launch https://example.com/post --yes",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -44,6 +49,22 @@ func newBoxLaunchCommand(config commandConfig, opts *rootOptions) *cobra.Command
 			kitchen, err := kitchenFor(ctx, config)
 			if err != nil {
 				return err
+			}
+			if isWebLink(target) {
+				preview, ok, err := previewLink(ctx, kitchen, target)
+				if err != nil {
+					return err
+				}
+				if ok {
+					if another || thread.Title != "" || thread.Model != "" || cmd.Flags().Changed("link-to") {
+						return errors.New("--new, --title, --model and --link-to do not apply to a link: you have one Box per link")
+					}
+					fmt.Fprint(config.stderr, linkPreviewText(preview))
+					if thread.Message, err = linkPrompt(config, preview, thread.Message, yes); err != nil {
+						return err
+					}
+					target = preview.URL
+				}
 			}
 			var box kitchenBox
 			if thread.Message == "" && (thread.Title != "" || thread.Model != "") {
@@ -94,6 +115,7 @@ func newBoxLaunchCommand(config commandConfig, opts *rootOptions) *cobra.Command
 		},
 	}
 	command.Flags().BoolVar(&detach, "detach", false, "print the launch job and return without following it")
+	command.Flags().BoolVarP(&yes, "yes", "y", false, "for a link: launch with the Kitchen's prompt, without the editor")
 	command.Flags().BoolVar(&another, "new", false, "launch another Box for the target, beside the ones you have")
 	command.Flags().StringVar(&thread.Message, "message", "", "start the Box's first thread with this message, in place of the default one")
 	command.Flags().StringVar(&thread.Title, "title", "", "the title of that thread (default #<n>, PR #<n>, or the repository's name)")
