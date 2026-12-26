@@ -27,7 +27,7 @@ pub(super) enum Subject {
 }
 
 /// An archive's handle, `A-` and its row's id, as `/archives/{id}` names it.
-struct ArchiveRef(u64);
+pub(super) struct ArchiveRef(pub(super) u64);
 
 impl std::str::FromStr for ArchiveRef {
     type Err = ();
@@ -77,34 +77,56 @@ pub(super) async fn newest_deleted(query: db::Builder<Archive>) -> laravel::Resu
         .await
 }
 
-/// A Box with a record whose Machine is gone is read through its newest deleted archive, when it
-/// has one (a lost Box keeps its record).
-async fn gone_to_archive(record: &BoxRecord) -> laravel::Result<Option<Archive>> {
-    newest_deleted(Archive::query().filter(Archive::box_id.eq(record.id))).await
+/// Where a running Box's sessions are read when its Machine is gone.
+#[derive(Clone, Copy)]
+pub(super) enum Gone<'a> {
+    /// Through its newest deleted archive, when it has one (a lost Box keeps its record).
+    ToArchive,
+    /// Nowhere: a Workstation reads a Box's current lifetime alone. The error names what was typed.
+    Refused(&'a str),
+}
+
+impl Gone<'_> {
+    async fn archive_of(self, record: &BoxRecord) -> laravel::Result<Option<Archive>> {
+        match self {
+            Self::ToArchive => newest_deleted(Archive::query().filter(Archive::box_id.eq(record.id))).await,
+            Self::Refused(typed) => Err(super::workstation::NotYours::Box(typed.to_owned()).into()),
+        }
+    }
 }
 
 pub(super) async fn call(user: &User, name: &str, args: &Value) -> laravel::Result<Value> {
     match name {
-        "search_sessions" => search(user, args).await,
+        "search_sessions" => {
+            let mut viewer = Viewer::new(SOURCE, user);
+            let mut visible = Visible::of(&mut viewer).await?;
+            let mut answer = search(&mut visible, args).await?;
+            answer["github_error"] = json!(viewer.github_error());
+            Ok(answer)
+        }
         "session_export" => {
             let lines = stats_session_exports::jsonl_lines(SOURCE, user, &filters_of(args)?).await?;
-            Ok(json!({"sessions": lines.lines().count(), "limit": explorer::EXPORT_LIMIT, "jsonl": lines}))
+            Ok(export_answer(&lines))
         }
-        "list_sessions" => list(user, args).await,
-        "read_session" => read(user, args).await,
-        "session_prompts" => prompts(user, args).await,
+        "list_sessions" => list(user, subject(box_arg(args)).await?, Gone::ToArchive).await,
+        "read_session" => read(user, subject(box_arg(args)).await?, args, Gone::ToArchive).await,
+        "session_prompts" => prompts(user, subject(box_arg(args)).await?, args, Gone::ToArchive).await,
         _ => Err(laravel::abort(404)),
     }
 }
 
-async fn list(user: &User, args: &Value) -> laravel::Result<Value> {
-    let archive = match subject(box_arg(args)).await? {
+pub(super) fn export_answer(lines: &str) -> Value {
+    json!({"sessions": lines.lines().count(), "limit": explorer::EXPORT_LIMIT, "jsonl": lines})
+}
+
+pub(super) async fn list(user: &User, subject: Subject, gone: Gone<'_>) -> laravel::Result<Value> {
+    let archive = match subject {
         Subject::Archived(archive) => archive,
         Subject::Live(record) => {
             let record = sessions::viewable(SOURCE, user, &record.machine).await?;
             let listed = sessions::of_box(&record).await?;
             match listed.state {
-                BoxState::Absent => match gone_to_archive(&record).await? {
+                BoxState::Absent => match gone.archive_of(&record).await? {
                     Some(archive) => archive,
                     None => return Ok(json!(listed)),
                 },
@@ -133,10 +155,10 @@ async fn list(user: &User, args: &Value) -> laravel::Result<Value> {
     }))
 }
 
-async fn read(user: &User, args: &Value) -> laravel::Result<Value> {
+pub(super) async fn read(user: &User, subject: Subject, args: &Value, gone: Gone<'_>) -> laravel::Result<Value> {
     let agent = agent_of(args)?;
     let from = args["from"].as_u64();
-    let archive = match subject(box_arg(args)).await? {
+    let archive = match subject {
         Subject::Archived(archive) => archive,
         Subject::Live(record) => {
             let record = sessions::viewable(SOURCE, user, &record.machine).await?;
@@ -154,7 +176,7 @@ async fn read(user: &User, args: &Value) -> laravel::Result<Value> {
             let native = sessions::native_named(Some(agent.word()))?;
             let read = sessions::on_box_from(&record, native, id, from).await?;
             match read.state {
-                BoxState::Absent => match gone_to_archive(&record).await? {
+                BoxState::Absent => match gone.archive_of(&record).await? {
                     Some(archive) => archive,
                     None => return Ok(json!(read)),
                 },
@@ -178,16 +200,16 @@ async fn read(user: &User, args: &Value) -> laravel::Result<Value> {
     }))
 }
 
-async fn prompts(user: &User, args: &Value) -> laravel::Result<Value> {
+pub(super) async fn prompts(user: &User, subject: Subject, args: &Value, gone: Gone<'_>) -> laravel::Result<Value> {
     let agent = agent_of(args)?;
-    let archive = match subject(box_arg(args)).await? {
+    let archive = match subject {
         Subject::Archived(archive) => archive,
         Subject::Live(record) => {
             let record = sessions::viewable(SOURCE, user, &record.machine).await?;
             // A running Box's prompts are what the index read from its capture.
             match crate::actions::archives::capture_of(&record).await? {
                 Some(capture) => capture,
-                None => gone_to_archive(&record).await?.or_abort(404)?,
+                None => gone.archive_of(&record).await?.or_abort(404)?,
             }
         }
     };
@@ -222,11 +244,11 @@ async fn indexed_session(
     Ok((session, source))
 }
 
-async fn search(user: &User, args: &Value) -> laravel::Result<Value> {
+/// The explorer's list over `visible`, which is all a caller may see: the filters narrow it and
+/// nothing is taken out after the query, so the totals and pages count no other session.
+pub(super) async fn search(visible: &mut Visible, args: &Value) -> laravel::Result<Value> {
     let filters = filters_of(args)?;
-    let mut viewer = Viewer::new(SOURCE, user);
-    let mut visible = Visible::of(&mut viewer).await?;
-    let listing = explorer::list(&mut visible, &filters).await?;
+    let listing = explorer::list(visible, &filters).await?;
     let ids: Vec<u64> = listing.sessions.iter().map(|row| row.id).collect();
     let found = AgentSession::query().filter(AgentSession::id.is_in(ids)).get().await?;
     let archives = Archive::query()
@@ -247,7 +269,6 @@ async fn search(user: &User, args: &Value) -> laravel::Result<Value> {
         })
         .collect::<laravel::Result<Vec<_>>>()?;
     answer["sessions"] = json!(rows);
-    answer["github_error"] = json!(viewer.github_error());
 
     Ok(answer)
 }
@@ -301,7 +322,7 @@ fn indexed(archive: &Archive) -> &'static str {
 
 /// The explorer's filters from the tool's arguments: each named as in the page's query string,
 /// numbers as their text.
-fn filters_of(args: &Value) -> laravel::Result<SessionFilters> {
+pub(super) fn filters_of(args: &Value) -> laravel::Result<SessionFilters> {
     let fields: Map<String, Value> = args
         .as_object()
         .into_iter()

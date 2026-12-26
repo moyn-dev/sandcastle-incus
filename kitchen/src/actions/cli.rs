@@ -479,7 +479,7 @@ async fn keep_choice(user: &User, name: &BoxName, choice: LinkChoice) -> laravel
 
 /// A Box that is ready or launching already would not get the launcher's first thread. The Box a
 /// retried request made got it from the first try.
-fn keeping_threads(launched: CliLaunch, with_thread: bool) -> CliLaunch {
+pub(crate) fn keeping_threads(launched: CliLaunch, with_thread: bool) -> CliLaunch {
     match launched {
         CliLaunch::Box { name, found, .. } if with_thread && found != Found::ByRequest => {
             CliLaunch::KeepsItsThreads { name }
@@ -501,7 +501,7 @@ async fn forget_refused(token: &CliToken, refused: &Token) -> laravel::Result<()
     Ok(())
 }
 
-fn under_way(job: &Job, name: BoxName, target: LaunchTarget, found: Found, started: bool) -> CliLaunch {
+pub(crate) fn under_way(job: &Job, name: BoxName, target: LaunchTarget, found: Found, started: bool) -> CliLaunch {
     match job.kind {
         JobKind::Launch => CliLaunch::Box {
             name,
@@ -519,7 +519,7 @@ fn under_way(job: &Job, name: BoxName, target: LaunchTarget, found: Found, start
 
 /// `#n` may be an issue or a pull request: the CLI cannot tell, so the pull request is checked
 /// as the issue's page would lead to it.
-async fn check(
+pub(crate) async fn check(
     token: &Token,
     user: &User,
     target: LaunchTarget,
@@ -534,7 +534,7 @@ async fn check(
 /// The person's own Box that `which` names for the target, when it has an unfinished job or its
 /// last launch went well and its Machine is there. A request for another Box without a key has
 /// none: it is a new Box.
-async fn launched(user: &User, target: &LaunchTarget, which: &Which) -> laravel::Result<Option<CliLaunch>> {
+pub(crate) async fn launched(user: &User, target: &LaunchTarget, which: &Which) -> laravel::Result<Option<CliLaunch>> {
     let mut candidates = vec![target.clone()];
     if let TargetKind::Issue(number) = target.kind {
         candidates.push(LaunchTarget {

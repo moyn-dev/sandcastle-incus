@@ -6,9 +6,28 @@
 app_deploy() { vmsh "sc-adm kitchen deploy $(deploy_flags) --admins alice --no-publish --own-github-app --github-url https://$MOCK_HOST $* </dev/null"; }
 app_link() { jq -r '.githubAppSetupUrl // empty' <<<"$(sed -n '/^{/,$p' <<<"$1")"; }
 
+# app_forget: a Kitchen and a mock that have no GitHub App, as before a first setup. mock-app stored the Kitchen's
+# App, and nothing in the Kitchen removes one: a deploy prints no setup link while it is there, and the setup link
+# is refused. So the units stop, the App's rows and its cached tokens leave a copy of the database, which goes
+# back, and the mock forgets its App too, so the two agree on the App app-c makes (#503). The mock gives ids from
+# 1000 again after a reset, which is why the cached tokens of the old App, keyed by its id, must go as well.
+app_forget() {
+  local units="kitchen-scheduler.timer kitchen-web kitchen-queue kitchen-bake" mode
+  kitchen "systemctl stop $units kitchen-scheduler"
+  mode="$(kitchen "stat -c %a /var/lib/kitchen/data/kitchen.sqlite")"
+  vmsh "set -e; d=\$(mktemp -d); trap 'rm -rf \$d' EXIT
+    for s in '' -wal -shm; do incus file pull -q --project $KT_SERVICES kitchen/var/lib/kitchen/data/kitchen.sqlite\$s \$d/ 2>/dev/null || true; done
+    sqlite3 \$d/kitchen.sqlite \"delete from github_installations; delete from github_apps; delete from cache where key like '%github-app:%'; pragma wal_checkpoint(truncate);\"
+    incus file push -q --project $KT_SERVICES \$d/kitchen.sqlite kitchen/var/lib/kitchen/data/kitchen.sqlite"
+  kitchen "cd /var/lib/kitchen/data && rm -f kitchen.sqlite-wal kitchen.sqlite-shm && chown kitchen:kitchen kitchen.sqlite && chmod $mode kitchen.sqlite && systemctl start $units"
+  until [ "$(healthz "$KITCHEN_HOST")" = 200 ]; do sleep 1; done
+  same "$(kitchen_db "select count(*) from github_apps")" 0 "the Kitchen's stored Apps"
+  browser "mockctl reset -X POST" >/dev/null
+}
+
 app_setup_link() {
   vmsh "sc-adm kitchen deploy --help 2>&1 | grep -c -- --own-github-app >/dev/null" || fail "this checkout's sc-adm has no --own-github-app (the GitHub App slice)"
-  browser "mockctl reset -X POST" >/dev/null
+  app_forget
   rc_of app_deploy
   same "$rc" 0 "the deploy without a client and without a simulate token"
   has "$out" "GitHub App: not set up yet" "deploy output"

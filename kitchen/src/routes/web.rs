@@ -11,7 +11,8 @@ use crate::http::handlers::{
     warning_dismissals, warnings, x_key,
 };
 use crate::http::handlers::{
-    box_keeps, box_links, cli_approval, workstation_approval, workstation_rules, workstations,
+    box_keeps, box_links, cli_approval, workstation_approval, workstation_launching, workstation_mcp_tokens,
+    workstation_rules, workstations,
 };
 use crate::http::handlers::{terminal, terminal_socket};
 
@@ -36,6 +37,18 @@ pub fn routes(route: &mut Router) {
     // A person's Workstations and rules (ADR-0009), on the Settings page.
     route.put("/settings/workstations/{workstation}", workstations::update);
     route.delete("/settings/workstations/{workstation}", workstations::destroy);
+    route.post(
+        "/settings/workstations/{workstation}/mcp-token",
+        workstation_mcp_tokens::store,
+    );
+    route.delete(
+        "/settings/workstations/{workstation}/mcp-token",
+        workstation_mcp_tokens::destroy,
+    );
+    route.put(
+        "/settings/workstations/{workstation}/launching",
+        workstation_launching::update,
+    );
     route.post("/settings/workstation-rules", workstation_rules::store);
     route.put("/settings/workstation-rules/{rule}", workstation_rules::update);
     route.delete("/settings/workstation-rules/{rule}", workstation_rules::destroy);

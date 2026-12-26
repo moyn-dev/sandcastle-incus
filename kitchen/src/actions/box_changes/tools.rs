@@ -17,10 +17,11 @@ use super::upstream::{self, DateKind, Health, Known};
 use super::{Knowledge, knowledge};
 use crate::actions::box_images::{self, BoxImage};
 use crate::actions::box_list::{self, BoxRow, States, View};
+use crate::actions::boxes::Access;
 use crate::actions::sc;
 use crate::actions::t3_version::{self, Version, Versions};
 use crate::actions::visibility::Viewer;
-use crate::models::LaunchChange;
+use crate::models::{BoxRecord, LaunchChange};
 
 /// Whose Boxes are shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -229,6 +230,15 @@ pub async fn overview(viewer: &mut Viewer<'_>, scope: Scope) -> laravel::Result<
     if scope == Scope::Others {
         seen.extend(box_list::seen(viewer, View::Others).await?);
     }
+    overview_of(viewer, seen, scope).await
+}
+
+/// The [`overview`] of these Boxes alone, every count and the image history included.
+pub async fn overview_of(
+    viewer: &mut Viewer<'_>,
+    seen: Vec<(BoxRecord, Access)>,
+    scope: Scope,
+) -> laravel::Result<Overview> {
     let kept = sc::kept().await?;
     let (rows, sandcastle_error) = box_list::rows(viewer, seen.clone(), false, false, States::KeptOnly(&kept)).await?;
     let known = Known::of_tools().await?;

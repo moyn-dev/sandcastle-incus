@@ -82,20 +82,33 @@ pub(super) async fn launch(
     link: Option<LinkChoice>,
     github: &GitHub,
 ) -> laravel::Result<(StatusCode, Value)> {
+    let target = match target_of(typed, github) {
+        Ok(target) => target,
+        Err(refused) => return Ok(refused),
+    };
+
+    answered(cli::launch(user, source, target, thread, which, link).await?)
+}
+
+/// The Launch Target a person typed, or the answer that refuses it.
+pub(super) fn target_of(typed: &str, github: &GitHub) -> Result<LaunchTarget, (StatusCode, Value)> {
     let org = github.org.as_deref().unwrap_or_default();
-    let target = match launch::pasted(typed, &laravel::config().social.github_url, org) {
-        Ok(target) if owners::admits(target.repository.owner()) => target,
+    match launch::pasted(typed, &laravel::config().social.github_url, org) {
+        Ok(target) if owners::admits(target.repository.owner()) => Ok(target),
         Ok(target) => {
             let message = format!(
                 "{} is not in {org}, the organization this Kitchen launches for.",
                 target.repository
             );
-            return Ok(error(StatusCode::NOT_FOUND, &message));
+            Err(error(StatusCode::NOT_FOUND, &message))
         }
-        Err(not_a_target) => return Ok(error(StatusCode::UNPROCESSABLE_ENTITY, &not_a_target.to_string())),
-    };
+        Err(not_a_target) => Err(error(StatusCode::UNPROCESSABLE_ENTITY, &not_a_target.to_string())),
+    }
+}
 
-    Ok(match cli::launch(user, source, target, thread, which, link).await? {
+/// A Launch's outcome as the CLI and MCP answer it.
+pub(super) fn answered(launched: CliLaunch) -> laravel::Result<(StatusCode, Value)> {
+    Ok(match launched {
         CliLaunch::Box {
             name,
             target,

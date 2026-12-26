@@ -37,7 +37,7 @@ pub async fn show(
     Ok(Json(answer))
 }
 
-pub(super) async fn log_without_pairing_links(job: &Job, after: u64) -> laravel::Result<Value> {
+pub(crate) async fn log_without_pairing_links(job: &Job, after: u64) -> laravel::Result<Value> {
     let phases = JobPhase::query()
         .filter(JobPhase::job_id.eq(job.id))
         .order_by(JobPhase::id.asc())

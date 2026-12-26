@@ -251,6 +251,29 @@ impl Visible {
         })
     }
 
+    /// The current captures of these Boxes and nothing else: what a Workstation's MCP access
+    /// searches (ADR-0009, decision 18). A capture set aside, a deleted Box's archive and an
+    /// earlier lifetime are not in it.
+    pub async fn of_boxes(records: &[BoxRecord]) -> laravel::Result<Self> {
+        let ids: Vec<u64> = records.iter().map(|record| record.id).collect();
+        let captures = Archive::query()
+            .filter(Archive::deleted_at.is_null() & Archive::unreadable.is_null() & Archive::box_id.is_in(ids))
+            .get()
+            .await?;
+        let sources = captures
+            .into_iter()
+            .filter_map(|capture| {
+                let record = records.iter().find(|record| Some(record.id) == capture.box_id)?;
+                Some((capture.id, Source::Live(record.clone())))
+            })
+            .collect();
+
+        Ok(Self {
+            sources,
+            redactors: HashMap::new(),
+        })
+    }
+
     /// One archive the person may open, as [`open_archive`] answered it.
     pub fn one(archive_id: u64, source: Source) -> Self {
         Self {

@@ -23,6 +23,22 @@ pub struct Workstation {
     pub source_ip: String,
     pub created_at: Timestamp,
     pub last_used_at: Option<Timestamp>,
+    /// The SHA-256 of the Workstation's MCP token (decision 2), which only the person makes, in
+    /// Settings. `None` when there is none.
+    #[serde(skip)]
+    pub mcp_token_hash: Option<SecretHash>,
+    pub mcp_token_created_at: Option<Timestamp>,
+    pub mcp_token_last_used_at: Option<Timestamp>,
+    /// Whether the MCP access may launch Boxes (decision 19).
+    #[default]
+    pub mcp_launch: bool,
+    /// How many of its Boxes may run or launch at once before its MCP access launches no more.
+    #[default]
+    pub box_limit: i64,
+    /// Written first by each MCP launch, so that launches at once take turns.
+    #[default]
+    #[serde(skip)]
+    pub launch_seq: i64,
 }
 
 /// A Workstation sign-up waiting for its person to type the user code (decision 3).

@@ -14,7 +14,7 @@ pages_toast() {
   pages_people
   # One command: the relaunch of a Box that exists ends within seconds, and the launch signs the browser out.
   local again="signin jar-e2e-kitchen e2e-kitchen -d read=$GITHUB_ORG/kitchen -d issues=$GITHUB_ORG/kitchen#7 >/dev/null"
-  rc_of browser "post jar-e2e-kitchen /$GITHUB_ORG/kitchen/issues/7; $again; page jar-e2e-kitchen /boxes | jq -c '.props.job_toast | {id, state}'; curl -sS -b jar-e2e-kitchen -H 'Accept: application/json' $K/jobs/\$(page jar-e2e-kitchen /jobs | jq '[.props.running[]?.id, .props.past[]?.id] | max')/state | jq -r .state"
+  rc_of browser "post jar-e2e-kitchen /$GITHUB_ORG/kitchen/issues/7; $again; page jar-e2e-kitchen '/?view=mine' | jq -c '.props.job_toast | {id, state}'; curl -sS -b jar-e2e-kitchen -H 'Accept: application/json' $K/jobs/\$(page jar-e2e-kitchen /jobs | jq '[.props.running[]?.id, .props.past[]?.id] | max')/state | jq -r .state"
   local job
   job="$(job_path "$(sed -n 1p <<<"$out")")"
   [ -n "$job" ] || fail "the launch did not redirect to a job page"
@@ -22,7 +22,7 @@ pages_toast() {
   matches "$(sed -n 2p <<<"$out")" "^\{\"id\":${job##*/},\"state\":\"(queued|running|failed)\"\}$" "the toast of the job just started"
   matches "$(sed -n 3p <<<"$out")" "^(queued|running|failed)$" "the job's state as JSON"
   rc_of browser "n=0; until s=\$(curl -sS -b jar-e2e-kitchen -H 'Accept: application/json' $K$job/state | jq -r .state); [ \"\$s\" = done ] || [ \"\$s\" = failed ]; do n=\$((n+1)); [ \$n -lt 100 ] || break; sleep 3; done; echo \$s
-    page jar-e2e-kitchen /boxes | jq -c '.props.job_toast.state'; page jar-e2e-kitchen /boxes | jq -c '.props.job_toast'"
+    page jar-e2e-kitchen '/?view=mine' | jq -c '.props.job_toast.state'; page jar-e2e-kitchen '/?view=mine' | jq -c '.props.job_toast'"
   same "$(sed -n 1p <<<"$out")" failed "the job's end, with simulated GitHub"
   matches "$(sed -n 2p <<<"$out")" '^("failed"|null)$' "the toast on the first page after the end"
   same "$(sed -n 3p <<<"$out")" null "the toast on the page after that"
@@ -32,9 +32,16 @@ pages_lists() {
   pages_people
   local job path="/auth/$TENANT/boxes/$BOX"
   job="$(cat "$E2E_STATE/job-pages")"
-  rc_of browser "page jar-e2e-kitchen /boxes | jq -c '{component, view: .props.view, rows: [.props.boxes[] | select(.machine == \"$BOX\") | {issue_state, state, path, herdr_link}]}'"
-  same "$out" "{\"component\":\"Boxes/Index\",\"view\":\"mine\",\"rows\":[{\"issue_state\":\"open\",\"state\":\"running\",\"path\":\"$path\",\"herdr_link\":\"herdr-add://sc${path}\"}]}" "my Boxes"
-  rc_of browser "page jar-e2e-reader '/boxes?view=others' | jq -c '[.props.boxes[] | select(.machine == \"$BOX\") | .launcher]'; page jar-e2e-outsider '/boxes?view=others' | jq -c '[(.props.boxes | length), (tostring | contains(\"$BOX\"))]'"
+  # /boxes is a redirect to the Dashboard since #428: the Box list is the Dashboard's view.
+  rc_of browser "answer jar-e2e-kitchen /boxes"
+  same "$out" "302 $K/?view=mine" "the old Box list's address"
+  rc_of browser "page jar-e2e-kitchen '/?view=mine' | jq -c '{component, view: .props.view, rows: [.props.boxes[] | select(.machine == \"$BOX\") | {state, path, herdr_link}]}'"
+  same "$out" "{\"component\":\"Dashboard\",\"view\":\"mine\",\"rows\":[{\"state\":\"running\",\"path\":\"$path\",\"herdr_link\":\"herdr-add://sc${path}\"}]}" "my Boxes"
+  # The page's row has the issue state a webhook recorded, which simulated GitHub never sends: the card asks
+  # /boxes/<machine>/status for GitHub's answer, which the first ask starts behind it.
+  rc_of browser "n=0; until s=\$(curl -sS -b jar-e2e-kitchen -H 'Accept: application/json' $K/boxes/$BOX/status | jq -r '.issue_state // empty'); [ -n \"\$s\" ]; do n=\$((n+1)); [ \$n -lt 15 ] || break; sleep 2; done; echo \$s"
+  same "$out" open "the issue state on my Box's card"
+  rc_of browser "page jar-e2e-reader '/?view=others' | jq -c '[.props.boxes[] | select(.machine == \"$BOX\") | .launcher]'; page jar-e2e-outsider '/?view=others' | jq -c '[(.props.boxes | length), (tostring | contains(\"$BOX\"))]'"
   same "$out" '["e2e-kitchen"]'$'\n''[0,false]' "others' Boxes for a reader and for an outsider"
   rc_of browser "page jar-e2e-reader /jobs | jq -c '{component, listed: ([.props.past[]?, .props.running[]? | .id] | index(${job##*/}) != null)}'; page jar-e2e-outsider /jobs | jq -c 'tostring | contains(\"$BOX\")'"
   same "$out" '{"component":"Jobs/Index","listed":true}'$'\nfalse' "the jobs for a reader and for an outsider"
@@ -59,7 +66,7 @@ pages_pairing() {
   fi
   rc_of client "sc stop boxes:$BOX"
   same "$rc" 0 "sc stop $BOX"
-  rc_of browser "post jar-e2e-reader /boxes/$BOX/pairing >/dev/null; page jar-e2e-reader '/boxes?view=others' | jq -c '.props.status, (.props.boxes[] | select(.machine == \"$BOX\") | {state, herdr_link})'"
+  rc_of browser "post jar-e2e-reader /boxes/$BOX/pairing >/dev/null; page jar-e2e-reader '/?view=others' | jq -c '.props.status, (.props.boxes[] | select(.machine == \"$BOX\") | {state, herdr_link})'"
   client "sc start boxes:$BOX" >/dev/null
   has "$(sed -n 1p <<<"$out")" "not running" "the status for a stopped Box"
   same "$(sed -n 2p <<<"$out")" '{"state":"stopped","herdr_link":null}' "the stopped Box's row"

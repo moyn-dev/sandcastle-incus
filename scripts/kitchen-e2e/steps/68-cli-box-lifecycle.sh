@@ -61,8 +61,8 @@ cli_life_delete() {
   rc_of cli_jobs "select count(*) from archives where machine = '$LIFE_BOX' and deleted_at is not null"
   matches "$out" "^[1-9]" "the Box's archive"
   github_signin alice alice >/dev/null
-  rc_of browser "page alice / | jq -r '[.props.deleted[]? | select(.machine == \"$LIFE_BOX\")] | length'"
-  matches "$out" "^[1-9]" "the archive on alice's home page"
+  rc_of browser "page alice '/?view=deleted' | jq -r '[.props.archives[]? | select(.machine == \"$LIFE_BOX\")] | length'"
+  matches "$out" "^[1-9]" "the archive in alice's Dashboard, view deleted"
 }
 
 step cli-life-a "sc box launch launches a Box for a target and follows the launch" cli_life_launch

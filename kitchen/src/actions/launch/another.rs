@@ -6,6 +6,7 @@ use laravel::db;
 use super::BoxName;
 use super::start::{Checked, Refusal, create_record};
 use crate::actions::jobs;
+use crate::actions::workstations::LinkChoice;
 use crate::models::{BoxRecord, User};
 
 /// A key a client chose for one request for another Box. The same person, target and key find
@@ -72,11 +73,12 @@ pub(super) async fn claim(
     first: &BoxName,
     mut instance: u32,
     request: Option<&RequestKey>,
+    choice: LinkChoice,
 ) -> laravel::Result<Result<Claimed, Refusal>> {
     let target = &checked.target;
     let mut name = checked.name.clone();
     for _ in 0..5 {
-        match create_record(user, checked, &name, Some(instance), request).await {
+        match create_record(user, checked, &name, Some(instance), request, choice).await {
             Ok(record) => return Ok(Ok(Claimed::Made(record))),
             Err(error) if db::is_unique_violation(&error) => {
                 if let Some(key) = request
