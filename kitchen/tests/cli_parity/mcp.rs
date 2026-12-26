@@ -136,6 +136,11 @@ async fn mcp_and_cli_allow_and_refuse_the_same_people(app: Application) -> larav
                 Call::post("/api/cli/launches").with(json!({"target":"kitchen#9002"})),
             ),
             (
+                "preview_link",
+                json!({"url":"not a link"}),
+                Call::post("/api/cli/links").with(json!({"url":"not a link"})),
+            ),
+            (
                 "stop_box",
                 json!({"box":names[1].0}),
                 Call::post(format!("{path}/stop")),

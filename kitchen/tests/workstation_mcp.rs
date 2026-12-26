@@ -283,7 +283,7 @@ async fn an_mcp_token_opens_nothing_but_mcp(app: Application) -> laravel::Result
 fn may_use(tool: McpTool, access: &str) -> bool {
     let operates = access != "read-only";
     match tool {
-        McpTool::PairLink | McpTool::DeleteBox => false,
+        McpTool::PairLink | McpTool::DeleteBox | McpTool::PreviewLink => false,
         McpTool::StartThread | McpTool::Send | McpTool::HandoffThread | McpTool::LaunchBox => operates,
         McpTool::Whoami
         | McpTool::ListBoxes
@@ -311,6 +311,7 @@ fn arguments_for(tool: McpTool, machine: &str) -> Value {
         McpTool::Whoami | McpTool::ListBoxes | McpTool::ToolVersions | McpTool::Attention => json!({}),
         McpTool::SearchSessions | McpTool::SessionExport => json!({}),
         McpTool::LaunchBox => json!({ "target": "moyn-dev/kitchen#7" }),
+        McpTool::PreviewLink => json!({ "url": "https://x.com/someone/status/1" }),
         McpTool::JobLog => json!({ "job": 1 }),
         McpTool::DeleteBox => json!({ "box": machine, "confirm": machine }),
         McpTool::ReadSession | McpTool::SessionPrompts => json!({ "box": machine, "session": "s-1" }),

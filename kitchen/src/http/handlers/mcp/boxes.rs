@@ -17,7 +17,7 @@ use crate::actions::visibility::Viewer;
 use crate::actions::{jobs, launch, pairing, reach, stop, workstation_launch, workstations};
 use crate::config::github::GitHub;
 use crate::config::herdr::Herdr;
-use crate::http::handlers::{box_list::listing, cli_jobs, cli_launches, cli_me};
+use crate::http::handlers::{box_list::listing, cli_jobs, cli_launches, cli_links, cli_me};
 use crate::models::{Archive, BoxId, BoxRecord, JobState, User, Workstation};
 
 const SOURCE: GitHubSource<'static> = GitHubSource::Mcp;
@@ -71,6 +71,10 @@ pub(super) async fn call(user: &User, name: &str, args: &Value) -> laravel::Resu
             Ok(json!(tools::overview(&mut Viewer::new(SOURCE, user), scope).await?))
         }
         "launch_box" => launch(user, args).await,
+        "preview_link" => {
+            let (status, answer) = cli_links::preview(user, SOURCE, args["url"].as_str().unwrap_or_default()).await?;
+            answered(status, answer)
+        }
         "job_log" => {
             let id = args["job"].as_u64().ok_or_else(|| laravel::abort(422))?;
             let job = jobs::visible(SOURCE, user, id).await?;
@@ -121,6 +125,21 @@ pub(super) async fn stop_box(user: &User, record: &BoxRecord) -> laravel::Result
     Ok(json!({"job":job.id, "kind":job.kind, "machine":job.machine}))
 }
 
+/// The answer of a CLI handler as a tool's: its body, or its error.
+fn answered(status: StatusCode, answer: Value) -> laravel::Result<Value> {
+    if status == StatusCode::PRECONDITION_REQUIRED {
+        return Err(GitHubTokenNeeded.into());
+    }
+    if !status.is_success() {
+        return Err(laravel::abort_with(
+            status,
+            answer["error"].as_str().unwrap_or("Refused."),
+        ));
+    }
+
+    Ok(answer)
+}
+
 /// Each session's context and cost per turn (#524), from the index of the Box's capture or, for a
 /// deleted Box, of the archive its statistics are read through.
 async fn session_contexts(subject: &stats_view::Subject) -> laravel::Result<Vec<SessionContext>> {
@@ -144,17 +163,26 @@ async fn launch(user: &User, args: &Value) -> laravel::Result<Value> {
     let config = laravel::config();
     let github = config.section::<GitHub>();
     let thread = launch::FirstThread::given(args["message"].as_str(), args["title"].as_str(), args["model"].as_str());
-    let which = launch::Which::parse(None, args["new"] == true, args["request_id"].as_str())
-        .map_err(|invalid| laravel::abort_with(422, invalid.to_string()))?;
-    let link = match args["link_to"].as_str() {
-        Some(typed) => Some(
-            workstations::typed(user.id, typed)
-                .await?
-                .ok_or_else(|| laravel::abort_with(422, format!("link_to: {}", workstations::NOT_YOURS)))?,
-        ),
-        None => None,
+    let more = args["new"] == true
+        || ["request_id", "title", "model", "link_to"]
+            .iter()
+            .any(|field| args[*field].as_str().is_some_and(|given| !given.trim().is_empty()));
+    let (status, answer) = match cli_links::launch(user, typed, args["message"].as_str(), more).await? {
+        Some(answered) => answered,
+        None => {
+            let which = launch::Which::parse(None, args["new"] == true, args["request_id"].as_str())
+                .map_err(|invalid| laravel::abort_with(422, invalid.to_string()))?;
+            let link = match args["link_to"].as_str() {
+                Some(typed) => Some(
+                    workstations::typed(user.id, typed)
+                        .await?
+                        .ok_or_else(|| laravel::abort_with(422, format!("link_to: {}", workstations::NOT_YOURS)))?,
+                ),
+                None => None,
+            };
+            cli_launches::launch(user, SOURCE, typed, thread, &which, link, github).await?
+        }
     };
-    let (status, answer) = cli_launches::launch(user, SOURCE, typed, thread, &which, link, github).await?;
     launched(user, args, status, answer).await
 }
 
@@ -181,16 +209,8 @@ pub(super) async fn launch_for_workstation(
 }
 
 /// The answer to `launch_box`, after waiting for the job when `wait` asks.
-async fn launched(user: &User, args: &Value, status: StatusCode, mut answer: Value) -> laravel::Result<Value> {
-    if status == StatusCode::PRECONDITION_REQUIRED {
-        return Err(GitHubTokenNeeded.into());
-    }
-    if !status.is_success() {
-        return Err(laravel::abort_with(
-            status,
-            answer["error"].as_str().unwrap_or("Launch refused."),
-        ));
-    }
+async fn launched(user: &User, args: &Value, status: StatusCode, answer: Value) -> laravel::Result<Value> {
+    let mut answer = answered(status, answer)?;
     if args["wait"] == true
         && let Some(id) = answer["job"].as_u64()
     {

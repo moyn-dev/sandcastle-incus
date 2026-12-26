@@ -16680,3 +16680,44 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
   second set: each replaced sentence names a refused input, a refused view or Boxes beyond the Workstation's. The
   every-tool test fails when a description a Workstation sees names `link_to`, `others` or `deleted`.
 
+## 2026-12-26: `sc box launch <link>` and MCP `preview_link` (#613, step 5)
+
+- **A link launches only from its draft.** `launch_box` and `/api/cli/launches` with a link target find
+  the person's draft of the link and refuse without one ("Preview it first"), instead of reading the link
+  and launching in one call. Decision 2 says a pasted link launches nothing until the person saw the
+  preview; an agent that calls `preview_link` first shows the person the prompt. The alternative, a
+  launch that previews on the fly, would launch a stranger's link that nobody looked at.
+- **One endpoint per question, the launch shared.** The preview is a new `POST /api/cli/links`. The
+  launch reuses `POST /api/cli/launches` with the link as `target` and the prompt as `message`, so `sc`'s
+  follow and retry logic and the MCP tool stay one path. A GitHub link is still a Launch Target: the
+  Kitchen decides, with `launch::pasted` and `GITHUB_URL`, because `sc` cannot tell a GitHub Enterprise
+  host from an article's. The preview answers `"field": "launch_target"` and `sc` goes on as before. An
+  older Kitchen's `404` does the same.
+- **The preview waits for its summary** up to 15 seconds in the request (`drafts::settled`), with the
+  route's timeout raised to 50 seconds under `sc`'s 60. The browser polls; `sc` and an agent want one answer.
+- **`about` frames the title and summary together** with `material::frame`, under the draft's
+  `updated_at`, so the caller reads them as material (decision 8). The draft's `summary_note` is the
+  Kitchen's own sentence and is not framed.
+- **`--new`, `--title`, `--model` and `--link-to` are refused for a link**, not ignored: a person has one
+  Box per link, its title comes from the preview and its model from `KITCHEN_LINK_BOX_MODEL`, and a Link
+  Box is on no Workstation's list.
+- **`--message` with a link is the final prompt** and skips the editor, as `--yes` does with the
+  Kitchen's prompt. Without a terminal and without either flag `sc` refuses, as `sc box delete` does
+  without `--yes`.
+- **`start_link` answers `LinkLaunch { job, started }`** so the CLI and MCP answer can say whether this
+  request started the job or found one under way.
+- **After the first review**: a retried link launch (its answer lost, the draft already taken) finds the
+  person's Link Box by URL and answers its unfinished job, as a GitHub target's retry does. A busy Box
+  with a draft answers `409` and says the prompt was not sent, instead of a `202` that dropped it. A link
+  on a GitHub host is never previewed, so a GitHub Enterprise Kitchen refuses a github.com link in the
+  Launch Target's words instead of previewing it as an article. `summary::parse` drops control
+  characters, because `sc` prints the summary to a terminal; the page escaped it already. `sc` previews a
+  host-and-path target without a scheme (a GitHub owner holds no dot). Left as is: the editor's screen
+  goes to stderr even when stderr is a file, as `git commit` does with a redirected stderr.
+- **After the second review**: the preview's limit moved from the route into the handler, after the
+  Launch Target check: `sc box launch <GitHub URL>` asks `/api/cli/links` first on a GitHub Enterprise
+  host, and a route throttle would have counted every GitHub launch. `sc` also previews no github.com
+  link at all. The link path runs before `Which` and `link_to` are parsed, so a client that sends every
+  optional field empty can launch a link. A retry finds only a launch job, and an overlapping retry
+  (the draft taken by the first request while the second waited) is a retry, not a `409`. `sc` puts
+  `https://` in front of a host and path, so an article link without a scheme previews too.

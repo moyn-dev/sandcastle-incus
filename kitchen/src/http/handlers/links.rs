@@ -101,7 +101,7 @@ pub async fn launch(Authenticated(user): Authenticated<User>, Params(id): Params
     let draft = drafts::find(&user, id).await?.ok_or_else(|| laravel::abort(404))?;
 
     Ok(match launch::start_link(&user, &draft).await? {
-        Ok(job) => Redirect::to(format!("/jobs/{}", job.id)),
+        Ok(launched) => Redirect::to(format!("/jobs/{}", launched.job.id)),
         Err(refused) => Redirect::to(format!("/links/{id}")).with("status", refused.to_string()),
     })
 }

@@ -66,7 +66,7 @@ pub(super) fn allows(tool: McpTool, access: Access) -> bool {
         | McpTool::ShowThread
         | McpTool::Attention => true,
         McpTool::StartThread | McpTool::Send | McpTool::HandoffThread | McpTool::LaunchBox => access.operates(),
-        McpTool::PairLink | McpTool::DeleteBox => false,
+        McpTool::PairLink | McpTool::DeleteBox | McpTool::PreviewLink => false,
     }
 }
 
@@ -80,7 +80,7 @@ pub(super) fn refused_before_arguments(
     if !allows(tool, workstation.access) {
         return Some(
             match tool {
-                McpTool::PairLink | McpTool::DeleteBox => NotYours::Never(tool.name()),
+                McpTool::PairLink | McpTool::DeleteBox | McpTool::PreviewLink => NotYours::Never(tool.name()),
                 _ => NotYours::ReadOnly(tool.name()),
             }
             .into(),
@@ -163,7 +163,9 @@ pub(super) async fn call(
             return threads::call(&record, tool.name(), &named(args, &record)).await;
         }
         McpTool::LaunchBox => boxes::launch_for_workstation(user, workstation, args).await?,
-        McpTool::PairLink | McpTool::DeleteBox => return Err(NotYours::Never(tool.name()).into()),
+        McpTool::PairLink | McpTool::DeleteBox | McpTool::PreviewLink => {
+            return Err(NotYours::Never(tool.name()).into());
+        }
     };
     redact_fields(&mut answer);
 

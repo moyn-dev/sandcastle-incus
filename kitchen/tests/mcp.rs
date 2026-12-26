@@ -68,7 +68,7 @@ async fn stateless_handshake_discovery_and_guard(app: Application) -> laravel::R
     assert_eq!(rpc(&app, "ping", json!({})).await["result"], json!({}));
     let list = rpc(&app, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 23);
+    assert_eq!(tools.len(), 24);
     for tool in tools {
         assert_eq!(tool["inputSchema"]["type"], "object");
     }
@@ -394,5 +394,34 @@ async fn launch_box_with_new_launches_another_box_and_a_retry_gets_the_same_one(
     for machine in ["ada-demo", "ada-demo-i2", "ada-demo-i3"] {
         assert!(names.contains(&machine), "{machine} in {names:?}");
     }
+    Ok(())
+}
+
+/// A link launches only from its preview (#613, ADR-0008, decisions 2 and 19).
+#[laravel::test(app = simulated_app)]
+async fn launch_box_launches_a_link_only_from_its_preview(app: Application) -> laravel::Result<()> {
+    let _jot = support::jot::identities(["ada", "ada", "ada"]);
+    linked(&app, Person::new("ada")).await?;
+    let processes = process::fake().prevent_stray_processes();
+
+    let link = "https://x.com/i/status/1870000000000000020";
+    let refused = rpc(
+        &app,
+        "tools/call",
+        json!({"name":"launch_box","arguments":{"target":link,"message":"Explain it."}}),
+    )
+    .await;
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    assert!(refused.to_string().contains("Preview it first"), "{refused}");
+
+    let no_link = rpc(
+        &app,
+        "tools/call",
+        json!({"name":"preview_link","arguments":{"url":"not a link"}}),
+    )
+    .await;
+    assert_eq!(no_link["result"]["isError"], true, "{no_link}");
+    assert!(processes.ran().is_empty());
+
     Ok(())
 }

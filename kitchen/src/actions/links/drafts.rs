@@ -45,19 +45,20 @@ pub async fn preview(user: &User, token: Token, text: &str) -> laravel::Result<R
         Ok(link) => link,
         Err(not) => return Ok(Err(not.into())),
     };
-    let (url, source, content) = match link {
+    let url = canonical(&link);
+    let (source, content) = match link {
         Link::X(id) => {
             let caller = Caller {
                 user_id: user.id,
                 box_id: None,
             };
             match x::thread(caller, id).await? {
-                Ok(thread) => (id.url(), "x", Content::Thread(thread)),
+                Ok(thread) => ("x", Content::Thread(thread)),
                 Err(refused) => return Ok(Err(refused.into())),
             }
         }
         Link::Web(url) => match web::page(user.id, &url).await? {
-            Ok(content) => (url.to_string(), "web", content),
+            Ok(content) => ("web", content),
             Err(over) => return Ok(Err(Refused::TooMany(over))),
         },
     };
@@ -260,6 +261,44 @@ pub async fn find(user: &User, id: u64) -> laravel::Result<Option<LinkDraft>> {
             LinkDraft::first_where(LinkDraft::id.eq(id)).await
         }
         other => Ok(other),
+    }
+}
+
+/// The URL a draft of `link` is kept under.
+fn canonical(link: &Link) -> String {
+    match link {
+        Link::X(id) => id.url(),
+        Link::Web(url) => url.to_string(),
+    }
+}
+
+/// The canonical URL of the link `text` names, and the person's draft of it, without reading the
+/// link again: `None` when they have not previewed it.
+pub async fn of_link(user: &User, text: &str) -> laravel::Result<Result<(String, Option<LinkDraft>), NotALink>> {
+    let link = match source::link(text) {
+        Ok(link) => link,
+        Err(not) => return Ok(Err(not)),
+    };
+    let url = canonical(&link);
+    let draft = match find_by_url(user, &url).await? {
+        Some(draft) => find(user, draft.id).await?,
+        None => None,
+    };
+
+    Ok(Ok((url, draft)))
+}
+
+/// The person's draft once its summary is written, or as it is when `within` has passed.
+pub async fn settled(user: &User, id: u64, within: std::time::Duration) -> laravel::Result<Option<LinkDraft>> {
+    let until = std::time::Instant::now() + within;
+    loop {
+        let draft = find(user, id).await?;
+        match &draft {
+            Some(draft) if draft.summary_state == LinkSummaryState::Pending && std::time::Instant::now() < until => {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            _ => return Ok(draft),
+        }
     }
 }
 
