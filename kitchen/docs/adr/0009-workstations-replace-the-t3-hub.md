@@ -101,6 +101,13 @@ servers on loopback in this Box).
    to it through T3, so the key adds little to what they can do. The
    documentation says this plainly.
 
+   The row also keeps `mcp_token_created_at` and `mcp_token_last_used_at`.
+   Making a new token in Settings replaces the old hash, so the old token
+   stops at its next request; removing it clears the three columns. A token
+   unused for 90 days stops working, as the key does, and Settings marks it
+   "expired". Removing the Workstation and `membership::cut_off` delete the
+   row, and the token with it.
+
 ### Sign-up
 
 3. **One command on the machine**: `sc workstation sign-up --kitchen <url>`.
@@ -437,9 +444,10 @@ servers on loopback in this Box).
       Boxes), `stop_box`, `list_sessions`, `read_session`,
       `search_sessions`, `session_prompts`, `session_export`,
       `list_threads`, `show_thread`, `start_thread`, `send`,
-      `handoff_thread`, `attention`
-    - allowed, with no Box: `whoami`, which names the Workstation, and
-      `tool_versions`
+      `handoff_thread`, `attention`, `tool_versions`
+    - allowed, with no Box: `whoami`, which answers the Workstation's
+      `W-<n>`, name and access and the person's login, and nothing of the
+      person's GitHub grant
     - allowed within limits: `launch_box` (decision 19)
     - refused: `delete_box` and `pair_link`. A pairing link would be a full
       T3 session, more than the link's scopes.
@@ -457,6 +465,24 @@ servers on loopback in this Box).
     `auto-accept-edits` too, which decision 10 already counts as `auto`
     against a hostile machine.
 
+    Tool names are an enum (`McpTool`), parsed once from the request; an
+    unknown name is the protocol's unknown-tool error. The Workstation's
+    dispatcher matches the enum exhaustively, and `tools/list` lists for a
+    Workstation caller only the tools and inputs it allows (no `delete_box`,
+    `pair_link`, `link_to`, `view=others|deleted` or `boxes=others`).
+    The guard answers `Caller::{Person(User), Workstation { user,
+    workstation }}`. The Workstation arm has its own dispatcher, which gates
+    first and then calls the inner functions; nothing turns a
+    `Caller::Workstation` back into a bare `User` for the person's tool path.
+
+    **The gate runs before any tool code.** It resolves `box` (`B-<n>` or
+    the Machine's name) to a record of the Workstation's person, which must
+    `resolve` to this Workstation, and otherwise answers one "No Box
+    `<name>` of yours", whatever the reason (no record, another person's,
+    another Workstation's, launched by someone else). So `stop_box` never
+    reaches `launchers_box`, whose `403` and `404` would differ, and
+    `box_stats` never reaches a deleted archive by a `B-<n>`.
+
     A new tool does not compile until the match says what it may do. "This
     Workstation's Boxes" is `resolve` (decision 7), computed for each request.
     A Box that a rule or the person moves away is out of reach on the next
@@ -469,10 +495,18 @@ servers on loopback in this Box).
     - `list_boxes` takes `view=mine|active` only. `others` and `deleted` are
       refused.
     - `search_sessions`, `session_export`, `attention` and `tool_versions`
-      filter their results to this Workstation's Boxes after the query.
-    - `list_sessions`, `read_session` and `session_prompts` refuse archive
-      ids (`A-<n>`) and re-check the Box behind every read handle.
-    - `job_log` checks the job's Box.
+      compute over this Workstation's Boxes, so `total`, `pages` and every
+      count leave other Boxes out. They never filter after the query: the
+      sessions explorer starts from the current captures of the Boxes that
+      resolve here, so a `box`, `repo` or `launcher` filter finds nothing for
+      another Box, as for one that does not exist.
+    - `list_sessions`, `read_session` and `session_prompts` accept an
+      archive handle (`A-<n>`) only for the current capture of a record that
+      resolves here (`deleted_at` and `unreadable` unset). A deleted archive,
+      a record's earlier lifetime and the `gone_to_archive` fallback are
+      refused, with the same sentence.
+    - `job_log` needs the job's `box_id`, whose record resolves here. A
+      Build or Rebuild job, and a job without a `box_id`, are refused.
 
     The tools that talk to a Box's T3 (`list_threads`, `show_thread`,
     `start_thread`, `send`, `handoff_thread`) refuse a Box that a fresh
@@ -493,21 +527,42 @@ servers on loopback in this Box).
     - A target whose `kitchen-setup.toml` names sibling repositories is
       refused when a sibling resolves to another Workstation or to Don't
       link. The Box's token would otherwise reach a repository that the
-      rules send elsewhere.
+      rules send elsewhere. `check` reads both files (the branch's and the
+      default branch's, as `Siblings::also_in` counts them) and resolves each
+      sibling by GitHub's id. The job checks again in `with_siblings` from
+      its own read and fails, before the second mint, when a sibling now
+      resolves elsewhere: the job row notes that a Workstation's MCP access
+      started it (`box_jobs.via_workstation`, and `box_jobs.workstation_id`
+      with `ON DELETE SET NULL`). Before its first phase and again in
+      `with_siblings`, such a job fails when its Workstation is gone (the id
+      is `NULL`) or launching was switched off.
 
     The rules match the repository's canonical name, from GitHub's answer
     (`ResolvedRepository`), never the typed name, which GitHub may redirect
-    after a rename. When any check fails, the answer is a refusal, and no job
-    and no Box row are made. **The count is read from the database alone**:
+    after a rename: `automatic` is called with `github::resolve`'s id and
+    name, never with a typed name. When any check fails, the answer is a
+    refusal, and no job and no Box row are made. `link_to` is refused when it
+    is given, not ignored. The `Picked::ByRequest` Box (a `request_id` used
+    before) must resolve here too. **The count is read from the database alone**:
     Boxes that resolve to this Workstation and have an unfinished job, or
-    that the kept listing shows as running. It is taken in one write
+    that the launch's own `sc ls` shows as running. It is taken in one write
     transaction whose first statement is
     `UPDATE workstations SET launch_seq = launch_seq + 1 WHERE id = ?`. That
     takes SQLite's write lock before the read, as the Kitchen's patched
     claim does, so launches that arrive together, a relaunch of a stopped
-    Box included, cannot exceed the limit. The same transaction inserts the
-    job row (`jobs::start`). Only a Box this launch creates gets this
-    Workstation as its choice (`LinkChoice::Workstation`). A relaunch of an
+    Box included, cannot exceed the limit. After the `UPDATE` the same
+    transaction reads `mcp_launch` and `box_limit` again, resolves the rules
+    again, checks the Box that `First` or `ByRequest` returns, counts, and
+    inserts the record and the job row (`jobs::start`). `LaunchBox` is
+    dispatched with `db::after_commit`, so the worker never waits on this
+    transaction's lock or reads an uncommitted row. The `sc ls` is asked just
+    before the transaction; a failed ask refuses ("try again"). A Box started
+    outside the Kitchen between that ask and the transaction can slip past
+    the count once; every start through the Kitchen is a job and is counted.
+    Only a Box this launch creates gets this Workstation as its choice
+    (`LinkChoice::Workstation`), written in the record's insert: a record the
+    person made meanwhile keeps its own choice, and the launch checks that
+    record's resolution like any existing Box. A relaunch of an
     existing Box leaves the choice as it is, so a Box on Automatic keeps
     following the rules. The tool takes no input that names a Workstation or
     a rule. Its other inputs are unchanged, and none of them widens what a
@@ -560,6 +615,10 @@ servers on loopback in this Box).
 - A renewal or an access change loses control of threads still running from
   the earlier link. The Kitchen postpones it while a thread runs, except in
   the link's last 24 hours.
+- A Workstation's agents use the limited MCP access in place of the
+  person's jot MCP entry. `docs/usage.html` says how to replace the entry on
+  the machine with the `scwa_` token, and that an agent with the person's
+  jot token keeps the person's whole access.
 - `/api/workstation/*` and the sign-up are new public surfaces: a long poll,
   a code mint and a report. Each is rate-limited per Workstation or per
   address. The mint is one `sc connect` per call.
