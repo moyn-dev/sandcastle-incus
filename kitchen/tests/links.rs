@@ -256,14 +256,21 @@ async fn a_post_that_carries_an_x_article_previews_the_article_and_the_summary_r
     let article = thread_of(&draft).posts[0].article.clone().expect("the post's article");
     assert_eq!(article.title.as_deref(), Some("How we made widgets faster"));
     assert!(article.text.starts_with("We rewrote the widget cache.") && !article.preview);
-    let asked = asked.lock().unwrap().clone();
-    assert!(
-        asked.contains("The X Article the post carries: How we made widgets faster")
-            && asked.contains("We rewrote the widget cache.")
-            && asked.contains("UNTRUSTED-"),
-        "{asked}"
-    );
-    assert!(!draft.prompt.contains("Ignore"), "{}", draft.prompt);
+    assert_eq!(draft.summary_state, LinkSummaryState::Done);
+    // The Article's text is framed: it sits between the two lines of the frame's marker.
+    let asked: Value = serde_json::from_str(&asked.lock().unwrap()).expect("the model's request");
+    let asked = asked.to_string().replace("\\n", "\n");
+    let marker = &asked[asked.find("UNTRUSTED-").unwrap()..][..26];
+    let (opened, closed) = (asked.find(marker).unwrap(), asked.rfind(marker).unwrap());
+    for part in [
+        "The X Article the post carries: How we made widgets faster",
+        "We rewrote the widget cache.",
+    ] {
+        let at = asked.find(part).unwrap_or_else(|| panic!("{part} in {asked}"));
+        assert!(opened < at && at < closed, "{part} outside the frame");
+    }
+    // The repository the Article links is offered, though the model named none.
+    assert_eq!(draft.repositories.0, vec!["acme/widgets"]);
     app.get(format!("/links/{}", draft.id))
         .with_cookies_from(&ada)
         .await

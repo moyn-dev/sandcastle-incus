@@ -16624,6 +16624,6 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
   of the Article". A forum report (2026-12-10) says `plain_text` can be missing or a stale draft; until step 1
   shows the real answer, a preview is better than nothing and is labelled as such.
 - **The page shows the first `SHOWN_TEXT` bytes** of the Article, as of a fetched page, so a long Article does not
-  make the draft's props large; the Box gets it whole within `MAX_MATERIAL`.
+  make the draft's props large. In the material an Article gives way first (`of_thread` cuts it, with "Cut here: the Article is longer."), so a long Article never pushes the linked post, its links or the thread's note out of `MAX_MATERIAL`; `frame` cuts from the end and would lose them. A review found this.
 - **The repository scan reads the Article's text too**, so a repository an Article links is offered.
 - **Invented answers** in the tests (`tests/links.rs`), as for every X answer until step 1 records real ones.
