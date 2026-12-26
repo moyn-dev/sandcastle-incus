@@ -71,6 +71,8 @@ configured for this repository correspond to the GH_HOST environment variable".
   request cross-repository.
 - `fork_of` (`owner/name`) makes a repository a fork: `GET /repos/{o}/{r}` answers `fork: true` with it as `parent` and
   `source`. Every other repository is `fork: false`. A launcher-mode read-only Box looks for its launcher's fork so (#458).
+- `empty: true` is a repository with no commit, as GitHub makes one without a README, and takes no `branches`: its
+  `git/matching-refs` answers `409` until a push makes its first refs (Keep this, #613).
 - `member` is active membership of `organization`.
 - `tokens` are fixed tokens that never expire, for a runner that skips the OAuth flow.
 - An empty `oauth.client_id` accepts any client without a secret. Empty `model.api_key` and `brain.token` accept
@@ -107,6 +109,8 @@ not issue, or that expired, gets 401 `Bad credentials`. What a person may not re
 | `GET /repos/{o}/{r}/pulls/{n}` | `head` and `base` with `ref`, `sha` and `repo` |
 | `GET /repos/{o}/{r}/contents/{path}?ref=` | base64 JSON, or the raw file with `Accept: application/vnd.github.raw` |
 | `GET /repos/{o}/{r}/branches/{b}`, `/git/ref/heads/{b}` | The branch's commit |
+| `GET /repositories/{id}` | `GET /repos/{o}/{r}` of the repository with that id |
+| `GET /repos/{o}/{r}/git/matching-refs/heads`, `…/tags` | Every branch or tag; `409` for a repository with no commit |
 | `GET /repos/{o}/{r}/git/commits/{sha}`, `/git/trees/{sha}`, `/git/blobs/{sha}` | Git objects by ID (#472): a commit's `tree` and `parents`; one tree level with `path`, `mode` (`040000` for a tree), `type`, `sha` and a blob's `size`, and `truncated`; a blob as base64 JSON, or its raw bytes with an `Accept` that names `raw`. Any object of the repository answers, also one no branch reaches any more. `recursive` is not served (422), and an ID of another kind is 404. The request log's `detail` is `<kind> <sha>` |
 | `GET /installation/repositories` | With an installation token |
 

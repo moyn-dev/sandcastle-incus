@@ -16714,3 +16714,20 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
   line. The POST's tests do use `process::fake()`.
 - **A busy Box is a sheet error on `repository`**, and only `Refused::Directory` goes to `directory`:
   the person can change the directory and nothing else of the Box.
+
+## 2026-12-26: Keep this, the card, the deploy and kitchen-mock (#613, ADR-0008 decisions 21, 27 and 28)
+
+- **The card's prop is one field, `keep`**, on the launcher's own Link Box row alone: `{new_repository_url, kept}`.
+  `box_keep::offer` builds GitHub's new-repository link with `url::form_urlencoded`; the description the ADR asks
+  for is `Kept from a Link Box for <link>`, cut to 300 characters (GitHub takes 350). "Keep this" is disabled while
+  the Box is not running, since the POST refuses that anyway.
+- **git is installed by its own script** (`kitchenGitScript`), run by the deploy after the service user and by
+  `sc-adm update` before it pushes the binary, so a failed install leaves the old Kitchen. It does nothing when
+  `/usr/bin/git` exists and refuses a Machine without `apt-get` with a sentence; the default image is Debian.
+- **kitchen-mock answers `409` for any repository with no ref**, not only one the seed marks `empty`: that is what
+  GitHub does, and it keeps the answer right after the first push. The seed's `empty: true` makes a repository
+  with no commit and takes no `branches`; a seed that says both, or neither, is refused.
+- **No runner step keeps a Link Box.** The ADR asks for one step of the Kitchen e2e. No step launches a Link Box
+  yet (Phase 56 is run by hand: a preview needs X's key or a public page, which the guard refuses on the VM's
+  private network), so Keep is Phase 56z, by hand, against kitchen-mock. The mock's half is covered by
+  `TestAnEmptyRepositoryIsFoundByIDAndTakesItsFirstPush`.

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -161,6 +162,8 @@ func (m *Mock) api(w http.ResponseWriter, r *http.Request, info *requestInfo, pa
 		default:
 			writeJSON(w, http.StatusOK, body)
 		}
+	case is(http.MethodGet, "repositories", "*"):
+		m.repositoryByID(w, r, info, p, base, seg[1])
 	case is(http.MethodGet, "installation", "repositories"):
 		m.installationRepositories(w, r, p, base)
 	case len(seg) >= 3 && seg[0] == "repos":
@@ -221,6 +224,8 @@ func (m *Mock) repoAPI(w http.ResponseWriter, r *http.Request, info *requestInfo
 		writeJSON(w, http.StatusOK, map[string]any{"name": rest[1], "commit": map[string]any{"sha": sha}, "protected": false})
 	case r.Method == http.MethodGet && len(rest) == 3 && rest[0] == "git" && (rest[1] == "commits" || rest[1] == "trees" || rest[1] == "blobs"):
 		m.gitObjects(w, r, info, repo, rest[1], rest[2])
+	case r.Method == http.MethodGet && len(rest) == 3 && rest[0] == "git" && rest[1] == "matching-refs" && (rest[2] == "heads" || rest[2] == "tags"):
+		m.matchingRefs(w, repo, base, "refs/"+rest[2]+"/")
 	case r.Method == http.MethodGet && len(rest) >= 3 && rest[0] == "git" && rest[1] == "ref":
 		branch := strings.TrimPrefix(strings.Join(rest[2:], "/"), "heads/")
 		sha := m.branchSHA(repo, branch)
@@ -233,6 +238,56 @@ func (m *Mock) repoAPI(w http.ResponseWriter, r *http.Request, info *requestInfo
 		info.detail = "not served"
 		apiError(w, http.StatusNotFound, "Not Found")
 	}
+}
+
+// repositoryByID answers `GET /repositories/{id}` as `GET /repos/{owner}/{name}` would for the
+// repository with that id (#613): the Keep job finds its repository by id, so a rename between
+// the check and the push changes nothing.
+func (m *Mock) repositoryByID(w http.ResponseWriter, r *http.Request, info *requestInfo, p *principal, base, id string) {
+	m.mu.Lock()
+	var repo *Repo
+	for _, candidate := range m.repos {
+		if strconv.FormatInt(candidate.ID, 10) == id {
+			repo = candidate
+		}
+	}
+	m.mu.Unlock()
+	if repo == nil {
+		info.detail = "no repository " + id
+		apiError(w, http.StatusNotFound, "Not Found")
+		return
+	}
+	m.repoAPI(w, r, info, p, base, repo.Owner, repo.Name, nil, func(method string, pattern ...string) bool { return false })
+}
+
+// matchingRefs answers `git/matching-refs/heads` and `…/tags`: every ref under prefix, and GitHub's
+// 409 for a repository with no commit at all.
+func (m *Mock) matchingRefs(w http.ResponseWriter, repo *Repo, base, prefix string) {
+	refs, err := m.refs(repo)
+	if err != nil {
+		apiError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if len(refs) == 0 {
+		apiError(w, http.StatusConflict, "Git Repository is empty.")
+		return
+	}
+	names := make([]string, 0, len(refs))
+	for name := range refs {
+		if strings.HasPrefix(name, prefix) {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	out := make([]map[string]any, 0, len(names))
+	for _, name := range names {
+		out = append(out, map[string]any{
+			"ref": name, "node_id": "REF_" + name,
+			"url":    base + "/api/v3/repos/" + repo.FullName() + "/git/" + name,
+			"object": map[string]any{"sha": refs[name], "type": "commit"},
+		})
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // collaboratorPermission answers what a login may do on the repository, as GitHub's "Get

@@ -75,7 +75,7 @@ func (m *Mock) buildRepo(r *Repo, sr SeedRepo) error {
 		}
 		tips[b.Name] = commit
 	}
-	if tips[r.DefaultBranch] == "" {
+	if tips[r.DefaultBranch] == "" && !sr.Empty {
 		return fmt.Errorf("default branch %s is not among the branches", r.DefaultBranch)
 	}
 	return nil

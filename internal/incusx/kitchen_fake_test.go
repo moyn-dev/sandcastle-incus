@@ -228,6 +228,8 @@ func (m *fakeKitchenMachine) ExecInstance(_ string, post api.InstanceExecPost, a
 		if m.files[kitchenSSHKeyPath+".pub"] == "" {
 			m.files[kitchenSSHKeyPath+".pub"] = kitchenTestSSHKey + "\n"
 		}
+	case strings.Contains(script, "apt-get install -y -q --no-install-recommends git"):
+		ran = "git"
 	case strings.Contains(script, "migrate --force"):
 		ran = "migrate"
 	case strings.Contains(script, kitchenSecretLeftoversCommand):

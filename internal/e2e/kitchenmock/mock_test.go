@@ -913,3 +913,68 @@ func TestARepositorySeededAsAForkNamesItsParent(t *testing.T) {
 		t.Fatal("a fork_of that is not owner/name was accepted")
 	}
 }
+
+// Keep this (#613): an empty repository, as GitHub makes one without a README, is found by its id,
+// answers 409 for its refs until a push makes the first ones, and takes that push.
+func TestAnEmptyRepositoryIsFoundByIDAndTakesItsFirstPush(t *testing.T) {
+	requireGit(t)
+	seed := DefaultSeed()
+	seed.Repositories = append(seed.Repositories, SeedRepo{FullName: "acme/kept", Empty: true, Access: map[string]string{"alice": "admin"}})
+	m, err := New(Config{Seed: seed, DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(m)
+	t.Cleanup(srv.Close)
+	alice, mallory := signIn(t, srv.URL, "alice"), signIn(t, srv.URL, "mallory")
+
+	_, body := call(t, "GET", srv.URL+"/api/v3/repos/acme/kept", alice.AccessToken, nil)
+	repo := decode[map[string]any](t, body)
+	id := fmt.Sprint(int64(repo["id"].(float64)))
+	status, body := call(t, "GET", srv.URL+"/api/v3/repositories/"+id, alice.AccessToken, nil)
+	if byID := decode[map[string]any](t, body); status != 200 || byID["full_name"] != "acme/kept" || byID["private"] != true {
+		t.Fatalf("GET /repositories/%s: %d %s", id, status, body)
+	}
+	if status, _ := call(t, "GET", srv.URL+"/api/v3/repositories/"+id, mallory.AccessToken, nil); status != 404 {
+		t.Fatalf("mallory found the repository by its id: %d", status)
+	}
+	if status, body := call(t, "GET", srv.URL+"/api/v3/repos/acme/kept/git/matching-refs/heads", alice.AccessToken, nil); status != 409 {
+		t.Fatalf("an empty repository's refs: %d %s, want 409", status, body)
+	}
+
+	work := t.TempDir()
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"commit", "-q", "--allow-empty", "-m", "first"}, {"tag", "v1"}} {
+		if out, err := git(t, work, args...); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	u, _ := url.Parse(srv.URL + "/acme/kept.git")
+	u.User = url.UserPassword("x-access-token", alice.AccessToken)
+	if out, err := git(t, work, "push", "-q", "--atomic", u.String(), "refs/heads/main", "refs/tags/v1"); err != nil {
+		t.Fatalf("the first push into an empty repository: %v: %s", err, out)
+	}
+	head, _ := git(t, work, "rev-parse", "HEAD")
+
+	_, body = call(t, "GET", srv.URL+"/api/v3/repos/acme/kept/git/matching-refs/heads", alice.AccessToken, nil)
+	heads := decode[[]map[string]any](t, body)
+	if len(heads) != 1 || heads[0]["ref"] != "refs/heads/main" || heads[0]["object"].(map[string]any)["sha"] != head {
+		t.Fatalf("heads after the push: %s", body)
+	}
+	_, body = call(t, "GET", srv.URL+"/api/v3/repos/acme/kept/git/matching-refs/tags", alice.AccessToken, nil)
+	if tags := decode[[]map[string]any](t, body); len(tags) != 1 || tags[0]["ref"] != "refs/tags/v1" {
+		t.Fatalf("tags after the push: %s", body)
+	}
+}
+
+func TestASeedRepositoryIsEmptyExactlyWhenItHasNoBranches(t *testing.T) {
+	seed := DefaultSeed()
+	seed.Repositories[0].Empty = true
+	if err := seed.validate(); err == nil {
+		t.Fatal("a repository marked empty with branches was accepted")
+	}
+	seed = DefaultSeed()
+	seed.Repositories[0].Branches = nil
+	if err := seed.validate(); err == nil {
+		t.Fatal("a repository with no branches and not marked empty was accepted")
+	}
+}

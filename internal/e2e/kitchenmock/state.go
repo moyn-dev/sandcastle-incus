@@ -335,7 +335,9 @@ func (m *Mock) Reset(seed Seed) error {
 			Issues:        map[int]*Issue{},
 			dir:           filepath.Join(m.repo, strings.ToLower(owner), strings.ToLower(name)+".git"),
 		}
-		if r.DefaultBranch == "" {
+		if r.DefaultBranch == "" && sr.Empty {
+			r.DefaultBranch = "main"
+		} else if r.DefaultBranch == "" {
 			r.DefaultBranch = sr.Branches[0].Name
 		}
 		for login, p := range sr.Access {

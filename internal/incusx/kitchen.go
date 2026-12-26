@@ -1024,6 +1024,21 @@ func kitchenSetupScript(machine string) string {
 	}, "\n")
 }
 
+// kitchenGitScript installs git, which the Kitchen runs to keep a Link Box's
+// work (#613, ADR-0008 decision 25: KITCHEN_GIT_BIN, /usr/bin/git). A Machine
+// that has it already is left as it is, so a deploy or an update that runs it
+// again changes nothing.
+func kitchenGitScript() string {
+	return strings.Join([]string{
+		"set -eu",
+		"[ -x /usr/bin/git ] && exit 0",
+		"command -v apt-get >/dev/null 2>&1 || { echo 'the Kitchen needs git at /usr/bin/git, and this Machine has no apt-get to install it' >&2; exit 1; }",
+		"export DEBIAN_FRONTEND=noninteractive",
+		"apt-get update -q >/dev/null",
+		"apt-get install -y -q --no-install-recommends git >/dev/null",
+	}, "\n")
+}
+
 func kitchenOwnershipScript() string {
 	return strings.Join([]string{
 		"set -eu",
@@ -1556,6 +1571,10 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 	if err := execSidecar(psrv, plan.Machine, kitchenSetupScript(plan.Machine)); err != nil {
 		return result, fmt.Errorf("prepare the Kitchen's machine: %w", err)
 	}
+	c.log("install git on " + plan.Machine)
+	if err := execSidecar(psrv, plan.Machine, kitchenGitScript()); err != nil {
+		return result, fmt.Errorf("install git on the Kitchen's machine: %w", err)
+	}
 	// op and the check come before the environment file: a refused token
 	// leaves the file, and with it what the Kitchen reads, as it was.
 	if settings.readsOnePassword() {
@@ -1777,6 +1796,12 @@ func (c TenantCreator) UpdateKitchen(project, instance string, binaries KitchenB
 	// which the next restart would run, on a database nothing migrated.
 	if err := c.addKitchenFetchDeny(server, psrv, instance); err != nil {
 		return nil, fmt.Errorf("kitchen %s/%s: %w", project, instance, err)
+	}
+	// A Kitchen deployed before Keep (#613) gets git here, before the binary
+	// that runs it.
+	c.log("install git on " + project + "/" + instance)
+	if err := execSidecar(psrv, instance, kitchenGitScript()); err != nil {
+		return nil, fmt.Errorf("install git on %s/%s: %w", project, instance, err)
 	}
 	c.log("push the Kitchen and sc into " + project + "/" + instance)
 	for _, f := range []applianceFile{

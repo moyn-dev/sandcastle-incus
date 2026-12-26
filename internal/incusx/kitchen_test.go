@@ -944,8 +944,8 @@ func TestUpdateKitchenMigratesBeforeRestartAndStampsTheVersion(t *testing.T) {
 	if machine.files[KitchenBinaryPath] != "new-kitchen" || machine.files[KitchenSandcastlePath] != "new-sc" {
 		t.Fatalf("both binaries must be replaced: %v", machine.writes)
 	}
-	if !slices.Equal(machine.scripts, []string{"migrate", "secret-leftovers", "restart", "restart", "restart"}) {
-		t.Fatalf("update must migrate, list the secret leftovers, then restart the web server and both workers; ran %v", machine.scripts)
+	if !slices.Equal(machine.scripts, []string{"git", "migrate", "secret-leftovers", "restart", "restart", "restart"}) {
+		t.Fatalf("update must install git, migrate, list the secret leftovers, then restart the web server and both workers; ran %v", machine.scripts)
 	}
 	if machine.files["/etc/systemd/system/"+KitchenBakeUnit] != kitchenBakeUnit() {
 		t.Fatalf("a Kitchen deployed before the bake worker must get its unit on update: %v", machine.writes)
@@ -1333,5 +1333,44 @@ func TestTenantCreateRenderKeepsTheKitchensKey(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Keep this (#613): the Kitchen runs git on a Link Box's bundle, so a deploy
+// installs it after the service user and before the migrations, and an
+// update installs it before it pushes the binary that runs it: a failed
+// install leaves the old binary.
+func TestDeployAndUpdateInstallGitBeforeTheKitchenThatRunsIt(t *testing.T) {
+	host := newFakeKitchenHost()
+	if _, err := (TenantCreator{Server: host}).DeployKitchen(context.Background(), kitchenTestRequest("s3cret")); err != nil {
+		t.Fatal(err)
+	}
+	scripts := host.machine.scripts
+	setup, git, migrate := slices.Index(scripts, "setup"), slices.Index(scripts, "git"), slices.Index(scripts, "migrate")
+	if setup < 0 || git < setup || migrate < git {
+		t.Fatalf("a deploy must install git after the service user and before the migrations, ran %v", scripts)
+	}
+
+	host = newFakeKitchenHost()
+	host.machine.failOnce = "git"
+	_, err := TenantCreator{Server: host}.UpdateKitchen("sc2-acme-services", "kitchen",
+		KitchenBinaries{Kitchen: []byte("new-kitchen"), SC: []byte("new-sc"), Version: "v0.31.0"})
+	if err == nil || !strings.Contains(err.Error(), "install git") {
+		t.Fatalf("a failed install must stop the update, got %v", err)
+	}
+	if _, pushed := host.machine.files[KitchenBinaryPath]; pushed {
+		t.Fatalf("a failed install must leave the old binary: %v", host.machine.writes)
+	}
+}
+
+func TestKitchenGitScriptLeavesAMachineWithGitAsItIs(t *testing.T) {
+	if _, err := os.Stat("/usr/bin/git"); err != nil {
+		t.Skip("no /usr/bin/git here")
+	}
+	// Without apt-get on PATH, the script can succeed only by finding git.
+	cmd := exec.Command("/bin/bash", "-c", kitchenGitScript())
+	cmd.Env = []string{"PATH=" + t.TempDir()}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("a Machine with git must be left as it is: %v\n%s", err, out)
 	}
 }
