@@ -104,6 +104,16 @@ pub fn of_thread(thread: &Thread) -> String {
             post.created_at.as_deref().unwrap_or("at an unknown time"),
             post.text,
         ));
+        if let Some(article) = &post.article {
+            let title = article.title.as_deref().unwrap_or("untitled");
+            text.push_str(&format!(
+                "\n### The X Article the post carries: {title}\n\n{}\n",
+                article.text
+            ));
+            if article.preview {
+                text.push_str("\n(X gave only the start of the Article.)\n");
+            }
+        }
         if !post.links.is_empty() {
             text.push_str("\nLinks in the post:\n");
             for link in &post.links {

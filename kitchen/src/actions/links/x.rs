@@ -1,9 +1,9 @@
 //! X's API with the Kitchen's app-only key (ADR-0008 decision 15, ADR-0010). Every read goes
 //! through `key::request`, which follows no redirect and does not retry. A post is
 //! `GET /2/tweets/{id}`; its thread is the author's own posts in the conversation, from recent
-//! search, which covers seven days. Which fields hold what, and how an older thread is read, is
-//! step 1 of #613: until it runs against the real API, the tests use invented answers in X's
-//! documented shape.
+//! search, which covers seven days. A post that carries an X Article has it in `article`
+//! (`tweet.fields=article`): its `title` and `plain_text`. Until step 1 of #613 has run against the
+//! real API, the tests use invented answers in X's documented shape.
 
 use laravel::cache;
 use laravel::prelude::*;
@@ -16,8 +16,6 @@ use super::key::{self, XKey, XKeyUnreadable};
 use super::source::PostId;
 use crate::config::links::Links;
 
-/// `article` is asked for so that step 1's recorded answers show what it holds; nothing reads it
-/// yet.
 const TWEET_FIELDS: &str = "created_at,conversation_id,author_id,entities,note_tweet,referenced_tweets,article";
 /// The most posts of a thread the Kitchen reads, the pasted post and its conversation's first
 /// post included.
@@ -36,6 +34,20 @@ pub struct Post {
     pub text: String,
     /// The links in the post, expanded, `http` and `https` only.
     pub links: Vec<String>,
+    /// The X Article the post carries. A thread cached or drafted before articles has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub article: Option<Article>,
+}
+
+/// An X Article as its post carries it. Every field is a stranger's text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Article {
+    pub title: Option<String>,
+    /// The whole text, or X's preview when it gave no whole text.
+    pub text: String,
+    /// `text` is X's preview alone.
+    #[serde(default)]
+    pub preview: bool,
 }
 
 /// A post with its thread, oldest first. `pasted` is the post the link named.
@@ -319,6 +331,28 @@ fn post_of(data: &Value, includes: &Value) -> Option<Post> {
         created_at: data["created_at"].as_str().map(str::to_owned),
         text,
         links,
+        article: article_of(&data["article"]),
+    })
+}
+
+/// The Article in a post's `article`, or `None` when it holds no text.
+fn article_of(article: &Value) -> Option<Article> {
+    let given = |field: &str| {
+        article[field]
+            .as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    let (text, preview) = match given("plain_text") {
+        Some(text) => (text, false),
+        None => (given("preview_text")?, true),
+    };
+
+    Some(Article {
+        title: given("title"),
+        text,
+        preview,
     })
 }
 
@@ -368,6 +402,7 @@ mod tests {
                 created_at: None,
                 text: String::new(),
                 links: Vec::new(),
+                article: None,
             })
             .collect();
         let (kept, trimmed) = kept_of(posts, "1", "60", THREAD_LIMIT);
@@ -375,6 +410,29 @@ mod tests {
         assert_eq!(kept.len(), THREAD_LIMIT);
         assert_eq!(kept.first().unwrap().id, "1");
         assert_eq!(kept.last().unwrap().id, "60");
+    }
+
+    #[test]
+    fn a_post_carries_its_article_or_at_least_its_preview() {
+        let includes = json!({ "users": [] });
+        let post = |article: Value| post_of(&json!({ "id": "20", "text": "x", "article": article }), &includes);
+
+        let whole = post(json!({ "title": "Widgets", "plain_text": "All of it.", "preview_text": "All" }));
+        assert_eq!(
+            whole.unwrap().article,
+            Some(Article {
+                title: Some("Widgets".to_owned()),
+                text: "All of it.".to_owned(),
+                preview: false,
+            })
+        );
+        let preview = post(json!({ "title": "Widgets", "preview_text": "All" }))
+            .unwrap()
+            .article
+            .unwrap();
+        assert!(preview.preview && preview.text == "All");
+        assert_eq!(post(json!({ "title": "Widgets" })).unwrap().article, None);
+        assert_eq!(post(Value::Null).unwrap().article, None);
     }
 
     #[test]
