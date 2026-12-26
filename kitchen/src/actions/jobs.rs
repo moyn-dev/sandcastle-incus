@@ -228,7 +228,7 @@ mod tests {
 
     use super::LOST_AFTER_MINUTES;
     use crate::jobs::{
-        AwaitDockerfileImage, BakeRepositoryImage, DeleteBox, DeleteIdleBox, LaunchBox, LaunchLinkBox,
+        AwaitDockerfileImage, BakeRepositoryImage, DeleteBox, DeleteIdleBox, KeepLinkBox, LaunchBox, LaunchLinkBox,
         RebuildDockerfileImage, ReconcileWorkstationLinks, StopBox,
     };
 
@@ -242,6 +242,7 @@ mod tests {
         let timeouts = [
             ("LaunchBox", LaunchBox::options().timeout),
             ("LaunchLinkBox", LaunchLinkBox::options().timeout),
+            ("KeepLinkBox", KeepLinkBox::options().timeout),
             ("AwaitDockerfileImage", AwaitDockerfileImage::options().timeout),
             ("DeleteBox", DeleteBox::options().timeout),
             ("DeleteIdleBox", DeleteIdleBox::options().timeout),

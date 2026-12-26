@@ -10,6 +10,7 @@ pub mod github;
 pub mod herdr;
 pub mod image_build;
 pub mod jot;
+pub mod keep;
 pub mod launch;
 pub mod links;
 pub mod one_password;

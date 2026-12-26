@@ -10,7 +10,9 @@ use crate::http::handlers::{
     stats_session_evaluations, stats_session_exports, stats_session_ratings, stats_sessions, tools, warning_counts,
     warning_dismissals, warnings, x_key,
 };
-use crate::http::handlers::{box_links, cli_approval, workstation_approval, workstation_rules, workstations};
+use crate::http::handlers::{
+    box_keeps, box_links, cli_approval, workstation_approval, workstation_rules, workstations,
+};
 use crate::http::handlers::{terminal, terminal_socket};
 
 pub fn routes(route: &mut Router) {
@@ -49,6 +51,7 @@ pub fn routes(route: &mut Router) {
     route.delete("/boxes/{machine}", boxes::destroy);
     route.post("/boxes/{machine}/stop", box_stops::store);
     route.put("/boxes/{machine}/link", box_links::update);
+    route.post("/boxes/{machine}/keeps", box_keeps::store);
     route.get("/archives/{archive}", archives::show);
     route.get("/archives/{archive}/download", archive_downloads::show);
     route.get("/archives/{archive}/sessions/{session}", archive_sessions::show);

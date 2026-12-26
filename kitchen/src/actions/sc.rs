@@ -853,7 +853,7 @@ else
 fi"#;
 
 /// `word` as one word of the Box's shell, whatever it holds.
-fn single_quoted(word: &str) -> String {
+pub(crate) fn single_quoted(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
 
