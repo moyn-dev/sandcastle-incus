@@ -41,7 +41,9 @@ func isWebLink(target string) bool {
 	if host == "github.com" {
 		return false
 	}
-	if strings.ContainsAny(host, "@:") {
+	// git@github.com:o/r is a clone address; a URL with a port or a user name
+	// reaches the Kitchen, which says why it takes none.
+	if !schemed && strings.ContainsAny(host, "@:") {
 		return false
 	}
 	return schemed || (strings.Contains(host, ".") && strings.Contains(rest, "/"))

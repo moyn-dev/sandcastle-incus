@@ -120,6 +120,8 @@ func TestALinkWithoutSchemeIsPreviewedAndAGitHubNameIsNot(t *testing.T) {
 		"moyn-dev/kitchen":                             false,
 		"kitchen#7":                                    false,
 		"git@github.com:moyn-dev/kitchen":              false,
+		"https://example.com:443/post":                 true,
+		"https://user@example.com/post":                true,
 		"my.repo":                                      false,
 		"https://github.com/moyn-dev/kitchen/issues/1": false,
 		"github.com./moyn-dev/kitchen":                 false,
