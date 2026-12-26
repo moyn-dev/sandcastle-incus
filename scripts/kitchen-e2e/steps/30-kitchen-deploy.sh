@@ -64,7 +64,7 @@ k18a() {
   matches "$out" "Launch Project: .*$TENANT/boxes \(Incus project $KT_BOXES\)" "deploy output"
   matches "$out" "Credential: certificate [0-9a-f]{12}, restricted to $KT_BOXES" "deploy output"
   matches "$out" "^Health: " "deploy output"
-  matches "$out" "^Not published\. " "deploy output"
+  matches "$out" "^Not reachable by name\. Run this command again without --no-publish " "deploy output"
   matches "$out" "^(Changed: |Nothing changed\.)" "deploy output"
   matches "$out" "WARNING: simulated GitHub mode ENABLED for the Kitchen at $KITCHEN_HOST\..*DO NOT run this in production\." "deploy stderr"
   hasnt "$out" "$KITCHEN_SIM_TOKEN" "deploy output"
@@ -159,7 +159,7 @@ k18h() { skip "needs a Cloudflare token and a Public DNS Zone: a Machine Tunnel 
 k18i() {
   rc_of deploy "$OPERATOR,other"
   [ "$rc" -ne 0 ] || fail "the deploy without --no-publish succeeded with no sc login and no zone"
-  has "$out" "the Kitchen is deployed and answers /healthz, but is not published" "the error"
+  has "$out" "the Kitchen is deployed and answers /healthz, but https://$KITCHEN_HOST does not reach it" "the error"
   has "$out" "--no-publish" "the error"
   same "$(healthz "$KITCHEN_HOST")" 200 "/healthz after the failed publish"
 }
