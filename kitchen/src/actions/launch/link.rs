@@ -66,7 +66,8 @@ fn proxy(settings: &Launch) -> Result<(&str, &str), LinkRefused> {
 /// draft stays.
 pub async fn start(user: &User, draft: &LinkDraft) -> laravel::Result<Result<Job, LinkRefused>> {
     let config = laravel::config();
-    if let Err(refused) = proxy(config.section::<Launch>()) {
+    let settings = config.section::<Launch>();
+    if let Err(refused) = proxy(settings) {
         return Ok(Err(refused));
     }
     if !matches!(membership::standing(user).await?, Standing::Served) {
@@ -100,7 +101,9 @@ pub async fn start(user: &User, draft: &LinkDraft) -> laravel::Result<Result<Job
             thread: FirstThread {
                 message: draft.prompt.clone(),
                 title: Some(title),
-                model: None,
+                model: Some(settings.link_box_model.trim())
+                    .filter(|model| !model.is_empty())
+                    .map(str::to_owned),
                 source: Some(source.as_str().to_owned()),
             },
         }
