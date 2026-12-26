@@ -1195,3 +1195,22 @@ async fn nobody_launches_another_persons_preview(app: Application) -> laravel::R
 
     Ok(())
 }
+
+#[laravel::test(app = link_app)]
+async fn a_link_launches_when_every_optional_field_is_sent_empty(app: Application) -> laravel::Result<()> {
+    let _processes = sc(&Project::default());
+    let _http = client::fake().prevent_stray_requests();
+    let token = cli_token(&app, &ada()).await;
+    preview("ada", None).await?;
+
+    post(
+        &app,
+        &token,
+        "/api/cli/launches",
+        json!({ "target": URL, "new": false, "request_id": "", "link_to": "", "title": "", "model": "" }),
+    )
+    .await
+    .assert_status(202);
+
+    Ok(())
+}

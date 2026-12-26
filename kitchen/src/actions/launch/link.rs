@@ -136,7 +136,9 @@ pub async fn under_way(user: &User, url: &str) -> laravel::Result<Option<Job>> {
     else {
         return Ok(None);
     };
-    jobs::unfinished(&record.machine).await
+    Ok(jobs::unfinished(&record.machine)
+        .await?
+        .filter(|job| job.kind == JobKind::Launch))
 }
 
 /// The draft's title on one line, or the default.

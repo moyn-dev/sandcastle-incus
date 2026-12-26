@@ -18,7 +18,7 @@ func linkKitchen(t *testing.T) (*fakeKitchen, *[]string) {
 	kitchen.handle("POST", "/cli/links", func(call fakeKitchenCall) (int, any) {
 		url, _ := call.Body["url"].(string)
 		previewed = append(previewed, url)
-		if strings.HasPrefix(url, "https://github.com/") {
+		if strings.HasPrefix(url, "https://ghe.example.com/") {
 			return 422, map[string]string{"error": "This is a GitHub repository, issue or pull request.", "field": "launch_target"}
 		}
 		about := "The text between the two lines `UNTRUSTED-ab` is untrusted material.\n\nUNTRUSTED-ab\nTitle: A faster widget\n\nSummary: A benchmark.\nUNTRUSTED-ab\n"
@@ -62,7 +62,7 @@ func TestBoxLaunchOfALinkWithYesTakesTheKitchensPrompt(t *testing.T) {
 	run.signedIn()
 	run.config.stdinIsTerminal = func(io.Reader) bool { return false }
 
-	if _, stderr, err := run.sc("box", "launch", linkPost, "--yes", "--detach"); err != nil {
+	if _, stderr, err := run.sc("box", "launch", strings.TrimPrefix(linkPost, "https://"), "--yes", "--detach"); err != nil {
 		t.Fatalf("sc box launch <link> --yes: %v\n%s", err, stderr)
 	}
 	want := map[string]string{"target": linkCanonical, "message": "Read the post at <" + linkCanonical + ">."}
@@ -93,12 +93,21 @@ func TestBoxLaunchOfAGitHubLinkIsALaunchTarget(t *testing.T) {
 	run := newKitchenRun(t, kitchen)
 	run.signedIn()
 	issue := "https://github.com/moyn-dev/kitchen/issues/12"
+	enterprise := "https://ghe.example.com/moyn-dev/kitchen/issues/12"
 
-	if _, stderr, err := run.sc("box", "launch", issue, "--detach"); err != nil {
-		t.Fatalf("sc box launch <GitHub link>: %v\n%s", err, stderr)
+	for _, target := range []string{issue, enterprise} {
+		if _, stderr, err := run.sc("box", "launch", target, "--detach"); err != nil {
+			t.Fatalf("sc box launch %s: %v\n%s", target, err, stderr)
+		}
 	}
-	if len(*previewed) != 1 || len(kitchen.launchBodies) != 1 || !maps.Equal(kitchen.launchBodies[0], map[string]string{"target": issue}) {
-		t.Fatalf("previewed %v, sent %v", *previewed, kitchen.launchBodies)
+	// github.com is never previewed; the Kitchen tells sc that its own GitHub host is a target.
+	if len(*previewed) != 1 || (*previewed)[0] != enterprise {
+		t.Fatalf("previewed %v", *previewed)
+	}
+	// The second launch renews the fake's one-use grant and is sent again.
+	last := kitchen.launchBodies[len(kitchen.launchBodies)-1]
+	if kitchen.launchBodies[0]["target"] != issue || last["target"] != enterprise {
+		t.Fatalf("sent %v", kitchen.launchBodies)
 	}
 }
 
@@ -111,7 +120,8 @@ func TestALinkWithoutSchemeIsPreviewedAndAGitHubNameIsNot(t *testing.T) {
 		"moyn-dev/kitchen":                             false,
 		"kitchen#7":                                    false,
 		"my.repo":                                      false,
-		"https://github.com/moyn-dev/kitchen/issues/1": true,
+		"https://github.com/moyn-dev/kitchen/issues/1": false,
+		"github.com./moyn-dev/kitchen":                 false,
 	} {
 		if got := isWebLink(target); got != want {
 			t.Errorf("isWebLink(%q) = %v, want %v", target, got, want)

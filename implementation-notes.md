@@ -16662,3 +16662,10 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
   characters, because `sc` prints the summary to a terminal; the page escaped it already. `sc` previews a
   host-and-path target without a scheme (a GitHub owner holds no dot). Left as is: the editor's screen
   goes to stderr even when stderr is a file, as `git commit` does with a redirected stderr.
+- **After the second review**: the preview's limit moved from the route into the handler, after the
+  Launch Target check: `sc box launch <GitHub URL>` asks `/api/cli/links` first on a GitHub Enterprise
+  host, and a route throttle would have counted every GitHub launch. `sc` also previews no github.com
+  link at all. The link path runs before `Which` and `link_to` are parsed, so a client that sends every
+  optional field empty can launch a link. A retry finds only a launch job, and an overlapping retry
+  (the draft taken by the first request while the second waited) is a retry, not a `409`. `sc` puts
+  `https://` in front of a host and path, so an article link without a scheme previews too.

@@ -43,6 +43,17 @@ pub async fn store(
         .as_ref()
         .and_then(|input| FirstThread::given(input.message.as_deref(), input.title.as_deref(), input.model.as_deref()));
 
+    let more = input.as_ref().is_some_and(|input| {
+        input.new == Some(true)
+            || [&input.request_id, &input.title, &input.model, &input.link_to]
+                .iter()
+                .any(|given| given.as_deref().is_some_and(|given| !given.trim().is_empty()))
+    });
+    let message = input.as_ref().and_then(|input| input.message.as_deref());
+    if let Some((status, body)) = cli_links::launch(&user, typed, message, more).await? {
+        return Ok((status, Json(body)).into_response());
+    }
+
     let which = Which::parse(
         None,
         input.as_ref().and_then(|input| input.new) == Some(true),
@@ -55,16 +66,6 @@ pub async fn store(
         },
         None => None,
     };
-    let more = input.as_ref().is_some_and(|input| {
-        input.new == Some(true)
-            || [&input.request_id, &input.title, &input.model, &input.link_to]
-                .iter()
-                .any(|given| given.as_deref().is_some_and(|given| !given.trim().is_empty()))
-    });
-    let message = input.as_ref().and_then(|input| input.message.as_deref());
-    if let Some((status, body)) = cli_links::launch(&user, typed, message, more).await? {
-        return Ok((status, Json(body)).into_response());
-    }
     let (status, body) = match which {
         Ok(which) => launch(&user, GitHubSource::Cli(&token), typed, thread, &which, link, &github).await?,
         Err(invalid) => error(StatusCode::UNPROCESSABLE_ENTITY, &invalid.to_string()),

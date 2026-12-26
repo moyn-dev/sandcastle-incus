@@ -420,7 +420,7 @@ fn refusal(failed: &laravel::Error) -> String {
     }
     match failed.status().as_u16() {
         404 => "No such item, or you do not have access to it.".into(),
-        401 | 403 | 409 | 422 | 502 | 503 if failed.chain().count() == 1 => redact::redact(&failed.to_string()),
+        401 | 403 | 409 | 422 | 429 | 502 | 503 if failed.chain().count() == 1 => redact::redact(&failed.to_string()),
         _ => "The Kitchen could not complete the request.".into(),
     }
 }

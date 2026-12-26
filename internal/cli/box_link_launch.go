@@ -27,22 +27,37 @@ type kitchenLinkPreview struct {
 }
 
 // isWebLink is whether a target may be a link to preview: a URL, or a host
-// and path such as x.com/ada/status/1, since a GitHub owner holds no dot. The
-// Kitchen decides: a GitHub link is a Launch Target, and its preview says so.
+// and path such as x.com/ada/status/1, since a GitHub owner holds no dot. A
+// github.com link is a Launch Target; for another GitHub host the Kitchen
+// decides, and its preview says so.
 func isWebLink(target string) bool {
 	lower := strings.ToLower(strings.TrimSpace(target))
-	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") {
-		return true
+	rest, schemed := strings.CutPrefix(lower, "https://")
+	if !schemed {
+		rest, schemed = strings.CutPrefix(lower, "http://")
 	}
-	host, _, _ := strings.Cut(lower, "/")
-	return strings.Contains(host, ".") && strings.Contains(lower, "/")
+	host, _, _ := strings.Cut(rest, "/")
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "www."), ".")
+	if host == "github.com" {
+		return false
+	}
+	return schemed || (strings.Contains(host, ".") && strings.Contains(rest, "/"))
+}
+
+// withScheme is a link with https:// in front when it has no scheme.
+func withScheme(target string) string {
+	lower := strings.ToLower(strings.TrimSpace(target))
+	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") {
+		return strings.TrimSpace(target)
+	}
+	return "https://" + strings.TrimSpace(target)
 }
 
 // previewLink asks the Kitchen for its preview of a link. ok is false when the
 // target is a Launch Target, or the Kitchen has no previews: sc launches it as
 // before.
 func previewLink(ctx context.Context, kitchen kitchenClient, target string) (preview kitchenLinkPreview, ok bool, err error) {
-	_, err = kitchen.call(ctx, http.MethodPost, "/api/cli/links", map[string]any{"url": target}, &preview)
+	_, err = kitchen.call(ctx, http.MethodPost, "/api/cli/links", map[string]any{"url": withScheme(target)}, &preview)
 	var refusal *kitchenError
 	if errors.As(err, &refusal) && (refusal.field == "launch_target" || refusal.status == http.StatusNotFound) {
 		return kitchenLinkPreview{}, false, nil

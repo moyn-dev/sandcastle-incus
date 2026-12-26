@@ -155,23 +155,25 @@ async fn launch(user: &User, args: &Value) -> laravel::Result<Value> {
     let config = laravel::config();
     let github = config.section::<GitHub>();
     let thread = launch::FirstThread::given(args["message"].as_str(), args["title"].as_str(), args["model"].as_str());
-    let which = launch::Which::parse(None, args["new"] == true, args["request_id"].as_str())
-        .map_err(|invalid| laravel::abort_with(422, invalid.to_string()))?;
-    let link = match args["link_to"].as_str() {
-        Some(typed) => Some(
-            workstations::typed(user.id, typed)
-                .await?
-                .ok_or_else(|| laravel::abort_with(422, format!("link_to: {}", workstations::NOT_YOURS)))?,
-        ),
-        None => None,
-    };
     let more = args["new"] == true
         || ["request_id", "title", "model", "link_to"]
             .iter()
             .any(|field| args[*field].as_str().is_some_and(|given| !given.trim().is_empty()));
     let (status, answer) = match cli_links::launch(user, typed, args["message"].as_str(), more).await? {
         Some(answered) => answered,
-        None => cli_launches::launch(user, SOURCE, typed, thread, &which, link, github).await?,
+        None => {
+            let which = launch::Which::parse(None, args["new"] == true, args["request_id"].as_str())
+                .map_err(|invalid| laravel::abort_with(422, invalid.to_string()))?;
+            let link = match args["link_to"].as_str() {
+                Some(typed) => Some(
+                    workstations::typed(user.id, typed)
+                        .await?
+                        .ok_or_else(|| laravel::abort_with(422, format!("link_to: {}", workstations::NOT_YOURS)))?,
+                ),
+                None => None,
+            };
+            cli_launches::launch(user, SOURCE, typed, thread, &which, link, github).await?
+        }
     };
     let mut answer = answered(status, answer)?;
     if args["wait"] == true

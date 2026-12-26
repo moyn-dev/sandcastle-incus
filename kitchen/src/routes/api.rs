@@ -58,7 +58,6 @@ pub fn routes(route: &mut Router) {
         route
             .post("/cli/links", cli_links::store)
             .middleware(LimitBody::bytes(SMALL_BODY))
-            .middleware(Throttle::per_minute(20).bucket("link-previews"))
             // Reading the link and its summary's wait, under sc's 60 seconds.
             .middleware(Timeout::after(50.seconds()));
         route.get("/cli/jobs", cli_job_list::index);

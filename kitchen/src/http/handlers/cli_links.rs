@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use laravel::auth::Authenticated;
 use laravel::prelude::*;
+use laravel::rate_limit::{self, Limit};
 use serde_json::{Value, json};
 
 use crate::actions::cli;
@@ -45,6 +46,8 @@ pub(super) async fn preview(user: &User, source: GitHubSource<'_>, url: &str) ->
             json!({ "error": IS_A_TARGET, "field": "launch_target" }),
         ));
     }
+    // After the Launch Target check, so a GitHub launch through `sc` never counts.
+    rate_limit::attempt(&format!("link-previews:{}", user.id), Limit::per_minute(20)).await??;
     let token = match source.token(user).await {
         Ok(token) => token,
         Err(error) if error.is::<GitHubTokenNeeded>() => {
@@ -117,7 +120,7 @@ pub(super) async fn launch(
         // A Launch takes the draft, so a retry of one whose answer was lost finds its job.
         Ok((url, None)) => {
             return Ok(Some(match launch::link_under_way(user, &url).await? {
-                Some(job) => launching(&job, &url, false)?,
+                Some(job) => launching(&job, &url, false, prompt.is_some())?,
                 None => error(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     "There is no preview of this link. Preview it first: `sc box launch <link>` or the MCP tool preview_link.",
@@ -136,12 +139,16 @@ pub(super) async fn launch(
         }
         Some(prompt) if prompt != draft.prompt => drafts::change(user, draft.id, Change::Prompt(prompt.to_owned()))
             .await?
-            .ok_or_else(|| laravel::abort(404))?,
+            .ok_or_else(|| laravel::Error::msg("the draft went away"))?,
         _ => draft,
     };
 
     Ok(Some(match launch::start_link(user, &draft).await? {
-        Ok(LinkLaunch { job, started: true }) => launching(&job, &draft.url, true)?,
+        Ok(LinkLaunch { job, started: true }) => launching(&job, &draft.url, true, false)?,
+        // A request that overlapped the one that started the job: that one took the draft.
+        Ok(LinkLaunch { job, started: false }) if drafts::find(user, draft.id).await?.is_none() => {
+            launching(&job, &draft.url, false, prompt.is_some())?
+        }
         Ok(LinkLaunch { job, started: false }) => (
             StatusCode::CONFLICT,
             json!({
@@ -155,12 +162,17 @@ pub(super) async fn launch(
     }))
 }
 
-fn launching(job: &Job, url: &str, started: bool) -> laravel::Result<(StatusCode, Value)> {
+/// A Launch's answer. `with_prompt` says the request gave a prompt that a launch under way
+/// already did not take, unless the request was a retry of the one that started it.
+fn launching(job: &Job, url: &str, started: bool, with_prompt: bool) -> laravel::Result<(StatusCode, Value)> {
     let name: launch::BoxName = job.machine.parse()?;
-    let note = if started {
-        format!("Launching Box {}: job {}.", job.machine, job.id)
-    } else {
-        format!("Box {} launches already: job {}.", job.machine, job.id)
+    let note = match (started, with_prompt) {
+        (true, _) => format!("Launching Box {}: job {}.", job.machine, job.id),
+        (false, false) => format!("Box {} launches already: job {}.", job.machine, job.id),
+        (false, true) => format!(
+            "Box {} launches already: job {}. Unless this request repeats the one that started it, its prompt was not sent.",
+            job.machine, job.id
+        ),
     };
 
     Ok((
@@ -188,8 +200,11 @@ fn is_a_target(typed: &str) -> bool {
     }
     let host = |url: &str| {
         url::Url::parse(url.trim()).ok().and_then(|url| {
-            url.host_str()
-                .map(|host| host.trim_start_matches("www.").to_ascii_lowercase())
+            url.host_str().map(|host| {
+                host.trim_end_matches('.')
+                    .trim_start_matches("www.")
+                    .to_ascii_lowercase()
+            })
         })
     };
     host(typed).is_some_and(|typed| typed == "github.com" || Some(typed) == host(&config.social.github_url))
