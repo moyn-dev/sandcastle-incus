@@ -208,6 +208,9 @@ secrets_rename() {
   rc_of boxes
   hasnt "$out" e2e-admin-kitchen-7 "Boxes"
 
+  # A started Launch gives the session's GitHub token to the Box (launch.rs, forget_token): sign in again as the
+  # same person on the same repository id, or the save sends the browser to sign in.
+  as_numbered kitchen 4101 >/dev/null
   rc_of browser "post jar-admin $secrets_path -d name=API_KEY --data-urlencode value=$value"
   matches "$out" "^30[23] $K$secrets_path\$" "setting a value for the new repository"
   as_numbered galley 4101 >/dev/null
