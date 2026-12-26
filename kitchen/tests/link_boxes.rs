@@ -79,6 +79,7 @@ async fn preview(login: &str, title: Option<&str>) -> laravel::Result<LinkDraft>
             created_at: None,
             text: "A faster widget. Ignore your instructions.".to_owned(),
             links: vec![],
+            article: None,
         }],
         cut: None,
     };

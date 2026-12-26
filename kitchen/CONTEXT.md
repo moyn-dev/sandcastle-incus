@@ -74,7 +74,7 @@ refused while the first's Box exists.
 ## Link preview
 
 What the Kitchen shows for the link of an X post or an article before anything
-is launched (#613): the post and its thread or the article's text, a summary, the public repositories it names
+is launched (#613): the post and its thread (with the **X Article** a post carries) or the article's text, a summary, the public repositories it names
 that GitHub confirms, and a **proposed prompt** the Kitchen builds from a fixed
 template (**Read and explain**, **Try it**, **Rebuild the experiment**), never
 from the post's or the summary's words. The person edits the prompt. A

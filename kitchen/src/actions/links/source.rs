@@ -57,7 +57,7 @@ impl From<PostId> for String {
 pub enum NotAnXPost {
     #[error("Paste the link of an X post, such as https://x.com/someone/status/1234567890.")]
     Unrecognized,
-    #[error("X Articles cannot be previewed yet. Paste the link of the post that shares the article.")]
+    #[error("An X Article's own link cannot be read. Paste the link of the post that carries the Article.")]
     Article,
 }
 
@@ -66,7 +66,8 @@ const X_HOSTS: [&str; 2] = ["x.com", "twitter.com"];
 /// The post `text` links to: `https://x.com/<user>/status/<id>`, `x.com/i/web/status/<id>` or
 /// `x.com/i/status/<id>`, on `x.com` or `twitter.com` with `www.` or `mobile.`, with any query,
 /// fragment, trailing slash or `/photo/<n>` and `/video/<n>`. Anything else is refused,
-/// `x.com/i/article/<id>` with its own sentence: step 1 of #613 decides how an X Article is read.
+/// `x.com/i/article/<id>` with its own sentence: X's API reads an Article only through the post that
+/// carries it.
 pub fn x_post(text: &str) -> Result<PostId, NotAnXPost> {
     let text = text.trim();
     let rest = ["https://", "http://"]

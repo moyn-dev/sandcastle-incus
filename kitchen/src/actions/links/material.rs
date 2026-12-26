@@ -87,8 +87,26 @@ pub fn of_page(page: &Page) -> String {
     format!("{title}{text}\n{cut}{links}")
 }
 
-/// The thread as Markdown, oldest post first, each with its author, time and links.
+/// The thread as Markdown, oldest post first, each with its author, time, Article and links,
+/// within [`MAX_MATERIAL`]: the Articles give way, as a page's text does in [`of_page`], so that
+/// [`frame`] never cuts a post, its links or the thread's note.
 pub fn of_thread(thread: &Thread) -> String {
+    const CUT: &str = "\n(Cut here: the Article is longer.)\n";
+    let articles = thread.posts.iter().filter(|post| post.article.is_some()).count();
+    let rest = rendered(thread, |_| String::new()).len();
+    let room = MAX_MATERIAL.saturating_sub(rest + articles * CUT.len()) / articles.max(1);
+
+    rendered(thread, |text| {
+        let kept = &text[..text.floor_char_boundary(room)];
+        if kept.len() < text.len() {
+            format!("{kept}{CUT}")
+        } else {
+            kept.to_owned()
+        }
+    })
+}
+
+fn rendered(thread: &Thread, article_text: impl Fn(&str) -> String) -> String {
     let mut text = String::new();
     for post in &thread.posts {
         let marker = if post.id == thread.pasted {
@@ -104,6 +122,16 @@ pub fn of_thread(thread: &Thread) -> String {
             post.created_at.as_deref().unwrap_or("at an unknown time"),
             post.text,
         ));
+        if let Some(article) = &post.article {
+            let title = article.title.as_deref().unwrap_or("untitled");
+            text.push_str(&format!(
+                "\n### The X Article the post carries: {title}\n\n{}\n",
+                article_text(&article.text)
+            ));
+            if article.preview {
+                text.push_str("\n(X gave only the start of the Article.)\n");
+            }
+        }
         if !post.links.is_empty() {
             text.push_str("\nLinks in the post:\n");
             for link in &post.links {
@@ -180,5 +208,54 @@ mod tests {
         assert!(material.len() <= MAX_MATERIAL, "{}", material.len());
         assert!(material.contains("(Cut here: the page is longer.)"));
         assert!(material.ends_with(&format!("- {}\n", page.links[99])));
+    }
+
+    #[test]
+    fn a_long_article_gives_way_and_keeps_the_posts_after_it() {
+        use super::super::x::{Article, Post};
+        let post = |id: &str, article: Option<Article>| Post {
+            id: id.to_owned(),
+            author_name: "Ada".to_owned(),
+            author_username: "ada".to_owned(),
+            created_at: None,
+            text: format!("post {id}"),
+            links: vec![format!("https://example.com/{id}")],
+            article,
+        };
+        let thread = Thread {
+            pasted: "2".to_owned(),
+            posts: vec![
+                post(
+                    "1",
+                    Some(Article {
+                        title: Some("Long".to_owned()),
+                        text: "é".repeat(150_000),
+                        preview: false,
+                    }),
+                ),
+                post("2", None),
+            ],
+            cut: Some("Only 50 posts of the thread were read.".to_owned()),
+        };
+
+        let material = of_thread(&thread);
+        assert!(material.len() <= MAX_MATERIAL, "{}", material.len());
+        assert!(material.contains("(Cut here: the Article is longer.)"));
+        assert!(material.contains("## Post 2 (the linked post)") && material.contains("- https://example.com/2"));
+        assert!(material.ends_with("(Only 50 posts of the thread were read.)\n"));
+        let short = Thread {
+            posts: vec![post(
+                "1",
+                Some(Article {
+                    title: None,
+                    text: "short".to_owned(),
+                    preview: true,
+                }),
+            )],
+            ..thread
+        };
+        let material = of_thread(&short);
+        assert!(material.contains("untitled\n\nshort\n") && material.contains("X gave only the start"));
+        assert!(!material.contains("Cut here"));
     }
 }

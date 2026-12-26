@@ -16611,3 +16611,19 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
   takes the forms `launch_box` takes (`gpt-…` for Codex, `provider/model`), since it goes through the same function.
 - **No full suite**: one test binary (`tests/link_boxes.rs`) covers the default and a set value; nothing else reads
   the section's new field.
+
+## 2026-12-26: X Articles through the post that carries them (#613)
+
+- **The coordinator decided** to read an X Article through its post and to refuse a bare `x.com/i/article/<id>`
+  unless step 1 shows a lookup. X's docs put `article.title` and `article.plain_text` on the Post object
+  (`tweet.fields=article`, which the Kitchen already asked for); the Article's own id is not a post id.
+- **`Post.article: Option<Article>`**, `#[serde(default)]`, so the drafts and the day's cached threads from before
+  this read unchanged. The alternative, a third `Content` kind for an Article, would have split a post from its
+  Article and given the summary and `source.md` two places to look.
+- **`preview_text` is a fallback**, marked `preview: true`, and the material and page say "X gave only the start
+  of the Article". A forum report (2026-12-10) says `plain_text` can be missing or a stale draft; until step 1
+  shows the real answer, a preview is better than nothing and is labelled as such.
+- **The page shows the first `SHOWN_TEXT` bytes** of the Article, as of a fetched page, so a long Article does not
+  make the draft's props large. In the material an Article gives way first (`of_thread` cuts it, with "Cut here: the Article is longer."), so a long Article never pushes the linked post, its links or the thread's note out of `MAX_MATERIAL`; `frame` cuts from the end and would lose them. A review found this.
+- **The repository scan reads the Article's text too**, so a repository an Article links is offered.
+- **Step 1 confirmed the shape** (the coordinator ran five requests with the live key, 2026-12-26): `article` has `title`, `plain_text` and `preview_text` (and `cover_media`, `entities`, `media_entities`, which the Kitchen does not read; the Article's links are in its `plain_text`), and an Article's id asked as a post is `200` with `errors` alone. `x.rs` pins both answers, shortened.

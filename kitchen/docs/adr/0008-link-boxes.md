@@ -39,8 +39,8 @@ direct fetch (decisions 16 and 17). The decisions below say how.
    and `twitter.com`, with `mobile.`/`www.`, any query and any trailing
    `/photo/<n>` or `/video/<n>`, become `LinkSource::X(<id>)` (the id checked
    against `^[0-9]{1,19}$`, the user part dropped); `x.com/i/article/<id>`
-   and any other path on X's hosts are refused until step 1 shows how an X
-   Article is read; every other
+   and any other path on X's hosts are refused, the Article's link with a
+   sentence that asks for the post that carries it (decision 15); every other
    `http(s)` URL with a dotted host becomes `Web`. The canonical URL has no
    fragment, no credentials, no tracking parameters (`utm_*`, `s`, `t` on X)
    and a lower-cased host. A URL with userinfo, a non-default port, or an IP
@@ -276,6 +276,16 @@ direct fetch (decisions 16 and 17). The decisions below say how.
     `api.x.com`. Which fields return what, and what an older thread costs, is
     step 1 of #613; until it runs against the real API every test uses
     recorded or invented answers, and each pull request says so.
+    **X Articles (coordinator, 2026-12-26).** A post that carries an X
+    Article has it in `article`, whose `title` and `plain_text` (else
+    `preview_text`, marked as a preview) the Kitchen keeps on the post
+    (`x::Article`). The material puts it under the post, so the summary,
+    `source.md` and `kitchen-read` all get it, framed as decision 8 says;
+    the page shows its start. An Article's own id is not a post id, and X
+    documents no lookup by it, so `x.com/i/article/<id>` stays refused with
+    a sentence that asks for the post's link. Step 1 (2026-12-26) confirmed
+    both: a post with an Article answers these fields, and an Article's id
+    asked as a post answers `200` with a not-found error alone.
 
 ### Articles: a direct fetch
 
