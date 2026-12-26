@@ -13,6 +13,7 @@ use crate::actions::launch;
 use crate::actions::links::drafts::{self, Change, MAX_PROMPT};
 use crate::actions::links::material::{Content, Unread};
 use crate::actions::links::prompt::Action;
+use crate::actions::links::x::Thread;
 use crate::actions::links::{self, XSource};
 use crate::models::{LinkDraft, User};
 
@@ -125,11 +126,29 @@ fn listed(draft: &LinkDraft) -> Value {
     })
 }
 
+/// The thread with the start of each post's X Article, as of an article's page.
+fn shown_thread(thread: &Thread) -> Value {
+    let mut shown = json!(thread);
+    for (post, given) in shown["posts"].as_array_mut().into_iter().flatten().zip(&thread.posts) {
+        if let Some(article) = &given.article {
+            let start = &article.text[..article.text.floor_char_boundary(SHOWN_TEXT)];
+            post["article"] = json!({
+                "title": article.title,
+                "text": start,
+                "preview": article.preview,
+                "cut": start.len() < article.text.len(),
+            });
+        }
+    }
+
+    shown
+}
+
 /// The draft as the page shows it. The post, title and summary are a stranger's or a model's
 /// text: the page renders them as text, and links only when `http(s)`.
 fn shown(draft: &LinkDraft) -> Value {
     let (thread, page) = match &draft.thread.0 {
-        Content::Thread(thread) => (json!(thread), Value::Null),
+        Content::Thread(thread) => (shown_thread(thread), Value::Null),
         Content::Page(page) => {
             let start = &page.text[..page.text.floor_char_boundary(SHOWN_TEXT)];
             let cut = page.cut || start.len() < page.text.len();

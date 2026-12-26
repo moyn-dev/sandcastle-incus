@@ -7,6 +7,17 @@ export interface LinkPost {
     text: string;
     /** `http` and `https` links only. */
     links: string[];
+    /** The X Article the post carries: the start of its text, as of an article's page. */
+    article?: LinkXArticle | null;
+}
+
+export interface LinkXArticle {
+    title: string | null;
+    text: string;
+    /** X gave only the Article's preview. */
+    preview: boolean;
+    /** The Box gets more of the text than is shown. */
+    cut: boolean;
 }
 
 export interface LinkThread {

@@ -19,6 +19,7 @@ pub fn linked_in(content: &Content) -> Vec<String> {
             for post in &thread.posts {
                 urls.extend(post.links.iter().map(String::as_str));
                 urls.extend(post.text.split_whitespace());
+                urls.extend(post.article.iter().flat_map(|article| article.text.split_whitespace()));
             }
         }
         Content::Page(page) => {
@@ -120,6 +121,7 @@ mod tests {
             created_at: None,
             text: text.to_owned(),
             links: links.iter().map(|l| (*l).to_owned()).collect(),
+            article: None,
         };
         let thread = Thread {
             pasted: "1".to_owned(),

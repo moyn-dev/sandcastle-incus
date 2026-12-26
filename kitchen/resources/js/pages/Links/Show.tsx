@@ -177,6 +177,18 @@ function Post({ post }: { post: LinkPost }) {
                 {post.created_at && <> · {post.created_at}</>}
             </p>
             <p className="whitespace-pre-wrap">{post.text}</p>
+            {post.article && (
+                <details className="my-2">
+                    <summary>X Article: {post.article.title ?? 'untitled'}</summary>
+                    <p className="whitespace-pre-wrap">{post.article.text}</p>
+                    {post.article.preview && (
+                        <p className="text-sm text-muted">X gave only the start of the Article.</p>
+                    )}
+                    {post.article.cut && (
+                        <p className="text-sm text-muted">The Box gets more of it than is shown here.</p>
+                    )}
+                </details>
+            )}
             {post.links.length > 0 && (
                 <ul className="text-sm">
                     {post.links.map((link) => (
