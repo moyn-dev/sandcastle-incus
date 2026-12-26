@@ -5,7 +5,7 @@ use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::actions::workstations::{self, Access};
-use crate::actions::{cleanup, github, jot, sc, workstation_keys};
+use crate::actions::{cleanup, github, jot, sc, workstation_keys, workstation_mcp};
 use crate::config::cleanup::Cleanup;
 use crate::models::{BoxRecord, CliToken, JotIdentity, KitchenPolicy, User, WorkstationLink, WorkstationRule};
 
@@ -56,6 +56,7 @@ pub async fn show(
             workstations => workstations_props(&user).await?,
             sign_up_command => format!("sc workstation sign-up --kitchen {app_url}"),
             access_levels => Access::ALL.iter().map(|access| access.as_flag()).collect::<Vec<_>>(),
+            most_boxes => workstation_mcp::MOST_BOXES,
             cleanup => json!({
                 "mode": cleanup::mode().await?,
                 "idle_days": rules.idle_days,
@@ -127,6 +128,13 @@ async fn workstations_props(user: &User) -> laravel::Result<Value> {
                 "last_used_at": workstation.last_used_at.map(|at| at.to_string()),
                 "key_expired": workstation_keys::is_expired(workstation),
                 "links": reports,
+                "mcp": {
+                    "token_created_at": workstation.mcp_token_created_at.map(|at| at.to_string()),
+                    "token_last_used_at": workstation.mcp_token_last_used_at.map(|at| at.to_string()),
+                    "token_expired": workstation_mcp::is_expired(workstation),
+                    "launch": workstation.mcp_launch,
+                    "box_limit": workstation.box_limit,
+                },
             })
         })
         .collect();

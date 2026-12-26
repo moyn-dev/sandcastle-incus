@@ -16627,3 +16627,21 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
   make the draft's props large. In the material an Article gives way first (`of_thread` cuts it, with "Cut here: the Article is longer."), so a long Article never pushes the linked post, its links or the thread's note out of `MAX_MATERIAL`; `frame` cuts from the end and would lose them. A review found this.
 - **The repository scan reads the Article's text too**, so a repository an Article links is offered.
 - **Step 1 confirmed the shape** (the coordinator ran five requests with the live key, 2026-12-26): `article` has `title`, `plain_text` and `preview_text` (and `cover_media`, `entities`, `media_entities`, which the Kitchen does not read; the Article's links are in its `plain_text`), and an Article's id asked as a post is `200` with `errors` alone. `x.rs` pins both answers, shortened.
+
+## 2026-12-26: a Workstation's MCP token (#612, second part, slice 1)
+
+- **The token is shown in the answer to a `fetch`**, `POST /settings/workstations/{W-n}/mcp-token` with
+  `Cache-Control: no-store`, not as a flash or a prop. A flash lives in the session store until the next page, and
+  ADR-0009 keeps every secret out of stored rows. Alternative: an Inertia redirect with the token in the flash
+  (rejected for that reason). The Settings card holds it in React state until the page is left.
+- **`mcp_token_hash` is unique through an index** (`workstations_mcp_token_hash_unique`): SQLite's
+  `ALTER TABLE ADD COLUMN` takes no `UNIQUE`, and the schema builder would rebuild the table, which others reference.
+  `box_jobs.workstation_id` is added in place with its `ON DELETE SET NULL` for the same reason.
+- **The limit is 1 to 20** (`workstation_mcp::MOST_BOXES`). The issue suggests 5 as the default and names no bound;
+  20 is twice the Workstations a person may have and keeps a runaway agent from filling the Launch Project. The
+  validation rule takes only a literal, so `20` is written there too beside the constant.
+- **The guard is a method, `WorkstationMcpTokens::caller`**, not a `RequestGuard`: the MCP handler needs the
+  Workstation as well as the person, and a `RequestGuard` answers one `User`. It reads the row by the hash on every
+  request, as the key's guard does.
+- **The token's expiry counts from its own creation or last use**, not the Workstation's: a Workstation whose key is
+  in use daily can still hold a forgotten MCP token.

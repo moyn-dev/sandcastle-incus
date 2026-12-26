@@ -3,8 +3,8 @@ use laravel::container::singleton;
 use laravel::prelude::*;
 
 use crate::actions::membership::{self, Standing};
-use crate::actions::{cli, workstation_keys};
-use crate::models::User;
+use crate::actions::{cli, workstation_keys, workstation_mcp};
+use crate::models::{User, Workstation};
 
 /// `sc`'s requests: the person whose CLI token is in `Authorization: Bearer`, while they are an
 /// active member of the organization (`actions::membership`).
@@ -88,5 +88,30 @@ impl RequestGuard for WorkstationKeys {
         workstation_keys::used(workstation).await;
 
         Ok(Some(user))
+    }
+}
+
+/// A Workstation's agents on `POST /mcp` (ADR-0009, decision 18): the Workstation whose MCP token
+/// is in `Authorization: Bearer` and its person, read from the row on every request with no
+/// cache, while the person is served (`Left` cuts them off). It runs before `JotTokens`.
+#[singleton]
+pub struct WorkstationMcpTokens;
+
+impl WorkstationMcpTokens {
+    pub async fn caller(&self, request: &Request) -> laravel::Result<Option<(User, Workstation)>> {
+        let Some(workstation) = workstation_mcp::presented(request).await? else {
+            return Ok(None);
+        };
+        let Some(user) = User::find(workstation.user_id).await? else {
+            return Ok(None);
+        };
+        match membership::standing(&user).await? {
+            Standing::Served => {}
+            Standing::Left => return Ok(None),
+            Standing::Refused(refusal) => return Err(refusal),
+        }
+        workstation_mcp::used(&workstation).await;
+
+        Ok(Some((user, workstation)))
     }
 }

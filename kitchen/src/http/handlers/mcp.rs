@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 
 use crate::actions::github::{GitHubSource, GitHubTokenNeeded};
 use crate::actions::{attention, reach, redact, threads};
-use crate::http::guards::JotTokens;
-use crate::models::{BoxId, BoxRecord, User};
+use crate::http::guards::{JotTokens, WorkstationMcpTokens};
+use crate::models::{BoxId, BoxRecord, User, Workstation};
 
 /// The sessions explorer's filters (`explorer::SessionFilters`), by their query-string names.
 const EXPORT_FIELDS: &[&str] = &[
@@ -385,6 +385,17 @@ async fn machine_named(typed: &str) -> laravel::Result<String> {
     Ok(typed.to_owned())
 }
 
+/// Who called: a person through their jot token, or a Workstation's agents through its MCP token
+/// (ADR-0009, decision 18). A Workstation is never handed to the person's tool path.
+enum Caller {
+    Person(User),
+    #[expect(dead_code, reason = "its tools come with the Workstation's dispatcher")]
+    Workstation {
+        user: User,
+        workstation: Box<Workstation>,
+    },
+}
+
 fn redact_fields(value: &mut Value) {
     match value {
         Value::String(s) => *s = redact::redact(s),
@@ -433,17 +444,28 @@ pub async fn store(request: Request) -> Response {
         .and_then(|rpc| rpc.get("id"))
         .filter(|id| id.is_string() || id.is_number())
         .unwrap_or(&Value::Null);
-    let user = match JotTokens.user(&request).await {
-        Ok(Some(user)) => user,
-        Ok(None) => {
-            return error(
-                id,
-                StatusCode::UNAUTHORIZED,
-                -32001,
-                "Supply a jot automation token as a bearer.",
-            );
-        }
+    let caller = match WorkstationMcpTokens.caller(&request).await {
+        Ok(Some((user, workstation))) => Some(Caller::Workstation {
+            user,
+            workstation: Box::new(workstation),
+        }),
+        Ok(None) => None,
         Err(failed) => return error(id, failed.status(), -32001, &refusal(&failed)),
+    };
+    let caller = match caller {
+        Some(caller) => caller,
+        None => match JotTokens.user(&request).await {
+            Ok(Some(user)) => Caller::Person(user),
+            Ok(None) => {
+                return error(
+                    id,
+                    StatusCode::UNAUTHORIZED,
+                    -32001,
+                    "Supply a jot automation token or a Workstation's MCP token as a bearer.",
+                );
+            }
+            Err(failed) => return error(id, failed.status(), -32001, &refusal(&failed)),
+        },
     };
     let Some(rpc) = rpc.as_ref() else {
         return error(id, StatusCode::BAD_REQUEST, -32700, "Invalid JSON.");
@@ -471,8 +493,14 @@ pub async fn store(request: Request) -> Response {
             json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"kitchen","version":crate::build::VERSION}})
         }
         "ping" => json!({}),
-        "tools/list" => json!({"tools":TOOLS.iter().map(Tool::schema).collect::<Vec<_>>()}),
+        "tools/list" => match &caller {
+            Caller::Person(_) => json!({"tools":TOOLS.iter().map(Tool::schema).collect::<Vec<_>>()}),
+            Caller::Workstation { .. } => json!({"tools":[]}),
+        },
         "tools/call" => {
+            let Caller::Person(user) = &caller else {
+                return error(id, StatusCode::OK, -32602, "Unknown tool.");
+            };
             let Some(tool) = TOOLS.iter().find(|t| params["name"] == t.name) else {
                 return error(id, StatusCode::OK, -32602, "Unknown tool.");
             };
@@ -481,7 +509,7 @@ pub async fn store(request: Request) -> Response {
             if !tool.accepts(args) {
                 return error(id, StatusCode::OK, -32602, "Invalid tool arguments.");
             }
-            match tool.call(&user, args).await {
+            match tool.call(user, args).await {
                 Ok(value) => {
                     let content = if value.is_object() {
                         value

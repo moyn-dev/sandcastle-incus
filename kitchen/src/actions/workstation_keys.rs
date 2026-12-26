@@ -12,7 +12,7 @@ use crate::models::{SecretHash, Workstation};
 /// What every Workstation key starts with. The CLI and jot guards refuse a bearer with it.
 pub const PREFIX: &str = "scws_";
 
-/// What the Workstation's MCP access will start with (decision 2). Refused by the jot guard too.
+/// What every Workstation MCP token starts with (decision 2). The jot guard refuses it too.
 pub const MCP_PREFIX: &str = "scwa_";
 
 /// A key nobody used for this long stops working. The Workstation stays, marked "key expired".

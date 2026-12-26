@@ -730,6 +730,12 @@ sc kitchen mcp status boxes:hub</pre>
     <p>Ask Claude Code to run <code>whoami</code>, <code>list_boxes</code> or <code>attention</code>. If GitHub access is needed, sign in to the Kitchen again. Read a running Box with <code>list_threads</code> and <code>show_thread</code>. Use <code>send</code> for a new message. Answer approvals in T3. To delete a Box, supply its exact name as both <code>box</code> and <code>confirm</code>.</p>
     <p>Revoke the MCP token in jot to end access. A successful check can remain cached for 60 seconds.</p>
 
+    <h4 id="kitchen-mcp-workstation">Limit a Workstation's agents to its own Boxes</h4>
+    <p>An agent with your jot token in its Kitchen MCP entry acts as you: on your business Workstation it can list, read, message and launch your private Boxes too. Give each <a href="#kitchen-cli-workstation">Workstation</a> its own MCP access instead. In Settings, on the Workstation's row, press <strong>Make a token</strong>. The Kitchen shows the token (<code>scwa_</code> and 48 characters) this once and keeps only its hash, so copy it then. On that machine, replace the Kitchen entry that holds your jot token:</p>
+    <pre>claude mcp remove kitchen
+claude mcp add --transport http kitchen https://gutemine-kitchen.moyn.dev/mcp \
+  --header "Authorization: Bearer scwa_…"</pre>
+    <p>The token works on <code>/mcp</code> and on nothing else. <strong>Make a new token</strong> replaces it, and the old one stops at its next request; <strong>Remove token</strong> stops it at once. It stops too when you remove the Workstation, when you leave the organization, and when nobody used it for 90 days (Settings then marks it "expired"). The Workstation's key (<code>scws_</code>) is a separate secret for its linking service and is not taken on <code>/mcp</code>. Both live on the same machine, so an agent that runs as your user there can read the key file anyway; the split limits what each secret can do over the network, not on the machine. An agent that still has your jot token keeps your whole access.</p>
     <h4 id="kitchen-cli-status">Status, sign-in and the GitHub App</h4>
     <pre><span class="cmd">sc kitchen status</span> [<span class="flag">--json</span>]
 <span class="cmd">sc kitchen sign-in</span> [<span class="flag">--json</span>]
