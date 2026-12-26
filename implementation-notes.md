@@ -16743,8 +16743,8 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
   failure, never `Err`, so the queue does not run it twice. `remove_bundle` reads nothing at all. The
   framework's chunk channel is unbounded, so the bound holds because the readers are synchronous and
   faster than the pipe, as `fetch_into`'s is; a reader that awaits per chunk would need another look.
-- **The workflow check keeps at most 20 distinct paths** (`Paths`, each cut at 4096 bytes) and kills
-  `git log` at the twentieth, rather than counting all of them: the count would need the whole log,
+- **The workflow check keeps at most 21 distinct paths** (`Paths`, each cut at 4096 bytes) and kills
+  `git log` at the twenty-first, rather than counting all of them: the count would need the whole log,
   which an octopus merge can make gigabytes long. The sentence then lists 20 and says "and more"
   instead of "and N more".
 - **Refs are peeled with one `git cat-file --batch-check=%(objecttype)`** over `<ref>^{}` on stdin,
@@ -16757,10 +16757,10 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
   own `push_refs` with the real `git`, `prlimit` and cleared environment, and the server takes only
   the Basic header of the minted token. The stand-in `git` runs the real push when `real-push` exists.
 - **Proxy and CA variables pass to the push alone**, by name (`PASSED_TO_PUSH`), read from the
-  Kitchen's environment at the call. Both cases are passed (`https_proxy`, `http_proxy`,
-  `all_proxy`, `no_proxy` and their upper-case forms, but `HTTP_PROXY` is kept only for
-  completeness): curl reads `http_proxy` in lower case alone, and many hosts set only the
-  lower-case names, which the second review found missing.
+  Kitchen's environment at the call. Both cases of `https_proxy`, `all_proxy` and `no_proxy`
+  are passed, and `http_proxy` with it. curl ignores the upper-case `HTTP_PROXY`, which is
+  passed only for completeness. Many hosts set only the lower-case names, which the second
+  review found missing.
 - **The lists of a refusal say "and more" only when there is more.** The workflow check reads
   one path past 20 before it stops, and the Box prints at most 21 working trees, so a
   sentence with exactly 20 says no "and more", and 1,000 nested repositories under `~/link`

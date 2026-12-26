@@ -65,8 +65,8 @@ fn scaled(deadline: Duration) -> Duration {
 
 /// How much of a command's stderr reaches the log.
 const STDERR_KEPT: usize = 64 * 1024;
-/// How much the bundle script may print on stdout: its few lines, and up to [`LISTED`] working
-/// trees, fit many times over.
+/// How much the bundle script may print on stdout: its few lines, and the at most 21 working trees
+/// it prints (one past [`LISTED`], a literal in `BUNDLE`), fit many times over.
 const BOX_PRINTS: usize = 64 * 1024;
 /// How much of a `git`'s stdout the Kitchen reads: `bundle list-heads` and `for-each-ref` of
 /// [`KEEP_MAX_REFS`] refs fit.
@@ -1146,7 +1146,7 @@ async fn not_commits(git: &Git<'_>, git_dir: &str, refs: &[GitRef], log: &mut Jo
         .collect())
 }
 
-/// Up to [`LISTED`] distinct paths of `git log --name-only`, read as it streams: the log of a few
+/// Up to one past [`LISTED`] distinct paths of `git log --name-only`, read as it streams: the log of a few
 /// MB of bundle can be gigabytes long, so it is never held whole.
 #[derive(Default)]
 struct Paths {

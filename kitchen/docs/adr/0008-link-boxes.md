@@ -581,8 +581,9 @@ gets a token.
          also shows a root commit's files. `rev-list --objects` would miss a
          file whose content first appeared under another path. Any such path ends the job, which lists them (up to 20).
          The log is read as it streams, never whole: an octopus merge can
-         make gigabytes of it from a few MB of bundle. At the twentieth
-         distinct path `git` is killed, and the sentence says "and more".
+         make gigabytes of it from a few MB of bundle. At the twenty-first
+         distinct path `git` is killed, and the sentence lists 20 and says
+         "and more".
          GitHub would refuse that push to a token without `workflows`, and
          decision 27 says why the token stays without it.
        - **The Box's own secrets are refused**, as a courtesy that keeps the
