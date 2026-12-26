@@ -73,7 +73,19 @@ const BOX_PRINTS: usize = 64 * 1024;
 const GIT_PRINTS: usize = 1024 * 1024;
 /// The Kitchen's environment variables the push phase's `git` gets when they are set, so a push
 /// works behind a proxy or with a private CA. No other phase gets them.
-const PASSED_TO_PUSH: [&str; 5] = ["HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR"];
+/// curl reads `http_proxy` only in lower case, and many hosts set only the lower-case names.
+const PASSED_TO_PUSH: [&str; 10] = [
+    "https_proxy",
+    "HTTPS_PROXY",
+    "http_proxy",
+    "all_proxy",
+    "ALL_PROXY",
+    "no_proxy",
+    "NO_PROXY",
+    "HTTP_PROXY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+];
 /// How many paths or working trees a sentence lists.
 const LISTED: usize = 20;
 /// `prlimit`'s bounds on every `git`: 2 GiB of file size and 4 GiB of address space.
@@ -109,7 +121,7 @@ else
   done < <(find "$link" -mindepth 2 -maxdepth 4 -name .git -print0 2>/dev/null | LC_ALL=C sort -z)
   [ "${#found[@]}" -gt 0 ] || refuse none
   if [ "${#found[@]}" -gt 1 ]; then
-    for tree in "${found[@]}"; do printf 'tree %s\n' "${tree#"$link"/}"; done
+    for tree in "${found[@]:0:21}"; do printf 'tree %s\n' "${tree#"$link"/}"; done
     refuse several
   fi
   dir=${found[0]}
@@ -789,8 +801,9 @@ async fn bundle(keeping: &mut Keeping, log: &mut JobLog) -> Result<(), Failure> 
         }
         Some("several") => {
             return stop(format!(
-                "Several git working trees are under ~/link: {}. Name one in the sheet's directory field.",
-                listed(&said.trees)
+                "Several git working trees are under ~/link: {}{}. Name one in the sheet's directory field.",
+                listed(&said.trees[..said.trees.len().min(LISTED)]),
+                if said.trees.len() > LISTED { " and more" } else { "" }
             ));
         }
         Some("shallow") => {
@@ -1076,16 +1089,16 @@ async fn verify(keeping: &mut Keeping, log: &mut JobLog) -> Result<(), Failure> 
     let history = git
         .stream(git.command(&arguments, &[]), log, |bytes| workflows.add(bytes))
         .await?;
-    let more = match history {
-        Streamed::Exited(Some(0)) => false,
+    match history {
+        Streamed::Exited(Some(0)) | Streamed::Stopped => {}
         Streamed::Exited(_) => return Err(laravel::Error::msg("git log failed in the Kitchen").into()),
-        Streamed::Stopped => true,
         Streamed::Flooded => return stop(git.printed_too_much()),
-    };
-    let paths = workflows.finish();
-    if !paths.is_empty() {
-        let mut paths = listed(&paths.iter().map(|path| redact::redact(path)).collect::<Vec<_>>());
-        if more {
+    }
+    let found = workflows.finish();
+    if !found.is_empty() {
+        let shown: Vec<String> = found.iter().take(LISTED).map(|path| redact::redact(path)).collect();
+        let mut paths = listed(&shown);
+        if found.len() > LISTED {
             paths.push_str(" and more");
         }
         return stop(format!(
@@ -1145,7 +1158,7 @@ impl Paths {
     /// The longest path kept; git takes longer ones, and the sentence needs none of them whole.
     const LONGEST: usize = 4096;
 
-    /// `Break` once [`LISTED`] distinct paths are found.
+    /// `Break` once one path past [`LISTED`] is found, which says there are more.
     fn add(&mut self, bytes: &[u8]) -> ControlFlow<()> {
         for &byte in bytes {
             if byte != b'\n' {
@@ -1155,7 +1168,7 @@ impl Paths {
                 continue;
             }
             self.end_line();
-            if self.found.len() >= LISTED {
+            if self.found.len() > LISTED {
                 return ControlFlow::Break(());
             }
         }
@@ -1172,11 +1185,11 @@ impl Paths {
     }
 
     fn finish(mut self) -> Vec<String> {
-        if self.found.len() < LISTED {
+        if self.found.len() <= LISTED {
             self.end_line();
         }
 
-        self.found.into_iter().take(LISTED).collect()
+        self.found.into_iter().take(LISTED + 1).collect()
     }
 }
 

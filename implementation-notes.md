@@ -16757,8 +16757,14 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
   own `push_refs` with the real `git`, `prlimit` and cleared environment, and the server takes only
   the Basic header of the minted token. The stand-in `git` runs the real push when `real-push` exists.
 - **Proxy and CA variables pass to the push alone**, by name (`PASSED_TO_PUSH`), read from the
-  Kitchen's environment at the call. Lower-case `https_proxy` and friends are not passed: the
-  review named the upper-case ones, and curl reads `HTTPS_PROXY` in either case for https.
+  Kitchen's environment at the call. Both cases are passed (`https_proxy`, `http_proxy`,
+  `all_proxy`, `no_proxy` and their upper-case forms, but `HTTP_PROXY` is kept only for
+  completeness): curl reads `http_proxy` in lower case alone, and many hosts set only the
+  lower-case names, which the second review found missing.
+- **The lists of a refusal say "and more" only when there is more.** The workflow check reads
+  one path past 20 before it stops, and the Box prints at most 21 working trees, so a
+  sentence with exactly 20 says no "and more", and 1,000 nested repositories under `~/link`
+  give the "several working trees" sentence instead of overflowing the 64 KiB cap.
 - **`Git` carries the repository's URL** for its own sentences, so a push that `git`'s own timeout
   stops names the repository; before, it said "look at  before you keep again".
 - **Phase 1 runs both halves under one `within`**, so the check phase takes its one minute at most.

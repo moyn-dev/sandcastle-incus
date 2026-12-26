@@ -626,7 +626,7 @@ gets a token.
       nothing else.
     - The push adds `protocol.https.allow=always`, or `http` when
       `GITHUB_URL` is `http` (kitchen-mock), and `http.followRedirects=false`.
-    - The push alone also gets `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`,
+    - The push alone also gets `https_proxy`, `HTTPS_PROXY`, `http_proxy`, `all_proxy`, `ALL_PROXY`, `no_proxy`, `NO_PROXY`,
       `SSL_CERT_FILE` and `SSL_CERT_DIR` when the Kitchen's environment sets
       them, so a push works behind a proxy or with a private CA. No other
       name passes, and no other phase gets these.
