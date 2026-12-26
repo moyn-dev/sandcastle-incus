@@ -16645,3 +16645,18 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
   request, as the key's guard does.
 - **The token's expiry counts from its own creation or last use**, not the Workstation's: a Workstation whose key is
   in use daily can still hold a forgotten MCP token.
+
+## 2026-12-26: what a Workstation's MCP access may do (#612, second part, slice 2)
+
+- **A refused tool names itself in a `403` sentence**, and `tools/list` leaves it out. ADR-0009 says the tool is
+  refused; a generic `404` would read like a missing Box, which the gate's sentence is for.
+- **`stop_box` is allowed at every access**, `read-only` included: the ADR's read-only narrowing "reads and stops".
+- **`job_log` is limited to launch, stop and delete jobs** with a `box_id` of the Workstation's Box. A build, rebuild
+  or bake job belongs to no Box, so no Workstation reads it, even when its row carries a `box_id`. Jobs from before
+  Box IDs (no `box_id`) are refused too: matching by machine name could give a reused name's job.
+- **Tool descriptions stay the person's.** Only the input schema narrows for a Workstation (`link_to`, `boxes`,
+  `view` dropped or narrowed); the descriptions still mention them, and such an input gets a refusal sentence.
+  Alternative: a second set of descriptions (rejected as two texts to keep in step for one sentence each).
+- **A Box whose Machine is gone is not read from its archive** through a Workstation (`Gone::Refused`): the
+  archive is a deleted lifetime, which decision 18 keeps out. The person's path is unchanged.
+

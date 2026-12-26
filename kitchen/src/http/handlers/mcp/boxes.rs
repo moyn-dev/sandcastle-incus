@@ -95,22 +95,30 @@ pub(super) async fn call(user: &User, name: &str, args: &Value) -> laravel::Resu
         }
         "stop_box" | "delete_box" => {
             let record = launchers_box(SOURCE, user, machine).await?;
-            let started = if name == "stop_box" {
-                stop::start(user, &record).await?
-            } else {
-                if args["confirm"].as_str() != Some(record.machine.as_str()) {
-                    return Err(laravel::abort_with(422, "Confirm deletion with the exact Box name."));
-                }
-                match delete::start(user, &record).await? {
-                    Started::Deleting(job) => Ok(job),
-                    Started::Busy(job) => Err(job),
+            if name == "stop_box" {
+                return stop_box(user, &record).await;
+            }
+            if args["confirm"].as_str() != Some(record.machine.as_str()) {
+                return Err(laravel::abort_with(422, "Confirm deletion with the exact Box name."));
+            }
+            let job = match delete::start(user, &record).await? {
+                Started::Deleting(job) => job,
+                Started::Busy(job) => {
+                    return Err(laravel::abort_with(409, format!("Job {} is still running.", job.id)));
                 }
             };
-            let job = started.map_err(|job| laravel::abort_with(409, format!("Job {} is still running.", job.id)))?;
             Ok(json!({"job":job.id, "kind":job.kind, "machine":job.machine}))
         }
         _ => Err(laravel::abort(404)),
     }
+}
+
+/// Stops the launcher's own Box, as a job.
+pub(super) async fn stop_box(user: &User, record: &BoxRecord) -> laravel::Result<Value> {
+    let job = stop::start(user, record)
+        .await?
+        .map_err(|job| laravel::abort_with(409, format!("Job {} is still running.", job.id)))?;
+    Ok(json!({"job":job.id, "kind":job.kind, "machine":job.machine}))
 }
 
 /// Each session's context and cost per turn (#524), from the index of the Box's capture or, for a

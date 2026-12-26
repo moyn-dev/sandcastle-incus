@@ -3,12 +3,18 @@
 
 mod support;
 
+use app::actions::agent_sessions::index;
 use app::actions::membership;
-use app::models::Workstation;
+use app::http::handlers::mcp::McpTool;
+use app::models::{Job, JobKind, JobState, Workstation};
+use laravel::model::{create, update};
+use laravel::storage;
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
+use serde_json::Value;
 use serde_json::json;
 use support::cli::*;
+use support::sessions::*;
 use support::workstations::*;
 
 fn bob() -> Person {
@@ -259,6 +265,313 @@ async fn an_mcp_token_opens_nothing_but_mcp(app: Application) -> laravel::Result
     }
     assert!(asked > 80, "the routes were read: {asked}");
     assert_eq!(answers(&app, &token).await, 200);
+
+    Ok(())
+}
+
+/// Whether a Workstation at `access` may use `tool`, written out apart from the Kitchen's rule.
+fn may_use(tool: McpTool, access: &str) -> bool {
+    let operates = access != "read-only";
+    match tool {
+        McpTool::PairLink | McpTool::DeleteBox => false,
+        McpTool::StartThread | McpTool::Send | McpTool::HandoffThread | McpTool::LaunchBox => operates,
+        McpTool::Whoami
+        | McpTool::ListBoxes
+        | McpTool::BoxStatus
+        | McpTool::BoxStats
+        | McpTool::BoxChanges
+        | McpTool::BoxHistory
+        | McpTool::ToolVersions
+        | McpTool::JobLog
+        | McpTool::StopBox
+        | McpTool::ListSessions
+        | McpTool::ReadSession
+        | McpTool::SearchSessions
+        | McpTool::SessionPrompts
+        | McpTool::SessionExport
+        | McpTool::ListThreads
+        | McpTool::ShowThread
+        | McpTool::Attention => true,
+    }
+}
+
+/// Arguments a tool accepts, naming `machine` where it takes a Box.
+fn arguments_for(tool: McpTool, machine: &str) -> Value {
+    match tool {
+        McpTool::Whoami | McpTool::ListBoxes | McpTool::ToolVersions | McpTool::Attention => json!({}),
+        McpTool::SearchSessions | McpTool::SessionExport => json!({}),
+        McpTool::LaunchBox => json!({ "target": "moyn-dev/kitchen#7" }),
+        McpTool::JobLog => json!({ "job": 1 }),
+        McpTool::DeleteBox => json!({ "box": machine, "confirm": machine }),
+        McpTool::ReadSession | McpTool::SessionPrompts => json!({ "box": machine, "session": "s-1" }),
+        McpTool::ShowThread | McpTool::HandoffThread => json!({ "box": machine, "thread": "t-1" }),
+        McpTool::StartThread => json!({ "box": machine, "message": "Hello" }),
+        McpTool::Send => json!({ "box": machine, "thread": "t-1", "message": "Hello" }),
+        McpTool::BoxStatus
+        | McpTool::BoxStats
+        | McpTool::BoxChanges
+        | McpTool::BoxHistory
+        | McpTool::PairLink
+        | McpTool::StopBox
+        | McpTool::ListSessions
+        | McpTool::ListThreads => json!({ "box": machine }),
+    }
+}
+
+fn takes_a_box(tool: McpTool) -> bool {
+    arguments_for(tool, "x").get("box").is_some()
+}
+
+fn claude_with(prompt: &str) -> Vec<u8> {
+    let line = json!({"type": "user", "timestamp": "2026-12-16T09:00:00Z", "message": {"content": prompt}});
+    tar_of(&[(CLAUDE_PATH, format!("{line}\n").into_bytes())])
+}
+
+async fn listed_tools(app: &Application, token: &str) -> Vec<String> {
+    mcp(app, token, "tools/list", json!({})).await.assert_ok().json()["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[laravel::test(app = simulated_app)]
+async fn every_tool_follows_the_workstations_access(app: Application) -> laravel::Result<()> {
+    let project = Project::new();
+    let _processes = project.fake().prevent_stray_processes();
+    let browser = sign_in(&app, &bob()).await;
+    for access in ["read-only", "approval-required", "auto", "full-access"] {
+        let (_, workstation) = workstation_of(&app, &browser, access).await;
+        let token = mcp_token_of(&app, &browser, &workstation).await;
+        let listed = listed_tools(&app, &token).await;
+        for tool in McpTool::ALL {
+            assert_eq!(
+                listed.iter().any(|name| name == tool.name()),
+                may_use(tool, access),
+                "{access}: {} in tools/list",
+                tool.name()
+            );
+            if !may_use(tool, access) {
+                let refused =
+                    refusal_text(&mcp_tool(&app, &token, tool.name(), arguments_for(tool, "bob-kitchen-7")).await);
+                assert!(refused.contains(tool.name()), "{access}: {refused}");
+            }
+        }
+        let tools = mcp(&app, &token, "tools/list", json!({})).await.json();
+        for tool in tools["result"]["tools"].as_array().unwrap() {
+            let inputs = tool["inputSchema"]["properties"].to_string();
+            assert!(
+                !inputs.contains("link_to") && !inputs.contains("\"boxes\"") && !inputs.contains("\"others\""),
+                "{access}: {inputs}"
+            );
+        }
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_box_that_is_not_the_workstations_reads_like_one_that_does_not_exist(
+    app: Application,
+) -> laravel::Result<()> {
+    let project = Project::new();
+    let processes = project.fake().prevent_stray_processes();
+    let browser = sign_in(&app, &bob()).await;
+    sign_in(&app, &Person::new("ada").writes("moyn-dev/kitchen")).await;
+    let (_, laptop) = workstation_of(&app, &browser, "auto").await;
+    let (_, home) = workstation_of(&app, &browser, "auto").await;
+    let token = mcp_token_of(&app, &browser, &laptop).await;
+    let (others, _) = launched_box("bob", "kitchen", 8).await?;
+    choose(&others, &home).await;
+    let (unlinked, _) = launched_box("bob", "kitchen", 9).await?;
+    let (adas, _) = launched_box("ada", "kitchen", 7).await?;
+    for machine in [&others.machine, &unlinked.machine, &adas.machine] {
+        project.run(machine);
+    }
+
+    let typed = [
+        others.machine.clone(),
+        format!("B-{}", others.id),
+        unlinked.machine.clone(),
+        adas.machine.clone(),
+        format!("B-{}", adas.id),
+        "bob-kitchen-404".to_owned(),
+        "B-404".to_owned(),
+    ];
+    let before = processes.ran().len();
+    for tool in McpTool::ALL
+        .into_iter()
+        .filter(|tool| takes_a_box(*tool) && may_use(*tool, "auto"))
+    {
+        for name in &typed {
+            let refused = refusal_text(&mcp_tool(&app, &token, tool.name(), arguments_for(tool, name)).await);
+            assert_eq!(refused, format!("No Box `{name}` of yours."), "{}", tool.name());
+        }
+    }
+    assert_eq!(processes.ran().len(), before, "the gate ran no sc");
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_box_moved_to_another_workstation_is_out_of_reach_at_the_next_call(app: Application) -> laravel::Result<()> {
+    let project = Project::new();
+    let _processes = project.fake().prevent_stray_processes();
+    let browser = sign_in(&app, &bob()).await;
+    let (_, laptop) = workstation_of(&app, &browser, "auto").await;
+    let (_, home) = workstation_of(&app, &browser, "auto").await;
+    let token = mcp_token_of(&app, &browser, &laptop).await;
+    let (record, _) = launched_box("bob", "kitchen", 7).await?;
+    project.run(&record.machine);
+    let listed = |answer: Value| -> Vec<String> {
+        answer["structuredContent"]["boxes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["machine"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    assert!(listed(mcp_tool(&app, &token, "list_boxes", json!({})).await).is_empty());
+    app.post("/settings/workstation-rules")
+        .with_cookies_from(&browser)
+        .json(json!({ "scope": "everything_else", "workstation_id": laptop.id }))
+        .await
+        .assert_redirect_to("/settings");
+    assert_eq!(
+        listed(mcp_tool(&app, &token, "list_boxes", json!({})).await),
+        vec![record.machine.clone()]
+    );
+    let history = mcp_tool(&app, &token, "box_history", json!({ "box": record.machine })).await;
+    assert_eq!(history["isError"], false, "{history}");
+    let whoami = mcp_tool(&app, &token, "whoami", json!({})).await;
+    assert_eq!(
+        whoami["structuredContent"]["workstation"],
+        laptop.workstation_id().to_string()
+    );
+    assert_eq!(whoami["structuredContent"]["access"], "auto");
+
+    choose(&record, &home).await;
+    assert!(listed(mcp_tool(&app, &token, "list_boxes", json!({})).await).is_empty());
+    assert_eq!(
+        refusal_text(&mcp_tool(&app, &token, "box_history", json!({ "box": record.machine })).await),
+        format!("No Box `{}` of yours.", record.machine)
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn inputs_that_reach_past_the_workstation_are_refused_not_ignored(app: Application) -> laravel::Result<()> {
+    let project = Project::new();
+    let _processes = project.fake().prevent_stray_processes();
+    let browser = sign_in(&app, &bob()).await;
+    let (_, laptop) = workstation_of(&app, &browser, "auto").await;
+    let token = mcp_token_of(&app, &browser, &laptop).await;
+
+    for (tool, arguments) in [
+        ("list_boxes", json!({ "view": "others" })),
+        ("list_boxes", json!({ "view": "deleted" })),
+        ("tool_versions", json!({ "boxes": "others" })),
+        (
+            "launch_box",
+            json!({ "target": "moyn-dev/kitchen#7", "link_to": "none" }),
+        ),
+    ] {
+        let refused = refusal_text(&mcp_tool(&app, &token, tool, arguments.clone()).await);
+        assert!(
+            refused.starts_with("A Workstation's MCP access"),
+            "{tool} {arguments}: {refused}"
+        );
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_job_log_is_read_only_for_a_launch_stop_or_delete_of_the_workstations_box(
+    app: Application,
+) -> laravel::Result<()> {
+    let project = Project::new();
+    let _processes = project.fake().prevent_stray_processes();
+    let browser = sign_in(&app, &bob()).await;
+    let (_, laptop) = workstation_of(&app, &browser, "auto").await;
+    let (_, home) = workstation_of(&app, &browser, "auto").await;
+    let token = mcp_token_of(&app, &browser, &laptop).await;
+    let (own, mut launch) = launched_box("bob", "kitchen", 7).await?;
+    choose(&own, &laptop).await;
+    update!(launch { box_id: Some(own.id) }).await?;
+    let (others, mut elsewhere) = launched_box("bob", "kitchen", 8).await?;
+    choose(&others, &home).await;
+    update!(elsewhere {
+        box_id: Some(others.id)
+    })
+    .await?;
+    let build = create!(Job {
+        kind: JobKind::Build,
+        machine: "build0123456789abcdef",
+        user_id: user("bob").await?.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        state: JobState::Done,
+        box_id: Some(own.id),
+    })
+    .await?;
+
+    let read = mcp_tool(&app, &token, "job_log", json!({ "job": launch.id })).await;
+    assert_eq!(read["isError"], false, "{read}");
+    for job in [elsewhere.id, build.id, 4040] {
+        assert_eq!(
+            refusal_text(&mcp_tool(&app, &token, "job_log", json!({ "job": job })).await),
+            format!("No job {job} of yours.")
+        );
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn sessions_are_searched_and_read_only_on_the_workstations_boxes(app: Application) -> laravel::Result<()> {
+    let project = Project::new();
+    let _processes = project.fake().prevent_stray_processes();
+    let disk = storage::fake("local")?;
+    let browser = sign_in(&app, &bob()).await;
+    let (_, laptop) = workstation_of(&app, &browser, "auto").await;
+    let (_, home) = workstation_of(&app, &browser, "auto").await;
+    let token = mcp_token_of(&app, &browser, &laptop).await;
+    let mut captures = Vec::new();
+    for (number, workstation) in [(7, &laptop), (8, &home)] {
+        let (record, _) = launched_box("bob", "kitchen", number).await?;
+        choose(&record, workstation).await;
+        let mut capture = deleted_archive("bob", "kitchen", number).await?;
+        update!(capture {
+            box_id: Some(record.id),
+            deleted_at: None,
+        })
+        .await?;
+        keep(&disk, &mut capture, &claude_with(&format!("Prompt on Box {number}"))).await?;
+        captures.push(capture);
+    }
+    let mut gone = deleted_archive("bob", "kitchen", 6).await?;
+    keep(&disk, &mut gone, &claude_with("Prompt on a deleted Box")).await?;
+    index::run(50).await?;
+
+    let found = mcp_tool(&app, &token, "search_sessions", json!({})).await;
+    assert_eq!(found["structuredContent"]["total"], 1, "{found}");
+    let exported = mcp_tool(&app, &token, "session_export", json!({})).await;
+    assert_eq!(exported["isError"], false, "{exported}");
+    assert!(!exported.to_string().contains("bob-kitchen-8"), "{exported}");
+
+    let own = format!("A-{}", captures[0].id);
+    let listed = mcp_tool(&app, &token, "list_sessions", json!({ "box": own })).await;
+    assert_eq!(listed["isError"], false, "{listed}");
+    for typed in [format!("A-{}", captures[1].id), format!("A-{}", gone.id)] {
+        assert_eq!(
+            refusal_text(&mcp_tool(&app, &token, "list_sessions", json!({ "box": typed })).await),
+            format!("No Box `{typed}` of yours.")
+        );
+    }
 
     Ok(())
 }
