@@ -79,6 +79,8 @@ that GitHub confirms, and a **proposed prompt** the Kitchen builds from a fixed
 template (**Read and explain**, **Try it**, **Rebuild the experiment**), never
 from the post's or the summary's words. The person edits the prompt. A
 **Link draft** keeps a preview for its person alone, for seven days.
+`sc box launch <link>` and MCP's `preview_link` show the same preview with checked fields only (the title and
+summary as untrusted material), and the person's final prompt launches it.
 _Avoid_: tweet (say X post), draft Box (a draft makes no Box).
 The **X key** is X's app-only Bearer Token the Kitchen reads posts with: the one
 a Kitchen admin **saved** on `/admin/x-key`, else the deploy setting

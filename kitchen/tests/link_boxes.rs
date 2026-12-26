@@ -1049,3 +1049,80 @@ async fn a_saved_x_key_that_cannot_be_decrypted_stops_a_boxs_read(app: Applicati
 
     Ok(())
 }
+
+#[laravel::test(app = link_app)]
+async fn sc_launches_a_previewed_link_with_the_final_prompt(app: Application) -> laravel::Result<()> {
+    let processes = sc(&Project::default());
+    let _http = client::fake().prevent_stray_requests();
+    let token = cli_token(&app, &ada()).await;
+    let pasted = "https://x.com/ada_builds/status/1870000000000000020?s=20";
+
+    let unpreviewed = post(&app, &token, "/api/cli/launches", json!({ "target": pasted }))
+        .await
+        .assert_status(422)
+        .json();
+    assert!(
+        unpreviewed["error"].as_str().unwrap().contains("Preview it first"),
+        "{unpreviewed}"
+    );
+
+    preview("ada", Some("A faster widget")).await?;
+    for more in [
+        json!({ "new": true }),
+        json!({ "model": "gpt-5" }),
+        json!({ "link_to": "none" }),
+    ] {
+        let mut body = json!({ "target": pasted });
+        body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let refused = post(&app, &token, "/api/cli/launches", body)
+            .await
+            .assert_status(422)
+            .json();
+        assert!(
+            refused["error"].as_str().unwrap().contains("do not apply to a link"),
+            "{refused}"
+        );
+    }
+    assert!(ran(&processes, "sc create").is_empty());
+
+    let answer = post(
+        &app,
+        &token,
+        "/api/cli/launches",
+        json!({ "target": pasted, "message": "Rebuild the benchmark, then report." }),
+    )
+    .await
+    .assert_status(202)
+    .json();
+
+    let record = link_box().await?;
+    let job = newest_job().await?;
+    assert_eq!(answer["machine"], record.machine.as_str());
+    assert_eq!(answer["job"], job.id);
+    assert_eq!(answer["started"], true);
+    assert_eq!(answer["url"], URL);
+    assert_eq!(job.state, JobState::Done, "{}", log().await?);
+    assert_eq!(
+        thread_file(&processes, "message").as_deref(),
+        Some("Rebuild the benchmark, then report.")
+    );
+    assert!(LinkDraft::query().get().await?.is_empty(), "the Launch takes the draft");
+
+    Ok(())
+}
+
+#[laravel::test(app = link_app)]
+async fn sc_launches_a_link_with_the_previews_prompt_when_it_gives_none(app: Application) -> laravel::Result<()> {
+    let processes = sc(&Project::default());
+    let _http = client::fake().prevent_stray_requests();
+    let token = cli_token(&app, &ada()).await;
+    preview("ada", None).await?;
+
+    post(&app, &token, "/api/cli/launches", json!({ "target": URL }))
+        .await
+        .assert_status(202);
+
+    assert_eq!(thread_file(&processes, "message").as_deref(), Some(PROMPT));
+
+    Ok(())
+}

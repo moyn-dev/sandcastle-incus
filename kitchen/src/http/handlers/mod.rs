@@ -39,6 +39,7 @@ pub mod cli_job_list;
 pub mod cli_jobs;
 pub mod cli_jot;
 pub mod cli_launches;
+pub mod cli_links;
 pub mod cli_me;
 pub mod cli_own_tokens;
 pub mod cli_repository_secrets;

@@ -10,6 +10,7 @@ use crate::actions::workstations::{self, LinkChoice};
 use crate::actions::{owners, sc};
 use crate::config::github::GitHub;
 use crate::http::cli_json;
+use crate::http::handlers::cli_links;
 use crate::models::User;
 
 #[laravel::input]
@@ -54,6 +55,13 @@ pub async fn store(
         },
         None => None,
     };
+    let given = |field: fn(&CliLaunchInput) -> bool| input.as_ref().is_some_and(field);
+    let more =
+        given(|input| input.new.is_some() || input.title.is_some() || input.model.is_some() || input.link_to.is_some());
+    let message = input.as_ref().and_then(|input| input.message.as_deref());
+    if let Some((status, body)) = cli_links::launch(&user, typed, message, more).await? {
+        return Ok((status, Json(body)).into_response());
+    }
     let (status, body) = match which {
         Ok(which) => launch(&user, GitHubSource::Cli(&token), typed, thread, &which, link, &github).await?,
         Err(invalid) => error(StatusCode::UNPROCESSABLE_ENTITY, &invalid.to_string()),
