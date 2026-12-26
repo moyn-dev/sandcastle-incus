@@ -56,8 +56,9 @@ mock_signin() {
   matches "$out" "^30[23] https://$MOCK_HOST/login/oauth/authorize\?" "where sign-in sends the browser"
   rc_of github_signin alice alice
   same "$out" "200 $K/" "alice after GitHub's web flow"
-  rc_of browser "page alice / | jq -c '{login: .props.user.login, simulated: .props.simulated}'"
-  same "$out" '{"login":"alice","simulated":false}' "the home page"
+  # The signed-in Dashboard has no prop simulated: the guest's home page says whether GitHub is simulated.
+  rc_of browser "page alice / | jq -c '{component, login: .props.user.login}'; page none / | jq -c '{component, simulated: .props.simulated}'"
+  same "$out" '{"component":"Dashboard","login":"alice"}'$'\n''{"component":"Home","simulated":false}' "the home page, signed in and as a guest"
   rc_of github_signin mallory mallory
   rc_of browser "page mallory / | jq -r '.props.user.login // \"nobody\"'"
   same "$out" nobody "mallory, who is no member of the organization"
@@ -77,8 +78,10 @@ mock_app() {
   rc_of browser "curl -sS -o /dev/null -w '%{redirect_url}\n' --data-urlencode manifest@manifest.json '$action'"
   back="$out"
   matches "$back" "^$K/setup/github-app/callback\?code=.*&state=" "GitHub's redirect back"
-  rc_of browser "curl -sS -b alice -c alice -o /dev/null -w '%{redirect_url}\n' '$back'; mockctl apps | jq -c '[.[0].installations[] | .account]'"
-  same "$out" "$K/setup/github-app"$'\n'"[\"${MOCK_REPO%%/*}\"]" "the App, installed on the organization at the mock"
+  # The mock's apps list each App's installations by id alone: the Kitchen's App page names their accounts, which
+  # it asks the mock for.
+  rc_of browser "curl -sS -b alice -c alice -o /dev/null -w '%{redirect_url}\n' '$back'; mockctl apps | jq -c '.[-1].installations | length'; page alice /admin/github-app | jq -c '[.props.installations[] | (.account // .org // .login)]'"
+  same "$out" "$K/setup/github-app"$'\n1\n'"[\"${MOCK_REPO%%/*}\"]" "the App, installed on the organization at the mock"
 }
 
 mock_launch() {
@@ -130,15 +133,16 @@ mock_pairing() {
 mock_box() {
   rc_of box "$MOCK_BOX" 'gh api repos/'"$MOCK_REPO"' --jq .full_name; gh api user 2>&1 | tail -n 1; git -C ~/widgets rev-parse --abbrev-ref HEAD; git -C ~/widgets remote get-url origin; git -C ~/widgets config user.name; cat ~/widgets/README.md'
   same "$rc" 0 "gh and git on the Box"
+  local on_box="$out"
   same "$(sed -n 1p <<<"$out")" "$MOCK_REPO" "gh with the Box's token"
   has "$out" "Resource not accessible by integration" "gh api user: the Box's token is the App's, no person's"
   has "$out" "Alice Example" "git's user.name, the launcher's, from the Launch"
+  has "$on_box" issues/1 "the branch"
+  has "$on_box" "https://$MOCK_HOST/$MOCK_REPO" "the remote"
+  has "$on_box" "# widgets" "the clone"
   # No person's token is on the Box (#296), and its token reaches no other repository.
   rc_of box "$MOCK_BOX" 'cd ~/.kitchen-setup && test ! -e github-refresh && cat env github-renewal | grep -c -e ghu_ -e ghr_ -e GH_REFRESH; grep -c "^GH_TOKEN=ghs_" github-renewal'
   same "$out" $'0\n1' "a person's token or refresh token on the Box, and the App's token"
-  has "$out" issues/1 "the branch"
-  has "$out" "https://$MOCK_HOST/$MOCK_REPO" "the remote"
-  has "$out" "# widgets" "the clone"
 }
 
 mock_push() {
