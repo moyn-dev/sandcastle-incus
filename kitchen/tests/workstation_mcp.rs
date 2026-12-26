@@ -11,7 +11,7 @@ use app::actions::workstation_launch;
 use app::actions::workstations::LinkChoice;
 use app::http::handlers::mcp::McpTool;
 use app::jobs::LaunchBox;
-use app::models::{BoxRecord, Job, JobKind, JobState, Workstation};
+use app::models::{BoxRecord, Job, JobKind, JobState, LinkDraft, Workstation};
 use laravel::db;
 use laravel::db::sqlx::sqlite::SqliteConnectOptions;
 use laravel::db::sqlx::{self, ConnectOptions};
@@ -372,7 +372,7 @@ async fn every_tool_follows_the_workstations_access(app: Application) -> laravel
         let tools = mcp(&app, &token, "tools/list", json!({})).await.json();
         for tool in tools["result"]["tools"].as_array().unwrap() {
             let told = tool.to_string().to_lowercase();
-            for refused in ["link_to", "others", "deleted"] {
+            for refused in ["link_to", "others", "deleted", "preview_link", "x post", "article"] {
                 assert!(
                     !told.contains(refused),
                     "{access}: {} names {refused}: {told}",
@@ -703,6 +703,47 @@ async fn a_box_of_another_workstation_reads_like_a_target_outside_the_rules(app:
     queue.assert_not_pushed::<LaunchBox>();
 
     Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_link_launch_from_a_workstation_is_refused_and_starts_nothing(app: Application) -> laravel::Result<()> {
+    let project = Project::new();
+    let processes = project.fake().prevent_stray_processes();
+    let queue = queue::fake();
+    let browser = sign_in(&app, &launcher()).await;
+    let (_, laptop) = workstation_of(&app, &browser, "auto").await;
+    let token = mcp_token_of(&app, &browser, &laptop).await;
+    every_else_to(&app, &browser, &laptop).await;
+    let ran = processes.ran().len();
+
+    for arguments in [
+        json!({ "target": "https://x.com/someone/status/1" }),
+        json!({ "target": "https://example.com/an-article", "message": "Read it" }),
+    ] {
+        let refused = refusal_text(&mcp_tool(&app, &token, "launch_box", arguments).await);
+        assert_eq!(refused, workstation_mcp_link_sentence());
+    }
+    let preview = refusal_text(
+        &mcp_tool(
+            &app,
+            &token,
+            "preview_link",
+            json!({ "url": "https://x.com/someone/status/1" }),
+        )
+        .await,
+    );
+    assert!(preview.contains("never uses preview_link"), "{preview}");
+
+    queue.assert_not_pushed::<LaunchBox>();
+    assert_eq!(Job::query().count().await?, 0);
+    assert_eq!(LinkDraft::query().count().await?, 0);
+    assert_eq!(processes.ran().len(), ran, "no sc ran");
+
+    Ok(())
+}
+
+fn workstation_mcp_link_sentence() -> &'static str {
+    "A Workstation's MCP access launches a GitHub repository, issue or pull request only. A link to an X post or an article has no repository the person's rules could give to this Workstation, so the person launches it in the Kitchen."
 }
 
 #[laravel::test(app = simulated_app)]

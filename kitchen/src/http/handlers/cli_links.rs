@@ -194,7 +194,7 @@ fn launching(job: &Job, url: &str, started: bool, with_prompt: bool) -> laravel:
 
 /// Whether `typed` is for the Launch Target path: a target, or a link on a GitHub host, which
 /// that path refuses in its own words. A link never previews a GitHub page.
-fn is_a_target(typed: &str) -> bool {
+pub(crate) fn is_a_target(typed: &str) -> bool {
     let config = laravel::config();
     if launch::pasted(typed, &config.social.github_url, &owners::default_owner()).is_ok() {
         return true;

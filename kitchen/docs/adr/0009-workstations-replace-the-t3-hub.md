@@ -451,6 +451,8 @@ servers on loopback in this Box).
     - allowed within limits: `launch_box` (decision 19)
     - refused: `delete_box` and `pair_link`. A pairing link would be a full
       T3 session, more than the link's scopes.
+    - refused: `preview_link` (#613), which makes the Kitchen fetch a
+      stranger's page for the person and keeps a draft in their name.
 
     **The match also takes the Workstation's access.** A `read-only`
     Workstation's MCP access reads, and stops its Boxes. It refuses
@@ -567,6 +569,9 @@ servers on loopback in this Box).
     following the rules. The tool takes no input that names a Workstation or
     a rule. Its other inputs are unchanged, and none of them widens what a
     Box holds.
+    A link to an X post or an article (#613) as `target` is refused with one
+    sentence: it names no repository, so no rule can give its Box to a
+    Workstation.
 
 ### The hub goes, with no compatibility
 

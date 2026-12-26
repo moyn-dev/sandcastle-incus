@@ -16721,3 +16721,16 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
   optional field empty can launch a link. A retry finds only a launch job, and an overlapping retry
   (the draft taken by the first request while the second waited) is a retry, not a `409`. `sc` puts
   `https://` in front of a host and path, so an article link without a scheme previews too.
+
+## 2026-12-26: #613's link surface for a Workstation (#612)
+
+- **`preview_link` is refused for a Workstation**, at every access, and is not in its `tools/list`. It is not
+  harmless: `drafts::preview` makes the Kitchen fetch the linked page (and a model summary) for the person, keeps a
+  `LinkDraft` row in their name, and counts against their preview rate limit. Decision 18's refused list names it.
+- **A link launch from a Workstation is refused before anything runs** (`workstation::LINK_LAUNCH`, `422`): a
+  `launch_box` whose `target` is not a GitHub Launch Target (`cli_links::is_a_target`, #613's own test) gets one
+  sentence, so a mistyped target reads as a link too. Alternative: let a link through when its draft names a
+  repository the rules give the Workstation (rejected: a draft's repositories are a model's reading of a
+  stranger's page, not the Box's repository). The Workstation's `launch_box` description and `target` field drop
+  the link wording.
+

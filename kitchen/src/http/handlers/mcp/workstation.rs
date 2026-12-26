@@ -19,7 +19,7 @@ use crate::actions::workstations::Access;
 use crate::actions::{archives, attention, threads};
 use crate::config::herdr::Herdr;
 use crate::http::handlers::box_list::Listing;
-use crate::http::handlers::{cli_jobs, stats_session_exports};
+use crate::http::handlers::{cli_jobs, cli_links, stats_session_exports};
 use crate::models::{Archive, BoxId, BoxRecord, Job, JobKind, User, Workstation};
 
 /// Why a Workstation's MCP access gets no answer. Another person's Box, another Workstation's,
@@ -33,7 +33,7 @@ pub enum NotYours {
     #[status(404)]
     Job(u64),
     #[error(
-        "A Workstation's MCP access never uses {0}: it cannot delete a Box or make a pairing link. Do that in the Kitchen."
+        "A Workstation's MCP access never uses {0}: deleting a Box, making a pairing link and previewing a link are done in the Kitchen."
     )]
     #[status(403)]
     Never(&'static str),
@@ -43,6 +43,10 @@ pub enum NotYours {
     #[status(403)]
     ReadOnly(&'static str),
 }
+
+/// A link to an X post or an article has no repository, so the person's rules cannot give its
+/// Box to a Workstation (ADR-0009, decision 19).
+pub const LINK_LAUNCH: &str = "A Workstation's MCP access launches a GitHub repository, issue or pull request only. A link to an X post or an article has no repository the person's rules could give to this Workstation, so the person launches it in the Kitchen.";
 
 /// Whether a Workstation at `access` may use `tool` at all. One match over every tool: a new
 /// tool does not compile until it says.
@@ -87,6 +91,13 @@ pub(super) fn refused_before_arguments(
         );
     }
     let refused = match tool {
+        McpTool::LaunchBox
+            if args["target"]
+                .as_str()
+                .is_some_and(|typed| !cli_links::is_a_target(typed)) =>
+        {
+            LINK_LAUNCH
+        }
         McpTool::LaunchBox if args.get("link_to").is_some() => {
             "A Workstation's MCP access takes no link_to: a Box it launches is always this Workstation's."
         }

@@ -502,6 +502,9 @@ impl Tool {
             }
             "dir" => json!({"type":"string","enum":["asc","desc"]}),
             "repo" => json!({"type":"string","minLength":1,"description":"owner/name"}),
+            "target" if self.tool == McpTool::LaunchBox && asker == Asker::Workstation => {
+                json!({"type":"string","minLength":1,"description":"A GitHub URL, owner/repo or owner/repo#7."})
+            }
             "target" if self.tool == McpTool::LaunchBox => {
                 json!({"type":"string","minLength":1,"description":"A GitHub URL, owner/repo, owner/repo#7, or the link of an X post or article you previewed."})
             }
