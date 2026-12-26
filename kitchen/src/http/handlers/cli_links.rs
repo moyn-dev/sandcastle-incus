@@ -16,7 +16,7 @@ use crate::actions::links::drafts::{self, Change, MAX_PROMPT};
 use crate::actions::links::material;
 use crate::actions::sc;
 use crate::config::github::GitHub;
-use crate::models::{Job, LinkDraft, User};
+use crate::models::{Job, JobKind, LinkDraft, User};
 
 /// How long a preview waits for its summary before it answers without one.
 const SUMMARY_WAIT: Duration = Duration::from_secs(15);
@@ -118,6 +118,7 @@ pub(super) async fn launch(
     let draft = match drafts::of_link(user, typed).await? {
         Err(_) => return Ok(None),
         // A Launch takes the draft, so a retry of one whose answer was lost finds its job.
+        Ok(_) if more => return Ok(Some(error(StatusCode::UNPROCESSABLE_ENTITY, NOT_FOR_A_LINK))),
         Ok((url, None)) => {
             return Ok(Some(match launch::link_under_way(user, &url).await? {
                 Some(job) => launching(&job, &url, false, prompt.is_some())?,
@@ -127,7 +128,6 @@ pub(super) async fn launch(
                 ),
             }));
         }
-        Ok((_, Some(_))) if more => return Ok(Some(error(StatusCode::UNPROCESSABLE_ENTITY, NOT_FOR_A_LINK))),
         Ok((_, Some(draft))) => draft,
     };
     let draft = match prompt {
@@ -146,7 +146,9 @@ pub(super) async fn launch(
     Ok(Some(match launch::start_link(user, &draft).await? {
         Ok(LinkLaunch { job, started: true }) => launching(&job, &draft.url, true, false)?,
         // A request that overlapped the one that started the job: that one took the draft.
-        Ok(LinkLaunch { job, started: false }) if drafts::find(user, draft.id).await?.is_none() => {
+        Ok(LinkLaunch { job, started: false })
+            if job.kind == JobKind::Launch && drafts::find(user, draft.id).await?.is_none() =>
+        {
             launching(&job, &draft.url, false, prompt.is_some())?
         }
         Ok(LinkLaunch { job, started: false }) => (

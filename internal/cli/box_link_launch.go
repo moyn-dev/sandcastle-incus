@@ -41,6 +41,9 @@ func isWebLink(target string) bool {
 	if host == "github.com" {
 		return false
 	}
+	if strings.ContainsAny(host, "@:") {
+		return false
+	}
 	return schemed || (strings.Contains(host, ".") && strings.Contains(rest, "/"))
 }
 
