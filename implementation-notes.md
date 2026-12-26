@@ -16669,3 +16669,19 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
   optional field empty can launch a link. A retry finds only a launch job, and an overlapping retry
   (the draft taken by the first request while the second waited) is a retry, not a `409`. `sc` puts
   `https://` in front of a host and path, so an article link without a scheme previews too.
+
+## 2026-12-26: Keep this, GitHub reads (#613, ADR-0008 decisions 22, 23 and 28)
+
+- **`private` is a field of `ResolvedRepository`** (`is_private()`), not a third value of
+  `github::resolve`'s answer: every maker of one (`resolve`, `resolve_for_app`, simulated GitHub)
+  reads it from the same answer, and the job's `GET /repositories/{id}` builds the same type. A
+  GitHub answer without the field counts as public, so a missing field never lets a push through.
+- **`GrantSource::repository_by_id` and `refs` take the App token** they ask with, minted by
+  `GrantSource::mint` for the one id, instead of minting inside: the POST and the job each mint a read
+  token once and ask twice with it, and the push phase asks again with the write token, as decision 24
+  says.
+- **Simulated refs**: a repository the sign-in marks `empty` has none, every other one has `main`, and a
+  simulated Keep notes what it would have pushed (`github::note_simulated_refs`, the cache, like
+  `note_reach`), which simulated GitHub answers from then on. So a second Keep into the same simulated
+  repository is refused as not empty, and a test can run the retry rule without a real push.
+  Alternative: a sign-in field per ref; rejected, the e2e and the tests only need empty or not.
