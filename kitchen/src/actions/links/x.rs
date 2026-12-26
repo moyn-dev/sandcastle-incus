@@ -3,8 +3,9 @@
 //! `GET /2/tweets/{id}`; its thread is the author's own posts in the conversation, from recent
 //! search, which covers seven days. A post that carries an X Article has it in `article`
 //! (`tweet.fields=article`): its `title` and `plain_text`. Step 1 of #613 (2026-12-26) recorded X's
-//! answers for a post, a long post, a reply and a post with an Article; the unit tests below pin
-//! their shape, and the feature tests' answers follow it.
+//! answers for a short post, a long reply and a post with an Article, and for an Article's id
+//! asked as a post; the unit tests below pin the last two, and the feature tests' answers follow
+//! the recorded shape.
 
 use laravel::cache;
 use laravel::prelude::*;
@@ -436,8 +437,9 @@ mod tests {
         assert_eq!(post(Value::Null).unwrap().article, None);
     }
 
-    /// X's answer to step 1's request 4 (2026-12-26), its texts shortened: a post whose only text
-    /// is the Article's link, and the Article with fields the Kitchen does not read.
+    /// X's answer to step 1's request 4 (2026-12-26): a post whose only text is the Article's link,
+    /// and the Article with fields the Kitchen does not read. Texts are shortened, and
+    /// `article.entities.mentions` and all but one `media_entities` are left out.
     #[test]
     fn x_s_recorded_answer_for_a_post_with_an_article_reads() {
         let answer = json!({
@@ -476,7 +478,8 @@ mod tests {
         assert!(article.text.ends_with("Hi, I'm leo.") && !article.preview);
     }
 
-    /// X's answer to step 1's request 5: an Article's id is no post id.
+    /// X's answer to step 1's request 5: an Article's id is no post id. The error's other keys
+    /// (`parameter`, `resource_id`, `resource_type`, `title`, `value`) are left out.
     #[test]
     fn x_s_recorded_answer_for_an_article_id_is_no_post() {
         let answer = json!({ "errors": [{

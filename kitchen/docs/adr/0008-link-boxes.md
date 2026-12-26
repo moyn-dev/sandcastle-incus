@@ -273,9 +273,9 @@ direct fetch (decisions 16 and 17). The decisions below say how.
     posts up to 7 days old, full-archive search for older ones, at most 50
     posts. The X key is `KITCHEN_X_BEARER_TOKEN`, a deploy setting kept like
     the other Kitchen secrets, added to the redaction table, and sent only to
-    `api.x.com`. Which fields return what, and what an older thread costs, is
-    step 1 of #613; until it runs against the real API every test uses
-    recorded or invented answers, and each pull request says so.
+    `api.x.com`. Step 1 of #613 recorded which fields return what on
+    2026-12-26; what an older thread costs and the conversation search are
+    not recorded yet, and the tests that need them use invented answers.
     **X Articles (coordinator, 2026-12-26).** A post that carries an X
     Article has it in `article`, whose `title` and `plain_text` (else
     `preview_text`, marked as a preview) the Kitchen keeps on the post
