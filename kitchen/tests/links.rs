@@ -1,7 +1,7 @@
 //! The Link preview (#613, ADR-0008): a person pastes the link of an X post and gets the post, its
 //! thread, a summary and a prompt the Kitchen builds from a template. X's answers here are
 //! invented in the shape X documents (`GET /2/tweets/{id}`, `GET /2/tweets/search/recent`, a post's
-//! `article`): no answer of the real API was recorded yet (step 1 of #613).
+//! `article`), and follow the answers step 1 of #613 recorded on 2026-12-26 (`x.rs`'s unit tests).
 
 mod support;
 

@@ -367,7 +367,7 @@ Checked against the bundled docs. Re-check them after an upgrade.
 - **Extraction builds no tree** (`web/extract.rs`): the `html5ever` tokenizer alone, fed in pieces under a deadline, in `spawn_blocking`. A tree builder takes 25 seconds for 100,000 nested `div`s and makes a million nodes of an 18 KB page. Do not bring one in.
 - **Page tests** (`tests/web_pages.rs`) use `web::set_test_network` (feature `testing` only): a test resolver and a server on 127.0.0.1. `client::fake()` does not pass the resolver, so a test of the guard allows stray requests to reach it.
 - **X Articles.** A post's `article` (`title`, `plain_text`, else `preview_text` with `preview: true`) is `x::Article` on the `Post` (`#[serde(default)]`, so a draft or cached thread from before it still reads). `material::of_thread` puts it under its post, so the summary, `source.md` and `kitchen-read` get it framed; the page gets its first `SHOWN_TEXT` bytes (`links::shown_thread`). `x.com/i/article/<id>` is refused (`NotAnXPost::Article`): its id is no post id.
-- **X's answers in the tests are invented** in X's documented shape (`tests/links.rs`): no answer of the real API was recorded. The field names `note_tweet`/`note_post`, `article`'s fields and how an older thread is read are step 1's to check.
+- **X's answers in the tests are invented** in the shape step 1 recorded on 2026-12-26 (`x.rs`'s unit tests hold the recorded answers, shortened): `note_tweet` holds a long post's text, `article` holds `title`, `plain_text` and `preview_text`, a reply's `referenced_tweets` is `replied_to`, and a missing post (an Article's id too) is `200` with `errors` alone. X sent no billing header. How an older thread is read, and the conversation search, are not recorded yet.
 
 ### Link Boxes (#613)
 

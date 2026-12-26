@@ -16626,4 +16626,4 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
 - **The page shows the first `SHOWN_TEXT` bytes** of the Article, as of a fetched page, so a long Article does not
   make the draft's props large. In the material an Article gives way first (`of_thread` cuts it, with "Cut here: the Article is longer."), so a long Article never pushes the linked post, its links or the thread's note out of `MAX_MATERIAL`; `frame` cuts from the end and would lose them. A review found this.
 - **The repository scan reads the Article's text too**, so a repository an Article links is offered.
-- **Invented answers** in the tests (`tests/links.rs`), as for every X answer until step 1 records real ones.
+- **Step 1 confirmed the shape** (the coordinator ran five requests with the live key, 2026-12-26): `article` has `title`, `plain_text` and `preview_text` (and `cover_media`, `entities`, `media_entities`, which the Kitchen does not read; the Article's links are in its `plain_text`), and an Article's id asked as a post is `200` with `errors` alone. `x.rs` pins both answers, shortened.

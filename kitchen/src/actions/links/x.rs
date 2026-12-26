@@ -2,8 +2,9 @@
 //! through `key::request`, which follows no redirect and does not retry. A post is
 //! `GET /2/tweets/{id}`; its thread is the author's own posts in the conversation, from recent
 //! search, which covers seven days. A post that carries an X Article has it in `article`
-//! (`tweet.fields=article`): its `title` and `plain_text`. Until step 1 of #613 has run against the
-//! real API, the tests use invented answers in X's documented shape.
+//! (`tweet.fields=article`): its `title` and `plain_text`. Step 1 of #613 (2026-12-26) recorded X's
+//! answers for a post, a long post, a reply and a post with an Article; the unit tests below pin
+//! their shape, and the feature tests' answers follow it.
 
 use laravel::cache;
 use laravel::prelude::*;
@@ -433,6 +434,56 @@ mod tests {
         assert!(preview.preview && preview.text == "All");
         assert_eq!(post(json!({ "title": "Widgets" })).unwrap().article, None);
         assert_eq!(post(Value::Null).unwrap().article, None);
+    }
+
+    /// X's answer to step 1's request 4 (2026-12-26), its texts shortened: a post whose only text
+    /// is the Article's link, and the Article with fields the Kitchen does not read.
+    #[test]
+    fn x_s_recorded_answer_for_a_post_with_an_article_reads() {
+        let answer = json!({
+            "data": {
+                "article": {
+                    "cover_media": "3_2103525904291086336",
+                    "entities": { "urls": [{ "text": "https://x.com/leomeethewoo/status/2098032450731720823?s=20" }] },
+                    "media_entities": ["13_2103527016561848320"],
+                    "plain_text": "You've probably seen those videos from Apple.\n \nHi, I'm leo.",
+                    "preview_text": "You've probably seen those videos from Apple.",
+                    "title": "Make your product videos look expensive (Apple Framework)",
+                },
+                "author_id": "1718685816300478464",
+                "conversation_id": "2103529310208606701",
+                "created_at": "2026-09-25T16:57:23.000Z",
+                "edit_history_tweet_ids": ["2103529310208606701"],
+                "entities": { "urls": [{
+                    "display_url": "x.com/i/article/2103…", "end": 23,
+                    "expanded_url": "https://x.com/i/article/2103118352554344448", "start": 0, "status": 404,
+                    "unwound_url": "https://x.com/i/article/2103118352554344448", "url": "https://t.co/V5ASL8Yn39",
+                }]},
+                "id": "2103529310208606701",
+                "text": "https://t.co/V5ASL8Yn39",
+            },
+            "includes": { "users": [{ "id": "1718685816300478464", "name": "leo", "username": "leomeethewoo" }] },
+        });
+
+        let post = post_of(&answer["data"], &answer["includes"]).unwrap();
+        assert_eq!(post.author_username, "leomeethewoo");
+        assert_eq!(post.links, vec!["https://x.com/i/article/2103118352554344448"]);
+        let article = post.article.unwrap();
+        assert_eq!(
+            article.title.as_deref(),
+            Some("Make your product videos look expensive (Apple Framework)")
+        );
+        assert!(article.text.ends_with("Hi, I'm leo.") && !article.preview);
+    }
+
+    /// X's answer to step 1's request 5: an Article's id is no post id.
+    #[test]
+    fn x_s_recorded_answer_for_an_article_id_is_no_post() {
+        let answer = json!({ "errors": [{
+            "detail": "Could not find post with id: [2103118352554344448].",
+            "type": "https://api.x.com/2/problems/resource-not-found",
+        }]});
+        assert_eq!(post_of(&answer["data"], &answer["includes"]), None);
     }
 
     #[test]

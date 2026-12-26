@@ -283,7 +283,9 @@ direct fetch (decisions 16 and 17). The decisions below say how.
     `source.md` and `kitchen-read` all get it, framed as decision 8 says;
     the page shows its start. An Article's own id is not a post id, and X
     documents no lookup by it, so `x.com/i/article/<id>` stays refused with
-    a sentence that asks for the post's link, unless step 1 finds a way.
+    a sentence that asks for the post's link. Step 1 (2026-12-26) confirmed
+    both: a post with an Article answers these fields, and an Article's id
+    asked as a post answers `200` with a not-found error alone.
 
 ### Articles: a direct fetch
 
