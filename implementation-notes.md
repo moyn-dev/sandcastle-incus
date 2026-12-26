@@ -16685,3 +16685,32 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
   `note_reach`), which simulated GitHub answers from then on. So a second Keep into the same simulated
   repository is refused as not empty, and a test can run the retry rule without a real push.
   Alternative: a sign-in field per ref; rejected, the e2e and the tests only need empty or not.
+
+## 2026-12-26: Keep this, the request and the job (#613, ADR-0008 decisions 21 and 24 to 27)
+
+- **The `KeepLinkBox` payload is `{job, directory}`**, where decision 25 says the payload is the Job
+  alone. The person's `directory` (a path inside the Box, relative, checked by `KeepDirectory`) has to
+  reach the job, and storing it on `box_jobs` would add a column for one string the job reads once. It
+  is no secret and no token, so the rule the ADR protects (nothing to steal in the queue) still holds.
+- **The bundle script reports a refusal on stdout**, as one line `refused <word>` (`no-link`,
+  `directory`, `none`, `several`, `shallow`, `no-refs`, `bundle`), and lists the working trees it
+  found as `tree <path>` lines: `sc connect` exits `1` whatever the command's own exit was, so an exit
+  code cannot carry the reason. The Kitchen reads every line as the stranger's material it is: a word it
+  does not know is a failed job, never a guess.
+- **The secret scan reads every object of the fetched repository** (`git cat-file
+  --batch-all-objects --batch --unordered`), a superset of what the push sends: the set the push sends
+  needs `rev-list --objects` first, and scanning more can only refuse more. The needles are the Box's
+  given secrets and `KITCHEN_LINK_PROXY_API_KEY`, plain and as quoted for bash (`BoxSecrets`), through
+  one `aho-corasick` pass; values shorter than 8 characters are skipped, as `JobLog::redact` does.
+- **git and the Box's stderr are indented three spaces** and redacted before `JobLog::output`, so a
+  line a stranger's repository prints (`== 3. push`) cannot open a phase or decide an outcome.
+- **`box_keep::set_minute(seconds)`** (feature `testing` only) scales every deadline of the job, as
+  `terminal_socket::set_pace` does, so the deadline test runs in seconds. A release build has no such
+  function.
+- **The job tests run a stand-in `sc`** (`KITCHEN_SC_BIN`, a script `tests/keep_job.rs` writes, which
+  runs the Box's script with a scratch `HOME`) and real `git`, not `process::fake()`: the fake would also answer the job's own `git bundle`, `fetch` and
+  `cat-file`, which are what the tests check. `tests/fixtures/stand-in-git.sh` wraps real git and
+  writes each call's arguments and environment names, so a test can see that no token is on a command
+  line. The POST's tests do use `process::fake()`.
+- **A busy Box is a sheet error on `repository`**, and only `Refused::Directory` goes to `directory`:
+  the person can change the directory and nothing else of the Box.

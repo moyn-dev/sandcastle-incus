@@ -40,6 +40,27 @@ pub const KEEP_MAX_BYTES: u64 = 256 * 1024 * 1024;
 pub const KEEP_MAX_REFS: usize = 500;
 /// Where the Box writes its bundle, the Kitchen's fixed path in its login user's home.
 pub const BUNDLE_ON_BOX: &str = "~/.kitchen-setup/keep.bundle";
+/// The seconds of a deadline's minute: 60, and less in a test of a deadline ([`set_minute`]).
+#[cfg(feature = "testing")]
+static MINUTE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(60);
+
+/// Makes every deadline of a Keep that starts from now on `seconds` per minute, so a test sees a
+/// deadline pass without waiting minutes. It exists only with the `testing` feature.
+#[cfg(feature = "testing")]
+pub fn set_minute(seconds: u32) {
+    MINUTE.store(seconds, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(feature = "testing")]
+fn scaled(deadline: Duration) -> Duration {
+    deadline * MINUTE.load(std::sync::atomic::Ordering::SeqCst) / 60
+}
+
+#[cfg(not(feature = "testing"))]
+fn scaled(deadline: Duration) -> Duration {
+    deadline
+}
+
 /// How much of a command's stderr reaches the log.
 const STDERR_KEPT: usize = 64 * 1024;
 /// How many paths or working trees a sentence lists.
@@ -416,7 +437,7 @@ impl Phase {
     }
 
     fn deadline(self) -> Duration {
-        Duration::from_secs(self.minutes() * 60)
+        scaled(Duration::from_secs(self.minutes() * 60))
     }
 
     fn too_long(self, url: &str) -> String {
@@ -483,7 +504,7 @@ pub async fn run(job: Job, directory: Option<KeepDirectory>) -> laravel::Result<
         .map(repository_url)
         .unwrap_or_else(github_web);
 
-    let kept = match tokio::time::timeout(KEEP_DEADLINE, keep(&job, directory, &mut log)).await {
+    let kept = match tokio::time::timeout(scaled(KEEP_DEADLINE), keep(&job, directory, &mut log)).await {
         Ok(kept) => kept,
         Err(_) => stop(format!(
             "The Keep took longer than {} minutes and was stopped. Look at {url} before you keep again.",
