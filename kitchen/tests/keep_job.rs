@@ -185,7 +185,7 @@ async fn started(app: &Application) -> laravel::Result<(Job, BoxRecord)> {
     let bob = sign_in(app, &[]).await;
     let user = User::first_where(User::login.eq("bob")).await?.expect("bob");
     let record = link_box(user.id).await?;
-    app.post(&format!("/boxes/{BOX}/keeps"))
+    app.post(format!("/boxes/{BOX}/keeps"))
         .with_cookies_from(&bob)
         .form([("repository", "moyn-dev/kept")])
         .await
@@ -536,9 +536,9 @@ async fn the_push_gets_the_write_token_through_the_environment_alone(_app: Appli
         .collect();
     assert_eq!(pushes.len(), 1, "{pushes:?}");
     assert!(
-        pushes[0].ends_with(&format!(
+        pushes[0].ends_with(
             "push --atomic --quiet --force-with-lease=refs/heads/main: https://github.com/moyn-dev/kept.git refs/heads/main:refs/heads/main"
-        )),
+        ),
         "{}",
         pushes[0]
     );

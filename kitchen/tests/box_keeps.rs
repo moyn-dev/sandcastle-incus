@@ -97,7 +97,7 @@ async fn a_keep_starts_its_job_and_shows_its_page(app: Application) -> laravel::
     let answer = keep(&app, &bob, " moyn-dev/kept ", "work/app/").await;
 
     let job = Job::first_where(Job::machine.eq(BOX)).await?.expect("a job");
-    answer.assert_redirect_to(&format!("/jobs/{}", job.id));
+    answer.assert_redirect_to(format!("/jobs/{}", job.id));
     assert_eq!(job.kind, JobKind::Keep);
     assert_eq!(job.box_id, Some(record.id));
     assert_eq!(job.kept_repository.as_deref(), Some("moyn-dev/kept"));
