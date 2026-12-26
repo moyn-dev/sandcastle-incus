@@ -385,6 +385,10 @@ pub enum CliLaunch {
     BeingStopped {
         name: BoxName,
     },
+    /// The Box has an unfinished Keep job (ADR-0008, decision 24).
+    BeingKept {
+        name: BoxName,
+    },
     /// The name is the bake Machine of a Repository image, and a bake runs on it.
     BeingBaked {
         name: BoxName,
@@ -508,6 +512,7 @@ fn under_way(job: &Job, name: BoxName, target: LaunchTarget, found: Found, start
         },
         JobKind::Delete => CliLaunch::BeingDeleted { name },
         JobKind::Stop => CliLaunch::BeingStopped { name },
+        JobKind::Keep => CliLaunch::BeingKept { name },
         JobKind::Bake | JobKind::Rebuild | JobKind::Build => CliLaunch::BeingBaked { name },
     }
 }

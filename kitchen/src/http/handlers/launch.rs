@@ -336,5 +336,6 @@ fn job_kind(job: &Job) -> &'static str {
         JobKind::Bake => "bake",
         JobKind::Rebuild => "rebuild",
         JobKind::Build => "build",
+        JobKind::Keep => "keep",
     }
 }

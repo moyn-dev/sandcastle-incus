@@ -8,7 +8,7 @@ import type { JobState, Target } from '@/types/boxes';
 
 interface Job {
     id: number;
-    kind: 'launch' | 'delete' | 'stop' | 'bake' | 'rebuild' | 'build';
+    kind: 'launch' | 'delete' | 'stop' | 'bake' | 'rebuild' | 'build' | 'keep';
     state: JobState;
     machine: string;
     /** The Box's visible ID, such as `B-42`; `null` for a bake and for a job from before IDs were kept. */
@@ -133,6 +133,7 @@ const JOB_TITLES: Record<Job['kind'], string> = {
     bake: 'Bake',
     rebuild: 'Image rebuild',
     build: 'Image build',
+    keep: 'Keep',
 };
 
 const OUTCOME_COLORS: Record<NonNullable<Phase['outcome']>, string> = {
