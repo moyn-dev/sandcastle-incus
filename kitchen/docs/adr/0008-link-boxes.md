@@ -444,7 +444,9 @@ gets a token.
     `{GITHUB_URL}/new?name=<suggested>&visibility=private&description=<one
     line naming the link>`. The suggested name is the Box's name. The person
     creates the repository there and types its `owner/name` back into the
-    sheet. Creating a repository needs `administration: write`, which no
+    sheet. The sheet tells them to add no README, licence or `.gitignore` on
+    GitHub's page: any of them makes the repository non-empty, and Keep
+    refuses it. Creating a repository needs `administration: write`, which no
     token the Kitchen holds may carry (the reasoning of the forks in
     `AGENTS.md`), so the Kitchen does not create one, not even through the
     person's sign-in token. Only Link Boxes have Keep. A Box for a
@@ -457,6 +459,8 @@ gets a token.
     is the usual `GitHubTokenNeeded` trip, back to the Dashboard.
     - The person is the Box's launcher (`launchers_box`), and the Box is of
       kind `link`.
+    - The Box runs (`sc ls`). Otherwise the answer is "The Box is not
+      running": Keep reads from the running Box.
     - The text is `owner/name`, parsed into `Repository`, and
       `owners::admits` its owner. Under `organization` admission that is the
       organization alone. A repository in the person's own account needs
@@ -465,8 +469,9 @@ gets a token.
       /repos/{o}/{r}`), knows the repository, the person can push to it, and
       it is `private: true`. `github::resolve` gains `private` for this. Its
       answer gives the id (`ResolvedRepository`), and every later step goes
-      by that id. The sign-in token is the App's user token, which sees only
-      repositories the App is installed for. So a `404` answers with the
+      by that id. A sign-in token of a GitHub App, the Kitchen's or the one
+      given at deploy, sees only repositories that App is installed for. So
+      a `404` answers with the
       install link (`install_link`), "or the repository does not exist", and
       not with a bare "not found". A repository that is found but that
       `installed_on` does not cover gets the same link.
@@ -496,46 +501,57 @@ gets a token.
 24. **The Keep job.** `JobKind::Keep`, job `KeepLinkBox`, started with
     `jobs::start(JobKind::Keep, ..)`:
     - `tries = 2` and `timeout = 30.minutes()`, on the default queue, and in
-      `every_attempt_ends_long_before_its_job_is_given_up_as_lost` (2 × 30 is
-      within 105).
+      `every_attempt_ends_long_before_its_job_is_given_up_as_lost`, whose
+      safety factor (twice the timeout within 105 minutes) it meets.
+    - One attempt has 27 minutes (`KEEP_DEADLINE`), as a Launch has under
+      its 30. Each phase's deadline below falls inside it. A deadline that
+      passes is an expected failure: it ends the job with the phase's
+      sentence, and no second attempt repeats the work.
     - It is the Box's one unfinished job, so no Launch, stop or delete runs
       beside it. Its payload is the `Job` alone.
     - The job's `owner` and `repo` stay empty, as for every Link Box job, and
       the kept repository never decides who sees the job. The job's audience
       is the Box's, launcher-alone.
 
-    Stored state is four nullable columns on `box_jobs`:
+    Stored state is three nullable columns on `box_jobs`:
     - `kept_repository_id`: GitHub's id.
-    - `kept_repository`: the lower-case `owner/name` GitHub answered.
-    - `kept_directory`: decision 26.
+    - `kept_repository`: the lower-case `owner/name` GitHub answered, for
+      the card.
     - `kept_refs`: JSON, each ref with its commit, written once the bundle
       is verified and before the push.
+    The directory that was kept is in the job's log, not in a column.
 
     No new table. The job begins with `jobs::begin` and runs five phases.
     Each has its own deadline, and together they stay inside the attempt.
     1. **check** (1 minute):
-       - The record is still the same Link Box of the same launcher, and
+       - The Box's record, found by the job's `box_id`, is still a Link Box
+         of the same launcher, and
          `membership::standing` serves the launcher.
        - With a read token: `GET /repositories/{id}` gives a private
          repository. Its name is taken from that answer, so a rename or a
          transfer follows the id.
        - The launcher's permission there is write or admin (`GET
          …/collaborators/{login}/permission`, as a renewal asks it).
-       - The repository's refs are read. Empty: go on. Exactly the job's
-         `kept_refs` (an earlier attempt pushed and then died): the job ends
-         done. Anything else: the job fails with "no longer empty".
-    2. **bundle** (3 minutes): on the Box, `sc connect <box> -- bash -s` runs
-       `box_keep::BUNDLE`. It finds the directory (decision 26) and runs `git
-       bundle create` of every branch and tag, to a file under
-       `~/.kitchen-setup`. It prints the size, the sha256, the number of refs
+       - The repository's refs are read. Empty: go on. Every ref of the
+         job's `kept_refs` there at its commit (an earlier attempt pushed and
+         then died, perhaps with more pushed since): the job ends done.
+         Anything else: the job fails with "no longer empty".
+    2. **bundle** (3 minutes): on the Box, `sc connect <box> -- bash -s --
+       <directory>` runs `box_keep::BUNDLE`. The directory is a quoted
+       argument, never spliced into the script. The script removes the
+       Kitchen's fixed bundle path, `~/.kitchen-setup/keep.bundle`, first:
+       a killed attempt may have left one. It finds the directory (decision
+       26) and runs `git bundle create` of every branch and tag to that
+       path. A Box that stopped since the POST fails here with "The Box is
+       not running". It prints the size, the sha256, the number of refs
        and the number of uncommitted paths (`git status --porcelain`).
        - A shallow repository is refused with a sentence: ask the agent to
          run `git fetch --unshallow`.
        - LFS objects are not in a bundle, and the log says so when
          `.gitattributes` names `filter=lfs`.
-    3. **fetch** (10 minutes): `sc connect -q <box> -- cat <bundle>` streams
-       it into an `archives::Scratch`. It stops past `KEEP_MAX_BYTES` (256
-       MiB) and keeps at most 64 KiB of stderr. The Box's sha256 and size are
+    3. **fetch** (8 minutes): `sc connect -q <box> -- cat <the fixed path>`
+       streams it into an `archives::Scratch`. It stops past `KEEP_MAX_BYTES`
+       (256 MiB). The Box's sha256 and size are
        compared as a check that the transfer arrived whole, not as a guard:
        the Box made both numbers. The bundle file on the Box is removed
        afterwards (`rm -f`, best effort).
@@ -543,21 +559,27 @@ gets a token.
        then `git fetch <bundle> '+refs/heads/*:refs/heads/*'
        '+refs/tags/*:refs/tags/*'` with `transfer.fsckObjects=true`. The
        fetch checks the bundle itself.
-       - Only `refs/heads/` and `refs/tags/` are taken, each checked with
-         `git check-ref-format`, at most `KEEP_MAX_REFS` (500). At least one
-         branch must be there.
-       - **Workflow files are refused here, before any upload.** A commit
-         reachable from a pushed ref that adds or changes a path under
-         `.github/workflows/` ends the job and lists the paths (up to 20).
+       - Only `refs/heads/` and `refs/tags/` are taken, at most
+         `KEEP_MAX_REFS` (500). `git fetch` refuses a malformed ref name
+         itself. At least one branch must be there.
+       - **Workflow files are refused here, before any upload.** Every
+         commit is new to an empty repository, so the rule is that no tree
+         reachable from a pushed ref holds a path under
+         `.github/workflows/`. That covers an added, changed or deleted file
+         and what a merge brings. The check is `git rev-list --objects
+         <pushed refs>`, with each path that starts with `.github/workflows/`
+         collected. Any such path ends the job, which lists them (up to 20).
          GitHub would refuse that push to a token without `workflows`, and
          decision 27 says why the token stays without it.
-       - **The Box's own secrets are refused.** A pushed blob that holds the
-         Box's model proxy key or its read secret (decision 11), plain or as
-         bash quotes it, ends the job with "the work holds a secret of this
-         Box" and no value. The Kitchen knows both. The scan streams `git
-         cat-file --batch` over `rev-list --objects` of the pushed refs.
+       - **The Box's own secrets are refused**, as a courtesy that keeps the
+         shared link proxy key out of a repository by mistake. A pushed blob
+         that holds the Box's model proxy key or its read secret (decision
+         11), plain or as bash quotes it, ends the job with "the work holds
+         a secret of this Box" and no value. The Kitchen knows both. The scan
+         streams `git cat-file --batch` over the same object list, inside the
+         phase's deadline.
        - Then `kept_refs` is written.
-    5. **push** (10 minutes):
+    5. **push** (8 minutes):
        - The write token is minted.
        - With it, the repository is checked again: private, and with no
          refs.
@@ -577,8 +599,8 @@ gets a token.
     - It is `KITCHEN_GIT_BIN` (default `/usr/bin/git`), so tests run a
       stand-in, as `KITCHEN_OP_BIN` does. `sc-adm kitchen deploy` and `sc-adm
       update` install the `git` package on the Kitchen's Machine.
-    - Every `git` runs through `laravel::process`, under `prlimit` (2 GiB of
-      file size, 4 GiB of address space), with the phase's deadline. It runs
+    - Every `git` runs through `laravel::process`, under `/usr/bin/prlimit`
+      (2 GiB of file size, 4 GiB of address space), with the phase's deadline. It runs
       with the inherited environment cleared, plus:
       - `HOME` and `GIT_CONFIG_GLOBAL` in the scratch directory;
       - `GIT_CONFIG_NOSYSTEM=1` and `GIT_TERMINAL_PROMPT=0`;
@@ -593,7 +615,8 @@ gets a token.
       argument, so it shows in no process list.
     - The job log redacts the token and that Basic value (`JobLog::redact`),
       and every line of `git`'s output also goes through `redact::redact`.
-      At most 64 KiB of each command's stderr is kept.
+      At most 64 KiB of each command's stderr is kept, and of the Box's
+      stderr in the bundle and fetch phases.
     - The scratch directory is removed on every way out (`Scratch`'s
       `Drop`). The Kitchen keeps no copy of the bundle.
 
@@ -624,7 +647,9 @@ gets a token.
     - **Workflow files stay out.** A Link Box's work is often a public
       repository the agent cloned, and its history usually has
       `.github/workflows/`. Such work is refused in the verify phase with
-      the paths, and the person pushes it themselves.
+      the paths. The refusal says what to do: ask the agent to put the files
+      without `.github/workflows/` into a new repository of their own under
+      `~/link`, with a fresh history, and Keep that directory.
     - Giving the write token `workflows: write` would let a stranger's
       workflow run on the person's Actions minutes at the first push. It
       would also widen the approved token. That is thieso2's call, and it is
@@ -635,9 +660,18 @@ gets a token.
     - `SimulatedPerson` gains `private` (repositories that are private) and
       `empty` (repositories with no ref). Under simulated GitHub the
       install-link step answers from `uninstalled`, as a Launch does.
-      `GrantSource::mint` already gives a simulated token.
-    - The push runs the stand-in `git` of `KITCHEN_GIT_BIN`, which records
-      its arguments and the names in its environment, never their values.
+    - Every read of the job goes through `GrantSource`, which gains
+      `repository_by_id` and `refs` beside the collaborator permission it
+      already asks (`launcher_access`). Each has a simulated arm that answers
+      from the launcher's remembered `SimulatedPerson`, so the job has no
+      simulated branch of its own. `GrantSource::mint` already gives a
+      simulated token.
+    - Under simulated GitHub the push phase runs no `git push`. It logs
+      "simulated GitHub: not pushed", stores `kept_refs` and ends done. The
+      phases before it run as written, with the real `git`.
+    - Tests run the stand-in `git` of `KITCHEN_GIT_BIN`, which records its
+      arguments and the names in its environment, never their values. The
+      bundle checks use the real `git`.
     - kitchen-mock gains `GET /repositories/{id}`, `git/matching-refs`
       (`409` for a repository the seed marks `empty`) and receive-pack for
       an empty repository. One step of the Kitchen e2e keeps a Link Box into
