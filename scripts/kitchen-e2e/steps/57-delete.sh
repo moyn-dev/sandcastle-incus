@@ -87,7 +87,8 @@ delete_archive() {
     differs "$out" 0 "the token in the download, which is the Box's own files"
   done
   same "$(archives stranger.jar)" "[]" "archives a stranger sees"
-  rc_of browser "for who in jar reader.jar stranger.jar; do page \$who '/?view=deleted' | jq -c '{component, view: .props.view, archives: [.props.archives[] | select(.machine == \"$BOX\") | .id]}'; done"
+  # Each run of these steps deletes the Box again and keeps one more archive of it: this run's is $id.
+  rc_of browser "for who in jar reader.jar stranger.jar; do page \$who '/?view=deleted' | jq -c '{component, view: .props.view, archives: [.props.archives[] | select(.machine == \"$BOX\" and .id == $id) | .id]}'; done"
   same "$out" "{\"component\":\"Dashboard\",\"view\":\"deleted\",\"archives\":[$id]}"$'\n'"{\"component\":\"Dashboard\",\"view\":\"deleted\",\"archives\":[$id]}"$'\n''{"component":"Dashboard","view":"deleted","archives":[]}' "the Deleted view of the Dashboard"
   rc_of browser "code stranger.jar /archives/$id; code stranger.jar /archives/$id/download; code stranger.jar /archives/$id/sessions/e2e-session"
   same "$out" $'404\n404\n404' "the archive for a stranger"
