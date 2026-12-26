@@ -197,6 +197,8 @@ secrets_rename() {
   local value api_key='.props.asked[] | select(.name == "API_KEY") | .value.set_by'
   value="sk-e2e-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
   as_numbered kitchen 4101 >/dev/null
+  # A run of this step that stopped half way leaves the value it set for the repository id.
+  browser "post jar-admin $secrets_path/API_KEY -d _method=DELETE" >/dev/null || true
   rc_of browser "page jar-admin $secrets_path | jq -c '[.props.asked[] | select(.name == \"API_KEY\") | .value], .props.others'"
   same "$out" $'[null]\n[]' "the secrets of a new repository under the name kitchen"
   rc_of browser "post jar-admin /$GITHUB_ORG/kitchen/issues/7"
