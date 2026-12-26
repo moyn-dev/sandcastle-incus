@@ -746,6 +746,106 @@ fn workstation_mcp_link_sentence() -> &'static str {
     "A Workstation's MCP access launches a GitHub repository, issue or pull request only. A link to an X post or an article has no repository the person's rules could give to this Workstation, so the person launches it in the Kitchen."
 }
 
+/// A Box of another Workstation, made with `request_id` "r1" for issue 1.
+async fn request_made_elsewhere(home: &Workstation) -> laravel::Result<BoxRecord> {
+    let (record, _) = launched_box("bob", "kitchen", 1).await?;
+    let mut record = choose(&record, home).await;
+    update!(record {
+        launch_request: Some("r1")
+    })
+    .await?;
+    Ok(record)
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_request_id_of_another_workstations_box_reads_like_a_target_outside_the_rules(
+    app: Application,
+) -> laravel::Result<()> {
+    let project = Project::new();
+    let _processes = project.fake().prevent_stray_processes();
+    let queue = queue::fake();
+    let browser = sign_in(&app, &launcher()).await;
+    let (_, laptop) = workstation_of(&app, &browser, "auto").await;
+    let (_, home) = workstation_of(&app, &browser, "auto").await;
+    let token = mcp_token_of(&app, &browser, &laptop).await;
+    request_made_elsewhere(&home).await?;
+    let another = |request: &str| json!({ "target": "moyn-dev/kitchen#2", "new": true, "request_id": request });
+
+    let outside_the_rules = refusal_text(&mcp_tool(&app, &token, "launch_box", another("r2")).await);
+    every_else_to(&app, &browser, &laptop).await;
+    let used_elsewhere = refusal_text(&mcp_tool(&app, &token, "launch_box", another("r1")).await);
+
+    assert_eq!(used_elsewhere.as_bytes(), outside_the_rules.as_bytes());
+    queue.assert_not_pushed::<LaunchBox>();
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_box_another_workstation_would_get_by_request_or_pull_request_is_not_launched(
+    app: Application,
+) -> laravel::Result<()> {
+    let project = Project::new();
+    let _processes = project.fake().prevent_stray_processes();
+    let queue = queue::fake();
+    let browser = sign_in(&app, &launcher()).await;
+    let (_, laptop) = workstation_of(&app, &browser, "auto").await;
+    let (_, home) = workstation_of(&app, &browser, "auto").await;
+    let token = mcp_token_of(&app, &browser, &laptop).await;
+    let outside_the_rules = refusal_text(&launch_issue(&app, &token, 3).await);
+    every_else_to(&app, &browser, &laptop).await;
+
+    // The Box the request ID made, for the same target.
+    request_made_elsewhere(&home).await?;
+    let by_request = mcp_tool(
+        &app,
+        &token,
+        "launch_box",
+        json!({ "target": "moyn-dev/kitchen#1", "new": true, "request_id": "r1" }),
+    )
+    .await;
+    assert_eq!(refusal_text(&by_request), outside_the_rules);
+
+    // Issue 4's pull request Box, which a launch of issue 4 answers with.
+    let pull = create!(BoxRecord {
+        machine: "bob-kitchen-pr4",
+        user_id: user("bob").await?.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "pull",
+        number: 4_u64,
+        branch: "issues/4",
+        title: "Recorded pull request 4",
+        launched_at: laravel::now(),
+    })
+    .await?;
+    choose(&pull, &home).await;
+    assert_eq!(refusal_text(&launch_issue(&app, &token, 4).await), outside_the_rules);
+
+    queue.assert_not_pushed::<LaunchBox>();
+    assert_eq!(Job::query().filter(Job::machine.eq("bob-kitchen-4")).count().await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn launching_is_not_switched_off_by_a_request_that_leaves_it_out(app: Application) -> laravel::Result<()> {
+    let browser = sign_in(&app, &launcher()).await;
+    let (_, laptop) = workstation_of(&app, &browser, "auto").await;
+
+    app.put(format!("/settings/workstations/{}/launching", laptop.workstation_id()))
+        .with_cookies_from(&browser)
+        .header("accept", "application/json")
+        .json(json!({ "box_limit": 3 }))
+        .await
+        .assert_unprocessable();
+    let stored = Workstation::find(laptop.id).await?.unwrap();
+    assert!(stored.mcp_launch);
+    assert_eq!(stored.box_limit, 5);
+
+    Ok(())
+}
+
 #[laravel::test(app = simulated_app)]
 async fn a_sibling_the_rules_give_elsewhere_refuses_the_launch(app: Application) -> laravel::Result<()> {
     let project = Project::new();
@@ -798,6 +898,43 @@ async fn a_launch_whose_workstation_switched_launching_off_stops_in_its_job(app:
     let job = Job::find(queued.job.id).await?.unwrap();
     assert_eq!(job.state, JobState::Failed);
     assert_eq!(job.failure.as_deref(), Some(workstation_launch::JOB_STOPPED));
+
+    Ok(())
+}
+
+/// A Kitchen whose queue cannot take a job: its table is not there, so a push fails after the
+/// transaction that dispatched it has committed.
+fn queue_down_app() -> Application {
+    kitchen()
+        .with_envs([
+            ("QUEUE_CONNECTION", "database"),
+            ("DB_QUEUE_TABLE", "no_such_queue_table"),
+        ])
+        .create()
+}
+
+#[laravel::test(app = queue_down_app)]
+async fn a_launch_whose_queue_fails_after_the_commit_ends_its_job(app: Application) -> laravel::Result<()> {
+    let project = Project::new();
+    let _processes = project.fake().prevent_stray_processes();
+    let browser = sign_in(&app, &launcher()).await;
+    let (_, laptop) = workstation_of(&app, &browser, "auto").await;
+    let token = mcp_token_of(&app, &browser, &laptop).await;
+    every_else_to(&app, &browser, &laptop).await;
+    set_launching(&app, &browser, &laptop, true, 1).await;
+
+    for number in [1, 2] {
+        let refused = refusal_text(&launch_issue(&app, &token, number).await);
+        assert_eq!(
+            refused, "The Kitchen could not queue the launch. Try again.",
+            "#{number}"
+        );
+        let record = record_named(&format!("bob-kitchen-{number}"))
+            .await?
+            .expect("the record");
+        let job = Job::first_where(Job::box_id.eq(record.id)).await?.expect("the job");
+        assert_eq!(job.state, JobState::Failed, "#{number}: the job is not left queued");
+    }
 
     Ok(())
 }

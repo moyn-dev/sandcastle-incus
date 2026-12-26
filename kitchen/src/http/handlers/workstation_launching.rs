@@ -12,7 +12,8 @@ use crate::models::User;
 #[laravel::input]
 #[validate(authenticated)]
 pub struct Launching {
-    #[serde(default)]
+    /// Required: a request that leaves it out must not switch launching off.
+    #[validate(required)]
     launch: bool,
     /// At most `workstation_mcp::MOST_BOXES`.
     #[validate(required, min_value(1), max_value(20))]

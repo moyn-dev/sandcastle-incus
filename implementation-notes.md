@@ -16734,3 +16734,16 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
   stranger's page, not the Box's repository). The Workstation's `launch_box` description and `target` field drop
   the link wording.
 
+## 2026-12-26: review fixes to a Workstation's launch (#612)
+
+- **A push that fails after the commit ends the job.** The counting transaction defers `LaunchBox`'s push to its
+  commit, so a failed push is an `AfterCommitError` with the job row committed `queued`. The launch keeps the job it
+  claimed, ends it failed with "The Kitchen could not queue the launch. Try again." and answers that (`503`), as the
+  person's path does. The test runs a Kitchen whose queue table does not exist (`QUEUE_CONNECTION=database`,
+  `DB_QUEUE_TABLE`); the queue fake records every push and has no way to fail one.
+- **`RequestElsewhere` answers the `elsewhere` sentence for a Workstation**, at `check` and at the claim: a request ID
+  another Workstation's agent used for another target must not tell that its Box exists. Mapping the refusal was
+  chosen over moving the rules gate before `pick`, which needs `check`'s GitHub answers first.
+- **`launch` is required on `PUT /settings/workstations/{W-n}/launching`** (`422` without it), so a request that
+  leaves it out cannot switch launching off.
+

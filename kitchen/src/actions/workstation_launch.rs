@@ -8,7 +8,7 @@ use laravel::db;
 
 use crate::actions::cli::{self, CliLaunch};
 use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, Repository};
-use crate::actions::jobs;
+use crate::actions::jobs::{self, End};
 use crate::actions::launch::{
     self, Checked, FirstThread, KitchenSetup, LaunchTarget, Refusal, SiblingName, Siblings, TargetKind, Via, Which,
 };
@@ -17,6 +17,8 @@ use crate::actions::workstation_links::Owned;
 use crate::models::{BoxRecord, Job, User, Workstation};
 
 const SWITCHED_OFF: &str = "Launching is switched off for this Workstation's MCP access. The person switches it on in Settings, on the Workstation's row.";
+
+const NOT_QUEUED: &str = "The Kitchen could not queue the launch. Try again.";
 
 const NOT_LISTED: &str =
     "Sandcastle did not list the Boxes, so the Kitchen cannot count this Workstation's. Try again.";
@@ -40,8 +42,12 @@ pub async fn launch(
         Err(error) if error.is::<GitHubTokenNeeded>() => return Ok(CliLaunch::NeedsGitHub),
         Err(error) => return Err(error),
     };
+    let typed_repository = target.repository.clone();
     let checked = match cli::check(&token, user, target, which).await {
         Ok(Ok(checked)) => checked,
+        // The request ID made a Box for another target: one of another Workstation, maybe, so
+        // the answer is the one a target outside this Workstation gets.
+        Ok(Err(Refusal::RequestElsewhere(_))) => return Err(elsewhere(&typed_repository)),
         Ok(Err(refusal)) => return Ok(CliLaunch::Refused(refusal)),
         Err(error) if error.is::<GitHubTokenNeeded>() => return Ok(CliLaunch::NeedsGitHub),
         Err(error) => return Err(error),
@@ -81,7 +87,8 @@ pub async fn launch(
     };
 
     let with_thread = thread.is_some();
-    let started = db::transaction(async |_| {
+    let claimed = std::sync::Mutex::new(None);
+    let counted = db::transaction(async |_| {
         // The first statement writes, so SQLite's write lock is held before the count is read:
         // launches that arrive together are counted one after the other.
         let (id, user_id) = (workstation.id, user.id);
@@ -119,11 +126,30 @@ pub async fn launch(
             ));
         }
 
-        launch::start_as(user, &token, &checked, thread, Via::Workstation(&now), false).await
+        let started = launch::start_as(user, &token, &checked, thread, Via::Workstation(&now), false).await?;
+        if let Ok(started) = &started
+            && started.started
+        {
+            *claimed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(started.job.clone());
+        }
+        Ok(started)
     })
-    .await?;
+    .await;
+    let started = match counted {
+        Ok(started) => started,
+        // The dispatch waits for the commit, so its failure comes after the job row is there:
+        // end the job, or it stays queued, busy and counted, until it is given up as lost.
+        Err(error) if error.is::<db::AfterCommitError>() => {
+            if let Some(job) = claimed.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()) {
+                jobs::end(&job, End::failed(None, NOT_QUEUED)).await?;
+            }
+            return Err(laravel::abort_with(503, NOT_QUEUED));
+        }
+        Err(error) => return Err(error),
+    };
 
     Ok(match started {
+        Err(Refusal::RequestElsewhere(_)) => return Err(elsewhere(repository)),
         Err(refusal) => CliLaunch::Refused(refusal),
         Ok(started) => {
             let launched = cli::under_way(
