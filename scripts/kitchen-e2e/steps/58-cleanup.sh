@@ -27,7 +27,7 @@ cleanup_box() {
   has "$(boxes)" "$BOX running" "Boxes"
 }
 unpushed_work() { box "$BOX" 'git init -q ~/e2e-work && git -C ~/e2e-work -c user.name=e2e -c user.email=e2e@example.dev commit -q --allow-empty -m unpushed'; }
-archive_count() { browser "page admin.jar '/boxes?view=deleted' | jq '[.props.archives[] | select(.machine == \"$BOX\")] | length'"; }
+archive_count() { browser "page admin.jar '/?view=deleted' | jq '[.props.archives[] | select(.machine == \"$BOX\")] | length'"; }
 
 cleanup_deploy() {
   vmsh "sc-adm kitchen deploy --help 2>&1 | grep -c -- --cleanup-idle-days >/dev/null" || fail "this checkout's sc-adm has no --cleanup flags (the cleanup slice)"

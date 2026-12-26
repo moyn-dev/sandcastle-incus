@@ -8,7 +8,7 @@ delete_people() {
 }
 # act <jar> <method> <path>: the status and where it redirects.
 act() { browser "post $1 $3 -X $2"; }
-archives() { browser "page $1 / | jq -c '[.props.deleted[]? | select(.machine == \"$BOX\") | .id]'"; }
+archives() { browser "page $1 '/?view=deleted' | jq -c '[.props.archives[]? | select(.machine == \"$BOX\") | .id]'"; }
 
 delete_stop() {
   delete_people
@@ -24,10 +24,12 @@ delete_stop() {
   same "$(sed -n 2p <<<"$out")" stop "its phases"
   matches "$(sed -n 3p <<<"$out")" "^Work: (clean|not pushed, or the Box did not say)\. Stopped\.$" "its last line"
   has "$(boxes)" "$BOX stopped" "Boxes"
-  rc_of browser "page jar / | jq -r '.props.boxes[] | select(.machine == \"$BOX\" or .name == \"$BOX\") | .work'"
-  matches "$out" "^(clean|not_pushed)$" "the Box's work on the home page"
-  rc_of browser "page jar /boxes | jq -r '.props.boxes[] | select(.machine == \"$BOX\") | .work'"
-  matches "$out" "^(clean|not_pushed)$" "the Box's work on the Box list"
+  # The Dashboard without a view lists running Boxes only: the stopped Box is in the view mine, where /boxes, the
+  # Box list before #428, sends a browser.
+  rc_of browser "page jar '/?view=mine' | jq -r '.props.boxes[] | select(.machine == \"$BOX\") | .work'"
+  matches "$out" "^(clean|not_pushed)$" "the Box's work on the Dashboard"
+  rc_of browser "answer jar /boxes"
+  same "$out" "302 $K/?view=mine" "the Box list's old address"
 }
 
 delete_launcher_only() {
@@ -60,7 +62,7 @@ delete_archive() {
   browser "signin writer.jar e2e-writer -d write=$GITHUB_ORG/kitchen" >/dev/null
   local id
   id="$(archives jar | jq -r '.[0] // empty')"
-  [ -n "$id" ] || fail "the home page lists no archive of $BOX"
+  [ -n "$id" ] || fail "the Dashboard's view deleted lists no archive of $BOX"
   echo "$id" >"$E2E_STATE/archive"
   local who
   for who in jar reader.jar writer.jar; do
@@ -85,8 +87,9 @@ delete_archive() {
     differs "$out" 0 "the token in the download, which is the Box's own files"
   done
   same "$(archives stranger.jar)" "[]" "archives a stranger sees"
-  rc_of browser "for who in jar reader.jar stranger.jar; do page \$who '/boxes?view=deleted' | jq -c '{component, view: .props.view, archives: [.props.archives[] | select(.machine == \"$BOX\") | .id]}'; done"
-  same "$out" "{\"component\":\"Boxes/Index\",\"view\":\"deleted\",\"archives\":[$id]}"$'\n'"{\"component\":\"Boxes/Index\",\"view\":\"deleted\",\"archives\":[$id]}"$'\n''{"component":"Boxes/Index","view":"deleted","archives":[]}' "the Deleted view of the Box list"
+  # Each run of these steps deletes the Box again and keeps one more archive of it: this run's is $id.
+  rc_of browser "for who in jar reader.jar stranger.jar; do page \$who '/?view=deleted' | jq -c '{component, view: .props.view, archives: [.props.archives[] | select(.machine == \"$BOX\" and .id == $id) | .id]}'; done"
+  same "$out" "{\"component\":\"Dashboard\",\"view\":\"deleted\",\"archives\":[$id]}"$'\n'"{\"component\":\"Dashboard\",\"view\":\"deleted\",\"archives\":[$id]}"$'\n''{"component":"Dashboard","view":"deleted","archives":[]}' "the Deleted view of the Dashboard"
   rc_of browser "code stranger.jar /archives/$id; code stranger.jar /archives/$id/download; code stranger.jar /archives/$id/sessions/e2e-session"
   same "$out" $'404\n404\n404' "the archive for a stranger"
 }
@@ -122,9 +125,11 @@ job_now() { browser "page jar $1 | jq -r '.props.job.state + \" \" + ([.props.ph
 said_interrupted() { browser "page jar $1 | jq -r '[.props.notes[]?, .props.phases[].lines[]?] | join(\"\n\")' | grep -c 'The Kitchen was interrupted during this delete' || true"; }
 # delete_ended <job path> <archives before>: the job ended as an uninterrupted delete does, and nothing less.
 # An attempt that was cut leaves its phases on the job's page before those of the attempt that ran again.
+# One cut in its delete phase leaves that phase without an outcome (the page shows it interrupted), and the
+# attempt that runs again finds the Box gone and ends after its first phase.
 delete_ended() {
   rc_of delete_job "$1"
-  matches "$out" "^delete done: (.*, )?machine (done|already), pack (done|already), fetch (done|already), verify (done|already), keep (done|already), delete (done|already)$" "the delete job"
+  matches "$out" "^delete done: (.*, )?machine (done|already), pack (done|already), fetch (done|already), verify (done|already), keep (done|already), delete ((done|already)|null, machine (done|already))$" "the delete job"
   hasnt "$(boxes)" "$BOX " "Boxes"
   same "$(archives jar | jq length)" "$(($2 + 1))" "archives of the Box"
 }
