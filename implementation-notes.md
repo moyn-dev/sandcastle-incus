@@ -16654,3 +16654,11 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
   without `--yes`.
 - **`start_link` answers `LinkLaunch { job, started }`** so the CLI and MCP answer can say whether this
   request started the job or found one under way.
+- **After the first review**: a retried link launch (its answer lost, the draft already taken) finds the
+  person's Link Box by URL and answers its unfinished job, as a GitHub target's retry does. A busy Box
+  with a draft answers `409` and says the prompt was not sent, instead of a `202` that dropped it. A link
+  on a GitHub host is never previewed, so a GitHub Enterprise Kitchen refuses a github.com link in the
+  Launch Target's words instead of previewing it as an article. `summary::parse` drops control
+  characters, because `sc` prints the summary to a terminal; the page escaped it already. `sc` previews a
+  host-and-path target without a scheme (a GitHub owner holds no dot). Left as is: the editor's screen
+  goes to stderr even when stderr is a file, as `git commit` does with a redirected stderr.

@@ -26,11 +26,16 @@ type kitchenLinkPreview struct {
 	Page         string   `json:"page"`
 }
 
-// isWebLink is whether a target may be a link to preview. The Kitchen decides:
-// a GitHub link is a Launch Target, and its preview says so.
+// isWebLink is whether a target may be a link to preview: a URL, or a host
+// and path such as x.com/ada/status/1, since a GitHub owner holds no dot. The
+// Kitchen decides: a GitHub link is a Launch Target, and its preview says so.
 func isWebLink(target string) bool {
 	lower := strings.ToLower(strings.TrimSpace(target))
-	return strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://")
+	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") {
+		return true
+	}
+	host, _, _ := strings.Cut(lower, "/")
+	return strings.Contains(host, ".") && strings.Contains(lower, "/")
 }
 
 // previewLink asks the Kitchen for its preview of a link. ok is false when the
@@ -60,7 +65,7 @@ func linkPreviewText(preview kitchenLinkPreview) string {
 		fmt.Fprintf(&text, "Repositories: %s\n", strings.Join(preview.Repositories, ", "))
 	}
 	fmt.Fprintf(&text, "Preview in the browser: %s\n", preview.Page)
-	return text.String()
+	return terminalSafe(text.String())
 }
 
 // editPrompt opens the prompt in the person's editor and returns what they

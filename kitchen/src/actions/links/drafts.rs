@@ -272,19 +272,20 @@ fn canonical(link: &Link) -> String {
     }
 }
 
-/// The person's draft of the link `text` names, without reading the link again: `None` when they
-/// have not previewed it.
-pub async fn of_link(user: &User, text: &str) -> laravel::Result<Result<Option<LinkDraft>, NotALink>> {
+/// The canonical URL of the link `text` names, and the person's draft of it, without reading the
+/// link again: `None` when they have not previewed it.
+pub async fn of_link(user: &User, text: &str) -> laravel::Result<Result<(String, Option<LinkDraft>), NotALink>> {
     let link = match source::link(text) {
         Ok(link) => link,
         Err(not) => return Ok(Err(not)),
     };
-    let draft = match find_by_url(user, &canonical(&link)).await? {
+    let url = canonical(&link);
+    let draft = match find_by_url(user, &url).await? {
         Some(draft) => find(user, draft.id).await?,
         None => None,
     };
 
-    Ok(Ok(draft))
+    Ok(Ok((url, draft)))
 }
 
 /// The person's draft once its summary is written, or as it is when `within` has passed.

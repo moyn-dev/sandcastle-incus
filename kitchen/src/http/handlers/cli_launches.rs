@@ -55,9 +55,12 @@ pub async fn store(
         },
         None => None,
     };
-    let given = |field: fn(&CliLaunchInput) -> bool| input.as_ref().is_some_and(field);
-    let more =
-        given(|input| input.new.is_some() || input.title.is_some() || input.model.is_some() || input.link_to.is_some());
+    let more = input.as_ref().is_some_and(|input| {
+        input.new == Some(true)
+            || [&input.request_id, &input.title, &input.model, &input.link_to]
+                .iter()
+                .any(|given| given.as_deref().is_some_and(|given| !given.trim().is_empty()))
+    });
     let message = input.as_ref().and_then(|input| input.message.as_deref());
     if let Some((status, body)) = cli_links::launch(&user, typed, message, more).await? {
         return Ok((status, Json(body)).into_response());

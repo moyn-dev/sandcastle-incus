@@ -101,3 +101,28 @@ func TestBoxLaunchOfAGitHubLinkIsALaunchTarget(t *testing.T) {
 		t.Fatalf("previewed %v, sent %v", *previewed, kitchen.launchBodies)
 	}
 }
+
+func TestALinkWithoutSchemeIsPreviewedAndAGitHubNameIsNot(t *testing.T) {
+	for target, want := range map[string]bool{
+		"https://example.com/post":                     true,
+		"x.com/ada/status/1870000000000000020":         true,
+		"www.example.com/a/post":                       true,
+		"moyn-dev/kitchen#12":                          false,
+		"moyn-dev/kitchen":                             false,
+		"kitchen#7":                                    false,
+		"my.repo":                                      false,
+		"https://github.com/moyn-dev/kitchen/issues/1": true,
+	} {
+		if got := isWebLink(target); got != want {
+			t.Errorf("isWebLink(%q) = %v, want %v", target, got, want)
+		}
+	}
+}
+
+func TestALinkPreviewCannotRewriteTheTerminal(t *testing.T) {
+	about := "Title: \x1b[2Aok\x07\n\nSummary: \u009bfine\n"
+	shown := linkPreviewText(kitchenLinkPreview{URL: linkCanonical, Source: "x", About: &about})
+	if strings.ContainsAny(shown, "\x1b\x07\u009b") || !strings.Contains(shown, "?[2Aok?") {
+		t.Fatalf("control characters reach the terminal: %q", shown)
+	}
+}

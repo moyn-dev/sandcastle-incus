@@ -1126,3 +1126,72 @@ async fn sc_launches_a_link_with_the_previews_prompt_when_it_gives_none(app: App
 
     Ok(())
 }
+
+#[laravel::test(app = link_app)]
+async fn a_retried_link_launch_finds_its_job_and_a_busy_box_sends_no_prompt(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let _processes = sc(&Project::default());
+    let _http = client::fake().prevent_stray_requests();
+    let token = cli_token(&app, &ada()).await;
+    preview("ada", None).await?;
+
+    let first = post(
+        &app,
+        &token,
+        "/api/cli/launches",
+        json!({ "target": URL, "message": "Explain it." }),
+    )
+    .await
+    .assert_status(202)
+    .json();
+    // Its answer was lost: sc sends the same request again, and the draft is gone.
+    let retry = post(
+        &app,
+        &token,
+        "/api/cli/launches",
+        json!({ "target": URL, "message": "Explain it." }),
+    )
+    .await
+    .assert_status(202)
+    .json();
+    assert_eq!(first["started"], true);
+    assert_eq!(retry["started"], false);
+    assert_eq!(retry["job"], first["job"]);
+
+    preview("ada", None).await?;
+    let busy = post(
+        &app,
+        &token,
+        "/api/cli/launches",
+        json!({ "target": URL, "message": "Something else." }),
+    )
+    .await
+    .assert_status(409)
+    .json();
+    assert!(busy["error"].as_str().unwrap().contains("sent no prompt"), "{busy}");
+
+    Ok(())
+}
+
+#[laravel::test(app = link_app)]
+async fn nobody_launches_another_persons_preview(app: Application) -> laravel::Result<()> {
+    let processes = sc(&Project::default());
+    let _http = client::fake().prevent_stray_requests();
+    sign_in(&app, &ada()).await;
+    preview("ada", None).await?;
+    let bob = cli_token(&app, &Person::new("bob")).await;
+
+    let refused = post(&app, &bob, "/api/cli/launches", json!({ "target": URL }))
+        .await
+        .assert_status(422)
+        .json();
+
+    assert!(
+        refused["error"].as_str().unwrap().contains("Preview it first"),
+        "{refused}"
+    );
+    assert!(ran(&processes, "sc create").is_empty());
+    assert_eq!(LinkDraft::query().get().await?.len(), 1);
+
+    Ok(())
+}

@@ -129,6 +129,16 @@ pub async fn start(user: &User, draft: &LinkDraft) -> laravel::Result<Result<Lin
     Ok(Ok(LinkLaunch { job, started: true }))
 }
 
+/// The unfinished job of the person's Box for the link `url`: a Launch takes the draft, so a
+/// retry of a launch whose answer was lost finds its job here.
+pub async fn under_way(user: &User, url: &str) -> laravel::Result<Option<Job>> {
+    let Some(record) = BoxRecord::first_where(BoxRecord::user_id.eq(user.id) & BoxRecord::link_url.eq(url)).await?
+    else {
+        return Ok(None);
+    };
+    jobs::unfinished(&record.machine).await
+}
+
 /// The draft's title on one line, or the default.
 fn title_of(draft: &LinkDraft) -> String {
     let title: String = draft

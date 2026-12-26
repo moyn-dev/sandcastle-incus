@@ -165,9 +165,10 @@ async fn launch(user: &User, args: &Value) -> laravel::Result<Value> {
         ),
         None => None,
     };
-    let more = ["new", "request_id", "title", "model", "link_to"]
-        .iter()
-        .any(|field| !args[*field].is_null());
+    let more = args["new"] == true
+        || ["request_id", "title", "model", "link_to"]
+            .iter()
+            .any(|field| args[*field].as_str().is_some_and(|given| !given.trim().is_empty()));
     let (status, answer) = match cli_links::launch(user, typed, args["message"].as_str(), more).await? {
         Some(answered) => answered,
         None => cli_launches::launch(user, SOURCE, typed, thread, &which, link, github).await?,

@@ -15,7 +15,7 @@ use crate::actions::links::drafts::{self, Change, MAX_PROMPT};
 use crate::actions::links::material;
 use crate::actions::sc;
 use crate::config::github::GitHub;
-use crate::models::{LinkDraft, User};
+use crate::models::{Job, LinkDraft, User};
 
 /// How long a preview waits for its summary before it answers without one.
 const SUMMARY_WAIT: Duration = Duration::from_secs(15);
@@ -61,7 +61,7 @@ pub(super) async fn preview(user: &User, source: GitHubSource<'_>, url: &str) ->
     };
     let draft = drafts::settled(user, draft.id, SUMMARY_WAIT)
         .await?
-        .ok_or_else(|| laravel::abort(404))?;
+        .ok_or_else(|| laravel::Error::msg("the draft went away"))?;
 
     Ok((StatusCode::OK, checked(&draft)))
 }
@@ -114,14 +114,18 @@ pub(super) async fn launch(
     }
     let draft = match drafts::of_link(user, typed).await? {
         Err(_) => return Ok(None),
-        Ok(None) => {
-            return Ok(Some(error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "There is no preview of this link. Preview it first: `sc box launch <link>` or the MCP tool preview_link.",
-            )));
+        // A Launch takes the draft, so a retry of one whose answer was lost finds its job.
+        Ok((url, None)) => {
+            return Ok(Some(match launch::link_under_way(user, &url).await? {
+                Some(job) => launching(&job, &url, false)?,
+                None => error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "There is no preview of this link. Preview it first: `sc box launch <link>` or the MCP tool preview_link.",
+                ),
+            }));
         }
-        Ok(Some(_)) if more => return Ok(Some(error(StatusCode::UNPROCESSABLE_ENTITY, NOT_FOR_A_LINK))),
-        Ok(Some(draft)) => draft,
+        Ok((_, Some(_))) if more => return Ok(Some(error(StatusCode::UNPROCESSABLE_ENTITY, NOT_FOR_A_LINK))),
+        Ok((_, Some(draft))) => draft,
     };
     let draft = match prompt {
         Some(prompt) if prompt.trim().is_empty() => {
@@ -137,36 +141,58 @@ pub(super) async fn launch(
     };
 
     Ok(Some(match launch::start_link(user, &draft).await? {
-        Ok(LinkLaunch { job, started }) => {
-            let name: launch::BoxName = job.machine.parse()?;
-            let note = if started {
-                format!("Launching Box {}: job {}.", job.machine, job.id)
-            } else {
-                format!("Box {} has job {} under way already.", job.machine, job.id)
-            };
-            (
-                StatusCode::ACCEPTED,
-                json!({
-                    "state": "launching",
-                    "machine": job.machine,
-                    "path": sc::path(&name)?,
-                    "url": draft.url,
-                    "job": job.id,
-                    "kind": "launch",
-                    "started": started,
-                    "note": note,
-                }),
-            )
-        }
+        Ok(LinkLaunch { job, started: true }) => launching(&job, &draft.url, true)?,
+        Ok(LinkLaunch { job, started: false }) => (
+            StatusCode::CONFLICT,
+            json!({
+                "error": format!(
+                    "Box {} has job {} under way already, so this launch sent no prompt. The prompt waits in the preview: launch again once the job has ended.",
+                    job.machine, job.id
+                ),
+            }),
+        ),
         Err(refused) => error(StatusCode::UNPROCESSABLE_ENTITY, &refused.to_string()),
     }))
 }
 
-/// Whether `typed` is a Launch Target, which a link never is.
+fn launching(job: &Job, url: &str, started: bool) -> laravel::Result<(StatusCode, Value)> {
+    let name: launch::BoxName = job.machine.parse()?;
+    let note = if started {
+        format!("Launching Box {}: job {}.", job.machine, job.id)
+    } else {
+        format!("Box {} launches already: job {}.", job.machine, job.id)
+    };
+
+    Ok((
+        StatusCode::ACCEPTED,
+        json!({
+            "state": "launching",
+            "machine": job.machine,
+            "path": sc::path(&name)?,
+            "url": url,
+            "job": job.id,
+            "kind": "launch",
+            "started": started,
+            "note": note,
+        }),
+    ))
+}
+
+/// Whether `typed` is for the Launch Target path: a target, or a link on a GitHub host, which
+/// that path refuses in its own words. A link never previews a GitHub page.
 fn is_a_target(typed: &str) -> bool {
     let config = laravel::config();
     let org = config.section::<GitHub>().org.as_deref().unwrap_or_default();
-    launch::pasted(typed, &config.social.github_url, org).is_ok()
+    if launch::pasted(typed, &config.social.github_url, org).is_ok() {
+        return true;
+    }
+    let host = |url: &str| {
+        url::Url::parse(url.trim()).ok().and_then(|url| {
+            url.host_str()
+                .map(|host| host.trim_start_matches("www.").to_ascii_lowercase())
+        })
+    };
+    host(typed).is_some_and(|typed| typed == "github.com" || Some(typed) == host(&config.social.github_url))
 }
 
 fn error(status: StatusCode, message: &str) -> (StatusCode, Value) {

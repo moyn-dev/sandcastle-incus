@@ -53,10 +53,12 @@ pub fn routes(route: &mut Router) {
     route.middleware(Authenticate::via::<CliTokens>()).group(|route| {
         route
             .post("/cli/launches", cli_launches::store)
-            .middleware(LimitBody::bytes(SMALL_BODY));
+            // A link's final prompt may hold 20,000 characters, escaped in JSON.
+            .middleware(LimitBody::bytes(128 * 1024));
         route
             .post("/cli/links", cli_links::store)
             .middleware(LimitBody::bytes(SMALL_BODY))
+            .middleware(Throttle::per_minute(20).bucket("link-previews"))
             // Reading the link and its summary's wait, under sc's 60 seconds.
             .middleware(Timeout::after(50.seconds()));
         route.get("/cli/jobs", cli_job_list::index);

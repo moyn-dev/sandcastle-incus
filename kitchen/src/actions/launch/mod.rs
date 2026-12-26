@@ -35,7 +35,9 @@ pub use self::kitchen_setup::{
     KitchenSetup, LeftOut, MAX_GRANTS, MAX_SIBLINGS, Need, Packages, ReadImage, ReadSetup, RepoPath, SecretAsk,
     SecretName, SiblingName, Siblings,
 };
-pub use self::link::{LinkLaunch, LinkRefused, read_secret_hash, run as run_link, start as start_link};
+pub use self::link::{
+    LinkLaunch, LinkRefused, read_secret_hash, run as run_link, start as start_link, under_way as link_under_way,
+};
 pub use self::pasted::{NotATarget, pasted};
 pub use self::run::{conclude, run};
 pub use self::secrets::BoxSecrets;
