@@ -517,8 +517,9 @@ gets a token.
     - `kept_repository_id`: GitHub's id.
     - `kept_repository`: the lower-case `owner/name` GitHub answered, for
       the card.
-    - `kept_refs`: JSON, each ref with its commit, written once the bundle
-      is verified and before the push.
+    - `kept_refs`: JSON, each ref with its object id (the tag object for an
+      annotated tag, as GitHub reports it), written once the bundle is
+      verified and before the push.
     The directory that was kept is in the job's log, not in a column.
 
     No new table. The job begins with `jobs::begin` and runs five phases.
@@ -532,9 +533,10 @@ gets a token.
          transfer follows the id.
        - The launcher's permission there is write or admin (`GET
          …/collaborators/{login}/permission`, as a renewal asks it).
-       - The repository's refs are read. Empty: go on. Every ref of the
-         job's `kept_refs` there at its commit (an earlier attempt pushed and
-         then died, perhaps with more pushed since): the job ends done.
+       - The repository's refs are read. Empty: go on. The job's
+         `kept_refs` set (it is not on a first attempt) and every ref of it
+         there at its object id (an earlier attempt pushed and then died,
+         perhaps with more pushed since): the job ends done.
          Anything else: the job fails with "no longer empty".
     2. **bundle** (3 minutes): on the Box, `sc connect <box> -- bash -s --
        <directory>` runs `box_keep::BUNDLE`. The directory is a quoted
@@ -566,9 +568,10 @@ gets a token.
          commit is new to an empty repository, so the rule is that no tree
          reachable from a pushed ref holds a path under
          `.github/workflows/`. That covers an added, changed or deleted file
-         and what a merge brings. The check is `git rev-list --objects
-         <pushed refs>`, with each path that starts with `.github/workflows/`
-         collected. Any such path ends the job, which lists them (up to 20).
+         and what a merge brings. The check is `git log --full-history -m
+         --name-only --format= <pushed refs> -- .github/workflows`, which
+         also shows a root commit's files. `rev-list --objects` would miss a
+         file whose content first appeared under another path. Any such path ends the job, which lists them (up to 20).
          GitHub would refuse that push to a token without `workflows`, and
          decision 27 says why the token stays without it.
        - **The Box's own secrets are refused**, as a courtesy that keeps the
@@ -586,7 +589,10 @@ gets a token.
        - `git push --atomic` of the refs in `kept_refs`, each as
          `--force-with-lease=<ref>:`. The empty expected value means the ref
          must not exist, so a ref someone made since refuses the whole push,
-         and `--atomic` makes it all or nothing. The push goes to
+         and `--atomic` makes it all or nothing. If the push phase's deadline
+         passes, GitHub may have taken the push already, so the failure
+         sentence tells the person to look at the repository before keeping
+         again. The push goes to
          `{GITHUB_URL}/<owner/name from the mint's answer>.git`.
 
     The log names the repository's URL, the branches pushed and the number of
@@ -664,7 +670,8 @@ gets a token.
       `repository_by_id` and `refs` beside the collaborator permission it
       already asks (`launcher_access`). Each has a simulated arm that answers
       from the launcher's remembered `SimulatedPerson`, so the job has no
-      simulated branch of its own. `GrantSource::mint` already gives a
+      simulated branch of its own. The POST's emptiness check (decision 22)
+      uses the same `refs`. `GrantSource::mint` already gives a
       simulated token.
     - Under simulated GitHub the push phase runs no `git push`. It logs
       "simulated GitHub: not pushed", stores `kept_refs` and ends done. The
