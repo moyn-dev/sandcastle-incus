@@ -267,7 +267,8 @@ mock_brain() {
     sleep 3
   done
   rc_of brain_state alice "$archive"
-  same "$(jq -c '{state, slug, url}' <<<"$out")" "{\"state\":\"written\",\"slug\":\"boxes/acme/widgets/$MOCK_BOX-$day\",\"url\":\"http://$MOCK_HOST:3000/_mock/pages?slug=boxes/acme/widgets/$MOCK_BOX-$day\"}" "the archive's link to the page"
+  # A page of the same Box and day from an earlier run of this step takes the slug, and the brain adds -<n>.
+  matches "$(jq -c '{state, slug, url}' <<<"$out")" "^\\{\"state\":\"written\",\"slug\":\"boxes/acme/widgets/$MOCK_BOX-$day(-[0-9]+)?\",\"url\":\"http://$MOCK_HOST:3000/_mock/pages\\?slug=boxes/acme/widgets/$MOCK_BOX-$day(-[0-9]+)?\"\\}\$" "the archive's link to the page"
   rc_of browser "mockctl model | jq -c '.[$before:] | map({model, redacted: (.prompt | (contains(\"e2e archive prompt\") and contains(\"[secret]\") and contains(\"[private address]\")))})'; mockctl model | grep -c -e $BRAIN_SECRET -e 10.11.12.13 || true"
   same "$out" '[{"model":"claude-sonnet-5-5","redacted":true}]'$'\n0' "the model call: one, redacted"
   rc_of browser "mockctl pages | jq -c '[.[] | {slug, source: .arguments.source_id}] | .[-2:]'; mockctl pages | jq -r '.[-2].content' | grep -c -e '^record: \"box-run\"' -e '$K/archives/$archive'; mockctl pages | jq -r '.[-1].content' | grep -c '\[\[boxes/acme/widgets/$MOCK_BOX-$day\]\]'; mockctl pages | grep -c -e $BRAIN_SECRET -e 10.11.12.13 || true"

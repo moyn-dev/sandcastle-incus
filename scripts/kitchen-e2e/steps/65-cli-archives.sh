@@ -60,7 +60,7 @@ arch_launcher() {
   same "$(cli_stdout "$out" | jq -r 'tostring | (contains("e2e archive prompt"), (contains("[secret]") and contains("[private address]")), (contains("ghp_e2e") or contains("10.11.12.13")))' | tr '\n' ' ')" \
     "true true false " "the session, redacted"
   rc_of arch_sc arch-session-text jar "box archive session $id e2e-session"
-  has "$out" "Session e2e-session of Box $BOX, archive $id" "the session as text"
+  has "$out" "Session e2e-session (claude) of Box $BOX, archive $id" "the session as text"
 
   client "rm -rf arch-dl && mkdir arch-dl"
   rc_of arch_sc arch-dl jar "box archive download $id -o arch-dl/a.tar.zst --json"

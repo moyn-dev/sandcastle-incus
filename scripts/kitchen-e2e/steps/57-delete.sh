@@ -124,9 +124,11 @@ job_now() { browser "page jar $1 | jq -r '.props.job.state + \" \" + ([.props.ph
 said_interrupted() { browser "page jar $1 | jq -r '[.props.notes[]?, .props.phases[].lines[]?] | join(\"\n\")' | grep -c 'The Kitchen was interrupted during this delete' || true"; }
 # delete_ended <job path> <archives before>: the job ended as an uninterrupted delete does, and nothing less.
 # An attempt that was cut leaves its phases on the job's page before those of the attempt that ran again.
+# One cut in its delete phase leaves that phase without an outcome (the page shows it interrupted), and the
+# attempt that runs again finds the Box gone and ends after its first phase.
 delete_ended() {
   rc_of delete_job "$1"
-  matches "$out" "^delete done: (.*, )?machine (done|already), pack (done|already), fetch (done|already), verify (done|already), keep (done|already), delete (done|already)$" "the delete job"
+  matches "$out" "^delete done: (.*, )?machine (done|already), pack (done|already), fetch (done|already), verify (done|already), keep (done|already), delete ((done|already)|null, machine (done|already))$" "the delete job"
   hasnt "$(boxes)" "$BOX " "Boxes"
   same "$(archives jar | jq length)" "$(($2 + 1))" "archives of the Box"
 }
