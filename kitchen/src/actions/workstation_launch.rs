@@ -62,7 +62,7 @@ pub async fn launch(
     }
     let existing = existing(user, &checked, which).await?;
     if !all_here(&owned, workstation, &existing) {
-        return Err(box_elsewhere(&checked.target));
+        return Err(elsewhere(repository));
     }
     if let Some(launched) = cli::launched(user, &checked.target, which).await? {
         return Ok(cli::keeping_threads(launched, thread.is_some()));
@@ -104,9 +104,11 @@ pub async fn launch(
         }
         let existing = self::existing(user, &checked, which).await?;
         if !all_here(&owned, &now, &existing) {
-            return Err(box_elsewhere(&checked.target));
+            return Err(elsewhere(repository));
         }
         let (busy, adds) = busy_boxes(&owned, &now, &existing, &running).await?;
+        #[cfg(feature = "testing")]
+        pause::counted().await;
         if adds && busy >= now.box_limit.max(0) as u64 {
             return Err(laravel::abort_with(
                 409,
@@ -292,16 +294,41 @@ fn elsewhere(repository: &Repository) -> laravel::Error {
     laravel::abort_with(
         403,
         format!(
-            "The person's rules give {repository} to another Workstation or to Don't link, so this Workstation's MCP access does not launch it."
+            "This Workstation's MCP access does not launch for {repository}: the person's rules, or a Box the person has for the target, give it to another Workstation or to Don't link."
         ),
     )
 }
 
-fn box_elsewhere(target: &LaunchTarget) -> laravel::Error {
-    laravel::abort_with(
-        403,
-        format!(
-            "The person's Box for {target} belongs to another Workstation or to none, so this Workstation's MCP access does not launch it."
-        ),
-    )
+/// A pause between a launch's count and its claim, so a test can try to write beside a launch
+/// that has counted. It exists only with the `testing` feature, which `tests/` turn on.
+#[cfg(feature = "testing")]
+pub mod pause {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use tokio::sync::Notify;
+
+    static ARMED: AtomicBool = AtomicBool::new(false);
+    static COUNTED: Notify = Notify::const_new();
+    static GO_ON: Notify = Notify::const_new();
+
+    /// The next launch that counts waits there until [`go_on`].
+    pub fn arm() {
+        ARMED.store(true, Ordering::SeqCst);
+    }
+
+    /// Waits until an armed launch has counted.
+    pub async fn until_counted() {
+        COUNTED.notified().await;
+    }
+
+    pub fn go_on() {
+        GO_ON.notify_one();
+    }
+
+    pub(super) async fn counted() {
+        if ARMED.swap(false, Ordering::SeqCst) {
+            COUNTED.notify_one();
+            GO_ON.notified().await;
+        }
+    }
 }

@@ -16654,9 +16654,6 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
 - **`job_log` is limited to launch, stop and delete jobs** with a `box_id` of the Workstation's Box. A build, rebuild
   or bake job belongs to no Box, so no Workstation reads it, even when its row carries a `box_id`. Jobs from before
   Box IDs (no `box_id`) are refused too: matching by machine name could give a reused name's job.
-- **Tool descriptions stay the person's.** Only the input schema narrows for a Workstation (`link_to`, `boxes`,
-  `view` dropped or narrowed); the descriptions still mention them, and such an input gets a refusal sentence.
-  Alternative: a second set of descriptions (rejected as two texts to keep in step for one sentence each).
 - **A Box whose Machine is gone is not read from its archive** through a Workstation (`Gone::Refused`): the
   archive is a deleted lifetime, which decision 18 keeps out. The person's path is unchanged.
 
@@ -16672,9 +16669,14 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
 - **The sibling check at launch reads both files with the person's token** and resolves each counted sibling by
   `github::resolve`; a sibling GitHub does not show is skipped, as the mint skips it. In launcher mode the job asks
   no sibling, so only the check at launch applies there.
-- **The refusal for an existing Box of another Workstation names the target**, not the Box. It tells the agent that
-  the person has some Box for a target it typed; the Box tools' one sentence is for Boxes named by the agent.
-- **No test isolates the lock order.** `a_launch_waits_for_a_writer_and_reads_what_it_committed` holds the write
-  lock from a second connection, but the launch already waits at an earlier write (the access cache), so the test
-  passes with a read-first transaction too. The order rests on SQLite's semantics and the code's first statement.
+- **An existing Box of another Workstation gets the same sentence as a target outside the rules**, byte for byte
+  (`elsewhere`), so the answer does not tell that such a Box exists. The sentence names both reasons.
+- **The lock order is tested through a pause behind the `testing` feature** (`workstation_launch::pause`, as
+  `terminal_socket::set_pace` is). A test's pool has one connection, so launches from several tasks run one after
+  another whatever the code does; the pause stops a launch between its count and its claim, and a second SQLite
+  connection then tries `BEGIN IMMEDIATE`. It must be refused. Without the first `UPDATE` it succeeds and
+  `launches_at_once_never_pass_the_limit` fails (checked by removing the statement).
+- **A Workstation's tool descriptions are the person's with sentences replaced** (`Tool::description_for`), not a
+  second set: each replaced sentence names a refused input, a refused view or Boxes beyond the Workstation's. The
+  every-tool test fails when a description a Workstation sees names `link_to`, `others` or `deleted`.
 

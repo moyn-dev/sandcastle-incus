@@ -345,15 +345,90 @@ impl Tool {
             .chain(&self.fields(self.optional, asker))
             .map(|&field| (field.to_owned(), self.rule(field, asker)))
             .collect();
-        json!({"name":self.tool.name(),"description":self.description,"inputSchema":{
+        json!({"name":self.tool.name(),"description":self.description_for(asker),"inputSchema":{
             "type":"object","properties":properties,"required":required,"additionalProperties":false
         }})
+    }
+
+    /// What a Workstation's agents read of the tool: nothing about inputs or views they are
+    /// refused, or about Boxes beyond the Workstation's. A replaced text that is not found
+    /// leaves the person's, which `tests/workstation_mcp.rs` would catch.
+    fn description_for(&self, asker: Asker) -> String {
+        let described = self.description.to_owned();
+        if asker == Asker::Person {
+            return described;
+        }
+        let replaced: &[(&str, &str)] = match self.tool {
+            McpTool::Whoami => &[(
+                "Show your Kitchen login, organization and GitHub access.",
+                "Show this Workstation's ID, name and access, and its person's Kitchen login.",
+            )],
+            McpTool::ListBoxes => &[(
+                "List your Boxes by default. Choose others or deleted for another view.",
+                "List this Workstation's Boxes: mine (the default), or active for those that run or launch.",
+            )],
+            McpTool::ToolVersions => &[(
+                "Your own Boxes by default; boxes: others adds the Boxes of others you may see.",
+                "This Workstation's Boxes.",
+            )],
+            McpTool::LaunchBox => &[(
+                "link_to sets which of your Workstations links the Box: auto (your rules decide), none (no Workstation), or the name of one of your Workstations; the Box keeps it at a relaunch. Without link_to a new Box is auto and an existing one keeps its choice.",
+                "Only what the person's rules give this Workstation launches, while it has fewer Boxes that run or launch than its limit; a new Box belongs to this Workstation, and a relaunch keeps the Box's choice.",
+            )],
+            McpTool::ListSessions => &[(
+                "a deleted Box's archived sessions (its ID such as B-55, or an archive's ID such as A-7 from list_boxes view=deleted)",
+                "its captured sessions (its capture's ID, such as A-7)",
+            )],
+            McpTool::ReadSession => &[
+                (
+                    "of a running Box or archived from a deleted Box (B-55, or A-7)",
+                    "of a running Box or of its capture (A-7)",
+                ),
+                ("t3 only for archived sessions", "t3 only for captured sessions"),
+            ],
+            McpTool::SearchSessions => &[(
+                "Search every agent session you may see, of running Boxes and archived sessions of deleted Boxes,",
+                "Search the agent sessions of this Workstation's Boxes, as their captures hold them,",
+            )],
+            McpTool::SessionPrompts => &[(
+                "Works for archived sessions of deleted Boxes and for running Boxes' captured sessions",
+                "Works for the captured sessions of this Workstation's Boxes",
+            )],
+            McpTool::SessionExport => &[(
+                ", archived sessions of deleted Boxes included,",
+                " on this Workstation's Boxes,",
+            )],
+            McpTool::Attention => &[(
+                "across running Boxes you can reach",
+                "across this Workstation's running Boxes",
+            )],
+            McpTool::BoxStatus
+            | McpTool::BoxStats
+            | McpTool::BoxChanges
+            | McpTool::BoxHistory
+            | McpTool::JobLog
+            | McpTool::PairLink
+            | McpTool::StopBox
+            | McpTool::DeleteBox
+            | McpTool::ListThreads
+            | McpTool::ShowThread
+            | McpTool::StartThread
+            | McpTool::Send
+            | McpTool::HandoffThread => &[],
+        };
+
+        replaced
+            .iter()
+            .fold(described, |text, (from, to)| text.replace(from, to))
     }
 
     fn rule(&self, field: &str, asker: Asker) -> Value {
         let filtering = FILTERING.contains(&self.tool);
         match field {
             "view" if asker == Asker::Workstation => json!({"type":"string","enum":["mine","active"]}),
+            "box" if asker == Asker::Workstation && !filtering => {
+                json!({"type":"string","minLength":1,"description":"The Box's machine name or its ID, such as B-42; for sessions also its capture's ID, such as A-7."})
+            }
             "from" | "to" if filtering => {
                 json!({"type":"string","format":"date","description":"YYYY-MM-DD: sessions started on or after (from), on or before (to) that day."})
             }

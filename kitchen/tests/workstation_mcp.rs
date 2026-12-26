@@ -370,6 +370,14 @@ async fn every_tool_follows_the_workstations_access(app: Application) -> laravel
         }
         let tools = mcp(&app, &token, "tools/list", json!({})).await.json();
         for tool in tools["result"]["tools"].as_array().unwrap() {
+            let told = tool.to_string().to_lowercase();
+            for refused in ["link_to", "others", "deleted"] {
+                assert!(
+                    !told.contains(refused),
+                    "{access}: {} names {refused}: {told}",
+                    tool["name"]
+                );
+            }
             let inputs = tool["inputSchema"]["properties"].to_string();
             assert!(
                 !inputs.contains("link_to") && !inputs.contains("\"boxes\"") && !inputs.contains("\"others\""),
@@ -589,7 +597,7 @@ async fn sessions_are_searched_and_read_only_on_the_workstations_boxes(app: Appl
 fn launcher() -> Person {
     Person::new("bob")
         .writes("moyn-dev/kitchen,moyn-dev/other")
-        .issues("moyn-dev/kitchen#1,moyn-dev/kitchen#2,moyn-dev/kitchen#3,moyn-dev/kitchen#4")
+        .issues("moyn-dev/kitchen#1,moyn-dev/kitchen#2,moyn-dev/kitchen#3,moyn-dev/kitchen#4,moyn-dev/kitchen#5")
 }
 
 async fn every_else_to(app: &Application, browser: &TestResponse, workstation: &Workstation) {
@@ -635,10 +643,7 @@ async fn a_workstation_launches_what_the_rules_give_it_up_to_its_limit(app: Appl
     let token = mcp_token_of(&app, &browser, &laptop).await;
 
     let refused = refusal_text(&launch_issue(&app, &token, 1).await);
-    assert!(
-        refused.contains("rules give moyn-dev/kitchen to another Workstation"),
-        "{refused}"
-    );
+    assert!(refused.contains("does not launch for moyn-dev/kitchen"), "{refused}");
     assert!(record_named("bob-kitchen-1").await?.is_none());
     assert_eq!(Job::query().count().await?, 0);
 
@@ -678,7 +683,7 @@ async fn a_workstation_launches_what_the_rules_give_it_up_to_its_limit(app: Appl
 }
 
 #[laravel::test(app = simulated_app)]
-async fn a_box_of_another_workstation_for_the_target_is_not_launched(app: Application) -> laravel::Result<()> {
+async fn a_box_of_another_workstation_reads_like_a_target_outside_the_rules(app: Application) -> laravel::Result<()> {
     let project = Project::new();
     let _processes = project.fake().prevent_stray_processes();
     let queue = queue::fake();
@@ -686,15 +691,14 @@ async fn a_box_of_another_workstation_for_the_target_is_not_launched(app: Applic
     let (_, laptop) = workstation_of(&app, &browser, "auto").await;
     let (_, home) = workstation_of(&app, &browser, "auto").await;
     let token = mcp_token_of(&app, &browser, &laptop).await;
+    let outside_the_rules = refusal_text(&launch_issue(&app, &token, 1).await);
+
     every_else_to(&app, &browser, &laptop).await;
     let (record, _) = launched_box("bob", "kitchen", 1).await?;
     choose(&record, &home).await;
+    let another_workstations_box = refusal_text(&launch_issue(&app, &token, 1).await);
 
-    let refused = refusal_text(&launch_issue(&app, &token, 1).await);
-    assert!(
-        refused.contains("belongs to another Workstation or to none"),
-        "{refused}"
-    );
+    assert_eq!(another_workstations_box.as_bytes(), outside_the_rules.as_bytes());
     queue.assert_not_pushed::<LaunchBox>();
 
     Ok(())
@@ -786,10 +790,13 @@ impl Drop for OwnDatabase {
     }
 }
 
-/// A launch that meets a writer holding the lock waits for it and decides on what it committed:
-/// launching switched off meanwhile refuses, and no record or job is left.
+/// The limit holds when launches arrive at once. A launch counts its Workstation's Boxes under
+/// SQLite's write lock, which it takes with the transaction's first statement: from its count to
+/// its claim no other connection writes, so no other launch can add a Box the count missed. The
+/// tasks after that share the test's one pooled connection; the pause is what puts a second
+/// connection inside the window.
 #[laravel::test(app = committing_app)]
-async fn a_launch_waits_for_a_writer_and_reads_what_it_committed(app: Application) -> laravel::Result<()> {
+async fn launches_at_once_never_pass_the_limit(app: Application) -> laravel::Result<()> {
     let database = OwnDatabase(
         db::query!("select file from pragma_database_list where name = 'main'")
             .scalar::<String>()
@@ -804,29 +811,49 @@ async fn a_launch_waits_for_a_writer_and_reads_what_it_committed(app: Applicatio
     let (_, laptop) = workstation_of(&app, &browser, "auto").await;
     let token = mcp_token_of(&app, &browser, &laptop).await;
     every_else_to(&app, &browser, &laptop).await;
-    mcp(&app, &token, "ping", json!({})).await.assert_ok();
-
-    let mut writer = SqliteConnectOptions::new().filename(&database.0).connect().await?;
-    sqlx::query("begin immediate").execute(&mut writer).await?;
-    let launching = {
+    set_launching(&app, &browser, &laptop, true, 2).await;
+    let launch = |number: u64| {
         let (app, token) = (app.clone(), token.clone());
-        laravel::task::spawn(async move { launch_issue(&app, &token, 1).await })
+        laravel::task::spawn(async move { launch_issue(&app, &token, number).await })
     };
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    assert!(!launching.is_finished(), "the launch waits for the writer");
-    sqlx::query("update workstations set mcp_launch = 0 where id = ?")
-        .bind(laptop.id as i64)
-        .execute(&mut writer)
-        .await?;
-    sqlx::query("commit").execute(&mut writer).await?;
 
-    let answer = launching.await.expect("the launch ran");
+    workstation_launch::pause::arm();
+    let first = launch(1);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        workstation_launch::pause::until_counted(),
+    )
+    .await
+    .expect("the launch counted");
+    let mut other = SqliteConnectOptions::new()
+        .filename(&database.0)
+        .busy_timeout(std::time::Duration::from_millis(200))
+        .connect()
+        .await?;
+    let beside = sqlx::query("begin immediate").execute(&mut other).await;
+    if beside.is_ok() {
+        sqlx::query("rollback").execute(&mut other).await?;
+    }
+    workstation_launch::pause::go_on();
+    let answer = first.await.expect("the launch ran");
     assert!(
-        refusal_text(&answer).starts_with("Launching is switched off"),
-        "{answer}"
+        beside.is_err(),
+        "another connection took the write lock while a launch stood between its count and its claim"
     );
-    assert_eq!(Job::query().count().await?, 0);
-    assert!(record_named("bob-kitchen-1").await?.is_none());
+    assert_eq!(answer["isError"], false, "{answer}");
+
+    let at_once: Vec<_> = (2..=5).map(launch).collect();
+    let mut answers = Vec::new();
+    for launching in at_once {
+        answers.push(launching.await.expect("the launch ran"));
+    }
+    let launched = answers.iter().filter(|answer| answer["isError"] == false).count();
+    assert_eq!(launched, 1, "{answers:?}");
+    for refused in answers.iter().filter(|answer| answer["isError"] == true) {
+        assert!(refusal_text(refused).contains("its limit of 2"), "{refused}");
+    }
+    assert_eq!(Job::query().count().await?, 2);
+    assert_eq!(BoxRecord::query().count().await?, 2);
 
     Ok(())
 }
