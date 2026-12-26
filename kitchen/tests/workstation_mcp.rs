@@ -3,12 +3,22 @@
 
 mod support;
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use app::actions::agent_sessions::index;
 use app::actions::membership;
+use app::actions::workstation_launch;
+use app::actions::workstations::LinkChoice;
 use app::http::handlers::mcp::McpTool;
-use app::models::{Job, JobKind, JobState, Workstation};
+use app::jobs::LaunchBox;
+use app::models::{BoxRecord, Job, JobKind, JobState, Workstation};
+use laravel::db;
+use laravel::db::sqlx::sqlite::SqliteConnectOptions;
+use laravel::db::sqlx::{self, ConnectOptions};
 use laravel::model::{create, update};
+use laravel::queue;
 use laravel::storage;
+use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
 use serde_json::Value;
@@ -572,6 +582,251 @@ async fn sessions_are_searched_and_read_only_on_the_workstations_boxes(app: Appl
             format!("No Box `{typed}` of yours.")
         );
     }
+
+    Ok(())
+}
+
+fn launcher() -> Person {
+    Person::new("bob")
+        .writes("moyn-dev/kitchen,moyn-dev/other")
+        .issues("moyn-dev/kitchen#1,moyn-dev/kitchen#2,moyn-dev/kitchen#3,moyn-dev/kitchen#4")
+}
+
+async fn every_else_to(app: &Application, browser: &TestResponse, workstation: &Workstation) {
+    app.post("/settings/workstation-rules")
+        .with_cookies_from(browser)
+        .json(json!({ "scope": "everything_else", "workstation_id": workstation.id }))
+        .await
+        .assert_redirect_to("/settings");
+}
+
+async fn set_launching(app: &Application, browser: &TestResponse, workstation: &Workstation, launch: bool, limit: u64) {
+    app.put(format!(
+        "/settings/workstations/{}/launching",
+        workstation.workstation_id()
+    ))
+    .with_cookies_from(browser)
+    .json(json!({ "launch": launch, "box_limit": limit }))
+    .await
+    .assert_redirect_to("/settings");
+}
+
+async fn launch_issue(app: &Application, token: &str, number: u64) -> Value {
+    mcp_tool(
+        app,
+        token,
+        "launch_box",
+        json!({ "target": format!("moyn-dev/kitchen#{number}") }),
+    )
+    .await
+}
+
+async fn record_named(machine: &str) -> laravel::Result<Option<BoxRecord>> {
+    BoxRecord::first_where(BoxRecord::machine.eq(machine)).await
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_workstation_launches_what_the_rules_give_it_up_to_its_limit(app: Application) -> laravel::Result<()> {
+    let project = Project::new();
+    let _processes = project.fake().prevent_stray_processes();
+    let queue = queue::fake();
+    let browser = sign_in(&app, &launcher()).await;
+    let (_, laptop) = workstation_of(&app, &browser, "auto").await;
+    let token = mcp_token_of(&app, &browser, &laptop).await;
+
+    let refused = refusal_text(&launch_issue(&app, &token, 1).await);
+    assert!(
+        refused.contains("rules give moyn-dev/kitchen to another Workstation"),
+        "{refused}"
+    );
+    assert!(record_named("bob-kitchen-1").await?.is_none());
+    assert_eq!(Job::query().count().await?, 0);
+
+    every_else_to(&app, &browser, &laptop).await;
+    set_launching(&app, &browser, &laptop, true, 2).await;
+    for number in [1, 2] {
+        let launched = launch_issue(&app, &token, number).await;
+        assert_eq!(launched["isError"], false, "{launched}");
+        let record = record_named(&format!("bob-kitchen-{number}"))
+            .await?
+            .expect("the record");
+        assert_eq!(record.link_to(), LinkChoice::Workstation(laptop.workstation_id()));
+        let job = Job::first_where(Job::box_id.eq(record.id)).await?.expect("the job");
+        assert!(job.via_workstation);
+        assert_eq!(job.workstation_id, Some(laptop.id));
+    }
+    queue.assert_pushed_times::<LaunchBox>(2);
+
+    let refused = refusal_text(&launch_issue(&app, &token, 3).await);
+    assert!(
+        refused.contains("2 Boxes running or launching, its limit of 2"),
+        "{refused}"
+    );
+    assert!(record_named("bob-kitchen-3").await?.is_none());
+    let again = launch_issue(&app, &token, 1).await;
+    assert_eq!(
+        again["isError"], false,
+        "a Box that is launching already counts once: {again}"
+    );
+    queue.assert_pushed_times::<LaunchBox>(2);
+
+    set_launching(&app, &browser, &laptop, false, 5).await;
+    let refused = refusal_text(&launch_issue(&app, &token, 3).await);
+    assert!(refused.starts_with("Launching is switched off"), "{refused}");
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_box_of_another_workstation_for_the_target_is_not_launched(app: Application) -> laravel::Result<()> {
+    let project = Project::new();
+    let _processes = project.fake().prevent_stray_processes();
+    let queue = queue::fake();
+    let browser = sign_in(&app, &launcher()).await;
+    let (_, laptop) = workstation_of(&app, &browser, "auto").await;
+    let (_, home) = workstation_of(&app, &browser, "auto").await;
+    let token = mcp_token_of(&app, &browser, &laptop).await;
+    every_else_to(&app, &browser, &laptop).await;
+    let (record, _) = launched_box("bob", "kitchen", 1).await?;
+    choose(&record, &home).await;
+
+    let refused = refusal_text(&launch_issue(&app, &token, 1).await);
+    assert!(
+        refused.contains("belongs to another Workstation or to none"),
+        "{refused}"
+    );
+    queue.assert_not_pushed::<LaunchBox>();
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_sibling_the_rules_give_elsewhere_refuses_the_launch(app: Application) -> laravel::Result<()> {
+    let project = Project::new();
+    let _processes = project.fake().prevent_stray_processes();
+    let queue = queue::fake();
+    let person = launcher().with("kitchen_setup", "[github]\nrepositories = [\"other\"]\n");
+    let browser = sign_in(&app, &person).await;
+    let (_, laptop) = workstation_of(&app, &browser, "auto").await;
+    let token = mcp_token_of(&app, &browser, &laptop).await;
+    app.post("/settings/workstation-rules")
+        .with_cookies_from(&browser)
+        .json(json!({ "scope": "repository", "subject": "moyn-dev/kitchen", "workstation_id": laptop.id }))
+        .await
+        .assert_redirect_to("/settings");
+
+    let refused = refusal_text(&launch_issue(&app, &token, 1).await);
+    assert!(refused.contains("names the sibling repository other"), "{refused}");
+    queue.assert_not_pushed::<LaunchBox>();
+
+    every_else_to(&app, &browser, &laptop).await;
+    let launched = launch_issue(&app, &token, 1).await;
+    assert_eq!(launched["isError"], false, "{launched}");
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_launch_whose_workstation_switched_launching_off_stops_in_its_job(app: Application) -> laravel::Result<()> {
+    let project = Project::new();
+    let _processes = project.fake();
+    let queue = queue::fake();
+    let browser = sign_in(&app, &launcher()).await;
+    let (_, laptop) = workstation_of(&app, &browser, "auto").await;
+    let token = mcp_token_of(&app, &browser, &laptop).await;
+    every_else_to(&app, &browser, &laptop).await;
+    let launched = launch_issue(&app, &token, 1).await;
+    assert_eq!(launched["isError"], false, "{launched}");
+    set_launching(&app, &browser, &laptop, false, 5).await;
+
+    let pushed = queue.pushed::<LaunchBox>();
+    let queued = pushed[0].job();
+    app.job(LaunchBox {
+        job: queued.job.clone(),
+        token: queued.token.clone(),
+        thread: None,
+        update_t3: queued.update_t3,
+    })
+    .await
+    .assert_succeeded();
+    let job = Job::find(queued.job.id).await?.unwrap();
+    assert_eq!(job.state, JobState::Failed);
+    assert_eq!(job.failure.as_deref(), Some(workstation_launch::JOB_STOPPED));
+
+    Ok(())
+}
+
+/// An application whose database commits, so launches at once hold their own connections.
+fn committing_app() -> Application {
+    static NUMBER: AtomicU32 = AtomicU32::new(0);
+    let file = std::env::temp_dir().join(format!(
+        "kitchen-workstation-mcp-test-{}-{}.sqlite",
+        std::process::id(),
+        NUMBER.fetch_add(1, Ordering::Relaxed)
+    ));
+
+    app::testing::committing(&format!("sqlite://{}?mode=rwc&busy_timeout=5000", file.display()))
+        .with_envs([
+            ("APP_URL", KITCHEN),
+            ("KITCHEN_GITHUB_ORG", ORG),
+            ("KITCHEN_SC_BIN", "sc"),
+            ("KITCHEN_LAUNCH_PROJECT", PROJECT),
+            ("KITCHEN_SIMULATE_GITHUB_TOKEN", SIMULATE_TOKEN),
+        ])
+        .create()
+}
+
+struct OwnDatabase(String);
+
+impl Drop for OwnDatabase {
+    fn drop(&mut self) {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", self.0));
+        }
+    }
+}
+
+/// A launch that meets a writer holding the lock waits for it and decides on what it committed:
+/// launching switched off meanwhile refuses, and no record or job is left.
+#[laravel::test(app = committing_app)]
+async fn a_launch_waits_for_a_writer_and_reads_what_it_committed(app: Application) -> laravel::Result<()> {
+    let database = OwnDatabase(
+        db::query!("select file from pragma_database_list where name = 'main'")
+            .scalar::<String>()
+            .await?
+            .expect("the test database is a file"),
+    );
+    app.command("migrate --force").await.assert_successful();
+    let project = Project::new();
+    let _processes = project.fake().prevent_stray_processes();
+    let _queue = queue::fake();
+    let browser = sign_in(&app, &launcher()).await;
+    let (_, laptop) = workstation_of(&app, &browser, "auto").await;
+    let token = mcp_token_of(&app, &browser, &laptop).await;
+    every_else_to(&app, &browser, &laptop).await;
+    mcp(&app, &token, "ping", json!({})).await.assert_ok();
+
+    let mut writer = SqliteConnectOptions::new().filename(&database.0).connect().await?;
+    sqlx::query("begin immediate").execute(&mut writer).await?;
+    let launching = {
+        let (app, token) = (app.clone(), token.clone());
+        laravel::task::spawn(async move { launch_issue(&app, &token, 1).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!launching.is_finished(), "the launch waits for the writer");
+    sqlx::query("update workstations set mcp_launch = 0 where id = ?")
+        .bind(laptop.id as i64)
+        .execute(&mut writer)
+        .await?;
+    sqlx::query("commit").execute(&mut writer).await?;
+
+    let answer = launching.await.expect("the launch ran");
+    assert!(
+        refusal_text(&answer).starts_with("Launching is switched off"),
+        "{answer}"
+    );
+    assert_eq!(Job::query().count().await?, 0);
+    assert!(record_named("bob-kitchen-1").await?.is_none());
 
     Ok(())
 }

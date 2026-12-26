@@ -31,6 +31,7 @@ use crate::actions::redact::{self, Redactor};
 use crate::actions::repository_image::{self, Choice};
 use crate::actions::repository_secrets::{self, Found, Missing};
 use crate::actions::sc::{self, ImageAlias, MachineState, ScFailed};
+use crate::actions::workstation_launch::{self, StartedBy};
 use crate::actions::workstation_links;
 use crate::config::box_token::BoxTokenMode;
 use crate::config::launch::Launch;
@@ -219,6 +220,9 @@ async fn launch(
         return stop("This Box is for a link, so launch it again from the link's preview.");
     };
     let name = record.name()?;
+    if let StartedBy::Stopped = StartedBy::of(job).await? {
+        return stop(workstation_launch::JOB_STOPPED);
+    }
     let config = laravel::config();
     let settings = config.section::<Launch>();
 
@@ -699,6 +703,10 @@ async fn with_siblings(
 ) -> Result<ForBox, Failure> {
     let (_, setup, from) = read;
     let repository = &target.repository;
+    let started_by = StartedBy::of(job).await?;
+    if let StartedBy::Stopped = started_by {
+        return stop(workstation_launch::JOB_STOPPED);
+    }
     box_github::note_packages(record, setup.packages).await?;
     if let BoxGitHubToken::Launcher(_) = for_box.token {
         if !setup.siblings.is_empty() {
@@ -756,6 +764,19 @@ async fn with_siblings(
         };
     }
 
+    // A sibling the rules now give elsewhere would get this Workstation's Box's token.
+    if let StartedBy::Workstation(workstation) = started_by
+        && let Some(sibling) =
+            workstation_launch::sibling_elsewhere(token, record.user_id, workstation, repository, asked.iter()).await?
+    {
+        let refused = format!(
+            "kitchen-setup.toml names the sibling repository {sibling}, which the launcher's rules now give to another \
+             Workstation or to Don't link, so the Launch this Workstation's MCP access started stops. Nothing was created \
+             or changed."
+        );
+        log.say(format!("!! {refused}")).await?;
+        return stop(refused);
+    }
     if record.audience().admits_others() && (box_github::held_a_secret(record) || has_a_machine(name).await?) {
         let refused = format!("{name} is a Box of {repository}: {AUDIENCE_IS_FIXED}");
         log.say(format!("!! {refused}")).await?;

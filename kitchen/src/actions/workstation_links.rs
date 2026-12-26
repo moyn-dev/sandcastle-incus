@@ -16,6 +16,7 @@ use laravel::model::{create, update};
 use laravel::time::{Timestamp, ToSpan};
 use serde::Deserialize;
 
+use crate::actions::github::ResolvedRepository;
 use crate::actions::launch::BoxName;
 use crate::actions::membership::{self, Standing};
 use crate::actions::sc::{self, Machine, MachineState};
@@ -64,6 +65,25 @@ impl Owned {
     pub fn resolve(&self, record: &BoxRecord) -> Option<&Workstation> {
         let registered: Vec<Registered> = self.workstations.iter().map(Workstation::registered).collect();
         let id = workstations::resolve(&record.link_facts(), &self.rules, &registered)?;
+
+        self.workstations
+            .iter()
+            .find(|workstation| workstation.workstation_id() == id)
+    }
+
+    /// The Workstation the person's rules give a repository that has no Box yet: what Automatic
+    /// would choose, by GitHub's id and name for it.
+    pub fn automatic(&self, user_id: u64, repository: &ResolvedRepository) -> Option<&Workstation> {
+        let registered: Vec<Registered> = self.workstations.iter().map(Workstation::registered).collect();
+        let named = repository.repository();
+        let id = workstations::automatic(
+            user_id,
+            named.owner(),
+            named.name(),
+            Some(repository.id()),
+            &self.rules,
+            &registered,
+        )?;
 
         self.workstations
             .iter()

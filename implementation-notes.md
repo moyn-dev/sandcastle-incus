@@ -16660,3 +16660,21 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
 - **A Box whose Machine is gone is not read from its archive** through a Workstation (`Gone::Refused`): the
   archive is a deleted lifetime, which decision 18 keeps out. The person's path is unchanged.
 
+## 2026-12-26: `launch_box` from a Workstation (#612, second part, slice 3)
+
+- **The Box a Launch acts on adds nothing to the count when it is already running or launching.** ADR-0009
+  counts the Workstation's busy Boxes against `box_limit`; a relaunch of a running Box makes no new busy Box, so
+  refusing it at the limit would only block updates. A stopped Box that is relaunched does count.
+- **Refusals inside the counting transaction roll it back**, `launch_seq` included: the counter only orders the
+  lock; nothing reads its value.
+- **The check of the target's rules, an existing Box and the siblings runs before `cli::launched`**, so even a Box
+  that is ready already is answered only when it is the Workstation's. The person's path asks `launched` first.
+- **The sibling check at launch reads both files with the person's token** and resolves each counted sibling by
+  `github::resolve`; a sibling GitHub does not show is skipped, as the mint skips it. In launcher mode the job asks
+  no sibling, so only the check at launch applies there.
+- **The refusal for an existing Box of another Workstation names the target**, not the Box. It tells the agent that
+  the person has some Box for a target it typed; the Box tools' one sentence is for Boxes named by the agent.
+- **No test isolates the lock order.** `a_launch_waits_for_a_writer_and_reads_what_it_committed` holds the write
+  lock from a second connection, but the launch already waits at an earlier write (the access cache), so the test
+  passes with a read-first transaction too. The order rests on SQLite's semantics and the code's first statement.
+

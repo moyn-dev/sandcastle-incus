@@ -162,7 +162,7 @@ pub(super) async fn call(
             let record = own_box(workstation, typed).await?;
             return threads::call(&record, tool.name(), &named(args, &record)).await;
         }
-        McpTool::LaunchBox => return Err(laravel::abort_with(403, "launch_box is not yet open to a Workstation.")),
+        McpTool::LaunchBox => boxes::launch_for_workstation(user, workstation, args).await?,
         McpTool::PairLink | McpTool::DeleteBox => return Err(NotYours::Never(tool.name()).into()),
     };
     redact_fields(&mut answer);

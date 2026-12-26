@@ -14,11 +14,11 @@ use crate::actions::delete::{self, Started};
 use crate::actions::github::{GitHubSource, GitHubTokenNeeded};
 use crate::actions::stats_view;
 use crate::actions::visibility::Viewer;
-use crate::actions::{jobs, launch, pairing, reach, stop, workstations};
+use crate::actions::{jobs, launch, pairing, reach, stop, workstation_launch, workstations};
 use crate::config::github::GitHub;
 use crate::config::herdr::Herdr;
 use crate::http::handlers::{box_list::listing, cli_jobs, cli_launches, cli_me};
-use crate::models::{Archive, BoxId, BoxRecord, JobState, User};
+use crate::models::{Archive, BoxId, BoxRecord, JobState, User, Workstation};
 
 const SOURCE: GitHubSource<'static> = GitHubSource::Mcp;
 
@@ -154,7 +154,34 @@ async fn launch(user: &User, args: &Value) -> laravel::Result<Value> {
         ),
         None => None,
     };
-    let (status, mut answer) = cli_launches::launch(user, SOURCE, typed, thread, &which, link, github).await?;
+    let (status, answer) = cli_launches::launch(user, SOURCE, typed, thread, &which, link, github).await?;
+    launched(user, args, status, answer).await
+}
+
+/// `launch_box` for a Workstation's agents (ADR-0009, decision 19): no `link_to`, and the
+/// Workstation's own checks in place of the person's choice.
+pub(super) async fn launch_for_workstation(
+    user: &User,
+    workstation: &Workstation,
+    args: &Value,
+) -> laravel::Result<Value> {
+    let typed = args["target"].as_str().unwrap_or_default();
+    let config = laravel::config();
+    let github = config.section::<GitHub>();
+    let thread = launch::FirstThread::given(args["message"].as_str(), args["title"].as_str(), args["model"].as_str());
+    let which = launch::Which::parse(None, args["new"] == true, args["request_id"].as_str())
+        .map_err(|invalid| laravel::abort_with(422, invalid.to_string()))?;
+    let (status, answer) = match cli_launches::target_of(typed, github) {
+        Ok(target) => {
+            cli_launches::answered(workstation_launch::launch(user, workstation, target, thread, &which).await?)?
+        }
+        Err(refused) => refused,
+    };
+    launched(user, args, status, answer).await
+}
+
+/// The answer to `launch_box`, after waiting for the job when `wait` asks.
+async fn launched(user: &User, args: &Value, status: StatusCode, mut answer: Value) -> laravel::Result<Value> {
     if status == StatusCode::PRECONDITION_REQUIRED {
         return Err(GitHubTokenNeeded.into());
     }
