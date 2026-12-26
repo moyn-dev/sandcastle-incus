@@ -14,8 +14,8 @@ use crate::actions::github::{GitHubSource, GitHubTokenNeeded};
 use crate::actions::launch::{self, LinkLaunch};
 use crate::actions::links::drafts::{self, Change, MAX_PROMPT};
 use crate::actions::links::material;
+use crate::actions::owners;
 use crate::actions::sc;
-use crate::config::github::GitHub;
 use crate::models::{Job, JobKind, LinkDraft, User};
 
 /// How long a preview waits for its summary before it answers without one.
@@ -196,8 +196,7 @@ fn launching(job: &Job, url: &str, started: bool, with_prompt: bool) -> laravel:
 /// that path refuses in its own words. A link never previews a GitHub page.
 fn is_a_target(typed: &str) -> bool {
     let config = laravel::config();
-    let org = config.section::<GitHub>().org.as_deref().unwrap_or_default();
-    if launch::pasted(typed, &config.social.github_url, org).is_ok() {
+    if launch::pasted(typed, &config.social.github_url, &owners::default_owner()).is_ok() {
         return true;
     }
     let host = |url: &str| {
