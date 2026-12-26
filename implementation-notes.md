@@ -16601,3 +16601,13 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
 - **No test for the text.** The Settings card is static copy; the Rust tests check the page's props and the JS tests
   check logic, and neither renders copy. Checked with `vp check` and `tsc --noEmit`, and by reading.
 - **The T3 report is drafted in the issue, not filed**, until thieso2 says where it goes.
+
+## 2026-12-26: the Link Box model is a setting (#613)
+
+- **`KITCHEN_LINK_BOX_MODEL`** (`config::launch`, default `claude-opus-5-5`) is the model of a Link Box's first
+  thread, passed as `FirstThread.model`, so `box.sh` reads it from `thread/model` as for any Launch. The coordinator
+  asked for it and for the default, so nothing changes without it.
+- **Empty is the default**, not an empty model: `provider_and_model` would write `""` to `thread/model`. A value
+  takes the forms `launch_box` takes (`gpt-…` for Codex, `provider/model`), since it goes through the same function.
+- **No full suite**: one test binary (`tests/link_boxes.rs`) covers the default and a set value; nothing else reads
+  the section's new field.

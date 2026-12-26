@@ -34,6 +34,12 @@ pub struct Launch {
     #[env("KITCHEN_LINK_PROXY_API_KEY")]
     pub link_proxy_api_key: Option<String>,
 
+    /// The model of a Link Box's first thread (#613), as `launch_box` takes one: a Claude model, a
+    /// `gpt-…` model for Codex, or `provider/model`. Empty is the default. The summary model is
+    /// `KITCHEN_LINK_MODEL`, apart from this one.
+    #[env("KITCHEN_LINK_BOX_MODEL", default = "claude-opus-5-5")]
+    pub link_box_model: String,
+
     /// The account of `ghcr_pull_token`, Docker's user name for ghcr.io.
     #[env("KITCHEN_GHCR_PULL_USER")]
     pub ghcr_pull_user: Option<String>,

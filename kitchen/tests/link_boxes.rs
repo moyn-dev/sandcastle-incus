@@ -324,6 +324,55 @@ async fn launches_with_what_a_stranger_may_drive(app: Application) -> laravel::R
     Ok(())
 }
 
+/// A file of the first thread in the archive the Launch sent the Box.
+fn thread_file(processes: &ProcessFake, name: &str) -> Option<String> {
+    ran(processes, "tar -x").iter().find_map(|process| {
+        let input = process.input().unwrap_or_default().to_vec();
+        let mut archive = tar::Archive::new(input.as_slice());
+        archive.entries().ok()?.find_map(|entry| {
+            let mut entry = entry.ok()?;
+            if entry.path().ok()?.to_string_lossy() != format!("thread/{name}") {
+                return None;
+            }
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut entry, &mut text).ok()?;
+            Some(text)
+        })
+    })
+}
+
+#[laravel::test(app = link_app)]
+async fn a_link_boxs_first_thread_runs_on_the_default_model(app: Application) -> laravel::Result<()> {
+    let processes = sc(&Project::default());
+    let _http = client::fake().prevent_stray_requests();
+    launched(&app).await?;
+
+    assert_eq!(thread_file(&processes, "provider").as_deref(), Some("claudeAgent"));
+    assert_eq!(thread_file(&processes, "model").as_deref(), Some("claude-opus-5-5"));
+
+    Ok(())
+}
+
+fn other_model_app() -> Application {
+    link_envs()
+        .with_envs([
+            ("KITCHEN_LINK_PROXY_API_KEY", BOX_KEY),
+            ("KITCHEN_LINK_BOX_MODEL", "claude-opus-5-6"),
+        ])
+        .create()
+}
+
+#[laravel::test(app = other_model_app)]
+async fn a_link_boxs_first_thread_runs_on_the_model_the_operator_set(app: Application) -> laravel::Result<()> {
+    let processes = sc(&Project::default());
+    let _http = client::fake().prevent_stray_requests();
+    launched(&app).await?;
+
+    assert_eq!(thread_file(&processes, "model").as_deref(), Some("claude-opus-5-6"));
+
+    Ok(())
+}
+
 #[laravel::test(app = link_app)]
 async fn a_preview_launches_a_box_with_five_secrets_and_no_github_token(app: Application) -> laravel::Result<()> {
     launches_with_what_a_stranger_may_drive(app).await
