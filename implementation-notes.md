@@ -5,6 +5,15 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-26: stale Kitchen e2e steps (#501 to #507)
+
+- **The page steps read the Dashboard in the view `/boxes` redirects to** (`/boxes` to `/?view=mine`, `/boxes?view=X` to `/?view=X`), so each check keeps the list it had. A check of the old Box list page itself became a check that `/boxes` answers `302` to `/?view=mine`. Alternative: make the `page` helper follow redirects (rejected: every other step relies on it reading the answer it gets).
+- **pages-b reads the issue state from `/boxes/<machine>/status`**, polling up to 30 s: the Dashboard row's `issue_state` is what a webhook recorded, so `null` with simulated GitHub, and the card asks GitHub behind its first status answer.
+- **app-a deletes the App that mock-app stored straight from the Kitchen's database** (units stopped, a copy edited with `sqlite3` on the VM and pushed back, the App's cached tokens removed too, since the reset mock gives the same ids again). Nothing in the Kitchen removes a stored App, and a deploy prints a setup link only while there is none. Alternatives: `sc-adm kitchen destroy` and a new deploy (rejected: it drops the Boxes and records the later steps stand on); running the app-* steps before mock-app (rejected: they need the mock and the CLI setup, which come later). Test-only: the Kitchen is not changed.
+- **mock-app reads the App's installation accounts from the Kitchen's `/admin/github-app`**: kitchen-mock's `/_mock/apps` lists installations by id, so `.account` there was a jq error. The mock-side check is now that the newest App has one installation.
+- **terminal-f and terminal-i count only the web terminal's `sc connect /<path>/<box>`** (no `-q`, no command), and log every `sc connect` they see. The Kitchen's own reads of a Box (`sc connect -q … -- bash -s`) run on every tick, so a count of all of them was flaky (#507). Alternative: wait for the reads to stop (rejected: they never do while a Box runs).
+- **Steps that a rerun meets with state from an earlier run accept it instead of assuming a fresh install:** delete-h/-j accept a cut in the delete phase whose rerun finds the Box gone (the cut phase shows as interrupted on the job page, by design, `Jobs/Show.tsx`), delete-e looks for this run's archive among the Box's earlier ones, mock-brain reads the slug the brain gave (`-<n>` when that Box and day already have a page), secrets-8 first removes the value a cut run of it left. The product is not changed. 40p's exit code is #633, outside these issues.
+
 ## 2026-12-25: article preview, security review fixes (#613, step 4)
 
 - **`sc-adm update` writes the deny list before it pushes binaries**, so nothing that can fail sits between the push and the migration except the push itself. A failed address lookup on update is a warning; a first deploy or a redeploy still fails on it, before anything is installed.

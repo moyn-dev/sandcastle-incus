@@ -56,8 +56,9 @@ mock_signin() {
   matches "$out" "^30[23] https://$MOCK_HOST/login/oauth/authorize\?" "where sign-in sends the browser"
   rc_of github_signin alice alice
   same "$out" "200 $K/" "alice after GitHub's web flow"
-  rc_of browser "page alice / | jq -c '{login: .props.user.login, simulated: .props.simulated}'"
-  same "$out" '{"login":"alice","simulated":false}' "the home page"
+  # The signed-in Dashboard has no prop simulated: the guest's home page says whether GitHub is simulated.
+  rc_of browser "page alice / | jq -c '{component, login: .props.user.login}'; page none / | jq -c '{component, simulated: .props.simulated}'"
+  same "$out" '{"component":"Dashboard","login":"alice"}'$'\n''{"component":"Home","simulated":false}' "the home page, signed in and as a guest"
   rc_of github_signin mallory mallory
   rc_of browser "page mallory / | jq -r '.props.user.login // \"nobody\"'"
   same "$out" nobody "mallory, who is no member of the organization"
@@ -77,8 +78,10 @@ mock_app() {
   rc_of browser "curl -sS -o /dev/null -w '%{redirect_url}\n' --data-urlencode manifest@manifest.json '$action'"
   back="$out"
   matches "$back" "^$K/setup/github-app/callback\?code=.*&state=" "GitHub's redirect back"
-  rc_of browser "curl -sS -b alice -c alice -o /dev/null -w '%{redirect_url}\n' '$back'; mockctl apps | jq -c '[.[0].installations[] | .account]'"
-  same "$out" "$K/setup/github-app"$'\n'"[\"${MOCK_REPO%%/*}\"]" "the App, installed on the organization at the mock"
+  # The mock's apps list each App's installations by id alone: the Kitchen's App page names their accounts, which
+  # it asks the mock for.
+  rc_of browser "curl -sS -b alice -c alice -o /dev/null -w '%{redirect_url}\n' '$back'; mockctl apps | jq -c '.[-1].installations | length'; page alice /admin/github-app | jq -c '[.props.installations[] | (.account // .org // .login)]'"
+  same "$out" "$K/setup/github-app"$'\n1\n'"[\"${MOCK_REPO%%/*}\"]" "the App, installed on the organization at the mock"
 }
 
 mock_launch() {
@@ -130,15 +133,16 @@ mock_pairing() {
 mock_box() {
   rc_of box "$MOCK_BOX" 'gh api repos/'"$MOCK_REPO"' --jq .full_name; gh api user 2>&1 | tail -n 1; git -C ~/widgets rev-parse --abbrev-ref HEAD; git -C ~/widgets remote get-url origin; git -C ~/widgets config user.name; cat ~/widgets/README.md'
   same "$rc" 0 "gh and git on the Box"
+  local on_box="$out"
   same "$(sed -n 1p <<<"$out")" "$MOCK_REPO" "gh with the Box's token"
   has "$out" "Resource not accessible by integration" "gh api user: the Box's token is the App's, no person's"
   has "$out" "Alice Example" "git's user.name, the launcher's, from the Launch"
+  has "$on_box" issues/1 "the branch"
+  has "$on_box" "https://$MOCK_HOST/$MOCK_REPO" "the remote"
+  has "$on_box" "# widgets" "the clone"
   # No person's token is on the Box (#296), and its token reaches no other repository.
   rc_of box "$MOCK_BOX" 'cd ~/.kitchen-setup && test ! -e github-refresh && cat env github-renewal | grep -c -e ghu_ -e ghr_ -e GH_REFRESH; grep -c "^GH_TOKEN=ghs_" github-renewal'
   same "$out" $'0\n1' "a person's token or refresh token on the Box, and the App's token"
-  has "$out" issues/1 "the branch"
-  has "$out" "https://$MOCK_HOST/$MOCK_REPO" "the remote"
-  has "$out" "# widgets" "the clone"
 }
 
 mock_push() {
@@ -237,7 +241,7 @@ brain_delete() {
   job="$(job_path "$(browser "post $1 /boxes/$2 -X DELETE")")"
   [ -n "$job" ] || fail "the delete did not redirect to a job page"
   same "$(browser "job_end $1 $job 240 | jq -r .props.job.state")" "done" "the delete job" >&9
-  browser "page $1 '/boxes?view=deleted' | jq '[.props.archives[] | select(.machine == \"$2\") | .id] | max'"
+  browser "page $1 '/?view=deleted' | jq '[.props.archives[] | select(.machine == \"$2\") | .id] | max'"
 }
 # brain_state <jar> <archive>: the archive's brain record.
 brain_state() { browser "page $1 /archives/$2 | jq -c '.props.brain // .props.archive.brain'"; }
@@ -263,11 +267,15 @@ mock_brain() {
     sleep 3
   done
   rc_of brain_state alice "$archive"
-  same "$(jq -c '{state, slug, url}' <<<"$out")" "{\"state\":\"written\",\"slug\":\"boxes/acme/widgets/$MOCK_BOX-$day\",\"url\":\"http://$MOCK_HOST:3000/_mock/pages?slug=boxes/acme/widgets/$MOCK_BOX-$day\"}" "the archive's link to the page"
+  # A page of the same Box and day from an earlier run of this step takes the slug, and the brain adds -<n>.
+  local slug
+  slug="$(jq -r .slug <<<"$out")"
+  matches "$slug" "^boxes/acme/widgets/$MOCK_BOX-$day(-[0-9]+)?\$" "the slug of the Box's page"
+  same "$(jq -c '{state, url}' <<<"$out")" "{\"state\":\"written\",\"url\":\"http://$MOCK_HOST:3000/_mock/pages?slug=$slug\"}" "the archive's link to the page"
   rc_of browser "mockctl model | jq -c '.[$before:] | map({model, redacted: (.prompt | (contains(\"e2e archive prompt\") and contains(\"[secret]\") and contains(\"[private address]\")))})'; mockctl model | grep -c -e $BRAIN_SECRET -e 10.11.12.13 || true"
   same "$out" '[{"model":"claude-sonnet-5-5","redacted":true}]'$'\n0' "the model call: one, redacted"
-  rc_of browser "mockctl pages | jq -c '[.[] | {slug, source: .arguments.source_id}] | .[-2:]'; mockctl pages | jq -r '.[-2].content' | grep -c -e '^record: \"box-run\"' -e '$K/archives/$archive'; mockctl pages | jq -r '.[-1].content' | grep -c '\[\[boxes/acme/widgets/$MOCK_BOX-$day\]\]'; mockctl pages | grep -c -e $BRAIN_SECRET -e 10.11.12.13 || true"
-  same "$(sed -n 1p <<<"$out")" "[{\"slug\":\"boxes/acme/widgets/$MOCK_BOX-$day\",\"source\":\"sessions\"},{\"slug\":\"repos/acme/widgets\",\"source\":\"sessions\"}]" "the pages the brain got"
+  rc_of browser "mockctl pages | jq -c '[.[] | {slug, source: .arguments.source_id}] | .[-2:]'; mockctl pages | jq -r '.[-2].content' | grep -c -e '^record: \"box-run\"' -e '$K/archives/$archive'; mockctl pages | jq -r '.[-1].content' | grep -c '\[\[$slug\]\]'; mockctl pages | grep -c -e $BRAIN_SECRET -e 10.11.12.13 || true"
+  same "$(sed -n 1p <<<"$out")" "[{\"slug\":\"$slug\",\"source\":\"sessions\"},{\"slug\":\"repos/acme/widgets\",\"source\":\"sessions\"}]" "the pages the brain got"
   same "$(sed -n 2,4p <<<"$out" | tr '\n' ' ')" "2 1 0 " "the Box's page names its record and archive, the repository's page links it, no secret in either"
   rc_of kitchen "journalctl -u kitchen-web -u kitchen-queue -u kitchen-bake --no-pager | grep -c -e e2e-brain-token -e e2e-model-key -e $BRAIN_SECRET || true"
   same "$out" 0 "secrets in the Kitchen's journal"

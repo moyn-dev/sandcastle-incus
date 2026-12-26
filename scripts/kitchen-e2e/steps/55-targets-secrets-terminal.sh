@@ -193,9 +193,12 @@ secrets_leftovers() {
 # A secret belongs to GitHub's repository id, not to the repository's name (#325). Runs while API_KEY has the
 # value secrets-4 set for the repository the name `kitchen` gives.
 secrets_rename() {
-  local value api_key='.props.asked[] | select(.name == \"API_KEY\") | .value.set_by'
+  # Used inside a single-quoted jq program on the browser, so its quotes are plain.
+  local value api_key='.props.asked[] | select(.name == "API_KEY") | .value.set_by'
   value="sk-e2e-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
   as_numbered kitchen 4101 >/dev/null
+  # A run of this step that stopped half way leaves the value it set for the repository id.
+  browser "post jar-admin $secrets_path/API_KEY -d _method=DELETE" >/dev/null || true
   rc_of browser "page jar-admin $secrets_path | jq -c '[.props.asked[] | select(.name == \"API_KEY\") | .value], .props.others'"
   same "$out" $'[null]\n[]' "the secrets of a new repository under the name kitchen"
   rc_of browser "post jar-admin /$GITHUB_ORG/kitchen/issues/7"
@@ -208,6 +211,9 @@ secrets_rename() {
   rc_of boxes
   hasnt "$out" e2e-admin-kitchen-7 "Boxes"
 
+  # A started Launch gives the session's GitHub token to the Box (launch.rs, forget_token): sign in again as the
+  # same person on the same repository id, or the save sends the browser to sign in.
+  as_numbered kitchen 4101 >/dev/null
   rc_of browser "post jar-admin $secrets_path -d name=API_KEY --data-urlencode value=$value"
   matches "$out" "^30[23] $K$secrets_path\$" "setting a value for the new repository"
   as_numbered galley 4101 >/dev/null
@@ -253,9 +259,9 @@ siblings_launch() {
   has "$out" "github: it does not reach docs, ghost." "the launch log: a sibling the launcher only reads, and one that does not exist"
   # Someone who administers the Box's own repository may read none of the siblings.
   browser "signin jar-admin e2e-admin -d admin=$GITHUB_ORG/kitchen -d issues=$GITHUB_ORG/kitchen#7" >/dev/null
-  rc_of browser "code jar-admin $job; code jar-admin /boxes/$SIBLING_BOX/terminal; code jar-admin /boxes/$SIBLING_BOX/sessions; code jar-admin /boxes/$SIBLING_BOX/log; page jar-admin '/boxes?view=others' | jq -c '[.props.boxes[] | select(.machine == \"$SIBLING_BOX\")] | length'"
+  rc_of browser "code jar-admin $job; code jar-admin /boxes/$SIBLING_BOX/terminal; code jar-admin /boxes/$SIBLING_BOX/sessions; code jar-admin /boxes/$SIBLING_BOX/log; page jar-admin '/?view=others' | jq -c '[.props.boxes[] | select(.machine == \"$SIBLING_BOX\")] | length'"
   same "$out" $'404\n404\n404\n404\n0' "the job, the terminal, the sessions, the log and the Box list for an admin of the repository"
-  rc_of browser "code jar-sibling $job; page jar-sibling /boxes | jq -c '[.props.boxes[] | select(.machine == \"$SIBLING_BOX\")] | length'"
+  rc_of browser "code jar-sibling $job; page jar-sibling '/?view=mine' | jq -c '[.props.boxes[] | select(.machine == \"$SIBLING_BOX\")] | length'"
   same "$out" $'200\n1' "the job and the Box list for the launcher"
   # A Launch without [github] takes the siblings from the next token and leaves the Box its launcher's alone.
   browser "signin jar-sibling e2e-sibling -d write=$GITHUB_ORG/kitchen,$GITHUB_ORG/studio -d issues=$GITHUB_ORG/kitchen#7 --data-urlencode kitchen_setup=$(printf '%q' $'[features]\n')" >/dev/null
@@ -293,7 +299,7 @@ terminal_page() {
 }
 
 # #296: read access shows a Box, write access reaches it.
-reach_of() { echo "page $1 '/boxes?view=others' | jq -c '[.props.boxes[] | select(.machine == \"$BOX\") | .reach]'"; }
+reach_of() { echo "page $1 '/?view=others' | jq -c '[.props.boxes[] | select(.machine == \"$BOX\") | .reach]'"; }
 terminal_read_only() {
   terminal_signin
   browser "signin reader e2e-reader -d read=$GITHUB_ORG/kitchen; signin writer e2e-writer -d write=$GITHUB_ORG/kitchen" >/dev/null
@@ -353,6 +359,14 @@ terminal_stopped() {
   done
 }
 
+# terminal_connects: the web terminals' `sc connect <box>` of the Kitchen for $BOX, one full command line each.
+# The Kitchen's own reads of a Box (the T3 tick, the status reads) run `sc connect -q <box> -- …` and are not
+# terminals; every process found is logged with its command line (#507).
+terminal_connects() {
+  rc_of kitchen "pgrep -a -u kitchen -f 'sc connect ' || true"
+  out="$(grep -E "sc connect /[^ ]*/$BOX\$" <<<"$out" || true)"
+}
+
 terminal_leaves() {
   terminal_signin
   rc_of probe -cookies jar -run "'sleep 300'" -expect never -timeout 5s
@@ -360,7 +374,7 @@ terminal_leaves() {
   sleep 5
   rc_of box "$BOX" 'pgrep -u "$USER" -x sleep || true'
   same "$out" "" "sleep on the Box after the browser left"
-  rc_of kitchen "pgrep -u kitchen -f 'sc connect .*$BOX' || true"
+  terminal_connects
   same "$out" "" "sc connect of the Kitchen after the browser left"
   rc_of kitchen "journalctl -u kitchen-web --no-pager | grep 'terminal $BOX:' | tail -n 4"
   has "$out" "terminal $BOX: opened by e2e-kitchen" "the journal"
@@ -381,7 +395,7 @@ terminal_restart() {
   rc_of browser "cat probe.rc probe.out"
   same "$(sed -n 1p <<<"$out")" 1 "the probe's exit"
   has "$out" "close 1001 (going away): The Kitchen is restarting" "the probe"
-  rc_of kitchen "pgrep -u kitchen -f 'sc connect .*$BOX' || true"
+  terminal_connects
   same "$out" "" "sc connect of the Kitchen after the restart"
   local n=0
   until [ "$(healthz "$KITCHEN_HOST")" = 200 ]; do
@@ -425,7 +439,7 @@ terminal_recheck() {
   wait
   rc_of browser "cat launcher.rc launcher.out"
   same "$(sed -n 1p <<<"$out")" 0 "the launcher's probe's exit"
-  rc_of kitchen "pgrep -u kitchen -f 'sc connect .*$BOX' || true"
+  terminal_connects
   same "$out" "" "sc connect of the Kitchen after both terminals"
 }
 

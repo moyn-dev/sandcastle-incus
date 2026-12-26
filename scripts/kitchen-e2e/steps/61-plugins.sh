@@ -5,7 +5,7 @@
 # shellcheck shell=bash
 
 # plugin_registry: a line per plugin of images/box/plugins.toml: name, plugin@marketplace, pin, repository, tag
-# prefix ("-" for none).
+# prefix ("-" for none). A section without a `plugin` key is a set of skills (tstack), not a plugin, and has no line.
 plugin_registry() {
   awk -F' = ' '
     /^\[.*\]$/ { name = substr($0, 2, length($0) - 2); names[++n] = name; next }
@@ -13,6 +13,7 @@ plugin_registry() {
     END {
       for (i = 1; i <= n; i++) {
         k = names[i]; p = f[k, "tag_prefix"]
+        if (f[k, "plugin"] == "") continue
         print k, f[k, "plugin"], f[k, "version"], f[k, "marketplace"], (p == "" ? "-" : p)
       }
     }' "$checkout/images/box/plugins.toml"
