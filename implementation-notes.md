@@ -16731,3 +16731,39 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
   yet (Phase 56 is run by hand: a preview needs X's key or a public page, which the guard refuses on the VM's
   private network), so Keep is Phase 56z, by hand, against kitchen-mock. The mock's half is covered by
   `TestAnEmptyRepositoryIsFoundByIDAndTakesItsFirstPush`.
+
+## 2026-12-26: Keep this, review fixes (#613, ADR-0008 decisions 24 to 27)
+
+- **Every command of a Keep streams; none is run with `Process::run`.** `run()` buffers all of a
+  command's output, and the Box (bundle phase) and `git` (verify phase) print what a stranger's work
+  makes them print. `box_keep::streamed` starts the command `quietly`, hands each stdout chunk to a
+  reader that may stop it, keeps at most 64 KiB of stderr, and kills the process group past either.
+  The caps are 64 KiB of the Box's stdout (`BOX_PRINTS`) and 1 MiB of a `git`'s (`GIT_PRINTS`, enough
+  for `bundle list-heads` and `for-each-ref` of 500 refs); past one the job ends as an expected
+  failure, never `Err`, so the queue does not run it twice. `remove_bundle` reads nothing at all. The
+  framework's chunk channel is unbounded, so the bound holds because the readers are synchronous and
+  faster than the pipe, as `fetch_into`'s is; a reader that awaits per chunk would need another look.
+- **The workflow check keeps at most 20 distinct paths** (`Paths`, each cut at 4096 bytes) and kills
+  `git log` at the twentieth, rather than counting all of them: the count would need the whole log,
+  which an octopus merge can make gigabytes long. The sentence then lists 20 and says "and more"
+  instead of "and N more".
+- **Refs are peeled with one `git cat-file --batch-check=%(objecttype)`** over `<ref>^{}` on stdin,
+  rather than `for-each-ref`'s `%(*objecttype)`, which peels one level only and would refuse a tag of a
+  tag of a commit, which `git log` takes.
+- **The real push is tested against `git http-backend` served by the test itself** (`git_server` in
+  `tests/keep_job.rs`, std's `TcpListener` and a CGI hand-off of about a hundred lines), not against
+  kitchen-mock. The mock needs Go, and the Kitchen's CI job sets up no Go; a Go test that rebuilt the
+  invocation would need the argument list kept in two languages. This way the test runs the Kitchen's
+  own `push_refs` with the real `git`, `prlimit` and cleared environment, and the server takes only
+  the Basic header of the minted token. The stand-in `git` runs the real push when `real-push` exists.
+- **Proxy and CA variables pass to the push alone**, by name (`PASSED_TO_PUSH`), read from the
+  Kitchen's environment at the call. Lower-case `https_proxy` and friends are not passed: the
+  review named the upper-case ones, and curl reads `HTTPS_PROXY` in either case for https.
+- **`Git` carries the repository's URL** for its own sentences, so a push that `git`'s own timeout
+  stops names the repository; before, it said "look at  before you keep again".
+- **Phase 1 runs both halves under one `within`**, so the check phase takes its one minute at most.
+- **A job that `begin` claimed and `Job::find` then lost is ended failed**, so it does not stay
+  running until `jobs::lost` gives it up. No test reaches it: the row would have to vanish between two
+  statements of one attempt.
+- **The card's "Kept in" is one query per frame** (`box_keep::kept_in`), the newest done Keep per
+  `box_id` among the launcher's own Link Boxes on the page, in place of a query per card.

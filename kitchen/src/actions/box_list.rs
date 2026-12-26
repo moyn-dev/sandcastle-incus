@@ -286,6 +286,13 @@ pub async fn rows(
         None
     };
 
+    let own_links: Vec<u64> = seen
+        .iter()
+        .filter(|(record, _)| record.kind == LINK_KIND && record.user_id == viewer.user.id)
+        .map(|(record, _)| record.id)
+        .collect();
+    let mut kept = box_keep::kept_in(own_links).await?;
+
     let mut boxes = Vec::new();
     for (record, access) in seen {
         let target = record.target()?;
@@ -324,7 +331,7 @@ pub async fn rows(
             });
         let keep = match &target {
             Target::Link(link) if record.user_id == viewer.user.id => {
-                Some(box_keep::offer(&record, link.url().as_str()).await?)
+                Some(box_keep::offer(&record, link.url().as_str(), kept.remove(&record.id)))
             }
             _ => None,
         };

@@ -4,7 +4,9 @@
 //! ([`run`]). The Box never gets a token, and `git` runs in the Kitchen alone, on a bundle the
 //! Box made.
 
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::time::Duration;
 
@@ -63,6 +65,15 @@ fn scaled(deadline: Duration) -> Duration {
 
 /// How much of a command's stderr reaches the log.
 const STDERR_KEPT: usize = 64 * 1024;
+/// How much the bundle script may print on stdout: its few lines, and up to [`LISTED`] working
+/// trees, fit many times over.
+const BOX_PRINTS: usize = 64 * 1024;
+/// How much of a `git`'s stdout the Kitchen reads: `bundle list-heads` and `for-each-ref` of
+/// [`KEEP_MAX_REFS`] refs fit.
+const GIT_PRINTS: usize = 1024 * 1024;
+/// The Kitchen's environment variables the push phase's `git` gets when they are set, so a push
+/// works behind a proxy or with a private CA. No other phase gets them.
+const PASSED_TO_PUSH: [&str; 5] = ["HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR"];
 /// How many paths or working trees a sentence lists.
 const LISTED: usize = 20;
 /// `prlimit`'s bounds on every `git`: 2 GiB of file size and 4 GiB of address space.
@@ -327,14 +338,25 @@ pub async fn start(user: &User, record: &BoxRecord, checked: Checked) -> laravel
     Ok(Start::Started(job))
 }
 
-/// The newest Keep of the Box that ended done, by the Box's ID (decision 27): a Link Box's name
-/// can come back after a delete.
-pub async fn kept(box_id: u64) -> laravel::Result<Option<Job>> {
-    Job::query()
-        .filter(Job::box_id.eq(box_id) & Job::kind.eq(JobKind::Keep) & Job::state.eq(crate::models::JobState::Done))
+/// The repository of each Box's newest Keep that ended done, by the Box's ID (decision 27): a
+/// Link Box's name can come back after a delete. One query for every card of a frame.
+pub async fn kept_in(box_ids: Vec<u64>) -> laravel::Result<HashMap<u64, String>> {
+    if box_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let done = Job::query()
+        .filter(Job::box_id.is_in(box_ids) & Job::kind.eq(JobKind::Keep) & Job::state.eq(crate::models::JobState::Done))
         .order_by(Job::id.desc())
-        .first()
-        .await
+        .get()
+        .await?;
+    let mut kept = HashMap::new();
+    for job in done {
+        if let (Some(box_id), Some(repository)) = (job.box_id, job.kept_repository) {
+            kept.entry(box_id).or_insert(repository);
+        }
+    }
+
+    Ok(kept)
 }
 
 /// What a Link Box's card offers its launcher (decisions 21 and 27): GitHub's new-repository page,
@@ -354,7 +376,8 @@ pub struct KeptIn {
 /// GitHub's description takes 350 characters.
 const DESCRIPTION_CHARS: usize = 300;
 
-pub async fn offer(record: &BoxRecord, link: &str) -> laravel::Result<Offer> {
+/// `kept` is the Box's entry of [`kept_in`].
+pub fn offer(record: &BoxRecord, link: &str, kept: Option<String>) -> Offer {
     let description: String = format!("Kept from a Link Box for {link}")
         .chars()
         .take(DESCRIPTION_CHARS)
@@ -364,18 +387,15 @@ pub async fn offer(record: &BoxRecord, link: &str) -> laravel::Result<Offer> {
         .append_pair("visibility", "private")
         .append_pair("description", &description)
         .finish();
-    let kept = kept(record.id)
-        .await?
-        .and_then(|job| job.kept_repository)
-        .map(|repository| KeptIn {
-            url: repository_url(&repository),
-            repository,
-        });
+    let kept = kept.map(|repository| KeptIn {
+        url: repository_url(&repository),
+        repository,
+    });
 
-    Ok(Offer {
+    Offer {
         new_repository_url: format!("{}/new?{query}", github_web()),
         kept,
-    })
+    }
 }
 
 /// GitHub's page of a repository the Kitchen kept into.
@@ -532,6 +552,11 @@ pub async fn run(job: Job, directory: Option<KeepDirectory>) -> laravel::Result<
     };
     // The queue's copy is as old as the dispatch: `kept_refs` of an earlier attempt is in the row.
     let Some(job) = Job::find(job.id).await? else {
+        jobs::end(
+            &job,
+            End::failed(None, "The Keep's job is gone, so nothing was pushed."),
+        )
+        .await?;
         return Ok(());
     };
     let mut log = JobLog::open(&job);
@@ -575,11 +600,16 @@ pub async fn run(job: Job, directory: Option<KeepDirectory>) -> laravel::Result<
 
 async fn keep(job: &Job, directory: Option<KeepDirectory>, log: &mut JobLog) -> Result<Kept, Failure> {
     log.begin(Phase::Check.number(), Phase::Check.name()).await?;
-    let mut keeping = within(Phase::Check, "", check_again(job, directory, log)).await?;
-    let url = repository_url(&lower(keeping.repository.repository()));
-    if within(Phase::Check, &url, earlier(&mut keeping, log)).await? {
+    let checked = async {
+        let mut keeping = check_again(job, directory, log).await?;
+        let earlier = earlier(&mut keeping, log).await?;
+        Ok((keeping, earlier))
+    };
+    let (mut keeping, earlier) = within(Phase::Check, "", checked).await?;
+    if earlier {
         return Ok(Kept::Earlier);
     }
+    let url = repository_url(&lower(keeping.repository.repository()));
 
     for phase in [Phase::Bundle, Phase::Fetch, Phase::Verify, Phase::Push] {
         log.end(PhaseOutcome::Done).await?;
@@ -728,20 +758,24 @@ async fn bundle(keeping: &mut Keeping, log: &mut JobLog) -> Result<(), Failure> 
         .map(KeepDirectory::as_str)
         .unwrap_or_default();
     let command = format!("bash -s -- {}", sc::single_quoted(asked));
-    let ran = sc::connect(&keeping.name, &command)?
+    let process = sc::connect(&keeping.name, &command)?
         .input(BUNDLE)
-        .timeout(Phase::Bundle.deadline())
-        .run()
-        .await;
-    let result = match ran {
-        Ok(result) => result,
-        Err(error) if error.is::<ProcessTimedOut>() => return stop(Phase::Bundle.too_long("")),
-        Err(error) => return Err(error.into()),
+        .timeout(Phase::Bundle.deadline());
+    let mut printed = Vec::new();
+    let ran = streamed(process, Phase::Bundle, "", log, |bytes| {
+        at_most(&mut printed, bytes, BOX_PRINTS)
+    })
+    .await?;
+    let Streamed::Exited(exit) = ran else {
+        remove_bundle(&keeping.name).await;
+        return stop(format!(
+            "The Box printed more than {} KiB while it made the bundle, so nothing was pushed.",
+            BOX_PRINTS / 1024
+        ));
     };
-    stderr(log, &result.error_output()).await?;
-    let said = Said::of(&result.output());
+    let said = Said::of(&String::from_utf8_lossy(&printed));
     match said.refused.as_deref() {
-        None if result.successful() => {}
+        None if exit == Some(0) => {}
         Some("no-link") => return stop("The Box has no ~/link, so there is nothing to keep."),
         Some("directory") => {
             return stop(format!(
@@ -922,10 +956,15 @@ async fn fetch_into(name: &BoxName, path: &Path, log: &mut JobLog) -> Result<Arr
     })
 }
 
-/// Removes the Box's bundle file, best effort.
+/// Removes the Box's bundle file, best effort. What the Box prints is not read, so none of it is
+/// kept in memory.
 async fn remove_bundle(name: &BoxName) {
-    if let Ok(process) = sc::connect(name, &format!("rm -f {BUNDLE_ON_BOX}")) {
-        let _ = process.timeout(Duration::from_secs(60)).run().await;
+    let Ok(process) = sc::connect(name, &format!("rm -f {BUNDLE_ON_BOX}")) else {
+        return;
+    };
+    if let Ok(mut running) = process.timeout(Duration::from_secs(60)).quietly().start() {
+        drop(running.chunks());
+        let _ = running.wait().await;
     }
 }
 
@@ -933,7 +972,7 @@ async fn remove_bundle(name: &BoxName) {
 /// anything leaves.
 async fn verify(keeping: &mut Keeping, log: &mut JobLog) -> Result<(), Failure> {
     let scratch = keeping.scratch.as_ref().expect("the fetch phase ran");
-    let git = Git::new(scratch.dir(), Phase::Verify);
+    let git = Git::new(scratch.dir(), Phase::Verify, "");
     let bundle = scratch.path("keep.bundle");
     let bundle = bundle.to_string_lossy().into_owned();
     let repo = scratch.path("repo.git").to_string_lossy().into_owned();
@@ -1015,6 +1054,13 @@ async fn verify(keeping: &mut Keeping, log: &mut JobLog) -> Result<(), Failure> 
     if !refs.iter().any(|kept| kept.name.starts_with("refs/heads/")) {
         return stop("The work has no branch, so nothing was pushed. Ask the agent to commit on a branch.");
     }
+    let not_commits = not_commits(&git, &git_dir, &refs, log).await?;
+    if !not_commits.is_empty() {
+        return stop(format!(
+            "A branch or tag of the work points at no commit ({}), so nothing was pushed. Ask the agent to delete it or point it at a commit.",
+            listed(&not_commits)
+        ));
+    }
 
     let mut arguments = vec![
         git_dir.as_str(),
@@ -1026,18 +1072,24 @@ async fn verify(keeping: &mut Keeping, log: &mut JobLog) -> Result<(), Failure> 
     ];
     arguments.extend(refs.iter().map(|kept| kept.name.as_str()));
     arguments.extend(["--", ".github/workflows"]);
-    let history = git.run(&arguments, &[], log).await?;
-    if !history.ok() {
-        return Err(laravel::Error::msg("git log failed in the Kitchen").into());
-    }
-    let mut workflows: Vec<&str> = history.stdout.lines().filter(|line| !line.trim().is_empty()).collect();
-    workflows.sort_unstable();
-    workflows.dedup();
-    if !workflows.is_empty() {
-        let paths: Vec<String> = workflows.iter().map(|path| redact::redact(path)).collect();
+    let mut workflows = Paths::default();
+    let history = git
+        .stream(git.command(&arguments, &[]), log, |bytes| workflows.add(bytes))
+        .await?;
+    let more = match history {
+        Streamed::Exited(Some(0)) => false,
+        Streamed::Exited(_) => return Err(laravel::Error::msg("git log failed in the Kitchen").into()),
+        Streamed::Stopped => true,
+        Streamed::Flooded => return stop(git.printed_too_much()),
+    };
+    let paths = workflows.finish();
+    if !paths.is_empty() {
+        let mut paths = listed(&paths.iter().map(|path| redact::redact(path)).collect::<Vec<_>>());
+        if more {
+            paths.push_str(" and more");
+        }
         return stop(format!(
-            "The work's history touches .github/workflows/ ({}), which the Kitchen does not push. Ask the agent to put the files without .github/workflows/ into a new repository of their own under ~/link, with a fresh history, and keep that directory.",
-            listed(&paths)
+            "The work's history touches .github/workflows/ ({paths}), which the Kitchen does not push. Ask the agent to put the files without .github/workflows/ into a new repository of their own under ~/link, with a fresh history, and keep that directory."
         ));
     }
 
@@ -1055,6 +1107,77 @@ async fn verify(keeping: &mut Keeping, log: &mut JobLog) -> Result<(), Failure> 
     keeping.refs = refs;
 
     Ok(())
+}
+
+/// The refs whose object, with every tag peeled, is not a commit: `git log` cannot start from a
+/// tree or a blob, and GitHub would show such a tag as nothing a person can check out.
+async fn not_commits(git: &Git<'_>, git_dir: &str, refs: &[GitRef], log: &mut JobLog) -> Result<Vec<String>, Failure> {
+    let asked: String = refs.iter().map(|kept| format!("{}^{{}}\n", kept.name)).collect();
+    let process = git
+        .command(&[git_dir, "cat-file", "--batch-check=%(objecttype)"], &[])
+        .input(asked);
+    let types = git.read(process, log).await?;
+    if !types.ok() {
+        return Err(laravel::Error::msg("git cat-file --batch-check failed in the Kitchen").into());
+    }
+    let types: Vec<&str> = types.stdout.lines().collect();
+    if types.len() != refs.len() {
+        return Err(laravel::Error::msg("git cat-file --batch-check answered another number of lines").into());
+    }
+
+    Ok(refs
+        .iter()
+        .zip(types)
+        .filter(|(_, kind)| *kind != "commit")
+        .map(|(kept, _)| redact::redact(&kept.name))
+        .collect())
+}
+
+/// Up to [`LISTED`] distinct paths of `git log --name-only`, read as it streams: the log of a few
+/// MB of bundle can be gigabytes long, so it is never held whole.
+#[derive(Default)]
+struct Paths {
+    found: BTreeSet<String>,
+    line: Vec<u8>,
+}
+
+impl Paths {
+    /// The longest path kept; git takes longer ones, and the sentence needs none of them whole.
+    const LONGEST: usize = 4096;
+
+    /// `Break` once [`LISTED`] distinct paths are found.
+    fn add(&mut self, bytes: &[u8]) -> ControlFlow<()> {
+        for &byte in bytes {
+            if byte != b'\n' {
+                if self.line.len() < Self::LONGEST {
+                    self.line.push(byte);
+                }
+                continue;
+            }
+            self.end_line();
+            if self.found.len() >= LISTED {
+                return ControlFlow::Break(());
+            }
+        }
+
+        ControlFlow::Continue(())
+    }
+
+    fn end_line(&mut self) {
+        let line = String::from_utf8_lossy(&self.line).trim().to_owned();
+        if !line.is_empty() {
+            self.found.insert(line);
+        }
+        self.line.clear();
+    }
+
+    fn finish(mut self) -> Vec<String> {
+        if self.found.len() < LISTED {
+            self.end_line();
+        }
+
+        self.found.into_iter().take(LISTED).collect()
+    }
 }
 
 /// Whether any object of the bare repository holds the Box's model proxy key or its read
@@ -1078,45 +1201,29 @@ async fn holds_a_secret(git: &Git<'_>, git_dir: &str, keeping: &Keeping, log: &m
     let longest = needles.iter().map(|needle| needle.len()).max().unwrap_or(1);
     let finder = AhoCorasick::new(&needles)?;
 
-    let mut running = git
-        .command(
-            &[git_dir, "cat-file", "--batch-all-objects", "--batch", "--unordered"],
-            &[],
-        )
-        .quietly()
-        .start()?;
-    let mut chunks = running.chunks();
     let mut window: Vec<u8> = Vec::new();
-    let mut errors = Capped::default();
-    let mut found = false;
-    while let Some(output) = chunks.next().await {
-        if output.kind() == OutputKind::Stderr {
-            errors.add(output.bytes());
-            continue;
-        }
-        window.extend_from_slice(output.bytes());
-        if finder.is_match(&window) {
-            found = true;
-            break;
-        }
-        let keep = window.len().saturating_sub(longest - 1);
-        window.drain(..keep);
-    }
-    drop(chunks);
-    if found {
-        return Ok(true);
-    }
-    let result = match running.wait().await {
-        Ok(result) => result,
-        Err(error) if error.is::<ProcessTimedOut>() => return stop(Phase::Verify.too_long("")),
-        Err(error) => return Err(error.into()),
-    };
-    stderr(log, &errors.text()).await?;
-    if !result.successful() {
-        return Err(laravel::Error::msg("git cat-file failed in the Kitchen").into());
-    }
+    let process = git.command(
+        &[git_dir, "cat-file", "--batch-all-objects", "--batch", "--unordered"],
+        &[],
+    );
+    let read = git
+        .stream(process, log, |bytes| {
+            window.extend_from_slice(bytes);
+            if finder.is_match(&window) {
+                return ControlFlow::Break(());
+            }
+            let keep = window.len().saturating_sub(longest - 1);
+            window.drain(..keep);
+            ControlFlow::Continue(())
+        })
+        .await?;
 
-    Ok(false)
+    match read {
+        Streamed::Stopped => Ok(true),
+        Streamed::Exited(Some(0)) => Ok(false),
+        Streamed::Exited(_) => Err(laravel::Error::msg("git cat-file failed in the Kitchen").into()),
+        Streamed::Flooded => stop(git.printed_too_much()),
+    }
 }
 
 /// Phase 5: the write token is minted, the repository is checked again, and `git push
@@ -1176,7 +1283,8 @@ async fn push_refs(
     log: &mut JobLog,
 ) -> Result<(), Failure> {
     let scratch = keeping.scratch.as_ref().expect("the fetch phase ran");
-    let git = Git::new(scratch.dir(), Phase::Push);
+    let url = repository_url(&lower(named));
+    let git = Git::new(scratch.dir(), Phase::Push, &url);
     let repo = scratch.path("repo.git").to_string_lossy().into_owned();
     let git_dir = format!("--git-dir={repo}");
     let remote = format!("{}/{named}.git", github_web());
@@ -1211,8 +1319,7 @@ async fn push_refs(
         .await?;
     if !pushed.ok() {
         return stop(format!(
-            "GitHub did not take the push: see the log. Look at {} before you keep again.",
-            repository_url(&lower(named))
+            "GitHub did not take the push: see the log. Look at {url} before you keep again."
         ));
     }
 
@@ -1226,6 +1333,8 @@ struct Git<'a> {
     bin: String,
     scratch: &'a Path,
     phase: Phase,
+    /// The repository's page, for the sentences of the push phase; empty before it.
+    url: &'a str,
 }
 
 /// What one `git` printed.
@@ -1241,11 +1350,12 @@ impl Ran {
 }
 
 impl<'a> Git<'a> {
-    fn new(scratch: &'a Path, phase: Phase) -> Self {
+    fn new(scratch: &'a Path, phase: Phase, url: &'a str) -> Self {
         Self {
             bin: laravel::config().section::<Keep>().git_bin.clone(),
             scratch,
             phase,
+            url,
         }
     }
 
@@ -1273,6 +1383,13 @@ impl<'a> Git<'a> {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_CONFIG_COUNT", settings.len().to_string());
+        if self.phase == Phase::Push {
+            for name in PASSED_TO_PUSH {
+                if let Some(value) = std::env::var_os(name) {
+                    process = process.env(name, value);
+                }
+            }
+        }
         for (at, (key, value)) in settings.into_iter().enumerate() {
             process = process
                 .env(format!("GIT_CONFIG_KEY_{at}"), key)
@@ -1283,20 +1400,111 @@ impl<'a> Git<'a> {
     }
 
     async fn run(&self, arguments: &[&str], config: &[(String, String)], log: &mut JobLog) -> Result<Ran, Failure> {
-        let ran = match self.command(arguments, config).run().await {
-            Ok(ran) => ran,
-            Err(error) if error.is::<ProcessTimedOut>() => return stop(self.phase.too_long("")),
-            Err(error) => return Err(error.into()),
-        };
-        let mut errors = Capped::default();
-        errors.add(ran.error_output_bytes());
-        stderr(log, &errors.text()).await?;
-
-        Ok(Ran {
-            exit: ran.exit_code(),
-            stdout: ran.output().into_owned(),
-        })
+        self.read(self.command(arguments, config), log).await
     }
+
+    /// Runs `process` and keeps at most [`GIT_PRINTS`] of its stdout: past that, or past
+    /// [`STDERR_KEPT`] of stderr, `git` is stopped and so is the job.
+    async fn read(&self, process: Process, log: &mut JobLog) -> Result<Ran, Failure> {
+        let mut stdout = Vec::new();
+        match self
+            .stream(process, log, |bytes| at_most(&mut stdout, bytes, GIT_PRINTS))
+            .await?
+        {
+            Streamed::Exited(exit) => Ok(Ran {
+                exit,
+                stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            }),
+            Streamed::Stopped | Streamed::Flooded => stop(self.printed_too_much()),
+        }
+    }
+
+    async fn stream(
+        &self,
+        process: Process,
+        log: &mut JobLog,
+        stdout: impl FnMut(&[u8]) -> ControlFlow<()>,
+    ) -> Result<Streamed, Failure> {
+        streamed(process, self.phase, self.url, log, stdout).await
+    }
+
+    fn printed_too_much(&self) -> String {
+        let said = format!(
+            "git printed more than the Kitchen reads in the {} phase",
+            self.phase.name()
+        );
+        match self.phase {
+            Phase::Push => format!(
+                "{said}. GitHub may have taken the push: look at {} before you keep again.",
+                self.url
+            ),
+            _ => format!("{said}, so nothing was pushed."),
+        }
+    }
+}
+
+/// How a streamed command ended.
+enum Streamed {
+    Exited(Option<i32>),
+    /// The reader of its stdout stopped it.
+    Stopped,
+    /// It printed more than [`STDERR_KEPT`] on stderr and was stopped.
+    Flooded,
+}
+
+/// Runs `process` without keeping its output: each stdout chunk goes to `stdout` as it arrives,
+/// and at most [`STDERR_KEPT`] of stderr is kept for the log. A `Break` from `stdout`, or more
+/// stderr than that, kills the process and its group. The Box and `git` print what a stranger's
+/// work makes them print, so nothing they print is held whole in the Kitchen's memory.
+async fn streamed(
+    process: Process,
+    phase: Phase,
+    url: &str,
+    log: &mut JobLog,
+    mut stdout: impl FnMut(&[u8]) -> ControlFlow<()>,
+) -> Result<Streamed, Failure> {
+    let mut running = process.quietly().start()?;
+    let mut chunks = running.chunks();
+    let mut errors = Capped::default();
+    let mut cut = None;
+    while let Some(output) = chunks.next().await {
+        let flow = match output.kind() {
+            OutputKind::Stdout => stdout(output.bytes()),
+            OutputKind::Stderr if errors.add(output.bytes()) => ControlFlow::Continue(()),
+            OutputKind::Stderr => {
+                cut = Some(Streamed::Flooded);
+                break;
+            }
+        };
+        if flow.is_break() {
+            cut = Some(Streamed::Stopped);
+            break;
+        }
+    }
+    drop(chunks);
+    if let Some(cut) = cut {
+        drop(running);
+        stderr(log, &errors.text()).await?;
+        return Ok(cut);
+    }
+    let exit = match running.wait().await {
+        Ok(result) => result.exit_code(),
+        Err(error) if error.is::<ProcessTimedOut>() => return stop(phase.too_long(url)),
+        Err(error) => return Err(error.into()),
+    };
+    stderr(log, &errors.text()).await?;
+
+    Ok(Streamed::Exited(exit))
+}
+
+/// `bytes` onto `kept` while it stays within `most`, else `Break`.
+fn at_most(kept: &mut Vec<u8>, bytes: &[u8], most: usize) -> ControlFlow<()> {
+    if kept.len() + bytes.len() > most {
+        return ControlFlow::Break(());
+    }
+    kept.extend_from_slice(bytes);
+
+    ControlFlow::Continue(())
 }
 
 /// At most [`STDERR_KEPT`] bytes of a command's stderr.
@@ -1304,9 +1512,12 @@ impl<'a> Git<'a> {
 struct Capped(Vec<u8>);
 
 impl Capped {
-    fn add(&mut self, bytes: &[u8]) {
+    /// Whether all of `bytes` fit.
+    fn add(&mut self, bytes: &[u8]) -> bool {
         let room = STDERR_KEPT.saturating_sub(self.0.len());
         self.0.extend_from_slice(&bytes[..bytes.len().min(room)]);
+
+        bytes.len() <= room
     }
 
     fn text(&self) -> String {

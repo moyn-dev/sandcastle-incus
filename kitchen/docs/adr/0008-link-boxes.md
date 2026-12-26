@@ -508,7 +508,8 @@ gets a token.
       passes is an expected failure: it ends the job with the phase's
       sentence, and no second attempt repeats the work.
     - It is the Box's one unfinished job, so no Launch, stop or delete runs
-      beside it. Its payload is the `Job` alone.
+      beside it. Its payload is the `Job` and the directory the sheet named,
+      if any: no secret.
     - The job's `owner` and `repo` stay empty, as for every Link Box job, and
       the kept repository never decides who sees the job. The job's audience
       is the Box's, launcher-alone.
@@ -524,7 +525,7 @@ gets a token.
 
     No new table. The job begins with `jobs::begin` and runs five phases.
     Each has its own deadline, and together they stay inside the attempt.
-    1. **check** (1 minute):
+    1. **check** (1 minute, both halves below under one deadline):
        - The Box's record, found by the job's `box_id`, is still a Link Box
          of the same launcher, and
          `membership::standing` serves the launcher.
@@ -547,6 +548,9 @@ gets a token.
        path. A Box that stopped since the POST fails here with "The Box is
        not running". It prints the size, the sha256, the number of refs
        and the number of uncommitted paths (`git status --porcelain`).
+       The Kitchen reads what the script prints as it streams and keeps at
+       most 64 KiB of stdout and of stderr; past either, it kills the
+       command and the job ends as an expected failure.
        - A shallow repository is refused with a sentence: ask the agent to
          run `git fetch --unshallow`.
        - LFS objects are not in a bundle, and the log says so when
@@ -564,6 +568,10 @@ gets a token.
        - Only `refs/heads/` and `refs/tags/` are taken, at most
          `KEEP_MAX_REFS` (500). `git fetch` refuses a malformed ref name
          itself. At least one branch must be there.
+       - Every ref must lead to a commit once its tags are peeled (`git
+         cat-file --batch-check` of `<ref>^{}`). A tag of a tree or a blob is
+         an expected failure that names the refs, not an error the queue
+         tries again.
        - **Workflow files are refused here, before any upload.** Every
          commit is new to an empty repository, so the rule is that no tree
          reachable from a pushed ref holds a path under
@@ -572,6 +580,9 @@ gets a token.
          --name-only --format= <pushed refs> -- .github/workflows`, which
          also shows a root commit's files. `rev-list --objects` would miss a
          file whose content first appeared under another path. Any such path ends the job, which lists them (up to 20).
+         The log is read as it streams, never whole: an octopus merge can
+         make gigabytes of it from a few MB of bundle. At the twentieth
+         distinct path `git` is killed, and the sentence says "and more".
          GitHub would refuse that push to a token without `workflows`, and
          decision 27 says why the token stays without it.
        - **The Box's own secrets are refused**, as a courtesy that keeps the
@@ -615,14 +626,20 @@ gets a token.
       nothing else.
     - The push adds `protocol.https.allow=always`, or `http` when
       `GITHUB_URL` is `http` (kitchen-mock), and `http.followRedirects=false`.
+    - The push alone also gets `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`,
+      `SSL_CERT_FILE` and `SSL_CERT_DIR` when the Kitchen's environment sets
+      them, so a push works behind a proxy or with a private CA. No other
+      name passes, and no other phase gets these.
     - The write token reaches `git` only through the environment, as
       `GIT_CONFIG_COUNT`/`KEY`/`VALUE` setting `http.<url>.extraHeader` to
       `Authorization: Basic base64(x-access-token:<token>)`. It is never in an
       argument, so it shows in no process list.
     - The job log redacts the token and that Basic value (`JobLog::redact`),
       and every line of `git`'s output also goes through `redact::redact`.
-      At most 64 KiB of each command's stderr is kept, and of the Box's
-      stderr in the bundle and fetch phases.
+      Every `git` streams: at most 1 MiB of its stdout and 64 KiB of its
+      stderr are kept, and past either it is killed and the job ends as an
+      expected failure. The Box's stderr in the fetch phase is cut at
+      64 KiB.
     - The scratch directory is removed on every way out (`Scratch`'s
       `Drop`). The Kitchen keeps no copy of the bundle.
 
@@ -678,7 +695,10 @@ gets a token.
       phases before it run as written, with the real `git`.
     - Tests run the stand-in `git` of `KITCHEN_GIT_BIN`, which records its
       arguments and the names in its environment, never their values. The
-      bundle checks use the real `git`.
+      bundle checks use the real `git`. Three tests run the real `git push`
+      of the push phase against `git http-backend` on loopback, which takes
+      only the Basic header of the minted token: the first push, a ref that
+      exists, and a wrong token.
     - kitchen-mock gains `GET /repositories/{id}`, `git/matching-refs`
       (`409` for a repository the seed marks `empty`) and receive-pack for
       an empty repository. One step of the Kitchen e2e keeps a Link Box into

@@ -3,13 +3,16 @@
 //! of its own, where a test makes real git repositories under `~/link`. `KITCHEN_GIT_BIN` is
 //! `tests/fixtures/stand-in-git.sh`, which records its arguments and the names of its
 //! environment and runs the real `git` for everything but a push, so the bundle checks are
-//! real. GitHub is simulated, except in the one test of a real push, where it is
-//! `client::fake()`.
+//! real. GitHub is simulated, except in the tests of the push, where it is `client::fake()`. The
+//! tests of a real push serve a bare repository with `git http-backend` ([`git_server`]) and let
+//! the stand-in run the real `git push`.
 
 mod support;
 
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use app::actions::box_keep;
 use app::actions::github::GitRef;
@@ -36,6 +39,9 @@ echo "$*" >> "$here/calls"
 if [ "$1" = ls ]; then cat "$here/listing.json"; exit 0; fi
 [ "$1 $2 $3 $4" = "connect -q /sc/acme/boxes/bob-x-abc --" ] || { echo "wrong arguments: $*" >&2; exit 2; }
 [ -e "$here/stall" ] && sleep 20
+case "$5" in
+bash\ -s*) [ -e "$here/loud" ] && { head -c 200000000 /dev/zero | tr '\0' x; exit 0; } ;;
+esac
 case "$5" in
 cat*keep.bundle) [ -e "$here/huge" ] && { head -c 300000000 /dev/zero; exit 0; } ;;
 esac
@@ -569,4 +575,335 @@ fn base64_of(text: &str) -> String {
     use base64::Engine as _;
 
     base64::engine::general_purpose::STANDARD.encode(text)
+}
+
+#[laravel::test(app = kitchen)]
+async fn a_box_that_prints_too_much_is_stopped(app: Application) -> laravel::Result<()> {
+    work("app", &[("README.md", "# the work\n")]);
+    let (job, _) = started(&app).await?;
+    std::fs::write(stand_in().join("loud"), "").unwrap();
+
+    let job = ran(&job).await?;
+
+    assert_eq!(
+        failure(&job),
+        "The Box printed more than 64 KiB while it made the bundle, so nothing was pushed."
+    );
+    assert!(
+        !calls("calls").lines().any(|call| call.contains("cat ")),
+        "the bundle was fetched"
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = kitchen)]
+async fn a_history_with_many_workflow_files_is_read_only_as_far_as_the_sentence_needs(
+    app: Application,
+) -> laravel::Result<()> {
+    let files: Vec<(String, String)> = (0..30)
+        .map(|n| (format!(".github/workflows/w{n:02}.yml"), "on: push\n".to_owned()))
+        .collect();
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    work("app", &files);
+    let (job, _) = started(&app).await?;
+
+    let job = ran(&job).await?;
+
+    let failed = failure(&job);
+    assert!(
+        failed.starts_with("The work's history touches .github/workflows/ (.github/workflows/w00.yml, "),
+        "{failed}"
+    );
+    assert!(failed.contains(".github/workflows/w19.yml and more)"), "{failed}");
+    assert!(!failed.contains("w20"), "{failed}");
+
+    Ok(())
+}
+
+#[laravel::test(app = kitchen)]
+async fn a_tag_that_points_at_no_commit_is_refused(app: Application) -> laravel::Result<()> {
+    let dir = work("app", &[("README.md", "# the work\n")]);
+    git(&dir, &["tag", "the-tree", "HEAD^{tree}"]);
+    let (job, _) = started(&app).await?;
+
+    let job = ran(&job).await?;
+
+    assert_eq!(
+        failure(&job),
+        "A branch or tag of the work points at no commit (refs/tags/the-tree), so nothing was pushed. Ask the agent to delete it or point it at a commit."
+    );
+    assert_eq!(job.kept_refs, None);
+
+    Ok(())
+}
+
+/// A Kitchen whose `GITHUB_URL` is [`git_server`], and whose API is still `client::fake()`.
+fn pushing_kitchen() -> Application {
+    let dir = prepared();
+    std::fs::write(dir.join("real-push"), "").unwrap();
+    let url = git_server(&dir.join("server"));
+
+    app::testing::configure()
+        .with_envs(envs(&dir))
+        .with_env("GITHUB_URL", url)
+        .with_env("KITCHEN_GITHUB_API_URL", "https://api.github.com")
+        .create()
+}
+
+/// `git http-backend` as CGI on a loopback port, serving the empty bare repository
+/// `moyn-dev/kept.git` under `root`, as GitHub serves a repository made without a README. It
+/// answers `401` unless the request has `Authorization: Basic` of `x-access-token:<the token>`,
+/// the token being `root/token` (the App's [`BOX_TOKEN`] until a test writes another).
+fn git_server(root: &Path) -> String {
+    let repository = root.join("moyn-dev/kept.git");
+    std::fs::create_dir_all(&repository).unwrap();
+    git(&repository, &["init", "-q", "--bare"]);
+    std::fs::write(root.join("token"), BOX_TOKEN).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let root = root.to_owned();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let _ = serve_git(stream, &root);
+        }
+    });
+
+    url
+}
+
+fn serve_git(mut stream: TcpStream, root: &Path) -> std::io::Result<()> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    let mut request = line.split_whitespace();
+    let method = request.next().unwrap_or_default().to_owned();
+    let target = request.next().unwrap_or_default().to_owned();
+    let mut headers = Vec::new();
+    loop {
+        line.clear();
+        reader.read_line(&mut line)?;
+        let Some((name, value)) = line.trim_end().split_once(':') else {
+            break;
+        };
+        headers.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
+    }
+    let header = |name: &str| {
+        headers
+            .iter()
+            .find(|(known, _)| known == name)
+            .map(|(_, value)| value.clone())
+    };
+    let mut body = Vec::new();
+    if header("transfer-encoding").as_deref() == Some("chunked") {
+        loop {
+            line.clear();
+            reader.read_line(&mut line)?;
+            let size = usize::from_str_radix(line.trim(), 16).unwrap_or(0);
+            let mut chunk = vec![0; size + 2];
+            reader.read_exact(&mut chunk)?;
+            if size == 0 {
+                break;
+            }
+            body.extend_from_slice(&chunk[..size]);
+        }
+    } else if let Some(length) = header("content-length") {
+        body = vec![0; length.parse().unwrap_or(0)];
+        reader.read_exact(&mut body)?;
+    }
+
+    let token = std::fs::read_to_string(root.join("token"))?;
+    let expected = format!("Basic {}", base64_of(&format!("x-access-token:{token}")));
+    if header("authorization") != Some(expected) {
+        return stream.write_all(
+            b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"git\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+    }
+    let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
+    let mut cgi = Command::new("/usr/bin/git");
+    cgi.arg("http-backend")
+        .env_clear()
+        .env("GIT_PROJECT_ROOT", root)
+        .env("GIT_HTTP_EXPORT_ALL", "1")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("HOME", root)
+        .env("REMOTE_USER", "x-access-token")
+        .env("REQUEST_METHOD", &method)
+        .env("PATH_INFO", path)
+        .env("QUERY_STRING", query)
+        .env("CONTENT_LENGTH", body.len().to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    for (name, variable) in [
+        ("content-type", "CONTENT_TYPE"),
+        ("content-encoding", "HTTP_CONTENT_ENCODING"),
+        ("git-protocol", "GIT_PROTOCOL"),
+    ] {
+        if let Some(value) = header(name) {
+            cgi.env(variable, value);
+        }
+    }
+    let mut child = cgi.spawn()?;
+    let mut stdin = child.stdin.take().expect("stdin");
+    std::thread::spawn(move || stdin.write_all(&body));
+    let output = child.wait_with_output()?;
+
+    let printed = output.stdout;
+    let split = printed
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .map(|at| (at, 4))
+        .or_else(|| {
+            printed
+                .windows(2)
+                .position(|window| window == b"\n\n")
+                .map(|at| (at, 2))
+        });
+    let (head, content) = match split {
+        Some((at, gap)) => (
+            String::from_utf8_lossy(&printed[..at]).into_owned(),
+            &printed[at + gap..],
+        ),
+        None => (String::new(), &printed[..]),
+    };
+    let mut status = "200 OK".to_owned();
+    let mut response = Vec::new();
+    for line in head.lines() {
+        match line.split_once(':') {
+            Some((name, value)) if name.eq_ignore_ascii_case("status") => status = value.trim().to_owned(),
+            Some(_) => response.extend_from_slice(format!("{line}\r\n").as_bytes()),
+            None => {}
+        }
+    }
+    stream.write_all(format!("HTTP/1.1 {status}\r\n").as_bytes())?;
+    stream.write_all(&response)?;
+    stream.write_all(format!("Content-Length: {}\r\nConnection: close\r\n\r\n", content.len()).as_bytes())?;
+    stream.write_all(content)
+}
+
+fn served(arguments: &[&str]) -> String {
+    let ran = Command::new("/usr/bin/git")
+        .arg(format!(
+            "--git-dir={}",
+            stand_in().join("server/moyn-dev/kept.git").display()
+        ))
+        .args(arguments)
+        .output()
+        .unwrap();
+
+    String::from_utf8_lossy(&ran.stdout).trim().to_owned()
+}
+
+/// Bob's Keep of `~/link/app` with a tag `v1`, through the real push. Answers the job and its log.
+async fn kept_for_real() -> laravel::Result<(Job, String)> {
+    installed(granted()).await?;
+    let bob = create!(User::factory() {
+        login: "bob",
+        github_id: 1001_u64,
+        membership_confirmed_at: laravel::now(),
+    })
+    .await?;
+    let record = link_box(bob.id).await?;
+    let job = create!(Job {
+        kind: JobKind::Keep,
+        machine: BOX,
+        box_id: Some(record.id),
+        user_id: bob.id,
+        owner: "",
+        repo: "",
+        state: JobState::Queued,
+        launcher_alone: true,
+        kept_repository_id: Some(KEPT_ID),
+        kept_repository: Some("moyn-dev/kept".to_owned()),
+    })
+    .await?;
+
+    let job = ran(&job).await?;
+    let log = log_of(&job).await?;
+
+    Ok((job, log))
+}
+
+fn assert_no_token_in(log: &str) {
+    let basic = base64_of(&format!("x-access-token:{BOX_TOKEN}"));
+    for (what, text) in [("arguments", calls("calls")), ("log", log.to_owned())] {
+        assert!(!text.contains(BOX_TOKEN), "the token is in the {what}");
+        assert!(!text.contains(&basic), "the Basic value is in the {what}");
+    }
+}
+
+#[laravel::test(app = pushing_kitchen)]
+async fn the_first_push_reaches_a_real_git_server(_app: Application) -> laravel::Result<()> {
+    let _http = github();
+    let dir = work("app", &[("README.md", "# the work\n")]);
+    git(&dir, &["tag", "-a", "v1", "-m", "first"]);
+    let head = git(&dir, &["rev-parse", "HEAD"]);
+    let tag = git(&dir, &["rev-parse", "v1"]);
+    // SAFETY: the tests of this binary run one at a time, and nothing else reads it meanwhile.
+    unsafe { std::env::set_var("SSL_CERT_DIR", "/etc/ssl/certs") };
+
+    let kept = kept_for_real().await;
+    unsafe { std::env::remove_var("SSL_CERT_DIR") };
+    let (job, log) = kept?;
+
+    assert_eq!(job.state, JobState::Done, "{:?}\n{log}", job.failure);
+    assert_eq!(served(&["rev-parse", "refs/heads/main"]), head);
+    assert_eq!(served(&["rev-parse", "refs/tags/v1"]), tag);
+    assert_no_token_in(&log);
+    // Only the push got the Kitchen's CA setting.
+    let given = |file: &str| calls(file).lines().filter(|name| *name == "SSL_CERT_DIR").count();
+    assert_eq!(given("push-env"), 1);
+    assert_eq!(given("env"), 1);
+
+    Ok(())
+}
+
+#[laravel::test(app = pushing_kitchen)]
+async fn a_ref_that_exists_refuses_the_whole_push(_app: Application) -> laravel::Result<()> {
+    let _http = github();
+    let dir = work("app", &[("README.md", "# the work\n")]);
+    git(&dir, &["tag", "-a", "v1", "-m", "first"]);
+    // Someone pushed a tag v1 of their own after the job's checks.
+    let other = work("other", &[("other.txt", "theirs\n")]);
+    git(&other, &["tag", "v1"]);
+    let server = stand_in().join("server/moyn-dev/kept.git");
+    git(&other, &["push", "-q", &server.to_string_lossy(), "refs/tags/v1"]);
+    std::fs::remove_dir_all(&other).unwrap();
+    let theirs = served(&["rev-parse", "refs/tags/v1"]);
+
+    let (job, log) = kept_for_real().await?;
+
+    assert!(
+        failure(&job).starts_with("GitHub did not take the push: see the log."),
+        "{log}"
+    );
+    assert_eq!(served(&["for-each-ref", "--format=%(refname)"]), "refs/tags/v1");
+    assert_eq!(served(&["rev-parse", "refs/tags/v1"]), theirs);
+    assert!(log.contains("stale info"), "{log}");
+    assert_no_token_in(&log);
+
+    Ok(())
+}
+
+#[laravel::test(app = pushing_kitchen)]
+async fn a_wrong_token_is_refused_by_the_git_server(_app: Application) -> laravel::Result<()> {
+    let _http = github();
+    work("app", &[("README.md", "# the work\n")]);
+    std::fs::write(stand_in().join("server/token"), "ghs_SomeoneElsesToken0123456789abcdef").unwrap();
+
+    let (job, log) = kept_for_real().await?;
+
+    assert!(
+        failure(&job).starts_with("GitHub did not take the push: see the log."),
+        "{log}"
+    );
+    assert_eq!(served(&["for-each-ref", "--format=%(refname)"]), "");
+    assert!(log.contains("terminal prompts disabled"), "{log}");
+    assert_no_token_in(&log);
+
+    Ok(())
 }
