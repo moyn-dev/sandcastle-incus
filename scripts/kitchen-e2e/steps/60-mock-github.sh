@@ -237,7 +237,7 @@ brain_delete() {
   job="$(job_path "$(browser "post $1 /boxes/$2 -X DELETE")")"
   [ -n "$job" ] || fail "the delete did not redirect to a job page"
   same "$(browser "job_end $1 $job 240 | jq -r .props.job.state")" "done" "the delete job" >&9
-  browser "page $1 '/boxes?view=deleted' | jq '[.props.archives[] | select(.machine == \"$2\") | .id] | max'"
+  browser "page $1 '/?view=deleted' | jq '[.props.archives[] | select(.machine == \"$2\") | .id] | max'"
 }
 # brain_state <jar> <archive>: the archive's brain record.
 brain_state() { browser "page $1 /archives/$2 | jq -c '.props.brain // .props.archive.brain'"; }
