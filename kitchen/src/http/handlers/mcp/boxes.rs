@@ -14,11 +14,11 @@ use crate::actions::delete::{self, Started};
 use crate::actions::github::{GitHubSource, GitHubTokenNeeded};
 use crate::actions::stats_view;
 use crate::actions::visibility::Viewer;
-use crate::actions::{jobs, launch, pairing, reach, stop, workstations};
+use crate::actions::{jobs, launch, pairing, reach, stop, workstation_launch, workstations};
 use crate::config::github::GitHub;
 use crate::config::herdr::Herdr;
 use crate::http::handlers::{box_list::listing, cli_jobs, cli_launches, cli_links, cli_me};
-use crate::models::{Archive, BoxId, BoxRecord, JobState, User};
+use crate::models::{Archive, BoxId, BoxRecord, JobState, User, Workstation};
 
 const SOURCE: GitHubSource<'static> = GitHubSource::Mcp;
 
@@ -99,22 +99,30 @@ pub(super) async fn call(user: &User, name: &str, args: &Value) -> laravel::Resu
         }
         "stop_box" | "delete_box" => {
             let record = launchers_box(SOURCE, user, machine).await?;
-            let started = if name == "stop_box" {
-                stop::start(user, &record).await?
-            } else {
-                if args["confirm"].as_str() != Some(record.machine.as_str()) {
-                    return Err(laravel::abort_with(422, "Confirm deletion with the exact Box name."));
-                }
-                match delete::start(user, &record).await? {
-                    Started::Deleting(job) => Ok(job),
-                    Started::Busy(job) => Err(job),
+            if name == "stop_box" {
+                return stop_box(user, &record).await;
+            }
+            if args["confirm"].as_str() != Some(record.machine.as_str()) {
+                return Err(laravel::abort_with(422, "Confirm deletion with the exact Box name."));
+            }
+            let job = match delete::start(user, &record).await? {
+                Started::Deleting(job) => job,
+                Started::Busy(job) => {
+                    return Err(laravel::abort_with(409, format!("Job {} is still running.", job.id)));
                 }
             };
-            let job = started.map_err(|job| laravel::abort_with(409, format!("Job {} is still running.", job.id)))?;
             Ok(json!({"job":job.id, "kind":job.kind, "machine":job.machine}))
         }
         _ => Err(laravel::abort(404)),
     }
+}
+
+/// Stops the launcher's own Box, as a job.
+pub(super) async fn stop_box(user: &User, record: &BoxRecord) -> laravel::Result<Value> {
+    let job = stop::start(user, record)
+        .await?
+        .map_err(|job| laravel::abort_with(409, format!("Job {} is still running.", job.id)))?;
+    Ok(json!({"job":job.id, "kind":job.kind, "machine":job.machine}))
 }
 
 /// The answer of a CLI handler as a tool's: its body, or its error.
@@ -175,6 +183,33 @@ async fn launch(user: &User, args: &Value) -> laravel::Result<Value> {
             cli_launches::launch(user, SOURCE, typed, thread, &which, link, github).await?
         }
     };
+    launched(user, args, status, answer).await
+}
+
+/// `launch_box` for a Workstation's agents (ADR-0009, decision 19): no `link_to`, and the
+/// Workstation's own checks in place of the person's choice.
+pub(super) async fn launch_for_workstation(
+    user: &User,
+    workstation: &Workstation,
+    args: &Value,
+) -> laravel::Result<Value> {
+    let typed = args["target"].as_str().unwrap_or_default();
+    let config = laravel::config();
+    let github = config.section::<GitHub>();
+    let thread = launch::FirstThread::given(args["message"].as_str(), args["title"].as_str(), args["model"].as_str());
+    let which = launch::Which::parse(None, args["new"] == true, args["request_id"].as_str())
+        .map_err(|invalid| laravel::abort_with(422, invalid.to_string()))?;
+    let (status, answer) = match cli_launches::target_of(typed, github) {
+        Ok(target) => {
+            cli_launches::answered(workstation_launch::launch(user, workstation, target, thread, &which).await?)?
+        }
+        Err(refused) => refused,
+    };
+    launched(user, args, status, answer).await
+}
+
+/// The answer to `launch_box`, after waiting for the job when `wait` asks.
+async fn launched(user: &User, args: &Value, status: StatusCode, answer: Value) -> laravel::Result<Value> {
     let mut answer = answered(status, answer)?;
     if args["wait"] == true
         && let Some(id) = answer["job"].as_u64()

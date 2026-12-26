@@ -22,6 +22,7 @@ interface Props {
     /** `sc workstation sign-up --kitchen <APP_URL>`. */
     sign_up_command: string;
     access_levels: WorkstationAccess[];
+    most_boxes: number;
     /** The pages Settings links to; the secrets pages are those of the repositories of the person's Boxes. */
     links: {
         jot: string;
@@ -88,6 +89,7 @@ export default function Show({
     workstations,
     sign_up_command,
     access_levels,
+    most_boxes,
     links,
 }: Props) {
     const { user } = usePage<SharedProps>().props;
@@ -156,6 +158,8 @@ export default function Show({
                     rules={workstations.rules}
                     levels={access_levels}
                     signUp={sign_up_command}
+                    mcpUrl={mcp_url}
+                    mostBoxes={most_boxes}
                     Card={Card}
                 />
                 <Card title="Boxes">

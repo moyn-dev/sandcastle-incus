@@ -42,7 +42,8 @@ pub use self::pasted::{NotATarget, pasted};
 pub use self::run::{conclude, run};
 pub use self::secrets::BoxSecrets;
 pub use self::start::{
-    AppMissing, Checked, Found, InvalidWhich, Outcome, Picked, Refusal, Started, Which, box_name, check, start,
+    AppMissing, Checked, Found, InvalidWhich, Outcome, Picked, Refusal, Started, Via, Which, box_name, check, start,
+    start_as,
 };
 pub use self::target::{
     BoxName, CanonicalUrl, InvalidBoxName, InvalidTarget, LINK_KIND, LaunchTarget, LinkSource, LinkTarget, Target,

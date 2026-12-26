@@ -64,7 +64,7 @@ pub async fn destroy(
 }
 
 /// The person's Workstation by its `W-<n>`, else a `404`.
-async fn own(user: &User, typed: &str) -> laravel::Result<Workstation> {
+pub(crate) async fn own(user: &User, typed: &str) -> laravel::Result<Workstation> {
     let id: WorkstationId = typed.parse().map_err(|_| laravel::abort(404))?;
     Workstation::first_where(Workstation::id.eq(id.0) & Workstation::user_id.eq(user.id))
         .await?

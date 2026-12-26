@@ -52,6 +52,13 @@ pub struct Job {
     #[default]
     #[serde(skip)]
     pub by_writer: bool,
+    /// Whether a Workstation's MCP access started the job (ADR-0009, decision 19), and which.
+    /// `workstation_id` falls to `None` when that Workstation is removed; the job then fails.
+    #[default]
+    #[serde(skip)]
+    pub via_workstation: bool,
+    #[serde(skip)]
+    pub workstation_id: Option<u64>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

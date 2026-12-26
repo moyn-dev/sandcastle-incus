@@ -14,7 +14,7 @@ use crate::actions::{github, github_app, owners, redact};
 use crate::config::admission::Admission;
 use crate::config::box_token::BoxTokenMode;
 use crate::jobs::{LaunchBox, Reconcile};
-use crate::models::{AccountType, BoxRecord, Job, JobKind, User};
+use crate::models::{AccountType, BoxRecord, Job, JobKind, User, Workstation};
 
 /// A Launch Target a person may launch, with what GitHub says about it and the Box it is for.
 #[derive(Debug, Clone)]
@@ -410,6 +410,25 @@ impl Started {
     }
 }
 
+/// Who asked for a Launch: the person, with the Box's Link to (`None` keeps a relaunched Box's
+/// and gives a new Box Automatic), or a Workstation's MCP access (ADR-0009, decision 19), whose
+/// new Box is that Workstation's in its record's insert and whose job says it started it.
+#[derive(Clone, Copy)]
+pub enum Via<'a> {
+    Person(Option<LinkChoice>),
+    Workstation(&'a Workstation),
+}
+
+impl Via<'_> {
+    /// The choice a Box this Launch creates gets in its insert.
+    fn new_box_choice(self) -> LinkChoice {
+        match self {
+            Self::Person(_) => LinkChoice::Automatic,
+            Self::Workstation(workstation) => LinkChoice::Workstation(workstation.workstation_id()),
+        }
+    }
+}
+
 /// Starts the Launch of a checked target: claims the Box, records it, and queues the work with
 /// the launcher's GitHub token. The job reads GitHub with it and the Box never gets it; the caller must not
 /// keep using it. `link` sets the Box's Link to; `None` keeps a relaunched Box's and gives a new
@@ -422,6 +441,23 @@ pub async fn start(
     link: Option<LinkChoice>,
     update_t3: bool,
 ) -> laravel::Result<Result<Started, Refusal>> {
+    start_as(user, token, checked, thread, Via::Person(link), update_t3).await
+}
+
+/// [`start`] for `via`. A Workstation's caller runs it inside the transaction that counted its
+/// Boxes, so the dispatch waits for the commit.
+pub async fn start_as(
+    user: &User,
+    token: &Token,
+    checked: &Checked,
+    thread: Option<FirstThread>,
+    via: Via<'_>,
+    update_t3: bool,
+) -> laravel::Result<Result<Started, Refusal>> {
+    let link = match via {
+        Via::Person(link) => link,
+        Via::Workstation(_) => None,
+    };
     // `check` made sure a Box that exists is the person's, so the person is its launcher.
     if let Some(choice) = link
         && !crate::actions::workstations::may_choose(user.id, choice).await?
@@ -434,7 +470,7 @@ pub async fn start(
             first,
             instance,
             request,
-        } => match another::claim(user, checked, first, *instance, request.as_ref()).await? {
+        } => match another::claim(user, checked, first, *instance, request.as_ref(), via.new_box_choice()).await? {
             Ok(Claimed::Made(record)) => (Some(record), Found::New),
             Ok(Claimed::ByRequest(record)) => (Some(record), Found::ByRequest),
             Err(refusal) => return Ok(Err(refusal)),
@@ -472,7 +508,7 @@ pub async fn start(
     let queued = async {
         let (record, found) = match claimed {
             Some(record) if found == Found::New => (record, found),
-            _ => match record(user, checked, &name).await? {
+            _ => match record(user, checked, &name, via.new_box_choice()).await? {
                 (record, true) => (record, Found::New),
                 (record, false) => (record, found),
             },
@@ -480,6 +516,13 @@ pub async fn start(
         // A first launch claims the Box before its record exists.
         if job.box_id.is_none() {
             update!(job { box_id: record.id }).await?;
+        }
+        if let Via::Workstation(workstation) = via {
+            update!(job {
+                via_workstation: true,
+                workstation_id: Some(workstation.id),
+            })
+            .await?;
         }
         // A new Box starts on Automatic, the column's default. A link never runs here (decision
         // 14), but a changed choice queues the Box's reconcile, as the card's does (decision 15).
@@ -523,7 +566,12 @@ pub async fn start(
 
 /// The Box's record, and whether this call made it. `check` has made sure that an existing one is
 /// this person's, for this target.
-async fn record(user: &User, checked: &Checked, name: &BoxName) -> laravel::Result<(BoxRecord, bool)> {
+async fn record(
+    user: &User,
+    checked: &Checked,
+    name: &BoxName,
+    choice: LinkChoice,
+) -> laravel::Result<(BoxRecord, bool)> {
     if let Some(mut record) = BoxRecord::first_where(BoxRecord::machine.eq(name.as_str())).await? {
         // A retry's claim can find the Box its key made under another number than it checked.
         let branch = record.own_branch()?.unwrap_or_else(|| checked.branch.clone());
@@ -536,7 +584,7 @@ async fn record(user: &User, checked: &Checked, name: &BoxName) -> laravel::Resu
         return Ok((record, false));
     }
 
-    Ok((create_record(user, checked, name, None, None).await?, true))
+    Ok((create_record(user, checked, name, None, None, choice).await?, true))
 }
 
 /// Creates the record of Box `name` for the checked target: the first Box (`instance` `None`) or
@@ -547,11 +595,13 @@ pub(super) async fn create_record(
     name: &BoxName,
     instance: Option<u32>,
     request: Option<&RequestKey>,
+    choice: LinkChoice,
 ) -> laravel::Result<BoxRecord> {
     let target = &checked.target;
     let branch = instance
         .and_then(|_| target.another_branch(name))
         .unwrap_or_else(|| checked.branch.clone());
+    let (link_choice, link_workstation_id) = choice.columns();
     create!(BoxRecord {
         machine: name.as_str(),
         user_id: user.id,
@@ -564,6 +614,8 @@ pub(super) async fn create_record(
         launched_at: laravel::now(),
         instance: instance,
         launch_request: request.map(RequestKey::as_str),
+        link_choice: link_choice,
+        link_workstation_id: link_workstation_id,
     })
     .await
 }

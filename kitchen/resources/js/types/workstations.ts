@@ -51,6 +51,19 @@ export interface ListedWorkstation {
     /** Unused for 90 days: the machine must sign up again. */
     key_expired: boolean;
     links: WorkstationReport[];
+    mcp: WorkstationMcp;
+}
+
+/** A Workstation's own MCP access: never the token itself, which is shown once, when it is made. */
+export interface WorkstationMcp {
+    token_created_at: string | null;
+    token_last_used_at: string | null;
+    /** Unused for 90 days: make a new one or remove it. */
+    token_expired: boolean;
+    /** Whether its agents may launch Boxes. */
+    launch: boolean;
+    /** How many of its Boxes may run or launch at once before it launches no more. */
+    box_limit: number;
 }
 
 export type RuleScope = 'repository' | 'owner' | 'everything_else';

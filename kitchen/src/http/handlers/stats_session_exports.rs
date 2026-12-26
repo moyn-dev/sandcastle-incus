@@ -23,13 +23,20 @@ pub async fn jsonl(
 
 /// The lines of [`jsonl`], for the page and for MCP's `session_export`.
 pub async fn jsonl_lines(source: GitHubSource<'_>, user: &User, filters: &SessionFilters) -> laravel::Result<String> {
+    let mut viewer = Viewer::new(source, user);
+    let mut visible = Visible::of(&mut viewer).await?;
+    jsonl_lines_from(&mut visible, filters).await
+}
+
+/// The lines of [`jsonl_lines`] over the sessions of `visible` alone.
+pub async fn jsonl_lines_from(visible: &mut Visible, filters: &SessionFilters) -> laravel::Result<String> {
     let mut lines = String::new();
     for Exported {
         row,
         prompts,
         notes,
         rebuilds,
-    } in exported(source, user, filters).await?
+    } in exported_from(visible, filters).await?
     {
         let mut object = serde_json::to_value(&row)?;
         object["notes"] = json!(notes);
@@ -167,8 +174,12 @@ struct Exported {
 async fn exported(source: GitHubSource<'_>, user: &User, filters: &SessionFilters) -> laravel::Result<Vec<Exported>> {
     let mut viewer = Viewer::new(source, user);
     let mut visible = Visible::of(&mut viewer).await?;
-    let sessions: Vec<AgentSession> = explorer::all_matching(&mut visible, filters).await?;
-    let rows = explorer::rows(&mut visible, sessions.clone(), &SessionFilters::default()).await?;
+    exported_from(&mut visible, filters).await
+}
+
+async fn exported_from(visible: &mut Visible, filters: &SessionFilters) -> laravel::Result<Vec<Exported>> {
+    let sessions: Vec<AgentSession> = explorer::all_matching(visible, filters).await?;
+    let rows = explorer::rows(visible, sessions.clone(), &SessionFilters::default()).await?;
     let mut exported = Vec::with_capacity(sessions.len());
     for (agent_session, row) in sessions.into_iter().zip(rows) {
         let known = visible.redactor(agent_session.archive_id).await?;

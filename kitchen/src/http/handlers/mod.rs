@@ -87,6 +87,8 @@ pub mod warning_dismissals;
 pub mod warnings;
 pub mod workstation_approval;
 pub mod workstation_boxes;
+pub mod workstation_launching;
+pub mod workstation_mcp_tokens;
 pub mod workstation_pairings;
 pub mod workstation_reports;
 pub mod workstation_rules;

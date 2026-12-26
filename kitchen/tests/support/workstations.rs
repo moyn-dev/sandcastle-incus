@@ -326,3 +326,48 @@ pub async fn pairing(app: &Application, key: &str, record: &BoxRecord, renew: bo
     )
     .await
 }
+
+/// The person signed in in `browser` makes the Workstation's MCP token in Settings: the answer
+/// is the one place it is shown.
+pub async fn mcp_token_of(app: &Application, browser: &TestResponse, workstation: &Workstation) -> String {
+    let made = app
+        .post(format!(
+            "/settings/workstations/{}/mcp-token",
+            workstation.workstation_id()
+        ))
+        .with_cookies_from(browser)
+        .header("accept", "application/json")
+        .await;
+    made.assert_ok();
+    assert_eq!(made.header("cache-control"), Some("no-store"));
+    made.json()["token"].as_str().expect("a token").to_owned()
+}
+
+/// A JSON-RPC request to `POST /mcp` with `bearer`.
+pub async fn mcp(app: &Application, bearer: &str, method: &str, params: Value) -> TestResponse {
+    app.post("/mcp")
+        .token(bearer)
+        .header("accept", "application/json")
+        .json(json!({ "jsonrpc": "2.0", "id": "ws-1", "method": method, "params": params }))
+        .await
+}
+
+/// A tool's answer for the Workstation's agents: its `result`, an error or not.
+pub async fn mcp_tool(app: &Application, bearer: &str, name: &str, arguments: Value) -> Value {
+    let answer = mcp(
+        app,
+        bearer,
+        "tools/call",
+        json!({ "name": name, "arguments": arguments }),
+    )
+    .await
+    .assert_ok()
+    .json();
+    answer["result"].clone()
+}
+
+/// The text of a tool's refusal, or a panic when the tool answered.
+pub fn refusal_text(result: &Value) -> String {
+    assert_eq!(result["isError"], true, "{result}");
+    result["content"][0]["text"].as_str().unwrap().to_owned()
+}

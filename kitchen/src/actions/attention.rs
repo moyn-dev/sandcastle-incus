@@ -215,9 +215,14 @@ async fn put(record: &BoxRecord, state: &State, ttl: SignedDuration) -> laravel:
 }
 
 pub async fn waiting(user: &User) -> laravel::Result<Value> {
+    waiting_among(user, BoxRecord::query().get().await?).await
+}
+
+/// [`waiting`] over these Boxes alone: a Workstation's (ADR-0009, decision 18).
+pub async fn waiting_among(user: &User, records: Vec<BoxRecord>) -> laravel::Result<Value> {
     let mut answers = Vec::new();
     let mut missing = Vec::new();
-    for record in BoxRecord::query().get().await? {
+    for record in records {
         let source = reach::TokenFrom::Request(GitHubSource::Mcp);
         if reach::lost(user, &record, source).await?.is_some() {
             continue;

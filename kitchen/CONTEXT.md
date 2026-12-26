@@ -452,6 +452,20 @@ Workstation API and nothing else, and it stops when the Workstation is
 removed, when its person leaves the organization, or after 90 days unused. The
 Kitchen keeps only its hash. ADR-0009, decision 1.
 
+## Workstation MCP access
+
+What a Workstation's own agents may do in the Kitchen's MCP, with a token of
+their own (`scwa_…`) in place of the person's jot token. Only the person makes
+the token, in Settings, and it is shown once; it works on `POST /mcp` alone and
+stops when it is replaced or removed, when the Workstation is removed, when its
+person leaves, or after 90 days unused. It reaches only the Boxes that resolve
+to that Workstation: it lists, reads, messages and stops them, and launches
+what the person's rules give the Workstation, up to its limit of running or
+launching Boxes, while launching is switched on. It cannot delete a Box, make
+a pairing link, or read or change the rules. A `read-only` Workstation's MCP
+access only reads and stops. A thread it starts runs at the Box's own T3 mode.
+ADR-0009, decisions 2, 18 and 19.
+
 ## Link
 
 A Workstation's session on a Box's T3. The Kitchen makes a short-lived pairing

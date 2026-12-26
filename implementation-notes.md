@@ -16637,6 +16637,58 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
 - **The repository scan reads the Article's text too**, so a repository an Article links is offered.
 - **Step 1 confirmed the shape** (the coordinator ran five requests with the live key, 2026-12-26): `article` has `title`, `plain_text` and `preview_text` (and `cover_media`, `entities`, `media_entities`, which the Kitchen does not read; the Article's links are in its `plain_text`), and an Article's id asked as a post is `200` with `errors` alone. `x.rs` pins both answers, shortened.
 
+## 2026-12-26: a Workstation's MCP token (#612, second part, slice 1)
+
+- **The token is shown in the answer to a `fetch`**, `POST /settings/workstations/{W-n}/mcp-token` with
+  `Cache-Control: no-store`, not as a flash or a prop. A flash lives in the session store until the next page, and
+  ADR-0009 keeps every secret out of stored rows. Alternative: an Inertia redirect with the token in the flash
+  (rejected for that reason). The Settings card holds it in React state until the page is left.
+- **`mcp_token_hash` is unique through an index** (`workstations_mcp_token_hash_unique`): SQLite's
+  `ALTER TABLE ADD COLUMN` takes no `UNIQUE`, and the schema builder would rebuild the table, which others reference.
+  `box_jobs.workstation_id` is added in place with its `ON DELETE SET NULL` for the same reason.
+- **The limit is 1 to 20** (`workstation_mcp::MOST_BOXES`). The issue suggests 5 as the default and names no bound;
+  20 is twice the Workstations a person may have and keeps a runaway agent from filling the Launch Project. The
+  validation rule takes only a literal, so `20` is written there too beside the constant.
+- **The guard is a method, `WorkstationMcpTokens::caller`**, not a `RequestGuard`: the MCP handler needs the
+  Workstation as well as the person, and a `RequestGuard` answers one `User`. It reads the row by the hash on every
+  request, as the key's guard does.
+- **The token's expiry counts from its own creation or last use**, not the Workstation's: a Workstation whose key is
+  in use daily can still hold a forgotten MCP token.
+
+## 2026-12-26: what a Workstation's MCP access may do (#612, second part, slice 2)
+
+- **A refused tool names itself in a `403` sentence**, and `tools/list` leaves it out. ADR-0009 says the tool is
+  refused; a generic `404` would read like a missing Box, which the gate's sentence is for.
+- **`stop_box` is allowed at every access**, `read-only` included: the ADR's read-only narrowing "reads and stops".
+- **`job_log` is limited to launch, stop and delete jobs** with a `box_id` of the Workstation's Box. A build, rebuild
+  or bake job belongs to no Box, so no Workstation reads it, even when its row carries a `box_id`. Jobs from before
+  Box IDs (no `box_id`) are refused too: matching by machine name could give a reused name's job.
+- **A Box whose Machine is gone is not read from its archive** through a Workstation (`Gone::Refused`): the
+  archive is a deleted lifetime, which decision 18 keeps out. The person's path is unchanged.
+
+## 2026-12-26: `launch_box` from a Workstation (#612, second part, slice 3)
+
+- **The Box a Launch acts on adds nothing to the count when it is already running or launching.** ADR-0009
+  counts the Workstation's busy Boxes against `box_limit`; a relaunch of a running Box makes no new busy Box, so
+  refusing it at the limit would only block updates. A stopped Box that is relaunched does count.
+- **Refusals inside the counting transaction roll it back**, `launch_seq` included: the counter only orders the
+  lock; nothing reads its value.
+- **The check of the target's rules, an existing Box and the siblings runs before `cli::launched`**, so even a Box
+  that is ready already is answered only when it is the Workstation's. The person's path asks `launched` first.
+- **The sibling check at launch reads both files with the person's token** and resolves each counted sibling by
+  `github::resolve`; a sibling GitHub does not show is skipped, as the mint skips it. In launcher mode the job asks
+  no sibling, so only the check at launch applies there.
+- **An existing Box of another Workstation gets the same sentence as a target outside the rules**, byte for byte
+  (`elsewhere`), so the answer does not tell that such a Box exists. The sentence names both reasons.
+- **The lock order is tested through a pause behind the `testing` feature** (`workstation_launch::pause`, as
+  `terminal_socket::set_pace` is). A test's pool has one connection, so launches from several tasks run one after
+  another whatever the code does; the pause stops a launch between its count and its claim, and a second SQLite
+  connection then tries `BEGIN IMMEDIATE`. It must be refused. Without the first `UPDATE` it succeeds and
+  `launches_at_once_never_pass_the_limit` fails (checked by removing the statement).
+- **A Workstation's tool descriptions are the person's with sentences replaced** (`Tool::description_for`), not a
+  second set: each replaced sentence names a refused input, a refused view or Boxes beyond the Workstation's. The
+  every-tool test fails when a description a Workstation sees names `link_to`, `others` or `deleted`.
+
 ## 2026-12-26: `sc box launch <link>` and MCP `preview_link` (#613, step 5)
 
 - **A link launches only from its draft.** `launch_box` and `/api/cli/launches` with a link target find
@@ -16678,3 +16730,29 @@ ADR-0009 decisions 3, 4, 13 and 14, in `internal/workstation` (files, client, th
   optional field empty can launch a link. A retry finds only a launch job, and an overlapping retry
   (the draft taken by the first request while the second waited) is a retry, not a `409`. `sc` puts
   `https://` in front of a host and path, so an article link without a scheme previews too.
+
+## 2026-12-26: #613's link surface for a Workstation (#612)
+
+- **`preview_link` is refused for a Workstation**, at every access, and is not in its `tools/list`. It is not
+  harmless: `drafts::preview` makes the Kitchen fetch the linked page (and a model summary) for the person, keeps a
+  `LinkDraft` row in their name, and counts against their preview rate limit. Decision 18's refused list names it.
+- **A link launch from a Workstation is refused before anything runs** (`workstation::LINK_LAUNCH`, `422`): a
+  `launch_box` whose `target` is not a GitHub Launch Target (`cli_links::is_a_target`, #613's own test) gets one
+  sentence, so a mistyped target reads as a link too. Alternative: let a link through when its draft names a
+  repository the rules give the Workstation (rejected: a draft's repositories are a model's reading of a
+  stranger's page, not the Box's repository). The Workstation's `launch_box` description and `target` field drop
+  the link wording.
+
+## 2026-12-26: review fixes to a Workstation's launch (#612)
+
+- **A push that fails after the commit ends the job.** The counting transaction defers `LaunchBox`'s push to its
+  commit, so a failed push is an `AfterCommitError` with the job row committed `queued`. The launch keeps the job it
+  claimed, ends it failed with "The Kitchen could not queue the launch. Try again." and answers that (`503`), as the
+  person's path does. The test runs a Kitchen whose queue table does not exist (`QUEUE_CONNECTION=database`,
+  `DB_QUEUE_TABLE`); the queue fake records every push and has no way to fail one.
+- **`RequestElsewhere` answers the `elsewhere` sentence for a Workstation**, at `check` and at the claim: a request ID
+  another Workstation's agent used for another target must not tell that its Box exists. Mapping the refusal was
+  chosen over moving the rules gate before `pick`, which needs `check`'s GitHub answers first.
+- **`launch` is required on `PUT /settings/workstations/{W-n}/launching`** (`422` without it), so a request that
+  leaves it out cannot switch launching off.
+
